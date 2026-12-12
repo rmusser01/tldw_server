@@ -755,68 +755,8 @@ def capacity_one_jobs(tmp_path, monkeypatch):
     return JobManager()
 
 
-@pytest.fixture
-def local_phase_providers(monkeypatch):
-    """Keep retrieval and generation offline while exercising real worker dispatch."""
-    from tldw_Server_API.app.core.Research import jobs as phase_jobs
-    from tldw_Server_API.app.core.Research.broker import ResearchBroker
-    from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
-
-    deliveries = []
-
-    class LocalProvider:
-        async def search(self, **kwargs):
-            return [
-                {
-                    "id": "rowan",
-                    "title": "Rowan Observatory",
-                    "content": "Rowan Observatory telescope is Selene.",
-                    "provider": "local_corpus",
-                }
-            ]
-
-    class SynthesisProvider:
-        async def summarize(self, *, plan, source_registry, evidence_notes, **kwargs):
-            source = source_registry[0]
-            note = next(note for note in evidence_notes if note.source_id == source.source_id)
-            return {
-                "outline_sections": [
-                    {
-                        "title": "Evidence",
-                        "focus_area": source.focus_area,
-                        "source_ids": [source.source_id],
-                        "note_ids": [note.note_id],
-                    }
-                ],
-                "claims": [
-                    {
-                        "text": "Rowan Observatory telescope is Selene.",
-                        "focus_area": source.focus_area,
-                        "source_ids": [source.source_id],
-                        "citations": [{"source_id": source.source_id}],
-                        "confidence": 0.9,
-                    }
-                ],
-                "report_sections": [{"title": "Evidence", "markdown": "Rowan Observatory telescope is Selene."}],
-                "unresolved_questions": [],
-                "summary": {"mode": "llm_backed"},
-            }
-
-    broker = ResearchBroker(local_provider=LocalProvider())
-    synthesizer = ResearchSynthesizer(synthesis_provider=SynthesisProvider())
-    actual = phase_jobs.handle_research_phase_job
-
-    async def controlled_providers(job, **kwargs):
-        deliveries.append((job["payload"]["phase"], job["payload"].get("approved_outline_locked", False)))
-        return await actual(job, broker=broker, synthesizer=synthesizer, **kwargs)
-
-    monkeypatch.setattr(jobs_worker, "handle_research_phase_job", controlled_providers)
-
-    return deliveries
-
-
 @pytest.mark.parametrize("autonomy", ["autonomous", "checkpointed"])
-async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, local_phase_providers, autonomy, capacity_one_jobs):
+async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monkeypatch, autonomy, capacity_one_jobs):
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
 
     manager = capacity_one_jobs
@@ -828,8 +768,9 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, local
         owner_user_id="1", query="Rowan Observatory telescope", source_policy="local_only", autonomy_mode=autonomy
     )
     stop = asyncio.Event()
-    deliveries = local_phase_providers
-    approvals = []
+    deliveries, synth_calls, approvals = [], [], []
+
+    _install_local_phase_providers(monkeypatch, deliveries, synth_calls)
 
     async def review_and_watch():
         while not stop.is_set():
@@ -1195,6 +1136,62 @@ async def test_resume_refuses_legacy_phase_without_verified_dispatch(tmp_path):
     assert db.get_session(session.id) == before and manager.list_jobs(domain="research", owner_user_id="1") == []  # nosec B101 -- Legacy recovery must not invent checkpoint or locked-outline authority.
 
 
+def _install_local_phase_providers(monkeypatch, deliveries, synth_calls):
+    """Keep retrieval and generation offline while exercising real worker dispatch."""
+    from tldw_Server_API.app.core.Research import jobs as phase_jobs
+    from tldw_Server_API.app.core.Research.broker import ResearchBroker
+    from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
+
+    class LocalProvider:
+        async def search(self, **kwargs):
+            return [
+                {
+                    "id": "rowan",
+                    "title": "Rowan Observatory",
+                    "content": "Rowan Observatory telescope is Selene.",
+                    "provider": "local_corpus",
+                }
+            ]
+
+    class SynthesisProvider:
+        async def summarize(self, *, plan, source_registry, evidence_notes, **kwargs):
+            synth_calls.append(True)
+            source = source_registry[0]
+            note = next(note for note in evidence_notes if note.source_id == source.source_id)
+            return {
+                "outline_sections": [
+                    {
+                        "title": "Evidence",
+                        "focus_area": source.focus_area,
+                        "source_ids": [source.source_id],
+                        "note_ids": [note.note_id],
+                    }
+                ],
+                "claims": [
+                    {
+                        "text": "Rowan Observatory telescope is Selene.",
+                        "focus_area": source.focus_area,
+                        "source_ids": [source.source_id],
+                        "citations": [{"source_id": source.source_id}],
+                        "confidence": 0.9,
+                    }
+                ],
+                "report_sections": [{"title": "Evidence", "markdown": "Rowan Observatory telescope is Selene."}],
+                "unresolved_questions": [],
+                "summary": {"mode": "llm_backed"},
+            }
+
+    broker = ResearchBroker(local_provider=LocalProvider())
+    synthesizer = ResearchSynthesizer(synthesis_provider=SynthesisProvider())
+    actual = phase_jobs.handle_research_phase_job
+
+    async def controlled_providers(job, **kwargs):
+        deliveries.append((job["payload"]["phase"], job["payload"].get("approved_outline_locked", False)))
+        return await actual(job, broker=broker, synthesizer=synthesizer, **kwargs)
+
+    monkeypatch.setattr(jobs_worker, "handle_research_phase_job", controlled_providers)
+
+
 @pytest.fixture
 def owner_queue(tmp_path, monkeypatch):
     """Use a real Jobs queue and default owner-derived paths under a temporary root."""
@@ -1208,7 +1205,7 @@ def owner_queue(tmp_path, monkeypatch):
     return JobManager()
 
 
-async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owner_queue, local_phase_providers):
+async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owner_queue, monkeypatch):
     """Pause before planning, race two resumes, and publish two owner-scoped bundles."""
     from types import SimpleNamespace
 
@@ -1220,6 +1217,8 @@ async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owne
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
 
+    deliveries, synth_calls = [], []
+    _install_local_phase_providers(monkeypatch, deliveries, synth_calls)
     manager = owner_queue
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
@@ -1235,7 +1234,12 @@ async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owne
             principal.id = int(owner)
             response = await client.post(
                 route,
-                json={"query": "Rowan Observatory telescope", "source_policy": "local_only", "autonomy_mode": "autonomous"},
+                json={
+                    "query": "Rowan Observatory telescope",
+                    "source_policy": "local_only",
+                    "autonomy_mode": "autonomous",
+                    "provider_overrides": {"synthesis": {"provider": "local", "model": "fixture"}},
+                },
             )
             assert response.status_code == 200, response.text
             sessions[owner] = response.json()["id"]
@@ -1280,4 +1284,5 @@ async def test_api_runs_share_one_worker_across_owner_roots_and_resume_once(owne
         assert sorted(phases) == sorted(expected + (["drafting_plan"] if owner == "23" else []))
     # The paused job completes before entering the phase handler. Only
     # the two authorized runs may execute each of the four phases.
-    assert sorted(phase for phase, _ in local_phase_providers) == sorted(expected * 2)
+    assert sorted(phase for phase, _ in deliveries) == sorted(expected * 2)
+    assert len(synth_calls) == len(owners)
