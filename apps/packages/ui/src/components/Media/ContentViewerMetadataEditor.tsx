@@ -356,6 +356,8 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
               <Button
                 size="small"
                 icon={<X className="h-3 w-3" />}
+                aria-label={t('common:cancel', 'Cancel')}
+                title={t('common:cancel', 'Cancel')}
                 onClick={() => {
                   setTitle(initialFields.title)
                   setAuthor(initialFields.author)

@@ -1649,8 +1649,21 @@ const MediaPageContent: React.FC = () => {
                 {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Library' })}
               </h1>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium tabular-nums text-text-muted">
-                  {displayResults.length} / {search.activeTotalCount}
+                <span
+                  className="text-[11px] font-medium tabular-nums text-text-muted"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <span aria-hidden="true">
+                    {displayResults.length} / {search.activeTotalCount}
+                  </span>
+                  <span className="sr-only">
+                    {t('review:mediaPage.resultsCountStatus', {
+                      defaultValue: 'Showing {{shown}} of {{total}} items',
+                      shown: displayResults.length,
+                      total: search.activeTotalCount
+                    })}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1832,6 +1845,16 @@ const MediaPageContent: React.FC = () => {
                 >
                     {t('review:mediaPage.search', { defaultValue: 'Search' })}
                   </button>
+                  <a
+                    href="#media-results-region"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      document.getElementById('media-results-region')?.focus()
+                    }}
+                    className="sr-only focus:not-sr-only focus:block focus:rounded focus:bg-surface focus:px-3 focus:py-1.5 focus:text-sm focus:text-text focus:shadow-card"
+                  >
+                    {t('review:mediaPage.skipToResults', { defaultValue: 'Skip to results' })}
+                  </a>
                   <FilterPanel
                   searchMode={search.searchMode}
                   onSearchModeChange={(nextMode) => {
@@ -1985,7 +2008,11 @@ const MediaPageContent: React.FC = () => {
             data-sidebar-target-min-height={sidebarDimensions.sidebarResultsPanelMinHeightPx}
           >
             <div
-              className="min-h-0 flex-1 overflow-y-auto"
+              id="media-results-region"
+              role="region"
+              aria-label={t('review:mediaPage.results', { defaultValue: 'Results' })}
+              tabIndex={-1}
+              className="min-h-0 flex-1 overflow-y-auto focus:outline-none"
               data-sidebar-target-list-height={sidebarDimensions.sidebarResultsListMinHeightPx}
             >
               <ResultsList

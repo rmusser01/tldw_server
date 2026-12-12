@@ -56,7 +56,7 @@ export function SearchBar({
           <button
             onClick={handleClearSearch}
             data-testid="media-search-clear"
-            className={`absolute top-1/2 -translate-y-1/2 text-text-subtle hover:text-text ${
+            className={`absolute top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center text-text-subtle hover:text-text ${
               showClearAll ? 'right-10' : 'right-3'
             }`}
             aria-label={t('mediaPage.clearSearch', 'Clear search')}
@@ -72,7 +72,7 @@ export function SearchBar({
             <button
               onClick={handleClearAll}
               data-testid="media-search-clear-all"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-warn hover:text-warn"
+              className="absolute right-3 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center text-warn hover:text-warn"
               aria-label={t('mediaPage.clearAllFilters', 'Clear search and filters')}
               title={t('mediaPage.clearAllFilters', 'Clear search and filters')}
               type="button"

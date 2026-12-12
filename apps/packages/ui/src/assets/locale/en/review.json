@@ -261,6 +261,8 @@
     "vertical": "Vertical",
     "horizontal": "Horizontal",
     "results": "Results",
+    "resultsCountStatus": "Showing {{shown}} of {{total}} items",
+    "skipToResults": "Skip to results",
     "resultsHint": "Click or Enter to preview. Space on a checkbox selects. Shift+click selects a range.",
     "paginationHint": "Use pagination or open all visible items",
     "showSidebar": "Show results sidebar",

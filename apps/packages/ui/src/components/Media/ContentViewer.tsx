@@ -1283,7 +1283,7 @@ export function ContentViewer({
                           if (option.value === rendering.resolvedTextSizePreset) return
                           void setTextSizePreset(option.value)
                         }}
-                        className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                        className={`inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 text-[11px] font-medium transition-colors ${
                           isActive
                             ? 'bg-primary text-primary-foreground'
                             : 'text-text-muted hover:bg-surface2 hover:text-text'

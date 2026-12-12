@@ -1398,6 +1398,23 @@ body {
   padding-bottom: 0.35rem;
 }
 
+/* Dark primary-strong (#3e6ae0) is tuned for white text on it (4.8:1); used
+   as text on dark surfaces it is only 3.1-3.6:1 (2026-12-11 /media review F11).
+   Text takes the primary-text token instead (4.7:1 on tinted #232c3e, 5.9:1 on
+   #171a1f); backgrounds keep primary-strong. */
+.dark .text-primaryStrong,
+.dark .hover\:text-primaryStrong:hover {
+  color: rgb(var(--color-primary-text));
+}
+
+.dark .text-primaryStrong\/90 {
+  color: rgb(var(--color-primary-text) / 0.9);
+}
+
+.dark .text-primaryStrong\/80 {
+  color: rgb(var(--color-primary-text) / 0.8);
+}
+
 /* PDF Search Highlights */
 .pdf-search-match {
   background-color: rgba(255, 255, 0, 0.4) !important;

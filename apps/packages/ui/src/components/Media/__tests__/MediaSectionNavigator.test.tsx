@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
+import axe from 'axe-core'
+
 import { MediaSectionNavigator } from '../MediaSectionNavigator'
 import type { MediaNavigationNode } from '@/hooks/useMediaNavigation'
 
@@ -126,7 +128,7 @@ describe('MediaSectionNavigator', () => {
     expect(navigator).toHaveClass('md:min-w-72')
   })
 
-  it('retains landmark and tree semantics for assistive technology', () => {
+  it('retains the landmark and exposes sections as named buttons for assistive technology', () => {
     render(
       <MediaSectionNavigator
         nodes={sampleNodes}
@@ -136,7 +138,10 @@ describe('MediaSectionNavigator', () => {
     )
 
     expect(screen.getByLabelText('Chapters and sections')).toBeInTheDocument()
-    expect(screen.getByRole('tree')).toBeInTheDocument()
+    // role="tree" was dropped (2026-12-11 review F10): it had no treeitems and no
+    // arrow-key support, so screen readers announced a tree that did not work.
+    expect(screen.queryByRole('tree')).toBeNull()
+    expect(screen.getByRole('button', { name: /Chapter 12/ })).toBeInTheDocument()
   })
 
   it('quick-jumps to top match on Enter', async () => {
@@ -230,5 +235,16 @@ describe('MediaSectionNavigator', () => {
 
     expect(screen.getByText('Leaf 12')).toBeInTheDocument()
     expect(screen.getByText('Root > Long Child > Leaf 12')).toBeInTheDocument()
+  })
+
+  it('has no ARIA role that requires children it does not have (2026-12-11 review F10)', async () => {
+    const { container } = render(
+      <MediaSectionNavigator nodes={sampleNodes} selectedNodeId={null} onSelectNode={vi.fn()} />
+    )
+    const results = await axe.run(container, {
+      runOnly: { type: 'rule', values: ['aria-required-children'] },
+      resultTypes: ['violations']
+    })
+    expect(results.violations.map((v) => v.id)).toEqual([])
   })
 })
