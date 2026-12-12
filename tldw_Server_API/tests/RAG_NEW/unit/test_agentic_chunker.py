@@ -83,6 +83,7 @@ async def test_agentic_pipeline_cache_hit(monkeypatch):
     # First call (miss -> assemble -> cache)
     res1 = await agentic_rag_pipeline(
         query=query,
+        user_id="42",
         sources=["media_db"],
         media_db_path=None,
         notes_db_path=None,
@@ -99,6 +100,7 @@ async def test_agentic_pipeline_cache_hit(monkeypatch):
     # Second call with same query/docs (hit)
     res2 = await agentic_rag_pipeline(
         query=query,
+        user_id="42",
         sources=["media_db"],
         media_db_path=None,
         notes_db_path=None,
@@ -393,7 +395,7 @@ async def test_agentic_pipeline_preserves_legacy_coarse_docs_window_and_actual_l
 async def test_agentic_pipeline_uses_resolved_scope_for_post_generation_steps(monkeypatch):
     query = "raw query"
     docs = [
-        make_doc("d1", "Tenant-scoped evidence says the answer is 42.", title="Doc 1"),
+        make_doc("7", "Tenant-scoped evidence says the answer is 42.", title="Doc 1"),
     ]
     captured: dict[str, object] = {
         "retriever_inits": [],
@@ -474,6 +476,7 @@ async def test_agentic_pipeline_uses_resolved_scope_for_post_generation_steps(mo
         payload={
             "query": "resolved query",
             "sources": ["media_db"],
+            "include_media_ids": [7],
             "search_mode": "hybrid",
             "top_k": 2,
             "min_score": 0.25,
@@ -490,6 +493,8 @@ async def test_agentic_pipeline_uses_resolved_scope_for_post_generation_steps(mo
         query=query,
         sources=["media_db"],
         media_db_path="tenant-z.db",
+        notes_db_path="notes.db",
+        character_db_path="characters.db",
         search_mode="vector",
         hybrid_alpha=0.9,
         top_k=9,
@@ -521,6 +526,11 @@ async def test_agentic_pipeline_uses_resolved_scope_for_post_generation_steps(mo
     assert captured["retriever_calls"][1]["config"].max_results == 2
     assert captured["retriever_calls"][1]["config"].min_score == 0.25
     assert captured["retriever_calls"][1]["index_namespace"] == "tenant-z"
+    assert captured["retriever_calls"][1]["allowed_media_ids"] == [7]
+    assert captured["post_verify_kwargs"]["media_db_path"] is None
+    assert captured["post_verify_kwargs"]["notes_db_path"] is None
+    assert captured["post_verify_kwargs"]["character_db_path"] is None
+    assert captured["post_verify_kwargs"]["base_documents"][0].metadata["provenance"][0]["document_id"] == "7"
     assert captured["post_verify_kwargs"]["query"] == "resolved query"
     assert captured["post_verify_kwargs"]["user_id"] == "17"
     assert captured["post_verify_kwargs"]["search_mode"] == "hybrid"

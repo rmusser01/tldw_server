@@ -18,10 +18,10 @@ def test_invalidate_intra_doc_vectors() -> None:
     assert removed == 2
     assert 'm2|99|125|model|prov' in ac._INTRA_DOC_VEC_CACHE
 
-    # Clear all caches
+    ac.AGENTIC_CACHE.set("ephemeral_chunk", "cached", {"chunk_text": "sample"})
     ac.clear_agentic_caches()
     assert not ac._INTRA_DOC_VEC_CACHE
-    assert isinstance(ac._EPHEMERAL_CACHE, dict)
+    assert ac.AGENTIC_CACHE.get("ephemeral_chunk", "cached") is None
 
 
 def test_core_invalidation_preserves_agentic_vector_regression(monkeypatch: pytest.MonkeyPatch) -> None:
