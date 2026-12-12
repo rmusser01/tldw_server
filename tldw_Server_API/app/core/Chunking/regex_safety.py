@@ -7,16 +7,13 @@ and normalize flags consistently across modules.
 
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Iterator
+from typing import Any
 
-try:  # pragma: no cover
-    from loguru import logger as _logger
-except ImportError:  # pragma: no cover
-    class _N:
-        def warning(self, *a, **k):
-            pass
-    _logger = _N()
-import time
+import regex
+from loguru import logger
 
 _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -26,15 +23,17 @@ _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     ValueError,
     re.error,
+    OverflowError,
+    regex.error,
 )
 
 # Pre-compiled heuristics to catch catastrophic backtracking risks
 _DANGEROUS_CHECKS = [
-    re.compile(r"\([^)]*[+*]\)[+*?]"),        # (a+)+, (a*)*, (a+)?
-    re.compile(r"\([^)]*[+*]\){"),            # (a+){n,m}
-    re.compile(r"\(\w+\+\)\+"),             # (word+)+
-    re.compile(r"\(\w+\*\)\*"),             # (word*)*
-    re.compile(r"\(\w+\?\)\?"),             # (word?)?
+    re.compile(r"\([^)]*[+*]\)[+*?]"),  # (a+)+, (a*)*, (a+)?
+    re.compile(r"\([^)]*[+*]\){"),  # (a+){n,m}
+    re.compile(r"\(\w+\+\)\+"),  # (word+)+
+    re.compile(r"\(\w+\*\)\*"),  # (word*)*
+    re.compile(r"\(\w+\?\)\?"),  # (word?)?
 ]
 
 
@@ -83,9 +82,9 @@ def compile_flags(flags_str: str, *, allowed: set[str] | None = None, max_len: i
     for f in s:
         if f not in allowed:
             return (0, "Only 'i' and 'm' flags are allowed")
-        if f == 'i':
+        if f == "i":
             flags |= re.IGNORECASE
-        elif f == 'm':
+        elif f == "m":
             flags |= re.MULTILINE
     return (flags, None)
 
@@ -116,45 +115,103 @@ except ImportError:  # pragma: no cover - absence is fine
     _re2 = None
 
 
-def safe_search(compiled_pat: re.Pattern, text: str, *, timeout_env: str = "CHUNKING_REGEX_TIMEOUT") -> bool:
-    """Perform a safe regex search with optional timeout and RE2 fallback.
-
-    - If python-re is used, we cannot enforce hard timeouts; this function measures elapsed time
-      and bails early across many calls, but a single pathological call can still block.
-    - If re2 is available and the pattern can be compiled there, we prefer it.
-    - timeout is read from env var (float seconds). Values <= 0 disable the guard.
-    """
-    # Try RE2 when available by recompiling pattern string
-    t0 = time.perf_counter()
-    timeout_s = 0.0
-    # Read timeout from config.txt [Chunking] regex_timeout_seconds; do not rely on env
+def _timeout_seconds() -> float | None:
+    """Honor an explicit zero. Invalid configuration uses the chapter scanner's two-second default."""
     try:
         from tldw_Server_API.app.core.config import load_comprehensive_config
-        _cp = load_comprehensive_config()
-        if hasattr(_cp, 'has_section') and _cp.has_section('Chunking'):
-            _val = _cp.get('Chunking', 'regex_timeout_seconds', fallback='0')
-            try:
-                timeout_s = float(str(_val) or 0.0)
-            except (TypeError, ValueError):
-                timeout_s = 0.0
+
+        config = load_comprehensive_config()
+        seconds = float(config.get("Chunking", "regex_timeout_seconds", fallback="2"))
+        if seconds == 0:
+            return None
+        if seconds > 0 and math.isfinite(seconds):
+            return seconds
     except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
-        timeout_s = 0.0
-    # Fast path: optional RE2 search (only when flags are zero to preserve semantics)
-    if _re2 is not None and getattr(compiled_pat, 'flags', 0) == 0:
+        logger.warning("Unable to read chunk template regex timeout, using default")
+    return 2.0
+
+
+def _matcher(pattern: re.Pattern[str], timeout: float | None) -> Any:
+    """Keep stdlib semantics in disabled mode. Translate flags explicitly for timed execution."""
+    if timeout is None:
+        return pattern
+    # In particular, re.ASCII and regex.ASCII have different numeric values.
+    flags = regex.VERSION0
+    for option in ("IGNORECASE", "MULTILINE", "DOTALL", "VERBOSE", "ASCII", "UNICODE"):
+        if pattern.flags & getattr(re, option):
+            flags |= getattr(regex, option)
+    return regex.compile(pattern.pattern, flags)
+
+
+class SearchRule:
+    """Prepare once for a document and retire a failed rule for the rest of its lines."""
+
+    def __init__(self, compiled: re.Pattern[str]) -> None:
+        self.pattern = compiled.pattern
+        self.timeout = _timeout_seconds()
         try:
-            rp = _re2.compile(compiled_pat.pattern)
-            return rp.search(text) is not None
+            self.matcher = _matcher(compiled, self.timeout)
         except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
-            # fall back to python-re
-            pass
-    # Python re fallback
-    # Best-effort to detect overlong execution: measure post-call
-    try:
-        found = compiled_pat.search(text) is not None
-        if timeout_s > 0 and (time.perf_counter() - t0) > timeout_s:
-            # Consider this a timeout condition from caller's perspective
-            _logger.warning("Regex search exceeded configured timeout; treating as no match")
+            logger.warning("Unable to prepare chunk template search, skipping rule")
+            self.matcher = None
+            return
+        # RE2 does not support an active matching deadline. Do not swap in
+        # its untimed API when an administrator has configured a time limit.
+        if self.timeout is None and _re2 is not None and not (compiled.flags & ~int(re.UNICODE)):
+            try:
+                if hasattr(_re2, "Options"):
+                    options = _re2.Options()
+                    options.log_errors = False
+                    self.matcher = _re2.compile(self.pattern, options=options)
+                else:
+                    self.matcher = _re2.compile(self.pattern)
+            except (*_REGEX_SAFETY_NONCRITICAL_EXCEPTIONS, getattr(_re2, "error", re.error)):
+                # The already validated stdlib pattern remains available in disabled mode.
+                logger.debug("Optional chunk regex engine declined a rule")
+
+    def search(self, text: str) -> bool:
+        """Stop on timeout without retrying another engine or the next line."""
+        if self.matcher is None:
             return False
-        return found
+        try:
+            if self.timeout is None:
+                return self.matcher.search(text) is not None
+            return self.matcher.search(text, timeout=self.timeout) is not None
+        except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
+            self.matcher = None
+            logger.warning("Chunk template search failed or timed out, skipping rule")
+            return False
+
+
+def safe_search(
+    compiled_pat: re.Pattern[str] | SearchRule, text: str, *, timeout_env: str = "CHUNKING_REGEX_TIMEOUT"
+) -> bool:
+    """Search with the configured match deadline. timeout_env is retained for caller compatibility."""
+    rule = compiled_pat if isinstance(compiled_pat, SearchRule) else SearchRule(compiled_pat)
+    return rule.search(text)
+
+
+def safe_sub(pattern: re.Pattern[str], replacement: str, text: str) -> str:
+    """Return the unchanged input if the engine cannot finish the substitution."""
+    try:
+        timeout = _timeout_seconds()
+        matcher = _matcher(pattern, timeout)
+        if timeout is None:
+            return matcher.sub(replacement, text)
+        return matcher.sub(replacement, text, timeout=timeout)
     except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
-        return False
+        logger.warning("Chunk template substitution failed or timed out, skipping rule")
+        return text
+
+
+def safe_finditer(pattern: re.Pattern[str], text: str) -> Iterator[Any]:
+    """Keep the deadline on the entire iterator. Callers discard partial results on failure."""
+    try:
+        timeout = _timeout_seconds()
+        matcher = _matcher(pattern, timeout)
+        if timeout is None:
+            yield from matcher.finditer(text)
+        else:
+            yield from matcher.finditer(text, timeout=timeout)
+    except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
+        raise ValueError("Chunk template iteration failed or timed out") from None

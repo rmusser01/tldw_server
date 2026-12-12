@@ -25,13 +25,13 @@ def compute_paragraph_spans(
         return spans
 
     # Compile template boundary patterns if provided, with safety limits
-    template_patterns: list[tuple[str, re.Pattern]] = []
+    template_patterns: list[tuple[str, SearchRule]] = []
     try:
         boundaries = (template or {}).get("boundaries") or []
         # Safety caps aligned with API validator: at most 20 rules
         MAX_RULES = 20
         MAX_PATTERN_LEN = 256
-        from ..regex_safety import check_pattern, compile_flags
+        from ..regex_safety import SearchRule, check_pattern, compile_flags
 
         for rule in boundaries[:MAX_RULES]:
             try:
@@ -45,14 +45,14 @@ def compute_paragraph_spans(
                 # Safety check
                 err = check_pattern(pattern, max_len=MAX_PATTERN_LEN)
                 if err:
-                    logger.warning(f"Skipping boundary pattern due to safety check: {err}")
+                    logger.warning("Skipping boundary pattern due to safety check: invalid or unsafe expression")
                     continue
                 flags_val, ferr = compile_flags(str(rule.get("flags") or ""))
                 flags = flags_val if ferr is None else 0
-                compiled = re.compile(pattern, flags)
+                compiled = SearchRule(re.compile(pattern, flags))
                 template_patterns.append((template_kind, compiled))
-            except _CHUNKER_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Ignoring invalid boundary rule: {e}")
+            except _CHUNKER_NONCRITICAL_EXCEPTIONS:
+                logger.warning("Ignoring invalid boundary rule: preparation failed")
     except _CHUNKER_NONCRITICAL_EXCEPTIONS:
         template_patterns = []
         logger.warning("Template boundary setup failed; using built-in paragraph detection")
@@ -67,17 +67,17 @@ def compute_paragraph_spans(
     if pos < len(text):
         offsets.append((pos, len(text), text[pos : len(text)]))
 
+    try:
+        from ..regex_safety import safe_search
+    except _CHUNKER_NONCRITICAL_EXCEPTIONS:
+        # Even without the convenience wrapper, only invoke the prepared rule.
+        def safe_search(pattern: SearchRule, text: str) -> bool:
+            return pattern.search(text)
+
     def match_template(s: str) -> str | None:
-        # Use safe search with optional timeouts and RE2 when available
-        try:
-            from ..regex_safety import safe_search
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS:
-            safe_search = None  # type: ignore
         for kind, pat in template_patterns:
             try:
-                ok = False
-                ok = bool(safe_search(pat, s)) if safe_search is not None else pat.search(s) is not None
-                if ok:
+                if safe_search(pat, s):
                     return kind
             except _CHUNKER_NONCRITICAL_EXCEPTIONS:
                 continue
