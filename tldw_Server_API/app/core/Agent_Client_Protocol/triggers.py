@@ -168,10 +168,10 @@ class WebhookVerifier:
         if abs(time.time() - ts_float) > WebhookVerifier._REPLAY_WINDOW_SEC:
             logger.warning("Slack webhook rejected: timestamp outside window (replay prevention)")
             return False
-        sig_basestring = f"v0:{timestamp}:{payload_body.decode('utf-8', errors='replace')}"
+        sig_basestring = f"v0:{timestamp}:".encode() + payload_body
         expected = "v0=" + hmac.new(
             secret.encode("utf-8"),
-            sig_basestring.encode("utf-8"),
+            sig_basestring,
             hashlib.sha256,
         ).hexdigest()
         return hmac.compare_digest(expected, signature)

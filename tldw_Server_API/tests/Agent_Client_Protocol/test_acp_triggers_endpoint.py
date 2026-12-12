@@ -74,3 +74,11 @@ def test_get_trigger_manager_sanitizes_secret_manager_setup_errors(monkeypatch) 
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Webhook trigger encryption not configured"
+
+
+@pytest.mark.parametrize("value", [None, "invalid", "", "0", "-10"])
+def test_acp_webhook_limit_has_positive_default(value):
+    from tldw_Server_API.app.core.config_sections.acp import acp_webhook_max_body_bytes
+
+    env = {} if value is None else {"ACP_WEBHOOK_MAX_BODY_BYTES": value}
+    assert acp_webhook_max_body_bytes(env) == 1_048_576
