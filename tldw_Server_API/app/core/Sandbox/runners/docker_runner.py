@@ -21,7 +21,7 @@ from ..network_policy import (
     delete_rules_by_label,
     expand_allowlist_to_targets,
 )
-from ..streams import get_hub
+from ..streams import RunStreamHub, get_hub
 from .resource_limits import (
     collect_runner_artifacts,
     docker_resource_limits,
@@ -55,6 +55,51 @@ def docker_available() -> bool:
     if env is not None:
         return is_truthy(env)
     return shutil.which("docker") is not None
+
+
+class _DockerLogFollower:
+    """Own one Docker logs child and its bounded stdout/stderr readers."""
+
+    def __init__(self, cid: str, run_id: str, hub: RunStreamHub, limit: int) -> None:
+        self.total = 0
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._drain, args=(run_id, hub, limit), daemon=True)
+        self._process = subprocess.Popen(["docker", "logs", "-f", cid], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self._thread.start()
+        except RuntimeError:
+            with self._process:
+                self._process.kill()
+            raise
+
+    def _drain(self, run_id: str, hub: RunStreamHub, limit: int) -> None:
+        """Keep draining through EOF, including bytes buffered when the child exits."""
+        try:
+            self.total = drain_process_output(
+                self._process,
+                lambda chunk: hub.publish_stdout(run_id, chunk, limit),
+                lambda chunk: hub.publish_stderr(run_id, chunk, limit),
+            )
+        except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("Docker log drain failed run_id={}, error={}", run_id, type(exc).__name__)
+        finally:
+            with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                self._process.wait()
+
+    def finish(self) -> None:
+        """Allow final output, then stop a stuck CLI. Cancellation and wait may race."""
+        with self._lock:
+            self._thread.join(timeout=1)
+            if self._thread.is_alive():
+                with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                    self._process.terminate()
+                self._thread.join(timeout=0.5)
+            if self._thread.is_alive():
+                with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                    self._process.kill()
+                self._thread.join(timeout=1)
+            if self._thread.is_alive():
+                logger.warning("Docker log follower did not exit after kill")
 
 
 class DockerRunner:
@@ -127,6 +172,7 @@ class DockerRunner:
     _active_lock = threading.RLock()
     _egress_lock = threading.RLock()
     _active_cid: dict[str, str] = {}
+    _active_logs: dict[str, _DockerLogFollower] = {}
     _egress_net: dict[str, str | None] = {}
     _egress_label: dict[str, str] = {}
     _KILL_CONFIRM_TIMEOUT_SEC = 1.0
@@ -180,10 +226,27 @@ class DockerRunner:
         cls._cleanup_egress_resources(net, label, cleanup_rules=cleanup_rules)
 
     @classmethod
+    def _start_logs(cls, run_id: str, cid: str, hub: RunStreamHub, limit: int) -> _DockerLogFollower | None:
+        """Register the follower for cancellation unless the container has already gone."""
+        with cls._active_lock:
+            if cls._active_cid.get(run_id) != cid:
+                return None
+            try:
+                follower = _DockerLogFollower(cid, run_id, hub, limit)
+            except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("Docker log startup failed run_id={}, error={}", run_id, type(exc).__name__)
+                return None
+            cls._active_logs[run_id] = follower
+            return follower
+
+    @classmethod
     def _clear_run_tracking(cls, run_id: str) -> None:
         """Remove active container and egress bookkeeping for a finished run."""
         with cls._active_lock:
             cls._active_cid.pop(run_id, None)
+            follower = cls._active_logs.pop(run_id, None)
+        if follower is not None:
+            follower.finish()
         with cls._egress_lock:
             cls._egress_net.pop(run_id, None)
             cls._egress_label.pop(run_id, None)
@@ -797,24 +860,6 @@ class DockerRunner:
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS:
             baseline_cpu_sec = None
 
-        # Stream logs via docker logs -f
-        log_bytes_local = 0
-        def _pump_logs():
-            nonlocal log_bytes_local
-            try:
-                p = subprocess.Popen(["docker", "logs", "-f", cid], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                log_bytes_local = drain_process_output(
-                    p,
-                    lambda chunk: hub.publish_stdout(run_id, chunk, max_log),
-                    lambda chunk: hub.publish_stderr(run_id, chunk, max_log),
-                )
-                p.wait(timeout=5)
-            except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as _:
-                return
-
-        tlog = threading.Thread(target=_pump_logs, daemon=True)
-        tlog.start()
-
         # If interactive, start stdin pump using docker exec to forward bytes to PID 1 stdin
         stdin_thread = None
         if interactive:
@@ -885,6 +930,7 @@ class DockerRunner:
 
         # Wait for container to finish
         timeout_sec = spec.timeout_sec or 300
+        follower = self._start_logs(run_id, cid, hub, max_log)
         try:
             waited = subprocess.run(["docker", "wait", cid], capture_output=True, text=True, timeout=timeout_sec)
             try:
@@ -904,9 +950,11 @@ class DockerRunner:
 
             # Kill, compute stats, then remove
             with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
-                subprocess.check_call(["docker", "kill", cid])
+                subprocess.check_call(["docker", "kill", cid], timeout=5)
             exit_code = None
             finished = datetime.utcnow()
+            if follower is not None:
+                follower.finish()
             # CPU time: prefer cgroup delta if baseline captured; use pre-kill snapshot first
             final_cpu: int | None = prekill_cpu
             if final_cpu is None:
@@ -945,10 +993,13 @@ class DockerRunner:
             if not _remove_container():
                 return _unconfirmed_backend_status()
             raise RuntimeError(f"docker wait failed: {exc}") from exc
+        finally:
+            if follower is not None:
+                follower.finish()
+                with self._active_lock:
+                    if self._active_logs.get(run_id) is follower:
+                        self._active_logs.pop(run_id)
 
-        # Join logs thread
-        with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
-            tlog.join(timeout=1)
         # Ensure stdin thread is finished as well
         if stdin_thread is not None:
             with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
@@ -991,7 +1042,7 @@ class DockerRunner:
         try:
             total_log = int(get_hub().get_log_bytes(run_id))
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS:
-            total_log = int(log_bytes_local)
+            total_log = follower.total if follower is not None else 0
         art_bytes = 0
         try:
             if artifacts_map:
