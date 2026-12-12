@@ -5,7 +5,6 @@ Benchmark evaluation commands for the CLI.
 import asyncio
 import hashlib
 import json
-import math
 from pathlib import Path
 from typing import Any, Optional
 
@@ -168,6 +167,8 @@ def _checkpoint_metadata(
 
 def _resume_results(path: str, benchmark: str, samples: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     """Validate the entire checkpoint before dispatching work or replacing output."""
+    from math import isfinite
+
     try:
         saved = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(saved, dict) or saved.get("benchmark") != benchmark:
@@ -188,7 +189,7 @@ def _resume_results(path: str, benchmark: str, samples: list[dict[str, Any]]) ->
             if _fingerprint(actual) != _fingerprint(expected):
                 raise ValueError("sample, configuration, model or dataset changed")
             score = row["score"]
-            if score is not None and (type(score) not in (float, int) or not math.isfinite(score)):
+            if score is not None and (type(score) not in (float, int) or not isfinite(score)):
                 raise ValueError("invalid checkpoint score")
             completed[index] = row
         return completed
