@@ -343,6 +343,7 @@ class NeuTTSAdapter(TTSAdapter):
 
             # Set up streaming writer for target format
             from tldw_Server_API.app.core.TTS.streaming_audio_writer import StreamingAudioWriter
+            from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
             writer = StreamingAudioWriter(
                 format=request.format.value,
                 sample_rate=self.sample_rate,
@@ -373,12 +374,10 @@ class NeuTTSAdapter(TTSAdapter):
                             continue
                         chunk_idx += 1
                         normalized = self.audio_normalizer.normalize(chunk, target_dtype=np.int16)
-                        encoded = writer.write_chunk(normalized)
-                        if encoded:
+                        async for encoded in stream_audio_chunks(writer, normalized):
                             yield encoded
                 # Finalize
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
                 logger.info(f"NeuTTS streamed {chunk_idx} chunks")
             finally:

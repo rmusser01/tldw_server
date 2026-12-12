@@ -869,6 +869,7 @@ class KokoroAdapter(TTSAdapter):
 
         # Import StreamingAudioWriter for format conversion
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import StreamingAudioWriter
+        from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
         # Defer writer creation until first chunk to honor source SR
         writer = None
 
@@ -996,15 +997,13 @@ class KokoroAdapter(TTSAdapter):
                     )
 
                     # Write chunk and get encoded bytes
-                    encoded_bytes = writer.write_chunk(normalized_chunk)
-                    if encoded_bytes:
+                    async for encoded_bytes in stream_audio_chunks(writer, normalized_chunk):
                         yield encoded_bytes
                         logger.debug(f"{self.provider_name}: Yielded chunk {chunk_count}, {len(encoded_bytes)} bytes")
 
             # Finalize stream
             if writer is not None:
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
                     logger.debug(f"{self.provider_name}: Yielded final chunk, {len(final_bytes)} bytes")
 
