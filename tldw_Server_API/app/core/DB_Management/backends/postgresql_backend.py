@@ -477,17 +477,15 @@ class PostgreSQLBackend(DatabaseBackend):
 
     @staticmethod
     def _apply_scope_settings(connection: Any) -> None:
-        """Apply scope-related GUC settings for row-level security.
+        """Install the current scope without committing or retrying caller work.
 
-        Avoid rolling back active transactions unless necessary; if setting
-        parameters fails due to a bad transaction state, rollback and retry once.
-        A second failure raises ``DatabaseError``: the connection may still hold
-        another account's session GUCs, so the caller must discard it.
+        A failed setup must abort the checkout. A rollback and retry here
+        could silently undo a borrower's writes and return a usable session.
         """
         try:
             scope = get_scope()
         except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-            scope = None
+            raise DatabaseError("PostgreSQL session scope could not be resolved") from None
 
         user_id = ""
         org_ids = ""
@@ -527,66 +525,35 @@ class PostgreSQLBackend(DatabaseBackend):
                 logger.debug(f"Session role '{session_role}' not allowed by configuration; skipping role switch")
             session_role = None
 
-        statements = [
-            # Maintain both keys for compatibility across modules/tests
-            (
+        def install(cur: Any) -> None:
+            # Reset both the session identity and role before switching to an
+            # approved membership. SET ROLE also works for non-superuser logins.
+            cur.execute("RESET SESSION AUTHORIZATION")
+            if session_role:
+                escaped_role = session_role.replace('"', '""')
+                cur.execute(f'SET ROLE "{escaped_role}"')
+            cur.execute("SET row_security = on")
+            cur.execute(
                 "SELECT set_config('app.current_user_id', %s, false), "
                 "set_config('app.user_id', %s, false), "
                 "set_config('app.org_ids', %s, false), "
                 "set_config('app.team_ids', %s, false), "
                 "set_config('app.is_admin', %s, false)",
                 (user_id, user_id, org_ids, team_ids, is_admin),
-            ),
-        ]
+            )
 
-        def _run_with_cursor(cur) -> None:
-            if session_role:
-                escaped_role = session_role.replace('"', '""')
-                try:
-                    cur.execute(f'SET SESSION AUTHORIZATION "{escaped_role}"')
-                except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                    cur.execute(f'SET ROLE "{escaped_role}"')
-            else:
-                try:
-                    cur.execute("RESET SESSION AUTHORIZATION")
-                except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-                    cur.execute("RESET ROLE")
-
-            with suppress(*_POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS):
-                cur.execute("SET row_security = on")
-
-            for sql_stmt, params in statements:
-                cur.execute(sql_stmt, params)
-
-        def _apply_once() -> None:
+        try:
             cursor_factory = getattr(connection, "cursor", None)
             if cursor_factory:
                 with cursor_factory() as cur:
-                    _run_with_cursor(cur)
+                    install(cur)
             else:
-                # Connections without cursors expose the same execute() API.
-                _run_with_cursor(connection)
-
-        # First attempt: try to set configs without touching transaction state
-        try:
-            _apply_once()
-        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS:
-            # If we failed (e.g., transaction aborted), rollback and try once more
-            try:
-                connection.rollback()
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as rollback_exc:
-                logger.bind(exception_type=type(rollback_exc).__name__).debug(
-                    "Rollback while configuring scope failed"
-                )
-            try:
-                _apply_once()
-            except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as final_exc:
-                # Session GUCs outlive transactions, so this connection may still
-                # carry the previous borrower's tenant. Callers must discard it.
-                logger.bind(exception_type=type(final_exc).__name__).warning(
-                    "Failed to configure PostgreSQL session scope settings"
-                )
-                raise DatabaseError("PostgreSQL session scope could not be applied") from final_exc
+                install(connection)
+        except _POSTGRES_BACKEND_NONCRITICAL_EXCEPTIONS as exc:
+            logger.bind(exception_type=type(exc).__name__).warning(
+                "Failed to configure PostgreSQL session scope settings"
+            )
+            raise DatabaseError("PostgreSQL session scope could not be applied") from None
 
     def _tx_depth(self, connection: Any) -> int:
         return self._managed_tx_depths.get(id(connection), 0)
