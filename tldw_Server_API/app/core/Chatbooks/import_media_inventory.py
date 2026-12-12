@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from loguru import logger
@@ -18,8 +18,14 @@ from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import
 from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import HydrationMediaCopy
+
 CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY = "chatbook_archive_media_inventory_v1"
 OPENWEBUI_MEDIA_INVENTORY_KEY = "openwebui_media_inventory_v1"
+OPENWEBUI_MEDIA_COUNT_KEY = "openwebui_registered_media_count"
+HYDRATION_COPIES_KEY = "hydration_cleanup_v1"
+HYDRATION_MEDIA_RETIREMENT_KEY = "hydration_media_retirement_v1"
 MAX_OBSERVED_MEDIA = 64
 MAX_OBSERVED_ARTIFACTS = 64
 MAX_OBSERVED_CHROMA_RECORDS = 64
@@ -58,6 +64,7 @@ class ImportMediaInventory:
     unqualified: bool = False
     finished: bool = False
     archive_retention_blocked: bool = False
+    hydration_copies: list[HydrationMediaCopy] = field(default_factory=list)
 
     def next_initial_version_uuid(self) -> str | None:
         """Issue a creation marker while this inventory has room for a Media row."""
@@ -187,6 +194,20 @@ class ImportMediaInventory:
         if chat_origin or has_transcripts or restored_artifacts != sum(bool(artifact.get("bundled")) for artifact in artifacts):
             self.archive_retention_blocked = True
 
+    def confirm_hydration_cleanup(self, metadata: dict[str, Any], registered: int) -> None:
+        """Bind a complete non-processing hydration observation to the terminal claim."""
+        metadata[OPENWEBUI_MEDIA_COUNT_KEY] = registered
+        inventory = metadata.get(OPENWEBUI_MEDIA_INVENTORY_KEY)
+        if (
+            not self.finished or self.unqualified or not isinstance(inventory, dict)
+            or not 0 < registered == len(self.created) == len(self.hydration_copies)
+        ):
+            return
+        copies = [copy.to_metadata() for copy in self.hydration_copies]
+        digest = _hydration_cleanup_digest(metadata, inventory, copies)
+        if digest is not None:
+            inventory[HYDRATION_COPIES_KEY] = {"copies": copies, "digest": digest}
+
 
 def _read_owned_personal_media(
     media_db: Any, media_id: int, owner_user_id: int | None,
@@ -284,7 +305,53 @@ def proves_local_media_import(
     if inventory_key == CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY:
         restored = metadata.get("imported_items")
         return isinstance(restored, dict) and _LIBRARY_TYPES.isdisjoint(restored)
-    return True
+    count = metadata.get(OPENWEBUI_MEDIA_COUNT_KEY, 0)
+    return type(count) is int and count == 0
+
+
+def _hydration_cleanup_digest(
+    metadata: dict[str, Any], observation: dict[str, Any], copies: list[dict[str, Any]],
+) -> str | None:
+    parameters = metadata.get("hydration_parameters")
+    count = metadata.get(OPENWEBUI_MEDIA_COUNT_KEY)
+    if (
+        not isinstance(parameters, dict) or parameters.get("process_supported_files") is not False
+        or type(count) is not int or not 1 <= count == len(copies) <= MAX_OBSERVED_MEDIA
+        or observation.keys() != _INVENTORY_KEYS
+    ):
+        return None
+    try:
+        canonical = execution_json([parameters, observation, count, copies]).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def read_hydration_cleanup_copies(
+    metadata: dict[str, Any], *, job_id: str, admission: NativeAdmission,
+) -> tuple[HydrationMediaCopy, ...]:
+    """Decode only the exact completed hydration receipt and its full original inventory."""
+    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import HydrationMediaCopy
+
+    inventory = _qualified_import_inventory(
+        metadata, inventory_key=OPENWEBUI_MEDIA_INVENTORY_KEY, job_id=job_id, admission=admission,
+    )
+    failure = "native_erasure_hydration_media_unqualified"
+    if inventory is None:
+        raise ValueError(failure)
+    observation = dict(inventory)
+    cleanup = observation.pop(HYDRATION_COPIES_KEY, None)
+    if type(cleanup) is not dict or cleanup.keys() != {"copies", "digest"} or type(cleanup["copies"]) is not list:
+        raise ValueError(failure)
+    digest = _hydration_cleanup_digest(metadata, observation, cleanup["copies"])
+    if digest is None or digest != cleanup["digest"]:
+        raise ValueError(failure)
+    copies = tuple(HydrationMediaCopy.from_metadata(item) for item in cleanup["copies"])
+    expected = [dict(zip(("media_uuid", "initial_version_uuid", "original_file_uuid"), copy.identities, strict=True))
+                for copy in copies]
+    if observation["created"] != expected or len({copy.media_id for copy in copies}) != len(copies):
+        raise ValueError(failure)
+    return copies
 
 
 def _is_uuid(value: Any) -> bool:

@@ -40,6 +40,8 @@ from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import (
 )
 from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
     CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+    HYDRATION_MEDIA_RETIREMENT_KEY,
+    OPENWEBUI_MEDIA_COUNT_KEY,
     OPENWEBUI_MEDIA_INVENTORY_KEY,
 )
 from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
@@ -215,8 +217,10 @@ def _import_job_response(job: ImportJob) -> ImportJobResponse:
             "hydration_parameters",
             "import_parameters",
             CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+            HYDRATION_MEDIA_RETIREMENT_KEY,
             MANAGED_UPLOAD_KEY,
             OPENWEBUI_MEDIA_INVENTORY_KEY,
+            OPENWEBUI_MEDIA_COUNT_KEY,
             RETIRED_UPLOAD_ROOT_KEY,
         }
     })

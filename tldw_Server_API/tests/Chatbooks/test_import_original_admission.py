@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from functools import partial
 from pathlib import Path
@@ -20,12 +21,16 @@ from tldw_Server_API.app.api.v1.endpoints import chatbooks
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider as provider
+from tldw_Server_API.app.core.Chat.native_chat_erasure import ensure_chat_erasure_binding, resolve_chat_erasure_outcome
+from tldw_Server_API.app.core.Chatbooks import hydration_media_storage, openwebui_hydration
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ConflictResolution, ImportJob, ImportStatus
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
 from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
+from tldw_Server_API.app.core.DB_Management.chacha import native_import_residuals
 from tldw_Server_API.app.core.DB_Management.chacha.native_import_residuals import (
     redact_import_chat_payloads,
     verify_import_chat_payloads_erased,
@@ -34,11 +39,20 @@ from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeM
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.DB_Management.content_backend import clear_cached_backend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db.api import check_media_exists, get_document_version
+from tldw_Server_API.app.core.DB_Management.media_db.api import (
+    check_media_exists,
+    create_media_database,
+    get_document_version,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.legacy_maintenance import permanently_delete_item
+from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.sqlite_helpers import (
+    reset_schema_verification_cache,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 from tldw_Server_API.app.services import core_jobs_worker
+from tldw_Server_API.tests.Chat.test_native_chat_erasure import _accepted, _configure_copy_stores, _drive_to
 from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import (
     PDF_BYTES,
     PNG_BYTES,
@@ -47,6 +61,7 @@ from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import (
 )
 from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import (
     persisted_receipt,
+    qualify,
 )
 from tldw_Server_API.tests.DB_Management.test_native_erasure_epochs import (
     sqlite_receipt_setup as sqlite_receipt_setup,
@@ -517,9 +532,12 @@ async def test_hydration_claim_is_durable_and_held_work_cannot_cross_epoch(
 
 
 async def _exercise_hydration_media_inventory(
-    setup, receipt_setup, manager, scenario, consumer, tmp_path, monkeypatch,
+    setup, receipt_setup, manager, scenario, consumer, tmp_path, monkeypatch, *, cleanup_case=None,
 ):
     db, owner = setup["db"], setup["user_id"]
+    if cleanup_case is not None:
+        qualify(db, monkeypatch)
+        _configure_copy_stores(db, monkeypatch, tmp_path)
     service = ChatbookService(db.client_id, db, user_id_int=owner)
     character = db.add_character_card({"name": "Media inventory"})
     conversation = db.add_conversation({"character_id": character, "title": "Imported attachments"})
@@ -541,6 +559,8 @@ async def _exercise_hydration_media_inventory(
     )
     storage = tmp_path / "owned"
     monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
+    if cleanup_case is not None:
+        monkeypatch.setenv("FILE_STORAGE_PATH", str(storage))
     media_db = service._get_media_db() if not image_only else None
     url = f"openwebui://user/{owner}/file/file-one"
     if scenario == "reuse":
@@ -581,6 +601,7 @@ async def _exercise_hydration_media_inventory(
     assert inventory["claim_lease_id"] == accepted.metadata["claim_lease_id"]
     assert inventory["admission"] == accepted.metadata["chat_write_admission"]
     assert "openwebui_media_inventory_v1" not in public.text
+    assert "openwebui_registered_media_count" not in public.text
     assert str(storage) not in json.dumps(inventory)
     assert filename not in json.dumps(inventory)
     assert inventory["unqualified"] is (scenario in {"partial", "reuse", "unconfirmed"})
@@ -604,6 +625,146 @@ async def _exercise_hydration_media_inventory(
 
     if scenario == "reuse":
         assert media_db.get_media_by_id(media_id)["content"] == "Separate library content"
+    if cleanup_case is not None:
+        unrelated_id, unrelated_uuid, _ = media_db.add_media_with_keywords(
+            url="https://example.test/independent", title="Retained media", content="Independent library",
+            media_type="pdf", owner_user_id=owner, visibility="personal",
+        )
+        file_path = storage / original["storage_path"]
+        ids = {media["uuid"], initial["uuid"], original["uuid"]}
+        assert ids <= {entry["entity_uuid"] for entry in media_db.get_sync_log_entries()}
+        if cleanup_case == "cold_reopen":
+            media_db.close_connection()
+            reset_schema_verification_cache()
+            media_db = create_media_database(db.client_id, db_path=str(DatabasePaths.get_media_db_path(owner)))
+        if cleanup_case != "live":
+            assert media_db.mark_as_trash(target_id)
+            assert permanently_delete_item(media_db, target_id, trash_only=True)
+            assert file_path.is_file()
+        if cleanup_case in {"shared", "symlink", "catalog_view", "catalog_recreated", "other_owner", "unicode_owner"}:
+            retained_path = original["storage_path"]
+            if cleanup_case == "symlink":
+                alias = storage / db.client_id / "media" / str(unrelated_id) / "retained.pdf"
+                alias.parent.mkdir()
+                alias.symlink_to(file_path)
+                retained_path = str(alias.relative_to(storage))
+            if cleanup_case in {"other_owner", "unicode_owner"}:
+                other = "٢" if cleanup_case == "unicode_owner" else str(owner + 1)
+                other_db = create_media_database(other, db_path=str(DatabasePaths.get_media_db_path(other)))
+                other_id, _, _ = other_db.add_media_with_keywords(
+                    url="https://example.test/second-owner", title="Other owner", content="Retained",
+                    media_type="pdf", owner_user_id=int(other), visibility="personal",
+                )
+                other_db.insert_media_file(media_id=other_id, file_type="original", storage_path=retained_path)
+                other_db.close_connection()
+            else:
+                media_db.insert_media_file(
+                    media_id=unrelated_id, file_type="original", storage_path=retained_path,
+                )
+        if cleanup_case in {"catalog_view", "catalog_recreated"}:
+            with media_db.transaction() as conn:
+                definition = conn.execute("SELECT sql FROM sqlite_master WHERE name='MediaFiles'").fetchone()[0]
+                conn.execute("ALTER TABLE MediaFiles RENAME TO FilteredMediaFiles")
+                if cleanup_case == "catalog_recreated":
+                    conn.execute(definition)
+                else:
+                    conn.execute("CREATE VIEW MediaFiles AS SELECT * FROM FilteredMediaFiles WHERE 0")
+        if cleanup_case == "catalog_handle":
+            connect = SQLiteBackend.connect
+
+            def foreign_handle(backend):
+                connection = connect(backend)
+                if DatabasePaths.MEDIA_DB_NAME in backend.config.sqlite_path:
+                    connection.file_identity = (0, 0)
+                return connection
+
+            monkeypatch.setattr(SQLiteBackend, "connect", foreign_handle)
+        if cleanup_case == "replacement":
+            file_path.unlink()
+            file_path.write_bytes(b"replacement")
+        if cleanup_case == "renamed":
+            moved = file_path.with_name("moved.pdf")
+            file_path.rename(moved)
+        if cleanup_case == "storage_change":
+            monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "missing-root"))
+        receipt = await _accepted(setup, "hydration-media-cleanup")
+        epoch = await ensure_chat_erasure_binding(receipt)
+        if cleanup_case == "move_after_prepare":
+            rename = hydration_media_storage.os.rename
+
+            def fail_staging(source, destination, *args, **kwargs):
+                if source == file_path.name:
+                    raise OSError("fixture stopped before staging")
+                return rename(source, destination, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(hydration_media_storage.os, "rename", fail_staging)
+                with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+                    await _drive_to(receipt, epoch, "reopened")
+            moved = file_path.parent.parent / "relocated.pdf"
+            file_path.rename(moved)
+            epoch = await ensure_chat_erasure_binding(receipt)
+        if cleanup_case in {"live", "shared", "symlink", "replacement", "storage_change", "renamed",
+                            "catalog_view", "catalog_handle", "catalog_recreated", "other_owner",
+                            "unicode_owner", "move_after_prepare"}:
+            expected = "native_erasure_hydration_media_(retained|identity_mismatch|unqualified)"
+            with pytest.raises(ValueError, match=expected):
+                await _drive_to(receipt, epoch, "reopened")
+            check_path = moved if cleanup_case in {"renamed", "move_after_prepare"} else file_path
+            assert check_path.read_bytes() == (b"replacement" if cleanup_case == "replacement" else contents)
+            assert await resolve_chat_erasure_outcome(receipt) is None
+            assert ids <= {entry["entity_uuid"] for entry in media_db.get_sync_log_entries()}
+        else:
+            if cleanup_case == "replace_lost":
+                replace = hydration_media_storage.os.replace
+
+                def fail_replace(source, destination, *args, **kwargs):
+                    if source == "receipt" and destination == "original":
+                        raise OSError("fixture stopped before atomic replacement")
+                    return replace(source, destination, *args, **kwargs)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(hydration_media_storage.os, "replace", fail_replace)
+                    with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+                        await _drive_to(receipt, epoch, "reopened")
+                [staged] = file_path.parent.glob(".hydration-media-removal-*/original")
+                assert staged.read_bytes() == contents
+                assert not file_path.exists()
+                epoch = await ensure_chat_erasure_binding(receipt)
+            if cleanup_case in {"ack_lost", "journal_rollback"}:
+                def fail_ack(*args, **kwargs):
+                    raise ValueError("fixture lost acknowledgement")
+
+                target, operation = (
+                    (native_import_residuals, "acknowledge_hydration_media_cleanup")
+                    if cleanup_case == "ack_lost" else (hydration_media_storage, "retire_hydration_history")
+                )
+                with monkeypatch.context() as patch:
+                    patch.setattr(target, operation, fail_ack)
+                    with pytest.raises(ValueError, match="fixture lost acknowledgement"):
+                        await _drive_to(receipt, epoch, "reopened")
+                assert not file_path.exists()
+                assert service._get_import_job(accepted.job_id).metadata == accepted.metadata
+                epoch = await ensure_chat_erasure_binding(receipt)
+            if cleanup_case == "late_copy":
+                epoch, _ = await _drive_to(receipt, epoch, "verified")
+                file_path.write_bytes(b"late copy")
+                with pytest.raises(ValueError, match="native_erasure_hydration_media_identity_mismatch"):
+                    await _drive_to(receipt, epoch, "reopened")
+                assert file_path.read_bytes() == b"late copy"
+                assert await resolve_chat_erasure_outcome(receipt) is None
+                file_path.unlink()
+            epoch, _ = await _drive_to(receipt, epoch, "reopened")
+            assert not file_path.exists()
+            assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
+            erased = service._get_import_job(accepted.job_id)
+            assert erased.metadata == {"chat_erasure_terminal": receipt.subject.owner_namespace_id}
+            entries = media_db.get_sync_log_entries()
+            assert not (ids & {entry["entity_uuid"] for entry in entries})
+            assert unrelated_uuid in {entry["entity_uuid"] for entry in entries}
+        assert media_db.get_media_by_id(unrelated_id)["content"] == "Independent library"
+        assert source.read_bytes() == contents
+        return
     if scenario == "wrong_claim":
         inventory["claim_lease_id"] = "another-claim"
         with db.transaction() as conn:
@@ -642,4 +803,28 @@ async def test_postgres_hydration_media_inventory(
 ):
     await _exercise_hydration_media_inventory(
         postgres_import_setup, sqlite_receipt_setup, jobs_manager, scenario, "sdk", tmp_path, monkeypatch,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
+@pytest.mark.parametrize("cleanup_case", [
+    "removed", "live", "shared", "replacement", "storage_change", "ack_lost", "journal_rollback", "late_copy",
+    "symlink", "renamed", "catalog_view", "catalog_handle", "catalog_recreated", "other_owner",
+    "move_after_prepare", "replace_lost", "cold_reopen", "unicode_owner",
+])
+async def test_configured_erasure_settles_or_preserves_hydrated_media(
+    sqlite_receipt_setup, jobs_manager, cleanup_case, tmp_path, monkeypatch,
+):
+    await _exercise_hydration_media_inventory(
+        sqlite_receipt_setup, sqlite_receipt_setup, jobs_manager, "fresh", "sdk", tmp_path, monkeypatch,
+        cleanup_case=cleanup_case,
+    )
+
+
+async def test_unsupported_hydration_cleanup_profile_keeps_media_and_blocks_erasure(
+    sqlite_receipt_setup, jobs_manager, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(openwebui_hydration, "supports_hydration_media_cleanup", lambda: False)
+    await _exercise_hydration_media_inventory(
+        sqlite_receipt_setup, sqlite_receipt_setup, jobs_manager, "fresh", "sdk", tmp_path, monkeypatch,
     )

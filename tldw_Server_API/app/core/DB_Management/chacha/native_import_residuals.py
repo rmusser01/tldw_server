@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -10,9 +12,13 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubject, execution_json
 from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
     CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
+    HYDRATION_COPIES_KEY,
+    HYDRATION_MEDIA_RETIREMENT_KEY,
+    MAX_OBSERVED_MEDIA,
     OPENWEBUI_MEDIA_INVENTORY_KEY,
     proves_independent_archive_restore,
     proves_local_media_import,
+    read_hydration_cleanup_copies,
 )
 from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
     MANAGED_IMPORT_PREFIX,
@@ -28,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from .native_ownership_types import NativeAdmission, decode_native_admission, encode_native_admission
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import HydrationMediaCopy
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -36,11 +43,21 @@ _EXTERNAL_UNQUALIFIED = "native_erasure_import_external_copy_unqualified"
 _ACTIVE_STATES = frozenset({"pending", "validating", "in_progress"})
 _TERMINAL_STATES = frozenset({"cancelled", "completed", "failed"})
 _RESIDUALS_SQL = (
-    "FROM import_jobs WHERE user_id=? AND (metadata IS NULL OR metadata NOT IN (?,?) OR error_message IS NOT NULL "
+    "FROM import_jobs WHERE user_id=? AND (metadata IS NULL OR "
+    "(metadata NOT IN (?,?) AND (?=0 OR substr(metadata,1,?)<>?)) OR error_message IS NOT NULL "
     "OR COALESCE(conflicts, '[]') <> '[]' OR COALESCE(warnings, '[]') <> '[]' "
     "OR status IS NULL OR status NOT IN ('cancelled','completed','failed') "
     "OR substr(chatbook_path,1,5)='temp/' OR substr(chatbook_path,1,7)='import/')"
 )
+
+
+@dataclass(frozen=True)
+class HydrationMediaCleanup:
+    """An observed ImportJob row and the copies its claim created."""
+
+    job_id: str
+    raw: str
+    copies: tuple[HydrationMediaCopy, ...]
 
 
 def _import_table(db: CharactersRAGDB, client_id: str, *, conn: Any) -> bool:
@@ -282,8 +299,136 @@ def _terminals(subject: FrozenChatSubject, directory: ManagedImportDirectory | N
     return terminal, execution_json({**marker, RETIRED_UPLOAD_ROOT_KEY: list(directory.identity)})
 
 
+def _hydration_retirement_prefix(subject: FrozenChatSubject) -> str:
+    terminal, _ = _terminals(subject, None)
+    return terminal[:-1] + ',"' + HYDRATION_MEDIA_RETIREMENT_KEY + '":'
+
+
+def _residual_parameters(
+    subject: FrozenChatSubject, directory: ManagedImportDirectory | None, *, allow_hydration_retirements: bool,
+) -> tuple[str, str, str, int, int, str]:
+    prefix = _hydration_retirement_prefix(subject)
+    return subject.client_id, *_terminals(subject, directory), int(allow_hydration_retirements), len(prefix), prefix
+
+
+def _require_closed_import_owner(
+    db: CharactersRAGDB, subject: FrozenChatSubject, closed_epoch: int, *, conn: Any,
+) -> None:
+    owner = db.native_owners.lock(subject.client_id, create=False, conn=conn)
+    if (
+        owner["owner_namespace_id"] != subject.owner_namespace_id
+        or owner["state"] != "erasing" or owner["admission_epoch"] != closed_epoch
+    ):
+        raise ValueError(_UNQUALIFIED)
+
+
+def next_hydration_media_cleanup(
+    db: CharactersRAGDB, subject: FrozenChatSubject, *, closed_epoch: int, conn: Any,
+) -> HydrationMediaCleanup | None:
+    """Read one closed-epoch candidate before taking a separate MediaDB checkout."""
+    if db.backend_type != BackendType.SQLITE or not _import_table(db, subject.client_id, conn=conn):
+        return None
+    row = conn.execute(
+        "SELECT job_id,metadata FROM import_jobs WHERE user_id=? AND status='completed' AND chatbook_path='' "
+        "AND started_at IS NOT NULL AND completed_at IS NOT NULL AND "
+        "CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.acceptance_kind')=? "
+        "AND json_type(metadata,?) IS NOT NULL ELSE 0 END ORDER BY job_id LIMIT 1",
+        (subject.client_id, "openwebui_attachment_hydration", f"$.{OPENWEBUI_MEDIA_INVENTORY_KEY}.{HYDRATION_COPIES_KEY}"),
+    ).fetchone()
+    if row is None:
+        return None
+    _require_closed_import_owner(db, subject, closed_epoch, conn=conn)
+    raw = row["metadata"]
+    try:
+        if not isinstance(raw, str) or len(raw) > 65536:
+            raise ValueError
+        metadata = json.loads(raw)
+        admission = decode_native_admission(metadata["chat_write_admission"], expected_client_id=subject.client_id)
+        if (
+            admission.owner_namespace_id != subject.owner_namespace_id or admission.epoch >= closed_epoch
+            or metadata.get("acceptance_kind") != "openwebui_attachment_hydration" or MANAGED_UPLOAD_KEY in metadata
+        ):
+            raise ValueError
+        copies = read_hydration_cleanup_copies(metadata, job_id=row["job_id"], admission=admission)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise ValueError(_EXTERNAL_UNQUALIFIED) from None
+    return HydrationMediaCleanup(row["job_id"], raw, copies)
+
+
+def acknowledge_hydration_media_cleanup(
+    db: CharactersRAGDB, subject: FrozenChatSubject, cleanup: HydrationMediaCleanup, *, closed_epoch: int, conn: Any,
+) -> None:
+    """Replace the exact acceptance with the proof needed at verification and reopen."""
+    _require_closed_import_owner(db, subject, closed_epoch, conn=conn)
+    proof = {"closed_epoch": closed_epoch, "copies": [copy.to_metadata() for copy in cleanup.copies]}
+    marker = execution_json({
+        "chat_erasure_terminal": subject.owner_namespace_id,
+        HYDRATION_MEDIA_RETIREMENT_KEY: {**proof, "digest": _retirement_digest(subject, cleanup.job_id, proof)},
+    })
+    if conn.execute(
+        "UPDATE import_jobs SET metadata=?, error_message=NULL, conflicts='[]', warnings='[]' "
+        "WHERE user_id=? AND job_id=? AND status='completed' AND chatbook_path='' AND metadata=?",
+        (marker, subject.client_id, cleanup.job_id, cleanup.raw),
+    ).rowcount != 1:
+        raise ValueError(_UNQUALIFIED)
+
+
+def _retirement_digest(subject: FrozenChatSubject, job_id: str, proof: dict[str, Any]) -> str:
+    return hashlib.sha256(execution_json([subject.owner_namespace_id, job_id, proof]).encode("utf-8")).hexdigest()
+
+
+def hydration_media_retirements(
+    db: CharactersRAGDB, subject: FrozenChatSubject, *, closed_epoch: int, after: str, limit: int, conn: Any,
+) -> tuple[tuple[str, tuple[HydrationMediaCopy, ...]], ...]:
+    """Read bounded original-store evidence while the corresponding epoch is closed."""
+    from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import HydrationMediaCopy
+
+    if not _import_table(db, subject.client_id, conn=conn):
+        return ()
+    prefix = _hydration_retirement_prefix(subject)
+    rows = conn.execute(
+        "SELECT job_id,status,chatbook_path,metadata FROM import_jobs WHERE user_id=? AND job_id>? AND substr(metadata,1,?)=? "
+        "ORDER BY job_id LIMIT ?",
+        (subject.client_id, after, len(prefix), prefix, limit),
+    ).fetchall()
+    checked = []
+    for row in rows:
+        try:
+            raw = row["metadata"]
+            if len(raw) > 65536 or row["status"] != "completed" or row["chatbook_path"] != "":
+                raise ValueError
+            metadata = json.loads(raw)
+            proof = dict(metadata[HYDRATION_MEDIA_RETIREMENT_KEY])
+            digest = proof.pop("digest", None)
+            if (
+                metadata.keys() != {"chat_erasure_terminal", HYDRATION_MEDIA_RETIREMENT_KEY}
+                or proof.keys() != {"closed_epoch", "copies"} or type(proof["closed_epoch"]) is not int
+                or proof["closed_epoch"] != closed_epoch or execution_json(metadata) != raw
+                or type(proof["copies"]) is not list or not 1 <= len(proof["copies"]) <= MAX_OBSERVED_MEDIA
+                or digest != _retirement_digest(subject, row["job_id"], proof)
+            ):
+                raise ValueError
+            copies = tuple(HydrationMediaCopy.from_metadata(copy) for copy in proof["copies"])
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            raise ValueError(_UNQUALIFIED) from None
+        checked.append((row["job_id"], copies))
+    return tuple(checked)
+
+
+def clear_hydration_media_retirements(db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any) -> None:
+    """Discard verified slot evidence with the owner reopen transaction."""
+    if _import_table(db, subject.client_id, conn=conn):
+        prefix = _hydration_retirement_prefix(subject)
+        terminal, _ = _terminals(subject, None)
+        conn.execute(
+            "UPDATE import_jobs SET metadata=? WHERE user_id=? AND substr(metadata,1,?)=?",
+            (terminal, subject.client_id, len(prefix), prefix),
+        )
+
+
 def redact_import_chat_payloads(
     db: CharactersRAGDB, subject: FrozenChatSubject, *, closed_epoch: int, limit: int, conn: Any,
+    allow_hydration_retirements: bool = False,
 ) -> int:
     """Retire qualified local import copies under the caller's closed owner lock."""
     if (
@@ -293,7 +438,9 @@ def redact_import_chat_payloads(
         raise ValueError(_UNQUALIFIED)
     table = _import_table(db, subject.client_id, conn=conn)
     with managed_import_directory(subject.client_id) as directory:
-        count = _redact_import_rows(db, subject, closed_epoch, limit, directory, conn) if table else 0
+        count = _redact_import_rows(
+            db, subject, closed_epoch, limit, directory, conn, allow_hydration_retirements=allow_hydration_retirements,
+        ) if table else 0
         if count == 0 and directory is not None:
             directory.require_empty()
         return count
@@ -301,13 +448,13 @@ def redact_import_chat_payloads(
 
 def _redact_import_rows(
     db: CharactersRAGDB, subject: FrozenChatSubject, closed_epoch: int, limit: int,
-    directory: ManagedImportDirectory | None, conn: Any,
+    directory: ManagedImportDirectory | None, conn: Any, *, allow_hydration_retirements: bool,
 ) -> int:
     terminal, managed_terminal = _terminals(subject, directory)
     rows = conn.execute(
         "SELECT job_id,status,started_at,completed_at,chatbook_path,metadata " + _RESIDUALS_SQL  # nosec B608
         + " ORDER BY job_id LIMIT ?",
-        (subject.client_id, terminal, managed_terminal, limit),
+        (*_residual_parameters(subject, directory, allow_hydration_retirements=allow_hydration_retirements), limit),
     ).fetchall()
     changes = []
     for row in rows:
@@ -350,12 +497,7 @@ def _redact_import_rows(
             raise ValueError(_UNQUALIFIED)
         changes.append((row, staged, status, source, raw, staging))
     if any(staged is not None for _, staged, _, _, _, _ in changes):
-        owner = db.native_owners.lock(subject.client_id, create=False, conn=conn)
-        if (
-            owner["owner_namespace_id"] != subject.owner_namespace_id
-            or owner["state"] != "erasing" or owner["admission_epoch"] != closed_epoch
-        ):
-            raise ValueError(_UNQUALIFIED)
+        _require_closed_import_owner(db, subject, closed_epoch, conn=conn)
     for row, staged, status, source, raw, staging in changes:
         marker, retained_source = terminal, source
         if staged is not None:
@@ -374,7 +516,9 @@ def _redact_import_rows(
     return len(changes)
 
 
-def verify_import_chat_payloads_erased(db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any) -> None:
+def verify_import_chat_payloads_erased(
+    db: CharactersRAGDB, subject: FrozenChatSubject, *, conn: Any, allow_hydration_retirements: bool = False,
+) -> None:
     """Reject residual import copies or unreadable authority before publishing completion."""
     if not isinstance(subject, FrozenChatSubject):
         raise ValueError(_UNQUALIFIED)
@@ -382,7 +526,7 @@ def verify_import_chat_payloads_erased(db: CharactersRAGDB, subject: FrozenChatS
     with managed_import_directory(subject.client_id) as directory:
         if table and conn.execute(
             "SELECT 1 " + _RESIDUALS_SQL + " LIMIT 1",  # nosec B608
-            (subject.client_id, *_terminals(subject, directory)),
+            _residual_parameters(subject, directory, allow_hydration_retirements=allow_hydration_retirements),
         ).fetchone() is not None:
             raise ValueError("native_erasure_import_copy_incomplete")
         if directory is not None:

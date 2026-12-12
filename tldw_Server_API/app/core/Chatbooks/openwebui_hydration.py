@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, MutableMapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -17,11 +17,18 @@ from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Chatbooks.hydration_media_storage import (
+    HydratedOriginal,
+    capture_hydration_media_copy,
+    observe_hydrated_original,
+    supports_hydration_media_cleanup,
+)
 from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
     ImportMediaInventory,
     has_registered_media_file,
 )
 from tldw_Server_API.app.core.config import get_ingestion_source_allowed_roots
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import NativeAdmission
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
@@ -617,22 +624,29 @@ def _register_staged_original(
     creation = None
     initial_version_uuid = None
     media_uuid = None
+    media_writer_identity = None
+    observe = (
+        media_inventory is not None and not process_supported_files
+        and media_db.backend_type == BackendType.SQLITE and supports_hydration_media_cleanup()
+    )
     try:
         if media_id is None:
             if media_inventory is not None:
                 initial_version_uuid = media_inventory.next_initial_version_uuid()
-            media_id, media_uuid, _ = media_db.add_media_with_keywords(
-                url=media_url,
-                title=filename,
-                media_type=_media_type_for_file(resolved_file, mime_type, filename),
-                content=placeholder_content,
-                keywords=["openwebui", "attachment"],
-                safe_metadata=json.dumps(safe_metadata, sort_keys=True),
-                source_hash=checksum,
-                visibility="personal",
-                owner_user_id=owner_user_id,
-                **({"initial_version_uuid": initial_version_uuid} if initial_version_uuid else {}),
-            )
+            with media_db.transaction() if observe else nullcontext() as connection:
+                media_id, media_uuid, _ = media_db.add_media_with_keywords(
+                    url=media_url,
+                    title=filename,
+                    media_type=_media_type_for_file(resolved_file, mime_type, filename),
+                    content=placeholder_content,
+                    keywords=["openwebui", "attachment"],
+                    safe_metadata=json.dumps(safe_metadata, sort_keys=True),
+                    source_hash=checksum,
+                    visibility="personal",
+                    owner_user_id=owner_user_id,
+                    **({"initial_version_uuid": initial_version_uuid} if initial_version_uuid else {}),
+                )
+                media_writer_identity = getattr(connection, "file_identity", None)
     except Exception:
         if media_inventory is not None:
             media_inventory.unqualified = True
@@ -675,31 +689,45 @@ def _register_staged_original(
             storage_path = str(media_file["storage_path"])
             checksum = _coerce_optional_text(media_file.get("checksum"))
         else:
-            storage_path = _copy_openwebui_attachment_to_storage(
+            storage_path, file_proof = _copy_openwebui_attachment_to_storage(
                 staged=staged,
                 storage_root=storage_root,
                 owner_user_id=owner_user_id,
                 media_id=media_id,
                 filename=filename,
+                observe=creation is not None and media_writer_identity is not None,
             )
             copied_path = Path(storage_root).expanduser().resolve() / storage_path
-            media_file_id = str(
-                media_db.insert_media_file(
-                    media_id=media_id,
-                    file_type="original",
-                    storage_path=storage_path,
-                    original_filename=filename,
-                    file_size=size,
-                    mime_type=mime_type,
-                    checksum=checksum,
+            with media_db.transaction() if file_proof is not None else nullcontext() as connection:
+                media_file_id = str(
+                    media_db.insert_media_file(
+                        media_id=media_id,
+                        file_type="original",
+                        storage_path=storage_path,
+                        original_filename=filename,
+                        file_size=size,
+                        mime_type=mime_type,
+                        checksum=checksum,
+                    )
                 )
-            )
+                file_writer_identity = getattr(connection, "file_identity", None)
             if creation is not None and media_inventory is not None:
                 if has_registered_media_file(
                     media_db, media_id, file_type="original", file_uuid=media_file_id,
                     storage_path=storage_path, owner_user_id=owner_user_id,
                 ):
                     creation.original_file_uuid = media_file_id
+                    if (
+                        file_proof is not None and media_writer_identity is not None
+                        and media_writer_identity == file_writer_identity
+                    ):
+                        copy = capture_hydration_media_copy(
+                            str(owner_user_id), media_id,
+                            (creation.media_uuid, creation.initial_version_uuid, media_file_id), file_proof,
+                            writer_identity=media_writer_identity,
+                        )
+                        if copy is not None:
+                            media_inventory.hydration_copies.append(copy)
                 else:
                     media_inventory.unqualified = True
     except Exception:
@@ -1071,7 +1099,8 @@ def _copy_openwebui_attachment_to_storage(
     owner_user_id: int,
     media_id: int,
     filename: str,
-) -> str:
+    observe: bool,
+) -> tuple[str, HydratedOriginal | None]:
     """Copy an attachment to an attempt-owned path, safe from concurrent retirement."""
     root = Path(storage_root).expanduser().resolve()
     storage_name = f"original-{uuid4().hex}{Path(_safe_storage_filename(filename)).suffix}"
@@ -1083,9 +1112,14 @@ def _copy_openwebui_attachment_to_storage(
     target_handle = open_safe_local_path(target_path, root, mode="xb")
     if target_handle is None:
         raise ValueError("OpenWebUI attachment storage path is unsafe.")
+    proof = None
     try:
         with target_handle:
             shutil.copyfileobj(staged, target_handle, length=1024 * 1024)
+            if observe:
+                proof = observe_hydrated_original(
+                    root, owner=str(owner_user_id), media_id=media_id, name=storage_name, file=target_handle,
+                )
     except Exception:
         try:
             target_path.unlink(missing_ok=True)
@@ -1094,7 +1128,7 @@ def _copy_openwebui_attachment_to_storage(
                 "Failed to remove partial OpenWebUI original {}", target_path,
             )
         raise
-    return str(relative_path)
+    return str(relative_path), proof
 
 
 def _default_max_image_bytes() -> int:

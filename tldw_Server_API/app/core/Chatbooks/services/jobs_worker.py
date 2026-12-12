@@ -638,6 +638,8 @@ async def _handle_accepted_job(
             accepted.metadata[inventory_key] = media_inventory.to_metadata(
                 job_id=accepted.job_id, admission=authority.admission, lease_id=lease_id,
             )
+            if kind == OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE:
+                media_inventory.confirm_hydration_cleanup(accepted.metadata, result["registered_media_files"])
 
         cleanup = True
         if cancel_requested is not None and cancel_requested():

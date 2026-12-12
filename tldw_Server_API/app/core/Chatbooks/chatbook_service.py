@@ -41,7 +41,7 @@ import aiofiles.os
 import yaml
 from loguru import logger
 
-from tldw_Server_API.app.core.config import ACTUAL_PROJECT_ROOT, load_comprehensive_config, settings as core_settings
+from tldw_Server_API.app.core.config import load_comprehensive_config, settings as core_settings
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Usage.quota_resolver import user_quota
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import (
@@ -4521,17 +4521,9 @@ class ChatbookService:
 
     def _openwebui_attachment_storage_root(self) -> Path:
         """Return the tldw-owned storage root for hydrated non-image attachments."""
-        raw_path = (
-            os.getenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH")
-            or os.getenv("MEDIA_STORAGE_PATH")
-            or ""
-        ).strip()
-        if raw_path:
-            storage_root = Path(raw_path).expanduser()
-            if not storage_root.is_absolute():
-                storage_root = (ACTUAL_PROJECT_ROOT / storage_root).resolve(strict=False)
-        else:
-            storage_root = ACTUAL_PROJECT_ROOT / "Databases" / "media_storage"
+        from .hydration_media_storage import configured_hydration_media_root
+
+        storage_root = configured_hydration_media_root()
         storage_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with contextlib.suppress(OSError):
             storage_root.chmod(0o700)
