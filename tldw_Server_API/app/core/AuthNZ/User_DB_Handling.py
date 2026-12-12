@@ -104,11 +104,7 @@ def get_effective_permissions(user_id: int) -> list[str]:
     delegates to the RBAC repository facade.
     """
     repo = AuthnzRbacRepo(client_id="authnz_effective_permissions")
-    try:
-        return list(repo.get_effective_permissions(int(user_id)))
-    except _USER_DB_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Failed to resolve effective permissions for user_id={}", user_id)
-        return []
+    return list(repo.get_effective_permissions(int(user_id)))
 
 
 def _enrich_user_with_rbac(
@@ -127,8 +123,6 @@ def _enrich_user_with_rbac(
     if user_id is None:
         return roles, perms, is_admin_flag
 
-    base_perms: set[str] = set()
-
     # Roles from centralized RBAC repository
     try:
         role_rows = repo.get_user_roles(int(user_id))
@@ -146,52 +140,22 @@ def _enrich_user_with_rbac(
         else:
             logger.debug(f"RBAC enrichment failed for user {user_id} roles: {rb_exc}")
 
-    def _merge_role_permissions(role_name: str) -> None:
-        """Merge role_permissions-derived permission codes into base_perms (best-effort)."""
-        nonlocal base_perms
-        try:
-            role_row_id = repo.get_role_id_by_name(str(role_name))
-        except _USER_DB_NONCRITICAL_EXCEPTIONS as rb_exc_lookup:  # pragma: no cover - best-effort lookup
-            role_row_id = None
-            if pii_redact_logs:
-                logger.debug("RBAC role permission lookup failed [redacted]")
-            else:
-                logger.debug(
-                    f"RBAC role permission lookup failed for role {role_name}: {rb_exc_lookup}"
-                )
-        if role_row_id is None:
-            return
-        try:
-            role_perms = repo.get_role_effective_permissions(int(role_row_id))
-            for pname in role_perms.get("all_permissions", []):
-                if pname:
-                    base_perms.add(str(pname))
-        except _USER_DB_NONCRITICAL_EXCEPTIONS as rb_exc_role:  # pragma: no cover - best-effort
-            if pii_redact_logs:
-                logger.debug("RBAC role permission expansion failed [redacted]")
-            else:
-                logger.debug(
-                    f"RBAC role permission expansion failed for role {role_name}: {rb_exc_role}"
-                )
-
-    # Effective permissions from RBAC helper (roles + user overrides)
+    # This result already includes role grants and direct overrides. An empty
+    # list can mean every grant was denied, so never reconstruct it from roles.
     try:
         base_perms = set(get_effective_permissions(int(user_id)))
-    except _USER_DB_NONCRITICAL_EXCEPTIONS as rb_exc:
-        if pii_redact_logs:
-            logger.debug("RBAC enrichment failed for permissions (details redacted)")
-        else:
-            logger.debug(f"RBAC enrichment failed for user {user_id} permissions: {rb_exc}")
-
-    # If we learned roles but permission expansion failed (schema drift, stale caches, etc),
-    # fall back to role-permission mappings so baseline permission gates keep working.
-    if roles and not base_perms:
-        for role_name in roles:
-            _merge_role_permissions(role_name)
-
-    perms = sorted(base_perms)
-    if is_admin_flag:
-        perms = sorted(set(perms) | {"system.configure"})
+        # Older admin accounts can lack the default role mapping. Preserve their
+        # compatibility grant only when it has not been explicitly revoked.
+        if is_admin_flag and "system.configure" not in base_perms:
+            if not repo.has_active_denial(int(user_id), "system.configure"):
+                base_perms.add("system.configure")
+        perms = sorted(base_perms)
+    except Exception as exc:
+        logger.bind(error_type=type(exc).__name__).error("Unable to resolve effective permissions")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to resolve permissions",
+        ) from None
 
     return roles, perms, is_admin_flag
 
