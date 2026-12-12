@@ -243,6 +243,8 @@ export const NotesDockPanel: React.FC = () => {
   const operationsRef = useRef(new Map<AbortController, () => void>())
   const archiveOperationRef = useRef<DockOperation | null>(null)
   const closeIntentRef = useRef(0)
+  // Where to go once the unsaved-notes choice closes the dock ("Open in Notes", R2-XS-01).
+  const navigateAfterCloseRef = useRef<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
@@ -386,6 +388,7 @@ export const NotesDockPanel: React.FC = () => {
 
   const handleRequestClose = useCallback(() => {
     closeIntentRef.current += 1
+    navigateAfterCloseRef.current = null
     if (hasDirtyNotes) {
       unsavedModalReturnFocusRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -411,24 +414,29 @@ export const NotesDockPanel: React.FC = () => {
     })
   }, [])
 
+  const closeAndNavigate = () => {
+    const path = navigateAfterCloseRef.current
+    navigateAfterCloseRef.current = null
+    setUnsavedModalOpen(false)
+    setOpen(false)
+    if (path) navigate(path)
+  }
+
   const handleSaveChoice = async () => {
     const intent = closeIntentRef.current
     const ok = await saveAllDirtyNotes()
-    if (ok && intent === closeIntentRef.current && mountedRef.current) {
-      setUnsavedModalOpen(false)
-      setOpen(false)
-    }
+    if (ok && intent === closeIntentRef.current && mountedRef.current) closeAndNavigate()
   }
 
   const handleDiscardChoice = () => {
     closeIntentRef.current += 1
     discardAll()
-    setUnsavedModalOpen(false)
-    setOpen(false)
+    closeAndNavigate()
   }
 
   const handleCancelChoice = () => {
     closeIntentRef.current += 1
+    navigateAfterCloseRef.current = null
     setUnsavedModalOpen(false)
     restoreFocusAfterUnsavedModalClose()
   }
@@ -1037,8 +1045,10 @@ export const NotesDockPanel: React.FC = () => {
               size="small"
               icon={<ExternalLink className="h-3.5 w-3.5" />}
               onClick={() => {
-                setOpen(false)
-                navigate(activeNotePagePath)
+                // Unsaved dock edits go through the same Save / Discard / Cancel choice as Close.
+                handleRequestClose()
+                navigateAfterCloseRef.current = activeNotePagePath
+                if (!hasDirtyNotes) closeAndNavigate()
               }}
               aria-label={t("option:notesDock.openNotes", "Open in Notes")}
               data-testid="notes-dock-open-notes-button"
@@ -1288,7 +1298,7 @@ export const NotesDockPanel: React.FC = () => {
               </div>
             )}
             {activeNote?.isDirty && (
-              <div className="mt-2 text-[11px] text-warning">
+              <div className="mt-2 text-[11px] text-warn">
                 {t("option:notesDock.unsaved", "Unsaved changes")}
               </div>
             )}
@@ -1302,7 +1312,7 @@ export const NotesDockPanel: React.FC = () => {
               onDismiss={(eventId) => void dismissTaskActivity(eventId)}
             />
             {hasIncompleteTaskReconciliation && (
-              <div className="mt-2 text-[11px] text-warning" data-testid="notes-dock-task-reconciliation-warning">
+              <div className="mt-2 text-[11px] text-warn" data-testid="notes-dock-task-reconciliation-warning">
                 {t(
                   "option:notesSearch_taskIncompleteReconciliationWarning",
                   "Some task updates are still reconciling."
@@ -1380,7 +1390,7 @@ export const NotesDockPanel: React.FC = () => {
                         {note.title || t("option:notesDock.untitled", "Untitled")}
                       </span>
                       {note.isDirty && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                        <span className="h-1.5 w-1.5 rounded-full bg-warn" />
                       )}
                     </button>
                     <button

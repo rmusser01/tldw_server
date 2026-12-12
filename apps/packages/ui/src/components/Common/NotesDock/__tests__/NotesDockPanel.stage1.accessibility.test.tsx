@@ -142,6 +142,19 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     })
   })
 
+  it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
+    render(<NotesDockPanel />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in Notes" }))
+
+    expect(await screen.findByRole("dialog", { name: "Unsaved notes" })).toBeInTheDocument()
+    expect(mockNavigate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }))
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(1))
+    expect(String(mockNavigate.mock.calls[0][0])).toMatch(/^\/notes/)
+  })
+
   it("names an archive row with readable preview text and opens the full note", async () => {
     const note = {
       id: 42,
