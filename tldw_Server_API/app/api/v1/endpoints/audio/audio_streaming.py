@@ -369,6 +369,31 @@ async def _guard_audio_ws_work_start(
         return False
 
 
+async def _stream_stt_context(
+    websocket: WebSocket, jwt_user_id: int | None, outer_stream: Any, request_id: str
+) -> tuple[int, _stt_policy.STTPolicy] | None:
+    """Bind quota identity and policy once, closing before accepting audio on a lookup failure."""
+    if _settings.is_multi_user_mode() and jwt_user_id is not None:
+        user_id = int(jwt_user_id)
+    else:
+        user_id = int(getattr(_settings.get_settings(), "SINGLE_USER_FIXED_ID", 1))
+    try:
+        policy = await _stt_policy.resolve_effective_stt_policy(
+            principal=get_websocket_auth_principal(websocket), user_id=user_id, db=None,
+        )
+    except _stt_policy.STTPolicyUnavailable as exc:
+        payload = _audio_ws_error_payload(code="stt_policy_unavailable", message=str(exc), request_id=request_id)
+        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            await (outer_stream or websocket).send_json(payload)
+        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            await websocket.close(code=1013, reason="stt_policy_unavailable")
+        if outer_stream:
+            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+                await outer_stream.stop()
+        return None
+    return user_id, policy
+
+
 def _coerce_bool(value: Any, default: bool = False) -> bool:
     if value is None:
         return default
@@ -1144,6 +1169,11 @@ async def websocket_transcribe(
     ):
         return
 
+    context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
+    if context is None:
+        return
+    user_id_for_usage, effective_stt_policy = context
+
     # Billing: check transcription minutes quota before streaming begins
     _ws_billing_org_id: int | None = None
     if await billing_checks_active():
@@ -1200,22 +1230,6 @@ async def websocket_transcribe(
 
         logger.info(
             f"WebSocket authenticated, calling handle_unified_websocket with default config: model={config.model}, variant={config.model_variant}"
-        )
-
-        # Enforce per-user streaming quotas and daily minutes during streaming
-        # Resolve user id for quotas (JWT in multi-user; fixed id in single-user)
-        if _settings.is_multi_user_mode() and jwt_user_id is not None:
-            user_id_for_usage = int(jwt_user_id)
-        else:
-            from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-
-            _s = _get_settings()
-            user_id_for_usage = getattr(_s, "SINGLE_USER_FIXED_ID", 1)
-
-        effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-            principal=get_websocket_auth_principal(websocket),
-            user_id=int(user_id_for_usage) if user_id_for_usage is not None else None,
-            db=None,
         )
 
         pending_snapshot: tuple[dict[str, Any], str, bool] | None = None
@@ -1857,20 +1871,10 @@ async def websocket_audio_chat_stream(
     ):
         return
 
-    # Determine quota user id
-    if _settings.is_multi_user_mode() and jwt_user_id is not None:
-        user_id_for_usage = int(jwt_user_id)
-    else:
-        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as _get_settings
-
-        _s = _get_settings()
-        user_id_for_usage = getattr(_s, "SINGLE_USER_FIXED_ID", 1)
-
-    effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-        principal=get_websocket_auth_principal(websocket),
-        user_id=int(user_id_for_usage) if user_id_for_usage is not None else None,
-        db=None,
-    )
+    context = await _stream_stt_context(websocket, jwt_user_id, _outer_stream, request_id)
+    if context is None:
+        return
+    user_id_for_usage, effective_stt_policy = context
 
     processing_turn = False
     active_turn_id: Optional[str] = None

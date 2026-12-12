@@ -14,6 +14,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
 from tldw_Server_API.app.core.AuthNZ.orgs_teams import list_org_memberships_for_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
@@ -26,6 +27,7 @@ from tldw_Server_API.app.core.config import get_stt_config, load_comprehensive_c
 from tldw_Server_API.app.core.config_sections.stt import load_stt_config
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.exceptions import MembershipReadError
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Moderation.moderation_service import (
@@ -49,6 +51,13 @@ _STT_POLICY_EXCEPTIONS = (
     UnicodeDecodeError,
     ValueError,
 )
+
+
+class STTPolicyUnavailable(RuntimeError):
+    """The caller must retry rather than process audio with an unknown organization policy."""
+
+    def __init__(self) -> None:
+        super().__init__("Transcription policy is temporarily unavailable")
 
 
 @dataclass(frozen=True)
@@ -148,24 +157,10 @@ async def _resolve_org_id(
     if user_id is None:
         return None
 
-    try:
-        memberships = await list_org_memberships_for_user(int(user_id))
-    except _STT_POLICY_EXCEPTIONS as exc:
-        logger.debug("STT policy org membership lookup failed for user_id={}: {}", user_id, exc)
-        return None
-
-    resolved_org_ids: list[int] = []
-    for membership in memberships or []:
-        try:
-            org_id = membership.get("org_id")
-        except _STT_POLICY_EXCEPTIONS:
-            continue
-        if org_id is not None:
-            org_id_int = int(org_id)
-            if org_id_int not in resolved_org_ids:
-                resolved_org_ids.append(org_id_int)
+    memberships = await list_org_memberships_for_user(int(user_id))
+    resolved_org_ids = {int(membership["org_id"]) for membership in memberships}
     if len(resolved_org_ids) == 1:
-        return resolved_org_ids[0]
+        return next(iter(resolved_org_ids))
     return None
 
 
@@ -176,28 +171,22 @@ async def resolve_effective_stt_policy(
     db: Any | None = None,
 ) -> STTPolicy:
     default_policy = _stt_policy_from_config()
-    org_id = await _resolve_org_id(principal=principal, user_id=user_id)
-    if org_id is None:
-        return default_policy
-
-    repo_db = db
-    if repo_db is None:
-        try:
+    # A successful empty read permits defaults. An unavailable backend cannot
+    # establish whether redaction or shorter retention is mandatory.
+    try:
+        org_id = await _resolve_org_id(principal=principal, user_id=user_id)
+        if org_id is None:
+            return default_policy
+        if db is None:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 
-            repo_db = await get_db_pool()
-        except _STT_POLICY_EXCEPTIONS as exc:
-            logger.debug("STT policy DB pool lookup failed for org_id={}: {}", org_id, exc)
-            return default_policy
+            db = await get_db_pool()
+        row = await AuthnzOrgSttSettingsRepo(db).get_settings(org_id)
+    except (*_STT_POLICY_EXCEPTIONS, *EXPECTED_DB_EXC, MembershipReadError) as exc:
+        logger.warning("STT policy lookup unavailable error_type={}", type(exc).__name__)
+        raise STTPolicyUnavailable() from None
 
-    try:
-        repo = AuthnzOrgSttSettingsRepo(repo_db)
-        row = await repo.get_settings(org_id)
-    except _STT_POLICY_EXCEPTIONS as exc:
-        logger.debug("STT org policy lookup failed for org_id={}: {}", org_id, exc)
-        return default_policy
-
-    if not row:
+    if row is None:
         return default_policy
 
     delete_audio_after_success = bool(row.get("delete_audio_after_success", default_policy.delete_audio_after_success))
@@ -284,13 +273,26 @@ def merge_request_overrides(
     )
 
 
+def _segment_text(segment: dict[str, Any]) -> str | None:
+    """Use the same text for moderation accounting and replacement, including legacy casing."""
+    text = segment.get("text")
+    if not isinstance(text, str):
+        text = segment.get("Text")
+    return text if isinstance(text, str) else None
+
+
+def _has_transcript_content(payload: dict[str, Any]) -> bool:
+    """A transcript can consist solely of timed segments."""
+    return isinstance(payload.get("text"), str) or isinstance(payload.get("segments"), list)
+
+
 def transcript_policy_input_chars(payload: dict[str, Any]) -> int:
     """Count all content handled by one atomic transcript/segment operation."""
     text = payload.get("text")
     count = len(text) if isinstance(text, str) else 0
     for segment in payload.get("segments") or []:
         if isinstance(segment, dict):
-            value = segment.get("text", segment.get("Text"))
+            value = _segment_text(segment)
             if isinstance(value, str):
                 count += len(value)
     return count
@@ -313,7 +315,7 @@ async def apply_transcript_payload_policy_async(payload: dict[str, Any], *, poli
     if (
         not policy.redact_pii
         or kind not in {"partial", "final", "transcription", "full_transcript"}
-        or not isinstance(text, str)
+        or not _has_transcript_content(payload)
     ):
         return payload
     if (
@@ -325,7 +327,7 @@ async def apply_transcript_payload_policy_async(payload: dict[str, Any], *, poli
         return payload
     input_chars = transcript_policy_input_chars(payload)
     if kind == "partial" and not payload.get("is_final") and policy.allow_unredacted_partials:
-        input_chars -= len(text)
+        input_chars -= len(text) if isinstance(text, str) else 0
     return await run_moderation_async(
         lambda: apply_transcript_payload_policy(payload, policy=policy),
         metadata=FailureMetadata("redact_many", "output", input_chars),
@@ -371,8 +373,7 @@ def apply_transcript_payload_policy(payload: dict[str, Any], *, policy: STTPolic
     if payload_type not in {"partial", "final", "transcription", "full_transcript"}:
         return payload
 
-    text = payload.get("text")
-    if not isinstance(text, str):
+    if not policy.redact_pii or not _has_transcript_content(payload):
         return payload
 
     with execution_scope():
@@ -397,14 +398,15 @@ def _apply_transcript_payload_policy(payload: dict[str, Any], *, policy: STTPoli
                 continue
             copied = dict(segment)
             updated["segments"].append(copied)
-            value = segment.get("text", segment.get("Text"))
-            if isinstance(value, str):
-                for key in ("text", "Text"):
-                    if key in copied:
-                        copied[key] = value
-            if policy.redact_pii and isinstance(value, str) and value:
+            value = _segment_text(segment)
+            if value is None:
+                continue
+            keys = tuple(key for key in ("text", "Text") if isinstance(segment.get(key), str))
+            for key in keys:
+                copied[key] = value
+            if policy.redact_pii and value:
                 fields.append(value)
-                targets.append((copied, tuple(key for key in ("text", "Text") if key in segment)))
+                targets.append((copied, keys))
     if fields:
         try:
             moderation = get_moderation_service()
