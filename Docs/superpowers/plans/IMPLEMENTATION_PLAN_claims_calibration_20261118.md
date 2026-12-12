@@ -30,4 +30,4 @@ Resolve the 54 conflicts in the PR branch, preserving the workspace store, reque
 
 Review the six disagreements, test ordinary summary compression separately from actor, scope and trigger changes, and compare the frozen positive and negative controls before retaining a change. Keep the pilot out of prompt tuning. Report both improvements and regressions.
 
-The dev merge in 16ec95880b restored PR check scheduling. Local CI contracts passed after compacting short matrix entries without changing parsed YAML. The [follow-up comparison](../../Reviews/POLITICAL_PDF_CLAIMS_SCOPE_2026_12_11.md#follow-up-after-integrating-dev) records the discarded verifier experiment, the writer change and the limits of the paired replay. See TASK-15505.6 for verification.
+The dev merge in 16ec95880b restored PR check scheduling. Local CI contracts passed after sharing the identical platform matrix without changing parsed YAML. The [follow-up comparison](../../Reviews/POLITICAL_PDF_CLAIMS_SCOPE_2026_12_11.md#follow-up-after-integrating-dev) records the discarded verifier experiment, the writer change and the limits of the paired replay. See TASK-15505.6 for verification.

@@ -2938,4 +2938,4 @@ def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() 
 
 def test_broad_ci_workflow_stays_within_file_budget() -> None:
     """Catch oversized matrices locally before Actions can reject the whole workflow."""
-    assert Path(".github/workflows/ci.yml").stat().st_size < 512 * 1024
+    assert Path(".github/workflows/ci.yml").stat().st_size < 500_000
