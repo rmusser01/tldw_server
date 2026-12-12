@@ -536,8 +536,35 @@ class WorkflowRun:
     validation_mode: str | None = "block"
 
 
+@dataclass(frozen=True)
+class WorkflowSubmissionReservation:
+    """A recoverable quota operation and its current scheduler-handoff owner."""
+
+    tenant_id: str
+    user_id: str
+    run_id: str
+    created_at: datetime
+    owner_token: str
+    published: WorkflowRun | None = None
+
+
+_WORKFLOW_SUBMISSION_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS workflow_submission_reservations (
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        run_id TEXT NOT NULL PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        owner_token TEXT NOT NULL,
+        lease_until TEXT NOT NULL,
+        CONSTRAINT ux_workflow_submission_scope UNIQUE (tenant_id, user_id, idempotency_key)
+    )
+"""
+
+
 class WorkflowsDatabase:
-    _CURRENT_SCHEMA_VERSION = 10
+    _CURRENT_SCHEMA_VERSION = 11
+    SUBMISSION_LEASE_SECONDS = 30
     """Workflow persistence adapter supporting SQLite and DatabaseBackend instances."""
 
     def __init__(
@@ -751,6 +778,13 @@ class WorkflowsDatabase:
                 connection=conn,
             ).scalar:
                 raise WorkflowsSchemaError("Workflows runtime migration-version authority is unsafe")
+            if not self.backend.execute(
+                "SELECT relrowsecurity AND relforcerowsecurity AND EXISTS "
+                "(SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND polname = 'submission_owner') "
+                "FROM pg_class c WHERE oid = to_regclass('public.workflow_submission_reservations')",
+                connection=conn,
+            ).scalar:
+                raise WorkflowsSchemaError("Workflow submission isolation requires owner migration")
             for query in (
                 "SELECT id,tenant_id,name,version,owner_id,visibility,description,tags,definition_json,"
                 "created_at,updated_at,is_active FROM public.workflows LIMIT 0",
@@ -758,6 +792,8 @@ class WorkflowsDatabase:
                 "duration_ms,created_at,started_at,ended_at,definition_version,definition_snapshot_json,"
                 "idempotency_key,session_id,validation_mode,metadata_json,tokens_input,tokens_output,cost_usd,"
                 "cancel_requested FROM public.workflow_runs LIMIT 0",
+                "SELECT tenant_id,user_id,idempotency_key,run_id,created_at,owner_token,lease_until "
+                "FROM public.workflow_submission_reservations LIMIT 0",
                 "SELECT step_run_id,tenant_id,run_id,step_id,name,type,status,attempt,started_at,ended_at,"
                 "inputs_json,outputs_json,error,decision,assigned_to,approved_by,approved_at,review_comment,"
                 "locked_by,locked_at,lock_expires_at,heartbeat_at,pid,pgid,workdir,stdout_path,stderr_path "
@@ -793,6 +829,7 @@ class WorkflowsDatabase:
                 ).rows
             }
             required = {
+                "ux_workflow_submission_scope": "workflow_submission_reservations",
                 "idx_workflows_owner": "workflows",
                 "idx_runs_status": "workflow_runs",
                 "idx_runs_idempotency_lookup": "workflow_runs",
@@ -818,6 +855,7 @@ class WorkflowsDatabase:
                 ):
                     raise WorkflowsSchemaError("Workflows indexes require owner migration")
             for name, keys in (
+                ("ux_workflow_submission_scope", ("tenant_id", "user_id", "idempotency_key")),
                 ("ux_events_run_seq", ("run_id", "event_seq")),
                 ("ux_workflow_research_wait_run_step", ("workflow_run_id", "step_id")),
             ):
@@ -951,6 +989,7 @@ class WorkflowsDatabase:
             8: self._backend_migrate_to_v8,
             9: self._backend_migrate_to_v9,
             10: self._backend_migrate_to_v10,
+            11: self._backend_migrate_to_v11,
         }
 
     def _backend_migrate_to_v1(self, conn) -> None:
@@ -1337,6 +1376,34 @@ class WorkflowsDatabase:
             "ALTER TABLE workflow_webhook_dlq ADD COLUMN IF NOT EXISTS lease_token TEXT", connection=conn,
         )
 
+    def _backend_migrate_to_v11(self, conn) -> None:
+        self._execute_backend(_WORKFLOW_SUBMISSION_SCHEMA, connection=conn)
+        self._execute_backend("ALTER TABLE workflow_submission_reservations ENABLE ROW LEVEL SECURITY", connection=conn)
+        self._execute_backend("ALTER TABLE workflow_submission_reservations FORCE ROW LEVEL SECURITY", connection=conn)
+        self._execute_backend(
+            "DROP POLICY IF EXISTS submission_owner ON workflow_submission_reservations", connection=conn
+        )
+        self._execute_backend(
+            "DROP POLICY IF EXISTS submission_restore ON workflow_submission_reservations", connection=conn
+        )
+        self._execute_backend(
+            """
+            CREATE POLICY submission_owner ON workflow_submission_reservations
+            USING (tenant_id = current_setting('app.workflow_tenant', true)
+                   AND user_id = current_setting('app.workflow_user', true))
+        """,
+            connection=conn,
+        )
+        # The owner-only full-database restore replaces rows across all owners
+        # in one transaction. Ordinary serving roles are outside this policy.
+        self._execute_backend(
+            """
+            CREATE POLICY submission_restore ON workflow_submission_reservations TO CURRENT_USER
+            USING (current_setting('app.workflow_restore', true) = 'on')
+        """,
+            connection=conn,
+        )
+
     def _initialize_schema_backend(self, connection: Any | None = None) -> None:
         """Initialize the schema inside the caller's transaction when one is supplied."""
         if not self.backend:
@@ -1523,6 +1590,11 @@ class WorkflowsDatabase:
                     self._conn.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
                 self._conn.execute("UPDATE workflow_schema_version SET version = 10 WHERE version < 10")
             applied_version = 10
+        if applied_version < 11 <= target_version:
+            with self._conn:
+                self._conn.execute(_WORKFLOW_SUBMISSION_SCHEMA)
+                self._conn.execute("UPDATE workflow_schema_version SET version = 11 WHERE version < 11")
+            applied_version = 11
         return applied_version
 
     def _sqlite_migrate_to_v9(self) -> None:
@@ -2038,7 +2110,9 @@ class WorkflowsDatabase:
         session_id: str | None = None,
         validation_mode: str = "block",
         metadata: dict[str, Any] | None = None,
-    ) -> None:
+        *,
+        reservation: WorkflowSubmissionReservation | None = None,
+    ) -> bool | None:
         metadata_json = json.dumps(metadata or {})
         params = (
             run_id,
@@ -2046,7 +2120,7 @@ class WorkflowsDatabase:
             workflow_id,
             user_id,
             json.dumps(inputs or {}),
-            _utcnow_iso(),
+            reservation.created_at.isoformat() if reservation else _utcnow_iso(),
             definition_version,
             json.dumps(definition_snapshot) if definition_snapshot else None,
             idempotency_key,
@@ -2063,10 +2137,25 @@ class WorkflowsDatabase:
             ) VALUES (?, ?, ?, 'queued', NULL, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
         """
 
+        if reservation is not None:
+            # A tentative quota receipt is private. Only its current owner can
+            # exchange it for a public run and the right to dispatch.
+            claim = """
+                UPDATE workflow_submission_reservations SET lease_until = ?
+                WHERE run_id = ? AND owner_token = ? AND tenant_id = ? AND user_id = ? AND idempotency_key = ?
+                RETURNING run_id
+            """
+            deadline = (datetime.now(timezone.utc) + timedelta(seconds=self.SUBMISSION_LEASE_SECONDS)).isoformat()
+            with self._submission_transaction(tenant_id, user_id) as execute:
+                if not execute(claim, (deadline, run_id, reservation.owner_token, tenant_id, user_id, idempotency_key)):
+                    return False
+                execute(query, params)
+            return True
+
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
                 self._execute_backend(query, params, connection=conn)
-            return
+            return None
 
         with self._sqlite_conn_guard(self._conn):
             try:
@@ -3148,27 +3237,144 @@ class WorkflowsDatabase:
             total_cost if have_cost else None,
         )
 
-    def get_run_by_idempotency(self, tenant_id: str, user_id: str, idempotency_key: str) -> WorkflowRun | None:
-        ttl_hours = _workflows_idempotency_ttl_hours()
-        try:
-            from datetime import timedelta
-            cutoff = datetime.utcnow().replace(tzinfo=timezone.utc) - timedelta(hours=ttl_hours)
-            cutoff_iso = cutoff.isoformat()
-        except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-            cutoff_iso = None
-        params = (tenant_id, user_id, idempotency_key)
-        query = "SELECT * FROM workflow_runs WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ?"
-        if cutoff_iso:
-            query += " AND created_at >= ?"
-            params = (*params, cutoff_iso)
-        query += " ORDER BY created_at DESC, run_id DESC LIMIT 1"
+    @contextlib.contextmanager
+    def _submission_transaction(
+        self,
+        tenant_id: str,
+        user_id: str,
+    ) -> Iterator[Callable[[str, tuple], dict[str, Any] | sqlite3.Row | None]]:
+        """Serialize short reservation writes independently of quota I/O."""
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                result = self._execute_backend(query, params, connection=conn)
-            row = self._row_from_result(result)
-            return WorkflowRun(**row.to_dict()) if row else None
+            with self.backend.transaction() as conn:
 
-        row = self._conn.cursor().execute(query, params).fetchone()
+                def execute(query, params):
+                    return self._execute_backend(query, params, connection=conn).first
+
+                execute(
+                    "SELECT set_config('app.workflow_tenant', ?, true), set_config('app.workflow_user', ?, true)",
+                    (tenant_id, user_id),
+                )
+                yield execute
+            return
+
+        # The primary handle is shared with other workflow writers, some of
+        # which commit independently. Give this transaction its own connection.
+        private = self.db_path != ":memory:"
+        manager = contextlib.closing(sqlite3.connect(self.db_path)) if private else self._sqlite_conn_guard(self._conn)
+        with manager as independent:
+            conn = independent if private else self._conn
+            conn.row_factory = sqlite3.Row
+            conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
+            with conn:
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE")
+                yield lambda query, params: conn.execute(query, params).fetchone()
+
+    def reserve_submission(
+        self,
+        tenant_id: str,
+        user_id: str,
+        idempotency_key: str,
+    ) -> WorkflowRun | WorkflowSubmissionReservation | None:
+        """Find a live run, claim admission, or let the caller wait for its peer."""
+        now = datetime.now(timezone.utc)
+        scope = (tenant_id, user_id, idempotency_key)
+        cutoff = (now - timedelta(hours=_workflows_idempotency_ttl_hours())).isoformat()
+        # The upsert locks this scope even across independent PostgreSQL workers.
+        # After waiting on an earlier publisher the following SELECT has a fresh
+        # snapshot, covering both new runs and pre-migration historical rows.
+        token = str(uuid4())
+        until = (now + timedelta(seconds=self.SUBMISSION_LEASE_SECONDS)).isoformat()
+        claim = """
+            INSERT INTO workflow_submission_reservations
+                (tenant_id,user_id,idempotency_key,run_id,created_at,owner_token,lease_until)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (tenant_id,user_id,idempotency_key) DO UPDATE SET
+                owner_token = excluded.owner_token, lease_until = excluded.lease_until
+            WHERE workflow_submission_reservations.lease_until <= ?
+            RETURNING run_id,created_at
+        """
+        query = self._live_submission_query()
+        with self._submission_transaction(tenant_id, user_id) as execute:
+            existing = execute(query, (*scope, cutoff))
+            if existing and not execute(
+                "SELECT 1 FROM workflow_submission_reservations WHERE run_id = ?",
+                (existing["run_id"],),
+            ):
+                return WorkflowRun(**dict(existing))
+            execute(
+                "DELETE FROM workflow_submission_reservations WHERE tenant_id = ? AND user_id = ? "
+                "AND created_at < ? AND lease_until <= ?",
+                (tenant_id, user_id, cutoff, now.isoformat()),
+            )
+            row = execute(claim, (*scope, str(uuid4()), now.isoformat(), token, until, now.isoformat()))
+            if row is None:
+                return None
+            existing = execute(query, (*scope, cutoff))
+            run = WorkflowRun(**dict(existing)) if existing else None
+            receipt = WorkflowSubmissionReservation(
+                tenant_id,
+                user_id,
+                row["run_id"],
+                datetime.fromisoformat(row["created_at"]),
+                token,
+                run,
+            )
+            if run and (run.run_id != receipt.run_id or run.status != "queued"):
+                execute(
+                    "DELETE FROM workflow_submission_reservations WHERE run_id = ? AND owner_token = ?",
+                    (receipt.run_id, token),
+                )
+                return run
+            return receipt
+
+    def renew_submission(self, reservation: WorkflowSubmissionReservation) -> bool:
+        """Keep a live admission or scheduler call from being taken over."""
+        deadline = (datetime.now(timezone.utc) + timedelta(seconds=self.SUBMISSION_LEASE_SECONDS)).isoformat()
+        with self._submission_transaction(reservation.tenant_id, reservation.user_id) as execute:
+            return bool(
+                execute(
+                    "UPDATE workflow_submission_reservations SET lease_until = ? "
+                    "WHERE run_id = ? AND owner_token = ? RETURNING run_id",
+                    (deadline, reservation.run_id, reservation.owner_token),
+                )
+            )
+
+    def release_submission(self, reservation: WorkflowSubmissionReservation, *, finished: bool) -> bool:
+        """Retire a handled receipt or allow immediate recovery of uncertain work."""
+        with self._submission_transaction(reservation.tenant_id, reservation.user_id) as execute:
+            if finished:
+                query = (
+                    "DELETE FROM workflow_submission_reservations WHERE run_id = ? AND owner_token = ? RETURNING run_id"
+                )
+            else:
+                query = (
+                    "UPDATE workflow_submission_reservations SET lease_until = '' "
+                    "WHERE run_id = ? AND owner_token = ? RETURNING run_id"
+                )
+            return bool(execute(query, (reservation.run_id, reservation.owner_token)))
+
+    _LIVE_SUBMISSION_QUERY = """
+        SELECT * FROM workflow_runs
+        WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ? AND created_at >= ?
+        ORDER BY created_at DESC, run_id DESC LIMIT 1
+    """
+
+    def _live_submission_query(self) -> str:
+        if self._using_backend():
+            return self._LIVE_SUBMISSION_QUERY
+        # Some historical SQLite producers used a space or a local UTC offset.
+        return self._LIVE_SUBMISSION_QUERY.replace("created_at", "workflow_utc(created_at)")
+
+    def get_run_by_idempotency(self, tenant_id: str, user_id: str, idempotency_key: str) -> WorkflowRun | None:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=_workflows_idempotency_ttl_hours())
+        params = (tenant_id, user_id, idempotency_key, cutoff.isoformat())
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+                row = self._execute_backend(self._live_submission_query(), params, connection=conn).first
+        else:
+            with self._sqlite_conn_guard(self._conn):
+                row = self._conn.execute(self._live_submission_query(), params).fetchone()
         return WorkflowRun(**dict(row)) if row else None
 
     def update_step_lock_and_heartbeat(

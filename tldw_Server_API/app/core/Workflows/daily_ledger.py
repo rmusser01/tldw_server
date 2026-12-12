@@ -108,6 +108,7 @@ async def consume_workflow_run_if_within_cap(
     entity_value: str,
     run_id: str,
     daily_cap: int | None,
+    occurred_at: datetime | None = None,
 ) -> tuple[bool, int]:
     """Atomically admit and record one workflow run against the daily cap.
 
@@ -134,7 +135,7 @@ async def consume_workflow_run_if_within_cap(
         category=_WORKFLOWS_CATEGORY,
         units=1,
         op_id=str(run_id),
-        occurred_at=datetime.now(timezone.utc),
+        occurred_at=occurred_at or datetime.now(timezone.utc),
     )
     if daily_cap is None:
         try:

@@ -219,7 +219,7 @@ async def workflows_runs_decision(user_id: Any) -> QuotaDecision:
     )
 
 
-async def workflows_runs_consume(user_id: Any, run_id: str) -> QuotaDecision:
+async def workflows_runs_consume(user_id: Any, run_id: str, *, occurred_at: datetime | None = None) -> QuotaDecision:
     """Atomically admit and record one workflow run.
 
     Unlike ``workflows_runs_decision`` (read-only), this performs the
@@ -234,22 +234,23 @@ async def workflows_runs_consume(user_id: Any, run_id: str) -> QuotaDecision:
     from tldw_Server_API.app.core.testing import env_flag_enabled
     from tldw_Server_API.app.core.Workflows.daily_ledger import consume_workflow_run_if_within_cap
 
+    timing = {"occurred_at": occurred_at} if occurred_at is not None else {}
     uid = as_quota_user_id(user_id)
     if env_flag_enabled("WORKFLOWS_DISABLE_QUOTAS"):
         await consume_workflow_run_if_within_cap(
-            entity_scope="user", entity_value=str(uid), run_id=run_id, daily_cap=None
+            entity_scope="user", entity_value=str(uid), run_id=run_id, daily_cap=None, **timing
         )
         return UNLIMITED
 
     limit = await user_quota(uid, "limits.workflows_runs_per_day")
     if limit is None:
         await consume_workflow_run_if_within_cap(
-            entity_scope="user", entity_value=str(uid), run_id=run_id, daily_cap=None
+            entity_scope="user", entity_value=str(uid), run_id=run_id, daily_cap=None, **timing
         )
         return UNLIMITED
 
     allowed, remaining = await consume_workflow_run_if_within_cap(
-        entity_scope="user", entity_value=str(uid), run_id=run_id, daily_cap=int(limit)
+        entity_scope="user", entity_value=str(uid), run_id=run_id, daily_cap=int(limit), **timing
     )
     used = max(0, int(limit) - int(remaining))
     return QuotaDecision(allowed=allowed, limit=limit, used=used)
