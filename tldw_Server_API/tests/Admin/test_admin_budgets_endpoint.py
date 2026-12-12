@@ -106,3 +106,56 @@ async def test_admin_list_budgets_returns_canonical_pagination(
     assert payload["pagination"]["next_offset"] == 20
     assert payload["has_more"] is True
     assert payload["next_offset"] == 20
+
+
+@pytest.mark.parametrize(
+    ("settings", "limit", "reason"),
+    [
+        (None, None, "No organization budget found"),
+        ({}, None, "No monthly USD budget configured"),
+        ({"budget_month_usd": 0}, 0, "No spend projection has been calculated"),
+        ({"budget_month_usd": 125.50}, 125.50, "No spend projection has been calculated"),
+    ],
+)
+def test_forecast_distinguishes_configuration_from_measurements(
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, float] | None, limit: float | None, reason: str
+) -> None:
+    """A limit alone cannot establish observed spend or a trailing average."""
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import admin
+
+    db = object()
+
+    async def list_for_org(connection, *, org_ids, page, limit):
+        assert connection is db
+        assert (org_ids, page, limit) == ([7], 1, 1)
+        if settings is None:
+            return [], 0
+        return [
+            {
+                "org_id": 7,
+                "org_name": "Research",
+                "plan_name": "default",
+                "plan_display_name": "Default",
+                "budgets": settings,
+            }
+        ], 1
+
+    monkeypatch.setattr(admin_budgets.admin_budgets_service, "list_org_budgets", list_for_org)
+    mounted = FastAPI()
+    mounted.include_router(admin.router, prefix="/api/v1")
+    mounted.dependency_overrides[admin.router.dependencies[0].dependency] = lambda: None
+    mounted.dependency_overrides[admin_budgets.get_auth_principal] = lambda: object()
+    mounted.dependency_overrides[get_db_transaction] = lambda: db
+    with TestClient(mounted) as client:
+        response = client.get("/api/v1/admin/budgets/forecast", params={"org_id": 7})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "org_id": 7,
+        "forecast_available": False,
+        "reason": reason,
+        "monthly_limit_usd": limit,
+        "note": None,
+    }
