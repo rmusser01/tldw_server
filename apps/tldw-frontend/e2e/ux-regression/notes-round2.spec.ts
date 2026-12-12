@@ -113,4 +113,74 @@ test.describe("Notes round 2", () => {
     await expect(dialog).not.toContainText("cloud backup")
     await dialog.getByRole("button", { name: "Cancel" }).click()
   })
+
+  test("R2-XS-01 + R2-XS-03: Open in Notes asks about an unsaved dock edit, and Save & Close carries it to /notes", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    await warmBackendOnce(createSeedApi(request))
+
+    await authedPage.goto("/chat")
+    await authedPage.getByRole("button", { name: "Open Notes Dock" }).first().click()
+    const dock = authedPage.getByRole("dialog", { name: "Notes Dock" })
+    await dock.getByRole("button", { name: "New note" }).click()
+    await dock.getByPlaceholder("Note title...").fill(generateTestId("uxr-r2-dock"))
+    const body = dock.getByPlaceholder("Jot down notes, ideas, or observations...")
+    await body.fill("first body")
+    await dock.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(dock.getByRole("button", { name: "Update", exact: true })).toBeVisible()
+    await body.fill("first body plus an unsaved dock edit")
+
+    await dock.getByRole("button", { name: "Open in Notes" }).click()
+
+    const choice = authedPage.getByRole("dialog", { name: "Unsaved notes" })
+    await expect(choice).toBeVisible()
+    expect(new URL(authedPage.url()).pathname).toBe("/chat")
+    await choice.getByRole("button", { name: "Save & Close" }).click()
+
+    await expect(authedPage).toHaveURL(/\/notes\?note=/)
+    await expect(authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)).toHaveValue("first body plus an unsaved dock edit", {
+      timeout: 30_000,
+    })
+  })
+
+  test("R2-TSK-02: a failed task fetch says so and Retry recovers", async ({ authedPage, serverInfo, request }) => {
+    skipIfServerUnavailable(serverInfo)
+    await warmBackendOnce(createSeedApi(request))
+    let failTasks = true
+    await authedPage.route(/\/api\/v1\/notes\/tasks(\?|$)/, (route) =>
+      failTasks && route.request().method() === "GET"
+        ? route.fulfill({ status: 503, contentType: "application/json", body: '{"detail":"unavailable"}' })
+        : route.continue()
+    )
+
+    await authedPage.goto("/notes?view=tasks")
+
+    await expect(authedPage.getByRole("alert").filter({ hasText: "Couldn't load tasks." })).toBeVisible()
+    await expect(authedPage.getByTestId("notes-tasks-empty")).toHaveCount(0)
+    failTasks = false
+    await authedPage.getByRole("button", { name: "Retry" }).click()
+    await expect(authedPage.getByTestId("notes-tasks-list").or(authedPage.getByTestId("notes-tasks-empty"))).toBeVisible()
+  })
+
+  test("R2-VIS-02: hiding the Inspector with its own button returns focus to the header toggle", async ({
+    authedPage,
+    serverInfo,
+    request,
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+    const api = createSeedApi(request)
+    await warmBackendOnce(api)
+    const note = await (
+      await api.post("/api/v1/notes/", { title: generateTestId("uxr-r2-inspector"), content: "inspector body" })
+    ).json()
+
+    await authedPage.goto(`/notes?note=${encodeURIComponent(String(note.id))}`)
+    await expect(authedPage.getByPlaceholder(NOTE_EDITOR_PLACEHOLDER)).toHaveValue("inspector body", { timeout: 30_000 })
+    await authedPage.getByRole("button", { name: "Hide inspector" }).click()
+
+    await expect(authedPage.getByRole("button", { name: "Toggle note inspector" })).toBeFocused()
+  })
 })
