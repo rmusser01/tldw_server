@@ -214,6 +214,11 @@ const pasteFiles = (el: Element, files: File[], text = '') =>
     }
   })
 
+const noteUpdateCalls = () =>
+  mockBgRequest.mock.calls.filter(
+    ([request]) => request?.path === '/api/v1/notes/22' && String(request?.method).toUpperCase() === 'PUT'
+  )
+
 const uploadCalls = () =>
   mockBgRequest.mock.calls.filter(([request]) => {
     const path = String(request?.path || '')
@@ -360,6 +365,7 @@ describe('NotesManagerPage pasting images', () => {
   it('pasting a screenshot into a saved note uploads it and inserts it at the cursor', async () => {
     renderPage()
     const textarea = await createSavedNote()
+    const updatesBefore = noteUpdateCalls().length
 
     pasteFiles(textarea, [png()])
 
@@ -368,6 +374,9 @@ describe('NotesManagerPage pasting images', () => {
     expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
     const form = uploadCalls()[0][0].body as FormData
     expect((form.get('file') as File).name).toMatch(/^screenshot-\d{8}-\d{6}\.png$/)
+    // An existing note stays the user's to save.
+    await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalledWith(expect.stringContaining('Uploaded')))
+    expect(noteUpdateCalls()).toHaveLength(updatesBefore)
   })
 
   it('pastes text when clipboard has image and text', async () => {
@@ -454,6 +463,18 @@ describe('NotesManagerPage pasting images', () => {
     )
     expect(createCall?.[0]?.body?.title).toMatch(/^screenshot-\d{8}-\d{6}$/)
     expect(createCall?.[0]?.body?.auto_title).toBeUndefined()
+  })
+
+  it('saves a note the paste created again once the image is in', async () => {
+    renderPage()
+
+    pasteFiles(getTextarea(), [png()])
+
+    await waitFor(() =>
+      expect(
+        noteUpdateCalls().some(([request]) => String(request?.body?.content).includes(UPLOAD_MARKDOWN))
+      ).toBe(true)
+    )
   })
 
   it('removes the placeholder and warns when the auto-save fails', async () => {

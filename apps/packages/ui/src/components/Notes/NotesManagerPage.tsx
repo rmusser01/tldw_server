@@ -2363,6 +2363,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         if (next != null && next !== ed.contentRef.current) writeContentKeepingCaret(next)
       }
 
+      let createdForUpload = false
       if (ed.selectedIdRef.current == null) {
         const draftOnlyPlaceholders =
           placeholders.reduce((text, placeholder) => text.replace(placeholder, ''), ed.contentRef.current).trim() === ''
@@ -2383,6 +2384,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           }))
           return
         }
+        createdForUpload = true
       }
 
       const noteId = String(ed.selectedIdRef.current)
@@ -2422,6 +2424,12 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           if (next != null) inserted += 1
           else notInserted += 1
         }
+      }
+
+      if (createdForUpload && inserted > 0 && String(ed.selectedIdRef.current) === noteId) {
+        // The auto-save stored the placeholder; store the image link too. If this
+        // save fails the note just stays unsaved, as after any failed save.
+        await ed.saveNoteRef.current?.({ showSuccessMessage: false })
       }
 
       if (inserted + notInserted === 0) {
