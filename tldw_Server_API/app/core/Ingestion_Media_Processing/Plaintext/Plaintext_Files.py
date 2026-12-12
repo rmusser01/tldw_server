@@ -146,6 +146,44 @@ def _xml_to_text_simple(element):
 
 # ───────────────────────────  Conversion Function ───────────────────────────
 
+def _convert_html_document(html_content: str) -> tuple[str, str | None, str]:
+    """Read metadata before filtering the body for Markdown, using one HTML parse."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import get_default_file_validator
+
+    validator = get_default_file_validator()
+    config = validator.get_media_config("html") or {}
+    title, author = None, "Unknown"
+    try:
+        soup = BeautifulSoup(html_content, "html.parser")
+        for tag in soup.find_all(["script", "style", "noscript"]):
+            tag.decompose()
+        for comment in soup.find_all(string=lambda text: isinstance(text, Comment)):
+            with contextlib.suppress(AttributeError, TypeError, ValueError):
+                comment.extract()
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        # Keep the validator's block-stripping fallback when a parse fails.
+        markup = validator.sanitize_html_content(html_content, config) if config.get("sanitize") else html_content
+    else:
+        title_tag = soup.find("title")
+        if title_tag and title_tag.string:
+            title = title_tag.string.strip()
+        author_tag = soup.find("meta", attrs={"name": "author"})
+        if author_tag and author_tag.get("content"):
+            author = author_tag["content"].strip()
+        if soup.head:
+            soup.head.decompose()
+        elif title_tag:
+            title_tag.decompose()
+        markup = str(soup.body or soup)
+        if config.get("sanitize"):
+            markup = validator.clean_html_fragment(markup, config)
+
+    converter = html2text.HTML2Text()
+    converter.ignore_links = False
+    converter.body_width = 0
+    return converter.handle(markup), title, author
+
+
 def convert_document_to_text(
     file_path: Path,
     base_dir: Optional[Path] = None,
@@ -233,39 +271,7 @@ def convert_document_to_text(
                 log_counter("json_conversion_error", labels={"file_path": str(file_path), "error": "JSONDecodeError"})
         elif extension in ['.html', '.htm', '.xhtml']:
             source_format_used = 'html'
-            h = html2text.HTML2Text()
-            h.ignore_links = False # Keep links as text
-            h.body_width = 0 # Don't wrap lines
-            html_content = _read_text(file_path, base_dir)
-            # Defense-in-depth: strip script/style/noscript tags and comments before conversion
-            soup = None
-            try:
-                soup = BeautifulSoup(html_content, 'html.parser')
-                for tag_name in ('script', 'style', 'noscript'):
-                    for t in soup.find_all(tag_name):
-                        try:
-                            t.decompose()
-                        except (AttributeError, TypeError, ValueError):
-                            with contextlib.suppress(AttributeError, TypeError, ValueError):
-                                t.extract()
-                for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
-                    with contextlib.suppress(AttributeError, TypeError, ValueError):
-                        c.extract()
-                sanitized_html = str(soup)
-            except (AttributeError, RuntimeError, TypeError, ValueError):
-                # Fallback: use original content if BeautifulSoup fails
-                soup = None
-                sanitized_html = html_content
-            content = h.handle(sanitized_html) # Convert to Markdown
-            # Try extracting title/author — from the SAME soup (the original
-            # HTML was parsed once above; a second full parse doubled the cost
-            # of every HTML document ingest).
-            if soup is not None:
-                title_tag = soup.find('title')
-                extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
-                meta_author_tag = soup.find('meta', attrs={'name': 'author'})
-                if meta_author_tag and meta_author_tag.get('content'):
-                    extracted_author = meta_author_tag['content'].strip()
+            content, extracted_title, extracted_author = _convert_html_document(_read_text(file_path, base_dir))
             raw_metadata = {'html_title': extracted_title, 'html_author': extracted_author}
             log_counter("html_conversion_success", labels={"file_path": str(file_path)})
         elif extension == '.xml':
