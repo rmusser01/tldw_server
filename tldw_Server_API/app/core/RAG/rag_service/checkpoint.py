@@ -17,12 +17,19 @@ import os
 import re
 import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import ExitStack
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 from pydantic import BaseModel, Field
+
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
+
+from .batch_checkpoint import BatchAccess, owner_key, partition, terminal_results
 
 
 class CheckpointData(BaseModel):
@@ -32,6 +39,7 @@ class CheckpointData(BaseModel):
 
     Attributes:
         checkpoint_id: Unique identifier for this checkpoint.
+        owner_user_id: Authenticated owner of a partitioned RAG batch.
         task_type: Type of task (e.g., "ingestion", "embedding", "evaluation").
         created_at: ISO timestamp when the checkpoint was created.
         updated_at: ISO timestamp when the checkpoint was last updated.
@@ -45,6 +53,7 @@ class CheckpointData(BaseModel):
     model_config = {"frozen": True}
 
     checkpoint_id: str = Field(..., description="Unique checkpoint identifier")
+    owner_user_id: int | None = Field(default=None, gt=0, strict=True)
     task_type: str = Field(..., description="Type of task")
     created_at: str = Field(..., description="Creation timestamp (ISO)")
     updated_at: str = Field(..., description="Last update timestamp (ISO)")
@@ -109,6 +118,9 @@ class CheckpointManager:
         total_items: int,
         config: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        *,
+        owner_user_id: int | None = None,
+        execution_stack: ExitStack | None = None,
     ) -> CheckpointData:
         """Create a new checkpoint.
 
@@ -117,6 +129,8 @@ class CheckpointManager:
             total_items: Total number of items to process.
             config: Configuration for the task.
             metadata: Additional metadata.
+            owner_user_id: Trusted account for new RAG batches.
+            execution_stack: Own the execution lock from before publication until request cleanup.
 
         Returns:
             New CheckpointData instance.
@@ -125,8 +139,13 @@ class CheckpointManager:
         safe_task_type = self._safe_checkpoint_component(task_type, fallback="task")
         checkpoint_id = f"{safe_task_type}_{uuid.uuid4().hex[:8]}"
 
+        if owner_user_id is not None:
+            if task_type != "rag_batch":
+                raise ValueError("Only RAG batches support owner partitions")
+            checkpoint_id = f"rag_batch_{owner_key(owner_user_id)}_{uuid.uuid4().hex}"
         checkpoint = CheckpointData(
             checkpoint_id=checkpoint_id,
+            owner_user_id=owner_user_id,
             task_type=task_type,
             created_at=now,
             updated_at=now,
@@ -137,6 +156,8 @@ class CheckpointManager:
             metadata=metadata or {},
         )
 
+        if execution_stack is not None:
+            execution_stack.enter_context(self.execution_lock(checkpoint_id))
         self._save_atomic(checkpoint)
         logger.info(
             f"Created checkpoint {checkpoint_id} for {task_type} "
@@ -149,38 +170,36 @@ class CheckpointManager:
         checkpoint: CheckpointData,
         result: dict[str, Any],
     ) -> CheckpointData:
-        """Save progress with a new result (immutable update).
+        """Commit one result using the same write policy as a batch."""
+        return self.save_batch_progress(checkpoint, [result])
 
-        New results are appended to a JSONL sidecar file so that each
-        save is O(1) instead of copying the entire results list.
-        The in-memory ``results`` list is kept empty during incremental
-        saves to avoid O(N^2) memory; full results are reconstituted
-        from the sidecar on ``load()``.
+    def execution_lock(self, checkpoint_id: str) -> FileLock:
+        """Exclude other executors while a batch is live. The OS releases this lock on process exit."""
+        return FileLock(self._batch_path(checkpoint_id, ".run.lock"), timeout=0)
 
-        Args:
-            checkpoint: Current checkpoint data.
-            result: New result to add.
-
-        Returns:
-            Updated CheckpointData instance (new object).
-        """
-        updated = CheckpointData(
-            checkpoint_id=checkpoint.checkpoint_id,
-            task_type=checkpoint.task_type,
-            created_at=checkpoint.created_at,
-            updated_at=datetime.now(timezone.utc).isoformat(),
-            total_items=checkpoint.total_items,
-            completed_items=checkpoint.completed_items + 1,
-            results=[],
-            config=checkpoint.config,
-            metadata=checkpoint.metadata,
-        )
-
-        # Append only the new result to the sidecar; write the checkpoint
-        # JSON without the full results list to keep it small on disk.
-        self._append_results(checkpoint.checkpoint_id, [result])
-        self._save_atomic(updated, exclude_results=True)
-        return updated
+    def _save_rag_batch(self, checkpoint: CheckpointData, results: list[dict[str, Any]]) -> CheckpointData:
+        """Compact the bounded batch (at most 100 queries) into one atomic snapshot."""
+        key = checkpoint.checkpoint_id
+        with FileLock(self._batch_path(key, ".progress.lock"), timeout=5):
+            current = self.load_by_id(key)
+            if (
+                current.task_type != "rag_batch"
+                or current.owner_user_id != checkpoint.owner_user_id
+                or current.config != checkpoint.config
+                or current.metadata != checkpoint.metadata
+                or current.created_at != checkpoint.created_at
+            ):
+                raise ValueError("Checkpoint identity changed")
+            merged = terminal_results(chain(current.results, results), current.total_items)
+            if merged == current.results:
+                return current
+            updated = current.model_copy(update={
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "completed_items": len(merged),
+                "results": merged,
+            })
+            self._save_atomic(updated)
+            return updated
 
     def save_batch_progress(
         self,
@@ -189,9 +208,8 @@ class CheckpointManager:
     ) -> CheckpointData:
         """Save progress with multiple results at once.
 
-        Like ``save_progress``, keeps the in-memory ``results`` list
-        empty to avoid quadratic memory growth; results are appended
-        to the JSONL sidecar only.
+        RAG batches commit one bounded snapshot. Other tasks keep results
+        in the append-only JSONL sidecar to avoid quadratic growth.
 
         Args:
             checkpoint: Current checkpoint data.
@@ -202,6 +220,8 @@ class CheckpointManager:
         """
         if not results:
             return checkpoint
+        if checkpoint.task_type == "rag_batch":
+            return self._save_rag_batch(checkpoint, results)
 
         updated = CheckpointData(
             checkpoint_id=checkpoint.checkpoint_id,
@@ -219,7 +239,7 @@ class CheckpointManager:
         self._save_atomic(updated, exclude_results=True)
         return updated
 
-    def load(self, checkpoint_path: Path | str) -> CheckpointData:
+    def load(self, checkpoint_path: Path | str, *, access: BatchAccess | None = None) -> CheckpointData:
         """Load a checkpoint from file.
 
         If a JSONL results sidecar exists, results are reconstituted from
@@ -248,21 +268,29 @@ class CheckpointManager:
             msg = f"Invalid checkpoint file: {e}"
             raise ValueError(msg) from e
 
-        # Reconstitute results from sidecar if they were stripped from the
-        # main checkpoint JSON to save space.
-        checkpoint_id = data.get("checkpoint_id", "")
-        if not data.get("results") and checkpoint_id:
-            sidecar = self._get_results_path(checkpoint_id)
-            if sidecar.exists():
-                results: list[dict[str, Any]] = []
-                for line in sidecar.read_text().splitlines():
-                    line = line.strip()
-                    if line:
-                        try:
-                            results.append(json.loads(line))
-                        except json.JSONDecodeError:
-                            continue
-                data["results"] = results
+        if not isinstance(data, dict):
+            raise ValueError("Invalid checkpoint file")
+        checkpoint_id = data.get("checkpoint_id")
+        if not isinstance(checkpoint_id, str) or not _SAFE_ID_RE.fullmatch(checkpoint_id):
+            raise ValueError("Invalid checkpoint file identity")
+        if path != self._get_checkpoint_path(checkpoint_id):
+            raise ValueError("Checkpoint identity does not match its path")
+        if access is not None:
+            access.authorize(data)
+        if data.get("task_type") == "rag_batch":
+            config = data.get("config")
+            queries = config.get("queries") if isinstance(config, dict) else None
+            if not isinstance(queries, list) or len(queries) > 100 or not all(isinstance(q, str) for q in queries):
+                raise ValueError("Invalid RAG batch queries")
+            inline = data.get("results") or []
+            if not isinstance(inline, list):
+                raise ValueError("Invalid RAG batch results")
+            records = chain(inline, self._read_sidecar(checkpoint_id))
+            data["results"] = terminal_results(records, len(queries))
+            data["completed_items"] = len(data["results"])
+            data["total_items"] = len(queries)
+        elif not data.get("results"):
+            data["results"] = list(self._read_sidecar(checkpoint_id))
 
         try:
             return CheckpointData(**data)
@@ -270,7 +298,18 @@ class CheckpointManager:
             msg = f"Invalid checkpoint file: {e}"
             raise ValueError(msg) from e
 
-    def load_by_id(self, checkpoint_id: str) -> CheckpointData:
+    def _read_sidecar(self, checkpoint_id: str) -> Iterator[Any]:
+        """Read complete historical records, preserving valid lines before a torn tail."""
+        sidecar = self._get_results_path(checkpoint_id)
+        if sidecar.exists():
+            with sidecar.open("rb") as stream:
+                for line in stream:
+                    try:
+                        yield json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+
+    def load_by_id(self, checkpoint_id: str, *, access: BatchAccess | None = None) -> CheckpointData:
         """Load a checkpoint by its ID.
 
         Args:
@@ -283,10 +322,15 @@ class CheckpointManager:
             FileNotFoundError: If checkpoint doesn't exist.
             ValueError: If checkpoint_id contains unsafe characters.
         """
-        if not _SAFE_ID_RE.match(checkpoint_id):
+        if not _SAFE_ID_RE.fullmatch(checkpoint_id) or len(checkpoint_id) > 180:
             raise ValueError(f"Invalid checkpoint ID: {checkpoint_id}")
+        if access is not None:
+            access.check_partition(checkpoint_id)
         path = self._get_checkpoint_path(checkpoint_id)
-        return self.load(path)
+        checkpoint = self.load(path, access=access)
+        if checkpoint.checkpoint_id != checkpoint_id:
+            raise ValueError("Checkpoint ID mismatch")
+        return checkpoint
 
     def exists(self, checkpoint_id: str) -> bool:
         """Check if a checkpoint exists.
@@ -346,7 +390,7 @@ class CheckpointManager:
         """
         checkpoints: list[CheckpointData] = []
 
-        for path in self.checkpoint_dir.glob("*.json"):
+        for path in chain(self.checkpoint_dir.glob("*.json"), self.checkpoint_dir.glob("owners/*/*.json")):
             try:
                 checkpoint = self.load(path)
                 if task_type is None or checkpoint.task_type == task_type:
@@ -407,11 +451,24 @@ class CheckpointManager:
 
     def _get_checkpoint_path(self, checkpoint_id: str) -> Path:
         """Get the file path for a checkpoint ID."""
-        return self._resolve_checkpoint_path(f"{checkpoint_id}.json")
+        return self._batch_path(checkpoint_id, ".json")
+
+    def _batch_path(self, checkpoint_id: str, suffix: str) -> Path:
+        """Use a fixed partition parsed only from canonical scoped IDs. Reject links between owners."""
+        if not _SAFE_ID_RE.fullmatch(checkpoint_id):
+            raise ValueError("Invalid checkpoint ID")
+        directory = self.checkpoint_dir
+        if key := partition(checkpoint_id):
+            directory = directory / "owners" / key
+        raw = directory / f"{checkpoint_id}{suffix}"
+        path = self._resolve_checkpoint_path(raw)
+        if path != raw:
+            raise ValueError("Checkpoint path must be canonical")
+        return path
 
     def _get_results_path(self, checkpoint_id: str) -> Path:
         """Get the JSONL sidecar path for checkpoint results."""
-        return self._resolve_checkpoint_path(f"{checkpoint_id}.results.jsonl")
+        return self._batch_path(checkpoint_id, ".results.jsonl")
 
     @staticmethod
     def _safe_checkpoint_component(value: str, *, fallback: str) -> str:
@@ -465,6 +522,7 @@ class CheckpointManager:
         """
         target_path = self._get_checkpoint_path(checkpoint.checkpoint_id)
 
+        target_path.parent.mkdir(parents=True, exist_ok=True)
         data = checkpoint.model_dump()
         if exclude_results:
             data["results"] = []
@@ -473,12 +531,15 @@ class CheckpointManager:
         fd, temp_path = tempfile.mkstemp(
             suffix=".tmp",
             prefix="checkpoint_",
-            dir=self.checkpoint_dir,
+            dir=target_path.parent,
         )
 
         try:
             with os.fdopen(fd, "w") as f:
                 json.dump(data, f, indent=2)
+                if checkpoint.task_type == "rag_batch":
+                    f.flush()
+                    os.fsync(f.fileno())
 
             # Atomic rename
             Path(temp_path).replace(target_path)

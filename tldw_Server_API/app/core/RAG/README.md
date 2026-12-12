@@ -65,6 +65,10 @@ Search and generation routes:
 - `POST /api/v1/rag/search/stream`: NDJSON streaming search for generated answers.
 - `POST /api/v1/rag/batch`: concurrent multi-query RAG search.
 - `POST /api/v1/rag/batch/resume/{checkpoint_id}`: resume a checkpointed batch run.
+  - New checkpoints use the authenticated owner’s storage partition. Only the owner or an explicitly authorized platform administrator can resume a bound checkpoint. Saved credential memberships are revalidated before execution.
+  - Missing and inaccessible IDs return the same 404. An active executor holds a process lock, so a competing authorized request receives 409 and can retry later. Workers must share the same checkpoint directory on a filesystem that supports OS file locks.
+  - Historical files with saved credential ownership retain that scope. Files without ownership are usable in place only under the configured single-user identity. Multi-user deployments must start a new batch for such files.
+  - Progress uses the first terminal result per original query index, including errors. Interrupted legacy JSONL and inline records are reconciled before deciding what to run. A response reports the newly processed queries, or the full saved counts with empty results when already complete.
 - `GET /api/v1/rag/simple`: lightweight convenience search.
 - `GET /api/v1/rag/advanced`: convenience search with common advanced options enabled.
 

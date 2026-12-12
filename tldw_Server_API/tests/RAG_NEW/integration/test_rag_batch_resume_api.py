@@ -344,8 +344,8 @@ def test_rag_batch_resume_rejects_owner_mismatch_before_complete_response_or_run
         f"/api/v1/rag/batch/resume/{checkpoint.checkpoint_id}"
     )
 
-    assert response.status_code == 403
-    assert response.json()["detail"] == "checkpoint_owner_forbidden"
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Checkpoint not found."
     assert _RecordingRuntime.instances == []
 
 
@@ -576,8 +576,8 @@ def test_rag_batch_resume_rejects_present_but_malformed_scope(
         f"/api/v1/rag/batch/resume/{checkpoint.checkpoint_id}"
     )
 
-    assert response.status_code == 403
-    assert response.json()["detail"] == "credential_scope_invalid"
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Checkpoint not found."
     assert _RecordingRuntime.instances == []
 
 
@@ -833,6 +833,12 @@ def test_rag_batch_legacy_checkpoint_uses_server_runtime_scope(
     monkeypatch,
     tmp_path,
 ):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "AUTH_MODE", "single_user")
+    owner = settings.SINGLE_USER_FIXED_ID
+    _override_user(owner)
     cp_mod = _set_checkpoint_dir(monkeypatch, tmp_path)
     checkpoint = cp_mod.CheckpointManager().create(
         "rag_batch",
@@ -840,7 +846,7 @@ def test_rag_batch_legacy_checkpoint_uses_server_runtime_scope(
         config={"queries": ["resume me"], "max_concurrent": 1},
     )
     _override_principal(
-        _user_principal(42, permissions=["media.read", "system.configure"])
+        _user_principal(owner, permissions=["media.read", "system.configure"])
     )
     _install_recording_runtime(monkeypatch)
 
@@ -920,8 +926,8 @@ def test_rag_batch_legacy_checkpoint_denies_ordinary_principal_before_runtime(
     finally:
         logger.remove(sink_id)
 
-    assert response.status_code == 403
-    assert response.json()["detail"] == "checkpoint_owner_forbidden"
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Checkpoint not found."
     assert _RecordingRuntime.instances == []
     assert server_fallback_calls == []
     assert provider_calls == []

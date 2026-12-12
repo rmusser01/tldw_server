@@ -690,43 +690,30 @@ async def test_checkpoint_batch_cancellation_waits_for_started_queries(
 
 @pytest.mark.asyncio
 async def test_resume_batch_passes_ephemeral_runtime_without_checkpoint_storage(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
 ) -> None:
-    from tldw_Server_API.app.core.RAG.rag_service import checkpoint as checkpoint_module
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
 
     bundle = _bundle("standard")
     captured: dict[str, Any] = {}
-    checkpoint = SimpleNamespace(
-        is_complete=False,
-        total_items=1,
-        completed_items=0,
-        config={"queries": ["remaining"], "max_concurrent": 1},
-        results=[],
-    )
     _install_runtime(monkeypatch)
-
-    class FakeCheckpointManager:
-        def load_by_id(self, checkpoint_id: str) -> Any:
-            assert checkpoint_id == "checkpoint-1"  # nosec B101
-            return checkpoint
-
-        def save_progress(self, state: Any, payload: dict[str, Any]) -> Any:
-            return state
-
-        def save_batch_progress(self, state: Any, payload: list[dict[str, Any]]) -> Any:
-            return state
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "single_user")
+    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 42)
+    monkeypatch.setattr(CheckpointManager, "DEFAULT_CHECKPOINT_DIR", tmp_path)
+    manager = CheckpointManager()
+    checkpoint = manager.create("rag_batch", 1, config={"queries": ["remaining"], "max_concurrent": 1})
 
     async def fake_batch_pipeline(**kwargs: Any) -> list[UnifiedSearchResult]:
         captured.update(kwargs)
         return [_result()]
 
-    monkeypatch.setattr(checkpoint_module, "CheckpointManager", FakeCheckpointManager)
     monkeypatch.setattr(rag_endpoint, "_build_resume_batch_request", lambda *args, **kwargs: object())
     monkeypatch.setattr(rag_endpoint, "_build_batch_request_bundle", lambda *args, **kwargs: bundle)
     monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.unified_batch_pipeline", fake_batch_pipeline)
 
     await rag_endpoint.resume_batch_endpoint(
-        checkpoint_id="checkpoint-1",
+        checkpoint_id=checkpoint.checkpoint_id,
         request_raw=_request("/api/v1/rag/batch/resume/checkpoint-1"),
         response=Response(),
         background_tasks=BackgroundTasks(),
@@ -743,7 +730,7 @@ async def test_resume_batch_passes_ephemeral_runtime_without_checkpoint_storage(
 
     runtime = _RecordingRuntime.created[0]
     assert captured["credential_runtime"] is runtime  # nosec B101
-    assert "credential_runtime" not in checkpoint.config  # nosec B101
+    assert "credential_runtime" not in manager.load_by_id(checkpoint.checkpoint_id).config  # nosec B101
     assert runtime.scope["user_id"] is None  # nosec B101
     assert runtime.scope["team_ids"] == []  # nosec B101
     assert runtime.scope["org_ids"] == []  # nosec B101
