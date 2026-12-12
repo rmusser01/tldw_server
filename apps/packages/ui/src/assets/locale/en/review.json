@@ -291,6 +291,7 @@
     "noContent": "No content available",
     "collapse": "Collapse",
     "expand": "Expand",
+    "contentRegionLabel": "{{title}} content",
     "expandAllContent": "Expand all content",
     "collapseAllContent": "Collapse all content",
     "expandAllAnalysis": "Expand all analysis",
