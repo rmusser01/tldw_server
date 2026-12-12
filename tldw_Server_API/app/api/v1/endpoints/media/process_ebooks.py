@@ -62,7 +62,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.pipeline import (
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Upload_Sink import FileValidator
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import resolve_service_prompt
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
+from tldw_Server_API.app.core.Ingestion_Media_Processing.download_batch import download_urls
 import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _input_sourcing
 
 router = APIRouter()
@@ -290,19 +290,8 @@ async def process_ebooks_endpoint(
                 "Attempting to download {} EPUB URL(s) asynchronously...",
                 len(form_data.urls),
             )
-            download_url_async = _download_utils.download_url_async
-            download_tasks = [
-                download_url_async(
-                    client=None,
-                    url=url,
-                    target_dir=temp_dir_path,
-                    allowed_extensions={".epub"},
-                )
-                for url in form_data.urls
-            ]
-            download_results = await asyncio.gather(
-                *download_tasks,
-                return_exceptions=True,
+            download_results = await download_urls(
+                form_data.urls, target_dir=temp_dir_path, allowed_extensions={".epub"}
             )
 
             for url, result in zip(form_data.urls, download_results):

@@ -55,7 +55,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.pipeline import (
 )
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import resolve_service_prompt
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
+from tldw_Server_API.app.core.Ingestion_Media_Processing.download_batch import download_urls
 import tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing as _input_sourcing
 
 router = APIRouter()
@@ -247,109 +247,78 @@ async def process_documents_endpoint(
                 "Attempting to download {} document URLs asynchronously...",
                 len(form_data.urls),
             )
-            download_tasks: list[asyncio.Task[Path]] = []
-            url_task_map: dict[asyncio.Task[Path], str] = {}
-
-            allowed_ext_set = set(ALLOWED_DOC_EXTENSIONS)
-
-            download_url_async = _download_utils.download_url_async
-
-            download_tasks = [
-                download_url_async(
-                    client=None,
-                    url=url,
-                    target_dir=temp_dir,
-                    allowed_extensions=allowed_ext_set,
-                    check_extension=True,
-                    # Disallow only clearly unsupported/generic types. Allow HTML/XHTML/XML
-                    # types here because this endpoint handles .html/.htm/.xml content.
-                    disallow_content_types={
-                        "application/msword",
-                        "application/octet-stream",
-                    },
-                )
-                for url in form_data.urls
-            ]
-
-            url_task_map = dict(zip(download_tasks, form_data.urls))
-
-            if download_tasks:
-                download_results = await asyncio.gather(
-                    *download_tasks,
-                    return_exceptions=True,
-                )
-            else:
-                download_results: list[Any] = []
-
-            if download_tasks:
-                for task, result in zip(download_tasks, download_results):
-                    original_url = url_task_map.get(task, "Unknown URL")
-
-                    if isinstance(result, Path):
-                        downloaded_path = result
-                        local_paths_to_process.append((original_url, downloaded_path))
-                        source_map[original_url] = downloaded_path
-                        logger.debug(
-                            "Prepared downloaded URL for processing: {} -> {}",
-                            original_url,
-                            downloaded_path,
-                        )
-                    elif isinstance(result, Exception):
-                        error = result
-                        logger.error(
-                            "Download or preparation failed for URL {}: {}",
-                            original_url,
-                            error,
-                            exc_info=False,
-                        )
-                        err_detail = "Download/preparation failed"
-                        batch_result["results"].append(
-                            {
-                                "status": "Error",
-                                "input_ref": original_url,
-                                "error": err_detail,
-                                "media_type": "document",
-                                "processing_source": None,
-                                "metadata": {},
-                                "content": None,
-                                "chunks": None,
-                                "analysis": None,
-                                "keywords": form_data.keywords,
-                                "warnings": None,
-                                "analysis_details": {},
-                                "db_id": None,
-                                "db_message": "Processing only endpoint.",
-                                "segments": None,
-                            }
-                        )
-                        batch_result["errors"].append(f"{original_url}: {err_detail}")
-                    else:
-                        logger.error(
-                            "Unexpected result type '{}' for URL download task: {}",
-                            type(result),
-                            original_url,
-                        )
-                        err_detail = f"Unexpected download result type: {type(result).__name__}"
-                        batch_result["results"].append(
-                            {
-                                "status": "Error",
-                                "input_ref": original_url,
-                                "error": err_detail,
-                                "media_type": "document",
-                                "processing_source": None,
-                                "metadata": {},
-                                "content": None,
-                                "chunks": None,
-                                "analysis": None,
-                                "keywords": form_data.keywords,
-                                "warnings": None,
-                                "analysis_details": {},
-                                "db_id": None,
-                                "db_message": "Processing only endpoint.",
-                                "segments": None,
-                            }
-                        )
-                        batch_result["errors"].append(f"{original_url}: {err_detail}")
+            download_results = await download_urls(
+                form_data.urls,
+                target_dir=temp_dir,
+                allowed_extensions=set(ALLOWED_DOC_EXTENSIONS),
+                disallow_content_types={"application/msword", "application/octet-stream"},
+            )
+            for original_url, result in zip(form_data.urls, download_results):
+                if isinstance(result, Path):
+                    downloaded_path = result
+                    local_paths_to_process.append((original_url, downloaded_path))
+                    source_map[original_url] = downloaded_path
+                    logger.debug(
+                        "Prepared downloaded URL for processing: {} -> {}",
+                        original_url,
+                        downloaded_path,
+                    )
+                elif isinstance(result, Exception):
+                    error = result
+                    logger.error(
+                        "Download or preparation failed for URL {}: {}",
+                        original_url,
+                        error,
+                        exc_info=False,
+                    )
+                    err_detail = "Download/preparation failed"
+                    batch_result["results"].append(
+                        {
+                            "status": "Error",
+                            "input_ref": original_url,
+                            "error": err_detail,
+                            "media_type": "document",
+                            "processing_source": None,
+                            "metadata": {},
+                            "content": None,
+                            "chunks": None,
+                            "analysis": None,
+                            "keywords": form_data.keywords,
+                            "warnings": None,
+                            "analysis_details": {},
+                            "db_id": None,
+                            "db_message": "Processing only endpoint.",
+                            "segments": None,
+                        }
+                    )
+                    batch_result["errors"].append(f"{original_url}: {err_detail}")
+                else:
+                    logger.error(
+                        "Unexpected result type '{}' for URL download task: {}",
+                        type(result),
+                        original_url,
+                    )
+                    err_detail = f"Unexpected download result type: {type(result).__name__}"
+                    batch_result["results"].append(
+                        {
+                            "status": "Error",
+                            "input_ref": original_url,
+                            "error": err_detail,
+                            "media_type": "document",
+                            "processing_source": None,
+                            "metadata": {},
+                            "content": None,
+                            "chunks": None,
+                            "analysis": None,
+                            "keywords": form_data.keywords,
+                            "warnings": None,
+                            "analysis_details": {},
+                            "db_id": None,
+                            "db_message": "Processing only endpoint.",
+                            "segments": None,
+                        }
+                    )
+                    batch_result["errors"].append(f"{original_url}: {err_detail}")
 
         # --- Check if any files are ready for processing ---
         if not local_paths_to_process:
