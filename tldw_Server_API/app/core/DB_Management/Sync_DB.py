@@ -2487,6 +2487,14 @@ def _blob_object_fingerprint_from_row(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class SyncRestoreCandidateRange:
+    first_cursor: int
+    last_cursor: int
+    count: int
+    payload_bytes: int
+
+
 class SyncDatabase:
     """Focused DB_Management helper for Sync v2 per-user storage."""
 
@@ -2583,6 +2591,10 @@ class SyncDatabase:
                 self._ensure_key_record_rotation_columns(connection=conn)
             self._preflight_notes_attachment_bootstrap_tables(connection=conn)
             self._create_schema_tables(schema, connection=conn)
+            if self.backend_type == BackendType.POSTGRESQL:
+                from .sync_restore_attachments import ensure_restore_attachment_parser
+
+                self._restore_attachment_parser_sql = ensure_restore_attachment_parser(self, connection=conn)
             self._ensure_device_lifecycle_columns(connection=conn)
             self._ensure_device_lifecycle_tables(connection=conn)
             self._ensure_background_sync_tables(connection=conn)
@@ -9174,6 +9186,98 @@ class SyncDatabase:
             )
         )
         return _envelope_from_row(row) if row is not None else None
+
+    def _restore_key_pairs_sql(self) -> str:
+        """Expand a single bound JSON array of key pairs without exceeding driver parameter limits."""
+        if self.backend_type == BackendType.POSTGRESQL:
+            return "SELECT value->>0, value->>1 FROM jsonb_array_elements(CAST(? AS jsonb))"
+        return "SELECT json_extract(value,'$[0]'), json_extract(value,'$[1]') FROM json_each(?)"
+
+    def restore_candidate_ranges(
+        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], *, connection: Any = None,
+    ) -> dict[SyncDomain, SyncRestoreCandidateRange]:
+        """Aggregate the same accepted, visible history used by the preview limits and cursor ranges."""
+        keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
+        if not keys:
+            return {}
+        sql = f"""
+            WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()})
+            SELECT e.domain, MIN(e.server_sequence) AS first_cursor, MAX(e.server_sequence) AS last_cursor,
+                   COUNT(*) AS n, SUM(COALESCE(e.payload_size_bytes, 0)) AS payload_bytes
+              FROM sync_envelopes e JOIN allowed a
+                ON a.domain=e.domain AND CAST(a.version AS INTEGER)=e.adapter_version
+             WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0
+             GROUP BY e.domain
+        """  # nosec B608 - fixed native JSON-table expression, all data is bound.
+        rows = self.execute(sql, (json.dumps(keys), dataset_id), connection=connection).rows
+        return {
+            row["domain"]: SyncRestoreCandidateRange(
+                int(row["first_cursor"]), int(row["last_cursor"]), int(row["n"]), int(row["payload_bytes"]),
+            ) for row in rows
+        }
+
+    def list_restore_object_heads(
+        self, dataset_id: str, versions: Mapping[SyncDomain, Sequence[int]], object_ids: set[str],
+        *, limit: int, connection: Any = None,
+    ) -> list[SyncEnvelope]:
+        """Pick eligible heads by cursor before loading fields required to order the selected actions."""
+        keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
+        if not keys:
+            return []
+        params: list[Any] = [json.dumps(keys), dataset_id]
+        selected_sql = ""
+        if object_ids:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # Such values cannot match a PostgreSQL TEXT identity. JSONB rejects
+                # them even when a different identity in the selection is valid.
+                object_ids = {key for key in object_ids if not re.search(r"[\x00\ud800-\udfff]", key)}
+                if not object_ids:
+                    return []
+                selected = "SELECT jsonb_array_elements_text(CAST(? AS jsonb))"
+            else:
+                selected = "SELECT value FROM json_each(?)"
+            selected_sql = f" AND e.entity_id IN ({selected})"
+            params.append(json.dumps(sorted(object_ids)))
+        params.append(limit)
+        # Opaque note, conversation, media and message bodies never participate in dependency ordering.
+        # Other domains may supply relationship IDs inside their payload.
+        needs_payload = "e.domain NOT IN ('notes.note','chat.conversation','chat.message','media.item','source_cache.entry')"
+        sql = f"""
+            WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()}),
+            heads AS (
+                SELECT MAX(e.server_sequence) AS seq
+                  FROM sync_envelopes e JOIN allowed a
+                    ON a.domain=e.domain AND CAST(a.version AS INTEGER)=e.adapter_version
+                 WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0
+                   AND COALESCE(e.apply_status,'pending') <> 'superseded' {selected_sql}
+                 GROUP BY e.domain,e.entity_id
+                 ORDER BY seq LIMIT ?
+            )
+            SELECT e.server_sequence, e.dataset_id, e.domain, e.entity_id, e.operation, e.client_envelope_id,
+                   e.status, e.apply_status, e.deleted, e.adapter_version, e.schema_version, e.parent_id,
+                   e.mutation_group_id, e.mutation_step, e.mutation_step_count, e.mutation_plan_hash,
+                   e.base_version, e.entity_version, e.object_revision, e.base_object_revision, e.base_object_hash,
+                   e.payload_hash, e.payload_size_bytes,
+                   CASE WHEN {needs_payload} THEN e.payload_json END AS payload_json,
+                   CASE WHEN {needs_payload} THEN e.payload_clear_json END AS payload_clear_json
+              FROM heads JOIN sync_envelopes e ON e.server_sequence=heads.seq
+             ORDER BY heads.seq
+        """  # nosec B608 - fixed projection and selection fragments.
+        return [_envelope_from_row(row) for row in self.execute(sql, tuple(params), connection=connection).rows]
+
+    def restore_object_states(
+        self, dataset_id: str, identities: Sequence[tuple[SyncDomain, str]], *, connection: Any = None,
+    ) -> dict[tuple[SyncDomain, str], SyncObjectState]:
+        """Read states for the selected actions, including any expanded mutation-group members."""
+        if not identities:
+            return {}
+        sql = f"""
+            WITH wanted(domain, object_id) AS ({self._restore_key_pairs_sql()})
+            SELECT s.* FROM wanted JOIN sync_object_state s
+              ON s.dataset_id=? AND s.domain=wanted.domain AND s.object_id=wanted.object_id
+        """  # nosec B608 - fixed native JSON-table expression.
+        rows = self.execute(sql, (json.dumps(list(dict.fromkeys(identities))), dataset_id), connection=connection).rows
+        return {(r["domain"], r["object_id"]): _object_state_from_row(r) for r in rows}
 
     def get_object_state(
         self,
