@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { useMobile } from '@/hooks/useMediaQuery'
 import { useTutorialStore } from '@/store/tutorials'
 import type { SaveIndicatorState } from './notes-manager-types'
+import type { SingleNoteExportFormat } from "./export-utils";
 import NotesSaveStatus from './NotesSaveStatus'
 import { formatBacklinkIdsTooltip } from './notes-backlink-labels'
 import {
@@ -67,7 +68,7 @@ interface NotesEditorHeaderProps {
   onChatAboutNote?: () => void
   onCreateStudyPack?: () => void
   onOpenNotesStudio?: () => void
-  onExport: (format: 'md' | 'json' | 'print') => void
+  onExport: (format: SingleNoteExportFormat) => void;
   onSave: () => void
   onSaveAndNew?: () => void
   onDelete: () => void
@@ -323,59 +324,69 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
 
     // --- Export group ---
     if (!hideSecondaryActions || canExport || hasContent) {
-      items.push({
-        type: 'group' as const,
-        label: t('option:notesSearch.overflowGroupExport', { defaultValue: 'Export' }),
-        children: [
-          {
-            key: 'copy-submenu',
-            label: t('option:notesSearch.toolbarCopyTooltip', { defaultValue: 'Copy' }),
-            icon: (<CopyIcon className="w-4 h-4" />),
-            disabled: !hasContent,
-            children: [
-              {
-                key: 'copy-content',
-                label: t('option:notesSearch.copyModeContentOnly', {
-                  defaultValue: 'Content only'
-                })
-              },
-              {
-                key: 'copy-markdown',
-                label: t('option:notesSearch.copyModeMarkdown', {
-                  defaultValue: 'Markdown with title'
-                })
-              }
-            ]
-          },
-          {
-            key: 'export-submenu',
-            label: t('option:notesSearch.exportSingleAction', { defaultValue: 'Export' }),
-            icon: (<FileDownIcon className="w-4 h-4" />),
-            disabled: !canExport,
-            children: [
-              {
-                key: 'export-md',
-                label: t('option:notesSearch.exportSingleMd', {
-                  defaultValue: 'Markdown (.md)'
-                })
-              },
-              {
-                key: 'export-json',
-                label: t('option:notesSearch.exportSingleJson', {
-                  defaultValue: 'JSON (.json)'
-                })
-              },
-              {
-                key: 'export-print',
-                label: t('option:notesSearch.exportSinglePrint', {
-                  defaultValue: 'Print / Save as PDF'
-                }),
-                icon: (<PrinterIcon className="w-4 h-4" />)
-              }
-            ]
-          }
-        ]
-      })
+    items.push({
+      type: 'group' as const,
+      label: t('option:notesSearch.overflowGroupExport', { defaultValue: 'Export' }),
+      children: [
+        {
+          key: "export-source",
+          label: t("option:notesSearch.downloadSource", {
+            defaultValue: "Download source",
+          }),
+          icon: <FileDownIcon className="w-4 h-4" />,
+          disabled: !canExport,
+        },
+        {
+          key: "export-json",
+          label: t("option:notesSearch.exportPortableNote", {
+            defaultValue: "Export note (.note.json)",
+          }),
+          icon: <FileDownIcon className="w-4 h-4" />,
+          disabled: !canExport,
+        },
+        {
+          key: 'copy-submenu',
+          label: t('option:notesSearch.toolbarCopyTooltip', { defaultValue: 'Copy' }),
+          icon: (<CopyIcon className="w-4 h-4" />),
+          disabled: !hasContent,
+          children: [
+            {
+              key: 'copy-content',
+              label: t('option:notesSearch.copyModeContentOnly', {
+                defaultValue: 'Content only'
+              })
+            },
+            {
+              key: 'copy-markdown',
+              label: t('option:notesSearch.copyModeMarkdown', {
+                defaultValue: 'Markdown with title'
+              })
+            }
+          ]
+        },
+        {
+          key: 'export-submenu',
+          label: t('option:notesSearch.exportSingleAction', { defaultValue: 'Export' }),
+          icon: (<FileDownIcon className="w-4 h-4" />),
+          disabled: !canExport,
+          children: [
+            {
+              key: 'export-md',
+              label: t('option:notesSearch.exportSingleMd', {
+                defaultValue: 'Markdown (.md)'
+              })
+            },
+            {
+              key: 'export-print',
+              label: t('option:notesSearch.exportSinglePrint', {
+                defaultValue: 'Print / Save as PDF'
+              }),
+              icon: (<PrinterIcon className="w-4 h-4" />)
+            }
+          ]
+        }
+      ]
+    })
     }
 
     // --- Danger divider + delete ---
@@ -458,6 +469,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         break
       case 'copy-markdown':
         onCopy('markdown')
+        break;
+      case "export-source":
+        onExport("source");
         break
       case 'export-md':
         onExport('md')
@@ -736,6 +750,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           trigger={['click']}
           menu={{
             items: overflowMenuItems,
+            style: isMobileViewport
+              ? { maxHeight: "70dvh", overflowY: "auto" }
+              : undefined,
             onClick: handleOverflowMenuClick
           }}
         >

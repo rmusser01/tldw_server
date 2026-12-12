@@ -959,5 +959,11 @@
     "on": "Chat with current page is on",
     "off": "Chat with current page is off",
     "onDescription": "Your next messages are answered using the page open in this tab."
+
+  },
+  "notes": {
+    "saveSourceToNotesTitle": "Save source to Notes",
+    "saveSource": "Save source",
+    "sourceOnlyHelper": "Only the text is saved. The page URL shown here is not included."
   }
 }

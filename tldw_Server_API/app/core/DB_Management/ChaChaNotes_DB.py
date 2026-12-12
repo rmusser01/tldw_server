@@ -1302,8 +1302,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 92  # Server-side pins on notes and conversations (NL-10)
-    _POSTGRES_SCHEMA_VERSION = 98
+    _CURRENT_SCHEMA_VERSION = 93  # Nullable exact-source note language after native pins
+    _POSTGRES_SCHEMA_VERSION = 99
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3205,6 +3205,7 @@ class CharactersRAGDB:
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+        sqlite_schema._refuse_unsupported_structured_notes_lineage(conn, current_db_version)
         if target_version > 67 and current_db_version == target_version:
             with TransactionContextManager(self):
                 missing_core_tables = sqlite_schema._missing_current_schema_core_tables_sqlite(self.ctx, conn)

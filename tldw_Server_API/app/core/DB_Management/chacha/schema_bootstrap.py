@@ -1186,6 +1186,16 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(  # noqa: TRY003
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
+        if current_version == 83:
+            note_columns = {column["name"] for column in backend.get_table_info("notes", connection=conn)}
+            if "content_language" in note_columns:
+                quota_columns = {column["name"] for column in backend.get_table_info("native_chat_quota_intents", connection=conn)}
+                if "quota_owner_json" not in quota_columns:
+                    raise SchemaError(
+                        "Unsupported structured-Notes schema lineage. No logical migration was applied. "
+                        "Keep this database and open it with the matching PR3226 build to export Notes; "
+                        "import them into a separate current database."
+                    )  # noqa: TRY003
         if current_version == 86 and target_version >= 89:
             postgres_schema._bridge_legacy_dictionary_v86_postgres(ctx, conn)
 

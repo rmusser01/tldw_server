@@ -19,6 +19,9 @@ import { retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance
 
 const storageKey = "tldw:notesOfflineDraftQueue:v1:alice";
 const draft = (key: string, requestKey: string): OfflineDraftEntry => ({
+  draftVersion: 3,
+  implicitDefaultLanguage: false,
+  revision: 0,
   key,
   noteId: null,
   baseVersion: null,
