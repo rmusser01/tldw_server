@@ -13,8 +13,10 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
@@ -32,13 +34,20 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.api import list_media_vector_tombstones, managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, MediaDatabaseFileNotFound
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+    delete_media_vector_ids,
+    media_embedding_collection,
+)
 
-_DB_CLOSE_EXCEPTIONS = (BackendDatabaseError, sqlite3.Error, OSError, RuntimeError)
-_CHROMA_CLOSE_EXCEPTIONS = (RuntimeError, OSError)
-if ChromaError is not None:
-    _CHROMA_CLOSE_EXCEPTIONS = (*_CHROMA_CLOSE_EXCEPTIONS, ChromaError)
+_PAGE_SIZE = 128
+
 _COMPACTOR_NONCRITICAL_EXCEPTIONS = (
+    BackendDatabaseError,
+    sqlite3.Error,
+    DatabaseError,
+    KeyError,
     AttributeError,
     ConnectionError,
     OSError,
@@ -58,11 +67,9 @@ def _sanitize_media_db_path(user_id: str, db_path: str | None) -> str:
     Ensures that any override stays within the media DB root directory.
     """
     # Compute the default per-user database path and root directory
-    default_path = str(
-        DatabasePaths.get_media_db_path(
-            int(user_id) if str(user_id).isdigit() else DatabasePaths.get_single_user_id()
-        )
-    )
+    if not user_id.isdecimal() or int(user_id) <= 0 or str(int(user_id)) != user_id:
+        raise ValueError("Compaction requires a canonical positive user ID")
+    default_path = str(DatabasePaths.get_media_db_path(user_id))
     default_path_obj = Path(default_path)
     media_root = default_path_obj.parent
 
@@ -92,64 +99,98 @@ def _sanitize_media_db_path(user_id: str, db_path: str | None) -> str:
     return str(candidate_resolved)
 
 
-async def _get_media_ids_marked_deleted(db_path: str) -> list[int]:
+@dataclass
+class _CompactionPass:
+    """Track verified removals separately from possibly applied writes."""
+
+    manager: Any
+    touched: set[str] = field(default_factory=set)
+    attempted: bool = False
+
+    def remove(self, name: str, media_ids: list[int]) -> None:
+        """Drain pages at offset zero and detect silent or partial deletes."""
+        where = {"media_id": {"$in": [str(mid) for mid in media_ids]}}
+        try:
+            collection = self.manager.get_existing_collection_strict(name)
+            while ids := collection.get(where=where, include=[], limit=_PAGE_SIZE)["ids"]:
+                self.attempted = True
+                delete_media_vector_ids(collection, ids)
+                if collection.get(ids=ids, include=[])["ids"]:
+                    raise RuntimeError("Vector deletion incomplete")
+                self.touched.add(name)
+        except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Compactor failed in collection {} ({}), retrying next pass", name, type(exc).__name__)
+
+    def run(self, db: Any) -> int:
+        """Recheck eligibility under the same storage lock used by publication."""
+        user_id = self.manager.user_id
+        shared = media_embedding_collection(user_id)
+        try:
+            names = {getattr(c, "name", c) for c in self.manager.list_collections()}
+        except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Compactor catalog unavailable ({}), retrying legacy stores next pass", type(exc).__name__)
+            names = {shared}  # Strict lookup cannot provision a missing shared collection.
+        after_id = 0
+        while True:
+            with self.manager.storage_access():
+                ids = list_media_vector_tombstones(db, owner_id=int(user_id), after_id=after_id, limit=_PAGE_SIZE)
+                if ids and shared in names:
+                    self.remove(shared, ids)
+                for mid in ids:
+                    legacy = f"user_{user_id}_media_{mid}"
+                    if legacy in names:
+                        self.remove(legacy, [mid])
+            if len(ids) < _PAGE_SIZE:
+                return len(self.touched)
+            after_id = ids[-1]
+
+
+def _compact_owner(user_id: str, db_path: str) -> int:
+    """Keep Media DB and Chroma operations on a single worker thread."""
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+    from tldw_Server_API.app.core.Embeddings.media_embeddings import _user_embedding_config
+    from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
+
     with managed_media_database(
         client_id="embeddings_vector_compactor",
         db_path=db_path,
         initialize=False,
-        suppress_close_exceptions=(*_DB_CLOSE_EXCEPTIONS, *_COMPACTOR_NONCRITICAL_EXCEPTIONS),
+        existing_only=True,
+        suppress_close_exceptions=_COMPACTOR_NONCRITICAL_EXCEPTIONS,
     ) as db:
-        cur = db.execute_query("SELECT id FROM Media WHERE deleted = 1")
-        rows = cur.fetchall() or []
-        return [int(r[0]) for r in rows]
+        if not list_media_vector_tombstones(db, owner_id=int(user_id), after_id=0, limit=1):
+            return 0
+        manager = ChromaDBManager.open_existing_for_update(user_id, _user_embedding_config())
+        if manager is None:
+            return 0
+        work = _CompactionPass(manager)
+        try:
+            return work.run(db)
+        finally:
+            try:
+                manager.close()
+            except _COMPACTOR_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Compactor manager close failed ({})", type(exc).__name__)
+            if work.attempted:
+                invalidate_rag_caches(None, namespaces=[user_id])
 
 
-def _collection_name_for(user_id: str, media_id: int) -> str:
-    return f"user_{user_id}_media_{media_id}"
+def _compact_once(user_id: str, db_path: str | None) -> int:
+    """Resolve the owner's database before opening the matching vector store."""
+    try:
+        dbp = _sanitize_media_db_path(user_id, db_path)
+    except ValueError:
+        logger.error("Compactor received an invalid user or Media DB path")
+        return 0
+    try:
+        return _compact_owner(user_id, dbp)
+    except MediaDatabaseFileNotFound:
+        return 0
 
 
 async def compact_once(user_id: str, db_path: str | None = None) -> int:
-    """Run a single compaction pass for the given user.
-
-    Returns the number of collections touched.
-    """
-    touched = 0
-    try:
-        from tldw_Server_API.app.core.config import settings
-        from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
-    except _COMPACTOR_NONCRITICAL_EXCEPTIONS as e:  # pragma: no cover
-        logger.error(f"Compactor initialization failed: {e}")
-        return 0
-
-    try:
-        dbp = _sanitize_media_db_path(user_id, db_path)
-    except ValueError as e:
-        logger.error(f"Compactor received invalid media_db_path for user_id={user_id}: {e}")
-        return 0
-
-    ids = await _get_media_ids_marked_deleted(dbp)
-    if not ids:
-        return 0
-
-    mgr = ChromaDBManager(user_id=user_id, user_embedding_config=settings)
-    for mid in ids:
-        try:
-            coll_name = _collection_name_for(user_id, mid)
-            col = mgr.get_or_create_collection(coll_name)
-            delete = getattr(col, "delete", None)
-            if callable(delete):
-                delete(where={"media_id": str(mid)})
-                touched += 1
-                logger.info(f"Compactor: removed vectors for media_id={mid} in collection={coll_name}")
-        except _COMPACTOR_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Compactor error removing vectors for media_id={mid}: {e}")
-    try:
-        mgr.close()
-    except _CHROMA_CLOSE_EXCEPTIONS as e:
-        logger.debug(f"Compactor: failed to close ChromaDB manager: {e}")
-    except _COMPACTOR_NONCRITICAL_EXCEPTIONS as e:
-        logger.debug(f"Compactor: unexpected error closing ChromaDB manager: {e}")
-    return touched
+    """Count distinct owner collections with verified removals. Retry unresolved rows next pass."""
+    return await asyncio.to_thread(_compact_once, user_id, db_path)
 
 
 async def run(stop_event: asyncio.Event | None = None) -> None:
