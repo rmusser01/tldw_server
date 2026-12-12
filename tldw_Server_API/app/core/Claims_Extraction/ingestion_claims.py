@@ -199,25 +199,20 @@ def _dedupe_claim_candidates(claims: list[dict[str, Any]]) -> list[dict[str, Any
     Behavior:
         Two candidates are considered duplicates when they share the same
         ``chunk_index``, have the same normalized ``claim_text``, and their
-        spans overlap per ``_spans_overlap``.
+        spans overlap per ``_spans_overlap``. Only accepted spans enter the
+        index, so a rejected overlap cannot suppress a later disjoint claim.
     """
     deduped: list[dict[str, Any]] = []
+    accepted: dict[tuple[int, str], list[tuple[int, int] | None]] = {}
     for claim in claims:
         chunk_index = int(claim.get("chunk_index", 0))
         normalized = _normalize_claim_text(claim.get("claim_text"))
         span = _coerce_span(claim.get("span"))
-        is_duplicate = False
-        for existing in deduped:
-            if int(existing.get("chunk_index", 0)) != chunk_index:
-                continue
-            if _normalize_claim_text(existing.get("claim_text")) != normalized:
-                continue
-            existing_span = _coerce_span(existing.get("span"))
-            if _spans_overlap(existing_span, span):
-                is_duplicate = True
-                break
-        if not is_duplicate:
-            deduped.append(claim)
+        spans = accepted.setdefault((chunk_index, normalized), [])
+        if any(_spans_overlap(existing, span) for existing in spans):
+            continue
+        spans.append(span)
+        deduped.append(claim)
     return deduped
 
 
