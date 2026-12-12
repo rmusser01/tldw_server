@@ -1583,6 +1583,132 @@ def test_a_failure_after_the_rebase_took_effect_wakes_a_kick_and_fails_the_run()
     assert not any(c[0] in ("disarm", "comment") for c in gh.calls)
 
 
+# --- dev moved by a merge the queue didn't make (#3705) --------------------------------------
+
+
+DEV_TIP = "d" * 40
+HAND_MERGE = "Merge pull request #90 from owner/hand-merged\n\nLanded by hand, outside the queue."
+TRANSIENT = "gh: Server Error (HTTP 502)"
+LOCKED = "gh: Unable to create comment because issue is locked. (HTTP 403)"
+
+
+class DevTipGh(FakeGh):
+    """Also serves dev's tip commit; can fail that read or the outside-move notice's comment.
+
+    The rebase's own comment still goes through: only a body carrying the notice's marker fails.
+    """
+
+    def __init__(self, nodes, *, tip_error=None, notice_error=None, **kwargs):
+        super().__init__(nodes, **kwargs)
+        self.tip_error = tip_error
+        self.notice_error = notice_error
+
+    def rest(self, method, path, fields=None):
+        if method == "GET" and path == f"repos/{mq.REPO}/commits/{mq.BASE}":
+            self.reads += 1
+            if self.tip_error:
+                raise mq.GhError(self.tip_error)
+            return {"sha": DEV_TIP, "commit": {"message": HAND_MERGE}}
+        if method == "POST" and path.endswith("/comments") and self.notice_error and "merge-queue:dev-moved:" in fields["body"]:
+            raise mq.GhError(self.notice_error)
+        return super().rest(method, path, fields)
+
+
+def _updated(head=OLD, at="2026-10-04T10:30:00Z", kind="rebased"):
+    """The queue's comment saying it brought `head` up to date with dev while the PR was the front.
+    `_node` arms PRs at 10:00."""
+    return (f"<!-- merge-queue:{kind}:{head} -->\nMerge queue: this PR is next.", at)
+
+
+def _notices(gh):
+    return [c for c in gh.calls if c[0] == "comment" and "merge-queue:dev-moved:" in c[2]]
+
+
+@pytest.mark.parametrize("kind", ["rebased", "merged-dev"])
+def test_dev_moving_under_a_front_the_queue_updated_gets_one_notice_before_the_rebase(kind):
+    """#3705: a PR merged by hand moved dev under the front. The queue lands only its front, so dev moving
+    past a head the queue itself brought up to date, with the PR armed ever since, is not the queue's merge."""
+    gh = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated(kind=kind)]})
+    assert _run(gh)[0][1].kind == "rebase"
+    notices = _notices(gh)
+    assert len(notices) == 1 and notices[0][1] == 1
+    body = notices[0][2]
+    assert body.startswith(f"<!-- merge-queue:dev-moved:{DEV_TIP} -->\n")
+    assert "`dev` changed outside the queue" in body and f"`{DEV_TIP[:10]}`" in body
+    assert "`Merge pull request #90 from owner/hand-merged`" in body and "Landed by hand" not in body
+    assert "re-test it against that commit" in body
+    assert gh.calls.index(notices[0]) < gh.calls.index(("rebase", "PR_1", OLD))
+    assert gh.calls[-1][0] == "comment" and f"merge-queue:rebased:{NEW}" in gh.calls[-1][2]
+
+
+def test_a_second_run_does_not_repeat_the_notice():
+    """The hand-merged PR's `closed` event and dev's `push` each start a queue run; one notice in all."""
+    first = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated()]})
+    _run(first)
+    posted = (_notices(first)[0][2], "2026-10-04T11:59:00Z")
+    second = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated(), posted]})
+    _run(second)
+    assert _notices(second) == []
+    assert ("rebase", "PR_1", OLD) in second.calls
+
+
+@pytest.mark.parametrize(("fake", "kind"), [(FakeGh, "rebased"), (RebaseConflictGh, "merged-dev")],
+                         ids=["rebase", "merge-update"])
+def test_the_notice_follows_the_comment_the_queues_own_update_leaves(fake, kind):
+    """The queue brings the front up to date (a rebase, or a merge update after a conflict); then a hand
+    merge moves dev under the new head. The notice must recognise the comment that update really posts."""
+    update = fake([_node(1)], runs={NEW: _held_gates()})
+    _run(update)
+    left = next(c[2] for c in update.calls if c[0] == "comment" and c[2].startswith(f"<!-- merge-queue:{kind}:{NEW} -->"))
+    gh = DevTipGh([_node(1, head=NEW)], runs={NEW: _held_gates()}, comments={1: [(left, "2026-10-04T12:00:00Z")]})
+    _run(gh)
+    assert [c[2].split("\n", 1)[0] for c in _notices(gh)] == [f"<!-- merge-queue:dev-moved:{DEV_TIP} -->"]
+
+
+def test_a_later_outside_commit_gets_its_own_notice():
+    earlier = (f"<!-- merge-queue:dev-moved:{'c' * 40} -->\nMerge queue: `dev` changed", "2026-10-04T10:45:00Z")
+    gh = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated(), earlier]})
+    _run(gh)
+    assert [c[2].split("\n", 1)[0] for c in _notices(gh)] == [f"<!-- merge-queue:dev-moved:{DEV_TIP} -->"]
+
+
+@pytest.mark.parametrize("comments", [
+    [],
+    [_updated(head="e" * 40)],
+    [_updated(at="2026-10-04T09:30:00Z")],
+], ids=["reached-the-front-behind", "pushed-since-the-update", "re-armed-since-the-update"])
+def test_dev_moved_by_the_queues_own_landing_gets_no_notice(comments):
+    """The front is behind because the queue landed the PR ahead of it: the queue never brought this head
+    up to date while it was armed as it is now, so dev moving past it says nothing about outside merges."""
+    gh = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: comments})
+    assert _run(gh)[0][1].kind == "rebase"
+    assert _notices(gh) == []
+    assert ("rebase", "PR_1", OLD) in gh.calls
+
+
+def test_dry_mode_posts_no_notice():
+    gh = DevTipGh([_node(1)], comments={1: [_updated()]})
+    assert _run(gh, "dry")[0][1].kind == "rebase"
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize(("tip_error", "notice_error"), [
+    (TRANSIENT, None),
+    (None, TRANSIENT),
+    (None, LOCKED),
+], ids=["tip-read-fails", "comment-fails", "conversation-locked"])
+def test_a_failed_notice_never_stops_the_queue(tip_error, notice_error):
+    """The notice is informational: whatever fails, the front is rebased and its gates started as before."""
+    gh = DevTipGh([_node(1), _node(2, armed="2026-10-04T11:00:00Z")], runs={NEW: _held_gates()},
+                  comments={1: [_updated()]}, tip_error=tip_error, notice_error=notice_error)
+    assert [(n, a.kind) for n, a in _run(gh)] == [(1, "rebase")]
+    assert _notices(gh) == []
+    assert ("rebase", "PR_1", OLD) in gh.calls
+    assert sum(c[0] == "approve" for c in gh.calls) == len(GATE_FILES)
+    assert gh.calls[-1][0] == "comment" and f"merge-queue:rebased:{NEW}" in gh.calls[-1][2]
+    assert not any(c[0] == "disarm" for c in gh.calls)
+
+
 def test_decide_approves_held_gate_runs_first_so_they_read_as_running():
     gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [_held(35, "e2e-required.yml")]}, **_green({E2E: None}))
     decision = _run(gh)[0][1]

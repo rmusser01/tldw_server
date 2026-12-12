@@ -967,6 +967,67 @@ def _comment_if_allowed(gh: GhApi, number: int, kind: str, sha: str, log: Callab
         log(f"  cannot comment on #{number} ({exc}); skipped")
 
 
+# The comments `_rebase` leaves on the head it made: each records that the queue brought that head up to
+# date with dev while the PR was the front.
+UPDATED_KINDS = ("rebased", "merged-dev")
+OUTSIDE_MOVE_KIND = "dev-moved"
+HEADLINE_MAX = 100
+
+
+def _headline(message: object) -> str:
+    """A commit message's first line, fit for a code span: no backticks, at most HEADLINE_MAX characters."""
+    lines = str(message or "").strip().splitlines()
+    first = lines[0].strip().replace("`", "'") if lines else ""
+    return first if len(first) <= HEADLINE_MAX else f"{first[:HEADLINE_MAX - 3]}..."
+
+
+def notice_outside_move(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> None:
+    """Tell the front PR, once per dev commit, that dev moved under it by a merge the queue didn't make (#3705).
+
+    The queue lands only the PR at the front of the line: GitHub's auto-merge on that armed PR, or a batch
+    whose first member it is. So once the queue has brought the front's head up to date with dev (its
+    `rebased` or `merged-dev` comment for that head) and the PR has stayed armed since, nothing the queue
+    does moves dev until that PR leaves the line. dev moving past that head is a hand or admin merge, a
+    direct push, or an armed PR behind the front that GitHub merged out of turn. A front the queue has not
+    updated on this head (it reached the front already behind, its author pushed, or it was re-armed) gets
+    no notice: what it is behind may be the queue's own landing of the PR ahead of it.
+
+    Informational only: it never changes what the queue decides or does. A failed read or comment is
+    logged and skipped.
+
+    Args:
+        gh: The GitHub client.
+        pr: The front PR, about to be rebased because dev moved past its head.
+        log: Receives one line per notable step.
+    """
+    try:
+        updated_at = [
+            _ts(n.get("createdAt")) for n in _queue_comments(gh, pr.number)
+            if any((n.get("body") or "").startswith(f"<!-- merge-queue:{kind}:{pr.head_sha} -->\n")
+                   for kind in UPDATED_KINDS)
+        ]
+        if pr.armed_at is None or not any(at is not None and at >= pr.armed_at for at in updated_at):
+            return
+        tip = gh.rest("GET", f"repos/{REPO}/commits/{BASE}")
+        tip = tip if isinstance(tip, dict) else {}
+        sha = str(tip.get("sha") or "")
+        if not sha:
+            return
+        headline = _headline((tip.get("commit") or {}).get("message"))
+        named = f"`{sha[:10]}`" + (f" (`{headline}`)" if headline else "")
+        posted = comment_once(
+            gh, pr.number, OUTSIDE_MOVE_KIND, sha,
+            f"Merge queue: `{BASE}` changed outside the queue while this PR was at the front. It moved to {named}, "
+            f"which the queue didn't land. The queue will update this PR from `{BASE}` and re-test it against that "
+            "commit. Check that change for conflicts git can't see, such as moved code or a tightened size ceiling.",
+            log,
+        )
+        if posted:
+            log(f"  #{pr.number}: {BASE} moved to {sha[:10]} outside the queue; told the PR")
+    except GhError as exc:
+        log(f"  best-effort notice of an outside merge on #{pr.number} failed: {exc}")
+
+
 def _disarm(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> None:
     try:
         gh.graphql(DISARM_MUTATION, id=pr.node_id)
@@ -1964,6 +2025,8 @@ def run(
                 log(f"#{pr.number}: no longer the armed front PR on this head; nothing done, the next wake decides")
                 break
             cleanup_approval_runs(gh, pr, log)
+            if action.kind == "rebase":
+                notice_outside_move(gh, pr, log)
             left_line = apply(gh, pr, action, log, sleep, now)
         if not left_line:
             break
