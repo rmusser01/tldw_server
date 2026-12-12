@@ -103,3 +103,13 @@ curl -X POST http://127.0.0.1:8000/api/v1/embeddings \
   -H "Content-Type: application/json" -H "X-API-KEY: $SINGLE_USER_API_KEY" \
   -d '{"model": "text-embedding-3-small", "input": "Embeddings test"}'
 ```
+
+### Async service cache policy
+
+`AsyncEmbeddingService` reads the `cache` section of the simplified embeddings configuration. A disabled cache, a nonpositive `ttl_seconds` or a nonpositive `max_size` skips tier creation, lookups and writes. The cache health check reports disabled caching as healthy. Use `use_cache=False` to bypass both lookup and writeback on one single or batch call. Explicit credentials continue to bypass shared caches.
+
+Enabled services share storage only under matching TTL and entry limits. The policy namespace uses a subdirectory of `cache/l2` and a distinct Redis prefix. Changing retention starts a cold cache. It does not purge files from earlier policies. The configured `max_size` is an entry limit per tier alongside existing byte limits. Memory and disk evict by last access. Redis tracks the most recent writes in a sorted set under the same prefix, with an expiring sequence counter. The remote cache needs string, sorted-set, expiry and deletion commands.
+
+A write with an explicit TTL shares a deadline across tiers. Promotion may shorten this lifetime to the destination tier’s default. It cannot extend the original deadline. Standalone `MultiTierCache` users retain independent TTL defaults for writes without an explicit TTL. Redis values from before deadline tracking remain readable until Redis expires them and skip promotion.
+
+Each tier independently admits values it can hold. A successful larger replacement invalidates superseded upper-tier values. If no tier accepts the replacement, the previous value remains available.
