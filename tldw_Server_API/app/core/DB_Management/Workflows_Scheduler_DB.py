@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     -- Scheduling behavior
     concurrency_mode TEXT NOT NULL DEFAULT 'skip', -- 'skip' or 'queue'
     misfire_grace_sec INTEGER DEFAULT 300,
+    skip_claim TEXT,
     coalesce BOOLEAN NOT NULL DEFAULT TRUE,
     jitter_sec INTEGER NOT NULL DEFAULT 0,
     -- ACP schedule config (when set, schedule fires acp_run instead of workflow_run)
@@ -88,6 +89,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     -- Scheduling behavior
     concurrency_mode TEXT NOT NULL DEFAULT 'skip', -- 'skip' or 'queue'
     misfire_grace_sec INTEGER DEFAULT 300,
+    skip_claim TEXT,
     coalesce INTEGER NOT NULL DEFAULT 1,
     jitter_sec INTEGER NOT NULL DEFAULT 0,
     -- ACP schedule config (when set, schedule fires acp_run instead of workflow_run)
@@ -267,6 +269,7 @@ class WorkflowsSchedulerDB:
             if backend_type == BackendType.POSTGRESQL:
                 column_sql = {
                     "concurrency_mode": "ALTER TABLE workflow_schedules ADD COLUMN concurrency_mode TEXT NOT NULL DEFAULT 'skip'",
+                    "skip_claim": "ALTER TABLE workflow_schedules ADD COLUMN IF NOT EXISTS skip_claim TEXT",
                     "misfire_grace_sec": "ALTER TABLE workflow_schedules ADD COLUMN misfire_grace_sec INTEGER DEFAULT 300",
                     "coalesce": "ALTER TABLE workflow_schedules ADD COLUMN coalesce BOOLEAN NOT NULL DEFAULT TRUE",
                     "require_online": "ALTER TABLE workflow_schedules ADD COLUMN require_online BOOLEAN NOT NULL DEFAULT FALSE",
@@ -280,6 +283,7 @@ class WorkflowsSchedulerDB:
             else:
                 column_sql = {
                     "concurrency_mode": "ALTER TABLE workflow_schedules ADD COLUMN concurrency_mode TEXT NOT NULL DEFAULT 'skip'",
+                    "skip_claim": "ALTER TABLE workflow_schedules ADD COLUMN skip_claim TEXT",
                     "misfire_grace_sec": "ALTER TABLE workflow_schedules ADD COLUMN misfire_grace_sec INTEGER DEFAULT 300",
                     "coalesce": "ALTER TABLE workflow_schedules ADD COLUMN coalesce INTEGER NOT NULL DEFAULT 1",
                     "require_online": "ALTER TABLE workflow_schedules ADD COLUMN require_online INTEGER NOT NULL DEFAULT 0",
@@ -380,6 +384,29 @@ class WorkflowsSchedulerDB:
         )
         with self.backend.transaction() as conn:
             self.backend.execute(sql, params, connection=conn)
+
+    def get_skip_claim(self, schedule_id: str) -> str | None:
+        """Read the private execution receipt without exposing it in schedule payloads."""
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(
+                "SELECT skip_claim FROM workflow_schedules WHERE id = ?", (schedule_id,), connection=conn
+            )
+        rows = self._rows(result)
+        return rows[0]["skip_claim"] if rows else None
+
+    def replace_skip_claim(self, schedule_id: str, expected: str | None, claim: str) -> bool:
+        """Claim a skip-mode schedule only if no other dispatcher has advanced it."""
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(
+                """
+                UPDATE workflow_schedules SET skip_claim = ?
+                WHERE id = ? AND enabled AND LOWER(concurrency_mode) = 'skip'
+                  AND COALESCE(skip_claim, '') = ?
+                """,
+                (claim, schedule_id, expected or ""),
+                connection=conn,
+            )
+            return result.rowcount == 1
 
     def update_schedule(self, id: str, update: dict[str, Any]) -> bool:
         if not update:

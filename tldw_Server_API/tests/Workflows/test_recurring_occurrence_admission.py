@@ -48,6 +48,7 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
             user_id="47",
             workflow_id=12,
             name="hourly",
+            concurrency_mode="queue",  # Both due slots must remain queued together.
             cron="30 * * * *",
             timezone="America/New_York",
             inputs={"watchlist_job_id": 5} if kind == "watchlist" else {},
@@ -127,6 +128,7 @@ async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch,
             user_id="47",
             workflow_id=12,
             name="due",
+            concurrency_mode="queue",  # Both due slots must remain queued together.
             cron="* * * * *",
             timezone="UTC",
             inputs={},

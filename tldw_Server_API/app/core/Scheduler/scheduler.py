@@ -19,6 +19,7 @@ from .config import SchedulerConfig, get_config
 from .core.leader_election import LeaderElection
 from .core.worker_pool import WorkerPool
 from .core.write_buffer import SafeWriteBuffer
+from .recurring_skip import RecurringSkip
 from .services import DependencyService, LeaseService, PayloadService
 
 # An already-cancelled task can be cancelled again, while every settled state
@@ -181,7 +182,8 @@ class Scheduler:
                      metadata: Optional[dict[str, Any]] = None,
                      max_retries: Optional[int] = None,
                      auth_context: Optional[AuthContext] = None,
-                     recurring_occurrence: Optional[str] = None) -> str:
+                     recurring_occurrence: Optional[str] = None,
+                     recurring_skip: Optional[RecurringSkip] = None) -> str:
         """
         Submit a task to the scheduler.
 
@@ -194,6 +196,8 @@ class Scheduler:
             idempotency_key: Idempotency key for deduplication
             metadata: Additional metadata
             max_retries: Optional retry override for this submission
+            recurring_occurrence: Stable identity for one scheduled UTC slot.
+            recurring_skip: Internal recurring dispatch guard for independent cron tasks.
             auth_context: Authorization context for the request
 
         Returns:
@@ -218,7 +222,14 @@ class Scheduler:
         )
 
         if recurring_occurrence:
-            return await self.backend.enqueue_occurrence(task, recurring_occurrence)
+            if recurring_skip is None:
+                return await self.backend.enqueue_occurrence(task, recurring_occurrence)
+            # A replay must not replace the guard for a later, active occurrence.
+            if await self.backend.prepare_occurrence(task, recurring_occurrence):
+                return task.id
+            await recurring_skip.claim(self.backend, task)
+            async with asyncio.timeout(60):
+                return await self.backend.enqueue_occurrence(task, recurring_occurrence)
         if existing_task_id:
             return existing_task_id
 
@@ -247,6 +258,12 @@ class Scheduler:
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # If detection can't be completed (e.g., due to buffered tasks), skip here
                 pass
+
+        if recurring_skip is not None:
+            # Publish directly so admission can inspect the exact task after a restart.
+            await recurring_skip.claim(self.backend, task)
+            async with asyncio.timeout(60):
+                return await self.backend.enqueue(task)
 
         # The backend decides which physical task ID a keyed submission returns.
         if commit_keyed:
