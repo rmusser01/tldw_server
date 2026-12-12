@@ -136,11 +136,11 @@ def test_overlapping_windows_keep_source_and_normalized_rendering(monkeypatch):
     chunker = Chunker()
     source = "  Again.\tAgain.\n Tail "
     options = {"method": "sentences", "max_size": 2, "overlap": 1, "language": "en"}
-    normalized = ["Again. Again.", "Again. Tail", "Tail"]
+    normalized = ["Again. Again.", "Again. Tail"]
     assert chunker.chunk_text(source, **options) == normalized
     assert list(chunker.chunk_text_generator(source, **options)) == normalized
     records = chunker.chunk_text_with_metadata(source, **options)
-    offsets = [(2, 15), (9, 21), (17, 21)]
+    offsets = [(2, 15), (9, 21)]
     assert [(r.metadata.start_char, r.metadata.end_char) for r in records] == offsets
     assert [r.text for r in records] == [source[start:end] for start, end in offsets]
     unaligned = chunker.chunk_text_with_metadata(source, align_text_to_source=False, **options)
