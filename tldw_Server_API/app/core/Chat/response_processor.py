@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json as _json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -13,7 +12,6 @@ import tldw_Server_API.app.core.Chat.Chat_Deps as _Chat_Deps
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.LLM_Calls.provider_results as _provider_results
 import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
-import tldw_Server_API.app.core.Utils.cpu_bound_handler as _cpu_bound_handler
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
@@ -399,12 +397,8 @@ async def encode_non_stream_payload(cst: "NonStreamCall") -> None:
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
 
-    # Encode payload (large responses via CPU-bound handler)
-    if cst.llm_response and isinstance(cst.llm_response, dict) and len(str(cst.llm_response)) > 10000:
-        encoded_json = await _cpu_bound_handler.process_large_json_async(cst.llm_response)
-        cst.encoded_payload = _json.loads(encoded_json)
-    else:
-        cst.encoded_payload = await cst.current_loop.run_in_executor(None, _encoders.jsonable_encoder, cst.llm_response)
+    # Keep one JSON-compatible object for metadata until the HTTP layer renders it.
+    cst.encoded_payload = await cst.current_loop.run_in_executor(None, _encoders.jsonable_encoder, cst.llm_response)
 
     if isinstance(cst.encoded_payload, dict):
         if INJECT_ASSISTANT_NAME:
