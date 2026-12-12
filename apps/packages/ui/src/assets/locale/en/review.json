@@ -190,7 +190,7 @@
     "diffSelectedVersion": "Selected version",
     "diffCurrentEditor": "Current editor",
     "noDifferences": "No differences",
-    "openInMulti": "Open in Multi-Item Review",
+    "openInMulti": "Open in Compare",
     "analyze": {
       "none": "No content available to analyze",
       "saved": "Analysis saved as note",
