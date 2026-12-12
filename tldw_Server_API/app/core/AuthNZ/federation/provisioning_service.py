@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -9,7 +11,9 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import assert_identity_write_allowed
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, _has_postgres_concurrency_sqlstate
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseConcurrencyConflict, TransactionError
+from tldw_Server_API.app.core.AuthNZ.federation.grant_plan import Grant, GrantPlan, apply_result
 from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     AnchorOwnership,
     TrustedMembershipReason,
@@ -18,13 +22,11 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
 from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
 from tldw_Server_API.app.core.AuthNZ.repos.federated_managed_grant_repo import FederatedManagedGrantRepo
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import (
-    DEFAULT_BASE_TEAM_NAME,
     AuthnzOrgsTeamsRepo,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
-    get_authnz_transaction_policy,
-)
+from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
+from tldw_Server_API.app.core.DB_Management import federated_grants as storage
 
 _FEDERATION_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
     trusted_reason=TrustedMembershipReason.BOOTSTRAP,
@@ -71,8 +73,38 @@ _FEDERATED_GRANT_MODES = frozenset(
 _FEDERATED_REVOKE_MODES = frozenset({"jit_grant_and_revoke", "sync_managed_only"})
 
 
-def _grant_key(grant_kind: str, target_ref: str) -> tuple[str, str]:
-    return str(grant_kind).strip().lower(), str(target_ref).strip()
+@asynccontextmanager
+async def _attempt(conn: Any, postgres: bool, *, operation: str) -> AsyncIterator[None]:
+    """Roll back only the failed grant. A failed rollback or cancellation aborts the transaction."""
+    if postgres:
+        nested = conn.transaction()
+        await nested.start()
+    else:
+        await conn.create_savepoint("federated_grant")
+    try:
+        yield
+    except Exception as exc:
+        if postgres:
+            await nested.rollback()
+        else:
+            await conn.rollback_savepoint("federated_grant")
+            await conn.release_savepoint("federated_grant")
+        if isinstance(exc, (DatabaseConcurrencyConflict, TransactionError)) or (
+            postgres and _has_postgres_concurrency_sqlstate(exc)
+        ):
+            raise
+        logger.bind(error_type=type(exc).__name__).warning("Failed to {}", operation)
+    else:
+        if postgres:
+            await nested.commit()
+        else:
+            await conn.release_savepoint("federated_grant")
+
+
+def _order(key: Grant, *, revoke: bool = False) -> tuple[int, int | str]:
+    kind, ref = key
+    ranks = {"team": 0, "role": 1, "org": 2} if revoke else {"org": 0, "team": 1, "role": 2}
+    return ranks[kind], ref if kind == "role" else int(ref)
 
 
 @dataclass
@@ -253,48 +285,56 @@ class FederationProvisioningService:
                 conn=conn,
             )
 
-    async def _resolve_desired_grants(
+    async def _plan(
         self,
-        *,
+        conn: Any,
         provider_id: int | None,
         user_id: int | None,
-        mapped_claims: dict[str, Any],
-    ) -> tuple[set[int], set[int], set[str], list[str]]:
-        warnings: list[str] = []
-        orgs_repo = AuthnzOrgsTeamsRepo(db_pool=self.db_pool)
-
-        desired_org_ids = set(_coerce_distinct_ints(mapped_claims.get("derived_org_ids")))
-        desired_team_ids: set[int] = set()
-        for team_id in _coerce_distinct_ints(mapped_claims.get("derived_team_ids")):
-            try:
-                team = await orgs_repo.get_team(int(team_id))
-            except Exception as exc:  # pragma: no cover - defensive runtime hardening
-                logger.warning(
-                    "Failed to resolve federated team grant provider_id={} user_id={} team_id={}: {}",
-                    provider_id,
-                    user_id,
-                    team_id,
-                    exc,
-                )
-                warnings.append(f"Failed to resolve mapped team {team_id}")
-                continue
-
-            if not team or not bool(team.get("is_active", True)):
-                logger.warning(
-                    "Skipping federated team grant for missing or inactive team provider_id={} user_id={} team_id={}",
-                    provider_id,
-                    user_id,
-                    team_id,
-                )
-                warnings.append(f"Mapped team {team_id} is missing or inactive")
-                continue
-
-            desired_team_ids.add(int(team_id))
-            if team.get("org_id") is not None:
-                desired_org_ids.add(int(team["org_id"]))
-
-        desired_role_names = set(_coerce_distinct_strings(mapped_claims.get("derived_roles")))
-        return desired_org_ids, desired_team_ids, desired_role_names, warnings
+        claims: dict[str, Any],
+    ) -> GrantPlan:
+        """Load scoped inputs once. No per-target checks are needed for unchanged access."""
+        postgres = self.db_pool.pool is not None
+        plan = GrantPlan()
+        team_ids = _coerce_distinct_ints(claims.get("derived_team_ids"))
+        org_ids = set(_coerce_distinct_ints(claims.get("derived_org_ids")))
+        if team_ids:
+            parents = None
+            async with _attempt(conn, postgres, operation="resolve mapped teams"):
+                parents = await storage.team_parents(conn, postgres, team_ids)
+            plan.resolution_failed = parents is None
+            if parents is not None and len(parents) != len(team_ids):
+                logger.warning("Skipping {} missing or inactive mapped teams", len(team_ids) - len(parents))
+            for team_id in team_ids:
+                if parents is None:
+                    plan.warnings.append(f"Failed to resolve mapped team {team_id}")
+                elif team_id not in parents:
+                    plan.warnings.append(f"Mapped team {team_id} is missing or inactive")
+                else:
+                    team = ("team", str(team_id))
+                    plan.wanted.add(team)
+                    plan.parents[team] = ("org", str(parents[team_id]))
+                    org_ids.add(parents[team_id])
+        plan.wanted.update(("org", str(org_id)) for org_id in org_ids)
+        plan.wanted.update(("role", name) for name in _coerce_distinct_strings(claims.get("derived_roles")))
+        if user_id is None:
+            return plan
+        if provider_id is not None:
+            plan.read_ownership(await storage.ownership_rows(conn, postgres, user_id), provider_id)
+        roles = None
+        async with _attempt(conn, postgres, operation="read federated role assignments"):
+            roles = await storage.active_roles(conn, postgres, user_id)
+        if roles is None:
+            plan.skip_unavailable({"role"})
+        else:
+            plan.held.update(("role", name) for name in roles)
+        memberships = None
+        async with _attempt(conn, postgres, operation="read federated memberships"):
+            memberships = await storage.membership_rows(conn, postgres, user_id)
+        if memberships is None:
+            plan.skip_unavailable({"org", "team"})
+        else:
+            plan.read_memberships(memberships)
+        return plan
 
     async def preview_mapped_grants(
         self,
@@ -303,197 +343,113 @@ class FederationProvisioningService:
         user_id: int | None,
         mapped_claims: dict[str, Any],
     ) -> dict[str, Any]:
-        policy = provider.get("provisioning_policy") or {}
-        mode = str(policy.get("mode") or "").strip().lower()
+        """Calculate the effective grant delta on a stable read-only snapshot."""
+        mode = str((provider.get("provisioning_policy") or {}).get("mode") or "").strip().lower()
+        revoke = mode in _FEDERATED_REVOKE_MODES
         if mode not in _FEDERATED_GRANT_MODES:
-            return {
-                "mode": mode,
-                "would_change": False,
-                "grant_org_ids": [],
-                "grant_team_ids": [],
-                "grant_roles": [],
-                "revoke_org_ids": [],
-                "revoke_team_ids": [],
-                "revoke_roles": [],
-                "warnings": [],
-            }
+            return GrantPlan().preview(mode, revoke)
+        provider_id = int(provider.get("id") or 0) or None
+        if provider_id is not None and user_id is not None:
+            await FederatedManagedGrantRepo(self.db_pool).ensure_tables()
+        async with self.db_pool.transaction(read_only=True) as conn:
+            plan = await self._plan(conn, provider_id, user_id, mapped_claims)
+        if provider_id is None and user_id is not None and revoke:
+            plan.warnings.append("Revocation preview requires provider_id context for existing managed grants")
+        return plan.preview(mode, revoke)
 
-        provider_id_raw = provider.get("id")
-        provider_id = int(provider_id_raw) if provider_id_raw not in (None, "", 0, "0") else None
-        desired_org_ids, desired_team_ids, desired_role_names, warnings = await self._resolve_desired_grants(
-            provider_id=provider_id,
-            user_id=user_id,
-            mapped_claims=mapped_claims,
-        )
-
-        if user_id is None:
-            grant_org_ids = sorted(desired_org_ids)
-            grant_team_ids = sorted(desired_team_ids)
-            grant_roles = sorted(desired_role_names)
-            return {
-                "mode": mode,
-                "would_change": bool(grant_org_ids or grant_team_ids or grant_roles),
-                "grant_org_ids": grant_org_ids,
-                "grant_team_ids": grant_team_ids,
-                "grant_roles": grant_roles,
-                "revoke_org_ids": [],
-                "revoke_team_ids": [],
-                "revoke_roles": [],
-                "warnings": warnings,
-            }
-
-        orgs_repo = AuthnzOrgsTeamsRepo(db_pool=self.db_pool)
-        users_repo = AuthnzUsersRepo(db_pool=self.db_pool)
-        existing_managed: list[dict[str, Any]] = []
-        if provider_id is not None:
-            managed_repo = FederatedManagedGrantRepo(db_pool=self.db_pool)
-            await managed_repo.ensure_tables()
-            existing_managed = await managed_repo.list_for_provider_user(
-                identity_provider_id=provider_id,
-                user_id=int(user_id),
-            )
-        elif mode in _FEDERATED_REVOKE_MODES:
-            warnings.append("Revocation preview requires provider_id context for existing managed grants")
-
-        grant_org_ids: list[int] = []
-        for org_id in sorted(desired_org_ids):
-            if await orgs_repo.get_org_member(int(org_id), int(user_id)) is None:
-                grant_org_ids.append(int(org_id))
-
-        grant_team_ids: list[int] = []
-        for team_id in sorted(desired_team_ids):
-            if await orgs_repo.get_team_member(int(team_id), int(user_id)) is None:
-                grant_team_ids.append(int(team_id))
-
-        grant_roles: list[str] = []
-        for role_name in sorted(desired_role_names):
-            has_role = await users_repo.has_role_assignment(
-                user_id=int(user_id),
-                role_name=role_name,
-            )
-            if not has_role:
-                grant_roles.append(role_name)
-
-        revoke_org_ids: list[int] = []
-        revoke_team_ids: list[int] = []
-        revoke_roles: list[str] = []
-        if mode in _FEDERATED_REVOKE_MODES and provider_id is not None:
-            desired_keys = {
-                *(_grant_key("org", str(org_id)) for org_id in desired_org_ids),
-                *(_grant_key("team", str(team_id)) for team_id in desired_team_ids),
-                *(_grant_key("role", role_name) for role_name in desired_role_names),
-            }
-            stale_rows = sorted(
-                (
-                    row
-                    for row in existing_managed
-                    if _grant_key(row.get("grant_kind", ""), row.get("target_ref", "")) not in desired_keys
-                ),
-                key=lambda row: {"team": 0, "role": 1, "org": 2}.get(str(row.get("grant_kind") or ""), 99),
-            )
-            for row in stale_rows:
-                grant_kind = str(row.get("grant_kind") or "").strip().lower()
-                target_ref = str(row.get("target_ref") or "").strip()
-                if not target_ref:
-                    continue
-
-                if grant_kind == "team":
-                    current = await orgs_repo.get_team_member(int(target_ref), int(user_id))
-                    if current is not None and str(current.get("role") or "member").strip().lower() == "member":
-                        revoke_team_ids.append(int(target_ref))
-                    continue
-
-                if grant_kind == "role":
-                    if await users_repo.has_role_assignment(
-                        user_id=int(user_id),
-                        role_name=target_ref,
-                    ):
-                        revoke_roles.append(target_ref)
-                    continue
-
-                if grant_kind != "org":
-                    continue
-
-                current = await orgs_repo.get_org_member(int(target_ref), int(user_id))
-                if current is None or str(current.get("role") or "member").strip().lower() != "member":
-                    continue
-                remaining_team_memberships = await orgs_repo.list_memberships_for_user(int(user_id))
-                if any(
-                    membership.get("org_id") is not None
-                    and int(membership["org_id"]) == int(target_ref)
-                    and membership.get("team_id") is not None
-                    and int(membership["team_id"]) not in revoke_team_ids
-                    and str(membership.get("team_name") or "").strip() != DEFAULT_BASE_TEAM_NAME
-                    for membership in remaining_team_memberships
-                ):
-                    continue
-                revoke_org_ids.append(int(target_ref))
-
-        return {
-            "mode": mode,
-            "would_change": bool(
-                grant_org_ids
-                or grant_team_ids
-                or grant_roles
-                or revoke_org_ids
-                or revoke_team_ids
-                or revoke_roles
-            ),
-            "grant_org_ids": grant_org_ids,
-            "grant_team_ids": grant_team_ids,
-            "grant_roles": grant_roles,
-            "revoke_org_ids": revoke_org_ids,
-            "revoke_team_ids": revoke_team_ids,
-            "revoke_roles": revoke_roles,
-            "warnings": warnings,
-        }
-
-    async def _apply_role_grants(
+    async def _change_access(
         self,
+        conn: Any,
+        user_id: int,
+        key: Grant,
         *,
-        users_repo: AuthnzUsersRepo,
-        managed_repo: FederatedManagedGrantRepo,
+        add: bool,
+    ) -> bool:
+        """Recheck mutations through the ADR-085 writer or conditional role DML."""
+        kind, ref = key
+        if kind == "role":
+            change = storage.assign_role if add else storage.remove_role
+            return await change(conn, self.db_pool.pool is not None, user_id, ref)
+        orgs = AuthnzOrgsTeamsRepo(self.db_pool)
+        common = {
+            "conn": conn,
+            "user_id": user_id,
+            "context": _FEDERATION_MEMBERSHIP_CONTEXT,
+            "anchor_ownership": AnchorOwnership.WRITER_OWNS_ANCHOR,
+            "operation_time": datetime.now(timezone.utc),
+        }
+        if add and kind == "org":
+            result = await orgs.provision_org_membership_on_connection(
+                org_id=int(ref),
+                org_role="member",
+                team_id=None,
+                team_role=None,
+                team_failure_is_best_effort=False,
+                **common,
+            )
+            return result.org_membership.changed
+        if add:
+            result = await orgs.add_team_member_on_connection(team_id=int(ref), role="member", **common)
+            return bool(result) and not result.get("error")
+        if kind == "team":
+            removal = await orgs.remove_team_member_on_connection(team_id=int(ref), **common)
+        else:
+            removal = await orgs.remove_org_member_on_connection(
+                org_id=int(ref),
+                preserve_non_default_teams=True,
+                **common,
+            )
+        return bool(removal.get("removed"))
+
+    async def _apply_plan(
+        self,
+        conn: Any,
+        plan: GrantPlan,
         provider_id: int,
         user_id: int,
-        desired_role_names: set[str],
-        existing_managed_keys: set[tuple[str, str]],
-    ) -> list[str]:
-        """Apply role grants without claiming pre-existing unmanaged assignments."""
-        applied_roles: list[str] = []
-        for role_name in sorted(desired_role_names):
-            grant_key = _grant_key("role", role_name)
-            try:
-                has_role = await users_repo.has_role_assignment(
-                    user_id=int(user_id),
-                    role_name=role_name,
-                )
-                if not has_role or grant_key in existing_managed_keys:
-                    if not has_role:
-                        await users_repo.assign_role_if_missing(
-                            user_id=int(user_id),
-                            role_name=role_name,
-                        )
-                        has_role = await users_repo.has_role_assignment(
-                            user_id=int(user_id),
-                            role_name=role_name,
-                        )
-                    if not has_role:
-                        continue
-                    await managed_repo.upsert_grant(
-                        identity_provider_id=provider_id,
-                        user_id=int(user_id),
-                        grant_kind="role",
-                        target_ref=role_name,
-                    )
-                    applied_roles.append(role_name)
-            except Exception as exc:  # pragma: no cover - defensive runtime hardening
-                logger.bind(error_type=type(exc).__name__).warning(
-                    "Failed to apply federated role grant provider_id={} user_id={} role={}",
-                    provider_id,
-                    user_id,
-                    role_name,
-                )
-        return applied_roles
+        mode: str,
+    ) -> dict[str, Any]:
+        """Keep each provenance mutation and its access change in one savepoint."""
+        managed = FederatedManagedGrantRepo(self.db_pool)
+        postgres = self.db_pool.pool is not None
+        owner = {"conn": conn, "identity_provider_id": provider_id, "user_id": user_id}
+        applied = plan.wanted & plan.owned & plan.held
+        # A second provider may join an existing managed grant, never a manual assignment.
+        additions = (plan.wanted - plan.held) | ((plan.wanted & plan.others) - plan.owned - plan.protected)
+        stale = plan.stale(mode in _FEDERATED_REVOKE_MODES)
+        removals = plan.removals(stale)
+        if postgres:
+            # The writer still rechecks each changed membership under its own locks.
+            scopes = plan.affected_organizations((additions - plan.held) | removals)
+            await storage.lock_organizations(conn, scopes)
+        for key in sorted(additions, key=_order):
+            kind, ref = key
+            parent = plan.parents.get(key)
+            if parent and parent not in plan.held and parent not in applied:
+                continue
+            async with _attempt(conn, postgres, operation=f"apply federated {kind} grant"):
+                if key not in plan.held and not await self._change_access(conn, user_id, key, add=True):
+                    raise RuntimeError("Access grant not confirmed")
+                if not await managed.upsert_grant(grant_kind=kind, target_ref=ref, **owner):
+                    raise RuntimeError("Missing grant ownership")
+                applied.add(key)
+
+        removed: set[Grant] = set()
+        for key in sorted(stale, key=lambda item: _order(item, revoke=True)):
+            kind, ref = key
+            if kind == "org" and any(
+                child in removals and child not in removed for child in plan.children.get(int(ref), ())
+            ):
+                # A failed child revocation must not strand the parent without its provenance.
+                continue
+            async with _attempt(conn, postgres, operation=f"revoke federated {kind} grant"):
+                if key in removals and not await self._change_access(conn, user_id, key, add=False):
+                    raise RuntimeError("Access revocation not confirmed")
+                if not await managed.delete_grant(grant_kind=kind, target_ref=ref, **owner):
+                    raise RuntimeError("Grant ownership changed")
+                if key in removals:
+                    removed.add(key)
+        return apply_result(mode, applied, removed)
 
     async def apply_mapped_grants(
         self,
@@ -502,291 +458,15 @@ class FederationProvisioningService:
         user_id: int,
         mapped_claims: dict[str, Any],
     ) -> dict[str, Any]:
-        policy = provider.get("provisioning_policy") or {}
-        mode = str(policy.get("mode") or "").strip().lower()
+        """Serialize one user's callbacks before deciding which existing grants are manual."""
+        mode = str((provider.get("provisioning_policy") or {}).get("mode") or "").strip().lower()
         if mode not in _FEDERATED_GRANT_MODES:
-            return {
-                "mode": mode,
-                "applied": False,
-                "org_ids": [],
-                "team_ids": [],
-                "roles": [],
-                "revoked_org_ids": [],
-                "revoked_team_ids": [],
-                "revoked_roles": [],
-            }
-
-        orgs_repo = AuthnzOrgsTeamsRepo(db_pool=self.db_pool)
-        users_repo = AuthnzUsersRepo(db_pool=self.db_pool)
-        managed_repo = FederatedManagedGrantRepo(db_pool=self.db_pool)
-        await managed_repo.ensure_tables()
-        acquire_timeout_seconds = (
-            get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
-        )
-
+            return apply_result(mode, set(), set())
         provider_id = int(provider["id"])
-        desired_org_ids, desired_team_ids, desired_role_names, _ = await self._resolve_desired_grants(
-            provider_id=provider_id,
-            user_id=user_id,
-            mapped_claims=mapped_claims,
-        )
-        existing_managed = await managed_repo.list_for_provider_user(
-            identity_provider_id=provider_id,
-            user_id=int(user_id),
-        )
-        existing_managed_keys = {
-            _grant_key(row.get("grant_kind", ""), row.get("target_ref", ""))
-            for row in existing_managed
-        }
-
-        applied_org_ids: list[int] = []
-        for org_id in sorted(desired_org_ids):
-            grant_key = _grant_key("org", str(org_id))
-            try:
-                current = await orgs_repo.get_org_member(int(org_id), int(user_id))
-                if current is None or grant_key in existing_managed_keys:
-                    if current is None:
-                        operation_time = datetime.now(timezone.utc)
-                        async with self.db_pool.transaction(
-                            acquire_timeout_seconds=acquire_timeout_seconds,
-                        ) as conn:
-                            await orgs_repo.provision_org_membership_on_connection(
-                                conn=conn,
-                                org_id=int(org_id),
-                                user_id=int(user_id),
-                                org_role="member",
-                                team_id=None,
-                                team_role=None,
-                                team_failure_is_best_effort=False,
-                                context=_FEDERATION_MEMBERSHIP_CONTEXT,
-                                anchor_ownership=(
-                                    AnchorOwnership.WRITER_OWNS_ANCHOR
-                                ),
-                                operation_time=operation_time,
-                            )
-                    await managed_repo.upsert_grant(
-                        identity_provider_id=provider_id,
-                        user_id=int(user_id),
-                        grant_kind="org",
-                        target_ref=str(org_id),
-                    )
-                    applied_org_ids.append(int(org_id))
-            except Exception as exc:  # pragma: no cover - defensive runtime hardening
-                logger.bind(error_type=type(exc).__name__).warning(
-                    "Failed to apply federated org grant provider_id={} user_id={} org_id={}",
-                    provider_id,
-                    user_id,
-                    org_id,
-                )
-
-        applied_team_ids: list[int] = []
-        for team_id in sorted(desired_team_ids):
-            grant_key = _grant_key("team", str(team_id))
-            try:
-                current = await orgs_repo.get_team_member(int(team_id), int(user_id))
-                if current is None or grant_key in existing_managed_keys:
-                    if current is None:
-                        operation_time = datetime.now(timezone.utc)
-                        async with self.db_pool.transaction(
-                            acquire_timeout_seconds=acquire_timeout_seconds,
-                        ) as conn:
-                            await orgs_repo.add_team_member_on_connection(
-                                conn=conn,
-                                team_id=int(team_id),
-                                user_id=int(user_id),
-                                role="member",
-                                context=_FEDERATION_MEMBERSHIP_CONTEXT,
-                                anchor_ownership=(
-                                    AnchorOwnership.WRITER_OWNS_ANCHOR
-                                ),
-                                operation_time=operation_time,
-                            )
-                    await managed_repo.upsert_grant(
-                        identity_provider_id=provider_id,
-                        user_id=int(user_id),
-                        grant_kind="team",
-                        target_ref=str(team_id),
-                    )
-                    applied_team_ids.append(int(team_id))
-            except Exception as exc:  # pragma: no cover - defensive runtime hardening
-                logger.bind(error_type=type(exc).__name__).warning(
-                    "Failed to apply federated team grant provider_id={} user_id={} team_id={}",
-                    provider_id,
-                    user_id,
-                    team_id,
-                )
-
-        applied_roles = await self._apply_role_grants(
-            users_repo=users_repo,
-            managed_repo=managed_repo,
-            provider_id=provider_id,
-            user_id=user_id,
-            desired_role_names=desired_role_names,
-            existing_managed_keys=existing_managed_keys,
-        )
-
-        revoked_org_ids: list[int] = []
-        revoked_team_ids: list[int] = []
-        revoked_roles: list[str] = []
-        if mode in _FEDERATED_REVOKE_MODES:
-            desired_keys = {
-                *(_grant_key("org", str(org_id)) for org_id in desired_org_ids),
-                *(_grant_key("team", str(team_id)) for team_id in desired_team_ids),
-                *(_grant_key("role", role_name) for role_name in desired_role_names),
-            }
-            stale_rows = sorted(
-                (
-                    row
-                    for row in existing_managed
-                    if _grant_key(row.get("grant_kind", ""), row.get("target_ref", "")) not in desired_keys
-                ),
-                key=lambda row: {"team": 0, "role": 1, "org": 2}.get(str(row.get("grant_kind") or ""), 99),
-            )
-            for row in stale_rows:
-                grant_kind = str(row.get("grant_kind") or "").strip().lower()
-                target_ref = str(row.get("target_ref") or "").strip()
-                if not target_ref:
-                    continue
-
-                try:
-                    if grant_kind == "team":
-                        team_id = int(target_ref)
-                        current = await orgs_repo.get_team_member(team_id, int(user_id))
-                        if current is None:
-                            await managed_repo.delete_grant(
-                                identity_provider_id=provider_id,
-                                user_id=int(user_id),
-                                grant_kind="team",
-                                target_ref=target_ref,
-                            )
-                            continue
-                        if str(current.get("role") or "member").strip().lower() != "member":
-                            await managed_repo.delete_grant(
-                                identity_provider_id=provider_id,
-                                user_id=int(user_id),
-                                grant_kind="team",
-                                target_ref=target_ref,
-                            )
-                            continue
-                        operation_time = datetime.now(timezone.utc)
-                        async with self.db_pool.transaction(
-                            acquire_timeout_seconds=acquire_timeout_seconds,
-                        ) as conn:
-                            removal = (
-                                await orgs_repo.remove_team_member_on_connection(
-                                    conn=conn,
-                                    team_id=team_id,
-                                    user_id=int(user_id),
-                                    context=_FEDERATION_MEMBERSHIP_CONTEXT,
-                                    anchor_ownership=(
-                                        AnchorOwnership.WRITER_OWNS_ANCHOR
-                                    ),
-                                    operation_time=operation_time,
-                                )
-                            )
-                        await managed_repo.delete_grant(
-                            identity_provider_id=provider_id,
-                            user_id=int(user_id),
-                            grant_kind="team",
-                            target_ref=target_ref,
-                        )
-                        if removal.get("removed"):
-                            revoked_team_ids.append(team_id)
-                        continue
-
-                    if grant_kind == "role":
-                        if await users_repo.has_role_assignment(
-                            user_id=int(user_id),
-                            role_name=target_ref,
-                        ):
-                            removed = await users_repo.remove_role_if_present(
-                                user_id=int(user_id),
-                                role_name=target_ref,
-                            )
-                            if removed:
-                                revoked_roles.append(target_ref)
-                        await managed_repo.delete_grant(
-                            identity_provider_id=provider_id,
-                            user_id=int(user_id),
-                            grant_kind="role",
-                            target_ref=target_ref,
-                        )
-                        continue
-
-                    if grant_kind == "org":
-                        org_id = int(target_ref)
-                        current = await orgs_repo.get_org_member(org_id, int(user_id))
-                        if current is None:
-                            await managed_repo.delete_grant(
-                                identity_provider_id=provider_id,
-                                user_id=int(user_id),
-                                grant_kind="org",
-                                target_ref=target_ref,
-                            )
-                            continue
-                        if str(current.get("role") or "member").strip().lower() != "member":
-                            await managed_repo.delete_grant(
-                                identity_provider_id=provider_id,
-                                user_id=int(user_id),
-                                grant_kind="org",
-                                target_ref=target_ref,
-                            )
-                            continue
-                        remaining_team_memberships = await orgs_repo.list_memberships_for_user(int(user_id))
-                        if any(
-                            membership.get("org_id") is not None
-                            and int(membership["org_id"]) == org_id
-                            and str(membership.get("team_name") or "").strip() != DEFAULT_BASE_TEAM_NAME
-                            for membership in remaining_team_memberships
-                        ):
-                            await managed_repo.delete_grant(
-                                identity_provider_id=provider_id,
-                                user_id=int(user_id),
-                                grant_kind="org",
-                                target_ref=target_ref,
-                            )
-                            continue
-                        operation_time = datetime.now(timezone.utc)
-                        async with self.db_pool.transaction(
-                            acquire_timeout_seconds=acquire_timeout_seconds,
-                        ) as conn:
-                            removal = (
-                                await orgs_repo.remove_org_member_on_connection(
-                                    conn=conn,
-                                    org_id=org_id,
-                                    user_id=int(user_id),
-                                    context=_FEDERATION_MEMBERSHIP_CONTEXT,
-                                    anchor_ownership=(
-                                        AnchorOwnership.WRITER_OWNS_ANCHOR
-                                    ),
-                                    operation_time=operation_time,
-                                    preserve_non_default_teams=True,
-                                )
-                            )
-                        await managed_repo.delete_grant(
-                            identity_provider_id=provider_id,
-                            user_id=int(user_id),
-                            grant_kind="org",
-                            target_ref=target_ref,
-                        )
-                        if removal.get("removed"):
-                            revoked_org_ids.append(org_id)
-                except Exception as exc:  # pragma: no cover - defensive runtime hardening
-                    logger.bind(error_type=type(exc).__name__).warning(
-                        "Failed to reconcile stale federated grant provider_id={} user_id={} grant_kind={} target_ref={}",
-                        provider_id,
-                        user_id,
-                        grant_kind,
-                        target_ref,
-                    )
-
-        return {
-            "mode": mode,
-            "applied": bool(applied_org_ids or applied_team_ids or applied_roles or revoked_org_ids or revoked_team_ids or revoked_roles),
-            "org_ids": applied_org_ids,
-            "team_ids": applied_team_ids,
-            "roles": applied_roles,
-            "revoked_org_ids": revoked_org_ids,
-            "revoked_team_ids": revoked_team_ids,
-            "revoked_roles": revoked_roles,
-        }
+        await FederatedManagedGrantRepo(self.db_pool).ensure_tables()
+        async with self.db_pool.transaction(
+            acquire_timeout_seconds=get_authnz_transaction_policy().db_pool_acquire_timeout_seconds,
+        ) as conn:
+            await storage.lock_user(conn, self.db_pool.pool is not None, user_id)
+            plan = await self._plan(conn, provider_id, user_id, mapped_claims)
+            return await self._apply_plan(conn, plan, provider_id, user_id, mode)
