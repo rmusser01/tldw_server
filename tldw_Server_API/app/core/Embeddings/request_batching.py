@@ -868,7 +868,12 @@ class RequestBatcher:
         self._shutdown_requested = True
         # A cancelled worker may hand queued requests to its successor as it exits.
         while self.processing_tasks or self._direct_requests:
-            pending = asyncio.gather(*self.processing_tasks.values(), *self._direct_requests, return_exceptions=True)
+            workers = self.processing_tasks.copy()
+            # A completed gather can return without yielding to scheduled done callbacks.
+            for key, worker in workers.items():
+                if worker.done():
+                    self._handle_task_done(key, worker)
+            pending = asyncio.gather(*workers.values(), *self._direct_requests, return_exceptions=True)
             await asyncio.shield(pending)
         self.cleanup_empty_queues()
 
