@@ -87,6 +87,10 @@ def _sqlite_allows_creation(db_path: str) -> bool:
     return mode not in {"rw", "ro"}
 
 
+class _ThreadOwner:
+    """A weak-referenceable token owned solely by one thread-local slot."""
+
+
 class SQLiteConnectionPool(ConnectionPool):
     """SQLite-specific connection pool using thread-local storage."""
 
@@ -111,56 +115,62 @@ class SQLiteConnectionPool(ConnectionPool):
         self.config = config
         self._local = threading.local()
         self._connections: dict[int, sqlite3.Connection] = {}
-        self._thread_refs: dict[int, weakref.ReferenceType[threading.Thread]] = {}
+        self._thread_refs: dict[int, weakref.ReferenceType[_ThreadOwner]] = {}
         self._lock = threading.RLock()
         self._closed = False
 
-    def _prune_dead_threads(self) -> None:
-        """Close connections owned by threads that have exited."""
-        with self._lock:
-            stale_ids: list[int] = []
-            for tid, ref in self._thread_refs.items():
-                thread_obj = ref()
-                if thread_obj is None or not thread_obj.is_alive():
-                    stale_ids.append(tid)
-            for tid in stale_ids:
-                conn = self._connections.pop(tid, None)
-                if conn:
-                    with suppress(OSError, RuntimeError, sqlite3.Error):
-                        conn.close()
-                self._thread_refs.pop(tid, None)
+    def _close_owner_locked(self, thread_id: int) -> None:
+        """Detach before closing so exit, ID reuse and shutdown cannot close twice."""
+        self._thread_refs.pop(thread_id, None)
+        conn = self._connections.pop(thread_id, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except (OSError, RuntimeError, sqlite3.Error) as exc:
+                logger.error(  # noqa: TRY400 - no exception data
+                    "SQLite connection close failed (error_type={})", exception_type_for_log(exc)
+                )
 
     def get_connection(self) -> sqlite3.Connection:
-        """Get a thread-local connection."""
+        """Return this thread's native handle without inspecting other threads."""
         if self._closed:
             raise DatabaseError("Connection pool is closed")
+        cached = getattr(self._local, "connection", None)
+        if cached is not None:
+            return cached
+
         thread_id = threading.get_ident()
-        self._prune_dead_threads()
+        pool_ref = weakref.ref(self)
 
-        # Check if we have a connection for this thread
-        if not hasattr(self._local, 'connection') or self._local.connection is None:
-            with self._lock:
-                if thread_id not in self._connections or self._connections[thread_id] is None:
-                    conn = self._create_connection()
-                    self._connections[thread_id] = conn
-                    self._local.connection = conn
-                    self._thread_refs[thread_id] = weakref.ref(threading.current_thread())
-                else:
-                    self._local.connection = self._connections[thread_id]
+        def on_exit(owner: weakref.ReferenceType[_ThreadOwner]) -> None:
+            # Thread objects can outlive their OS thread. Its local slot does not.
+            pool = pool_ref()
+            if pool is not None:
+                with pool._lock:
+                    if pool._thread_refs.get(thread_id) is owner:
+                        pool._close_owner_locked(thread_id)
 
-        connection: sqlite3.Connection = self._local.connection
-        return connection
+        with self._lock:
+            if self._closed:
+                raise DatabaseError("Connection pool is closed")
+            # A recycled thread ID must never inherit an earlier owner's handle.
+            self._close_owner_locked(thread_id)
+            conn = self._create_connection()
+            self._local.owner = _ThreadOwner()
+            self._thread_refs[thread_id] = weakref.ref(self._local.owner, on_exit)
+            self._connections[thread_id] = conn
+            self._local.connection = conn
+            return conn
 
     def _create_connection(self) -> sqlite3.Connection:
         """Create a new SQLite connection with optimal settings."""
         # Ensure database directory exists for file-backed DBs
         if not self._is_memory and _sqlite_allows_creation(self.db_path):
-            try:
+            # Directory creation is best effort. The actual open reports SQLite errors.
+            with suppress(OSError):
                 dbp = _sqlite_file_path_from_uri(self.db_path) if self._use_uri else Path(self.db_path)
                 if dbp and dbp.parent and not dbp.parent.exists():
                     dbp.parent.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                pass
 
         conn = sqlite3.connect(
             self.db_path,
@@ -263,6 +273,7 @@ class SQLiteConnectionPool(ConnectionPool):
                 self._connections.pop(thread_id, None)
                 self._thread_refs.pop(thread_id, None)
                 self._local.connection = None
+                self._local.owner = None
 
     @contextmanager
     def connection(self) -> Generator[sqlite3.Connection, None, None]:
@@ -281,31 +292,20 @@ class SQLiteConnectionPool(ConnectionPool):
         which does not serialize them: closing one from here while its owning
         thread is mid-statement segfaults the interpreter (CI shutdown did this
         to a background loop). This thread's connection and those of exited
-        threads close now; another live thread's connection is released from the
-        pool and closes when that thread drops it. New checkouts are refused.
+        threads close now. Other owners keep their handles until explicit
+        invalidation or thread exit. New checkouts are refused.
         """
         current_thread_id = threading.get_ident()
         with self._lock:
             self._closed = True
-            for thread_id, conn in self._connections.items():
-                if not conn:
-                    continue
-                owner_ref = self._thread_refs.get(thread_id)
-                owner = owner_ref() if owner_ref is not None else None
-                if thread_id != current_thread_id and owner is not None and owner.is_alive():
-                    continue
-                try:
-                    conn.close()
-                except (OSError, RuntimeError, sqlite3.Error) as e:
-                    logger.error(  # noqa: TRY400 - no exception data
-                        "SQLite connection close failed (error_type={})", exception_type_for_log(e)
-                    )
-            self._connections.clear()
-            self._thread_refs.clear()
+            for thread_id, owner in tuple(self._thread_refs.items()):
+                if thread_id == current_thread_id or owner() is None:
+                    self._close_owner_locked(thread_id)
+            self._local.connection = None
+            self._local.owner = None
 
     def get_stats(self) -> dict[str, Any]:
         """Get pool statistics."""
-        self._prune_dead_threads()
         with self._lock:
             active = len([c for c in self._connections.values() if c])
             # Keep "active_threads" for backward compatibility; prefer "active_connections"

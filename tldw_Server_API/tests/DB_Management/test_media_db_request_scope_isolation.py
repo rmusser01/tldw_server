@@ -531,18 +531,11 @@ def test_media_db_factory_close_does_not_close_factory_managed_shared_pool(monke
         backend=backend,
     )
 
-    monkeypatch.setattr(
-        media_db_session,
-        "is_factory_managed_backend",
-        lambda candidate: candidate is backend,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        media_db_session,
-        "release_managed_backend",
-        lambda candidate: released.append(candidate),
-        raising=False,
-    )
+    def release(candidate):
+        released.append(candidate)
+        return candidate is backend
+
+    monkeypatch.setattr(media_db_session, "release_managed_backend", release)
 
     factory.close()
 
@@ -568,18 +561,11 @@ def test_media_db_factory_close_releases_managed_backend_at_most_once(
         backend=backend,
     )
 
-    monkeypatch.setattr(
-        media_db_session,
-        "is_factory_managed_backend",
-        lambda candidate: candidate is backend,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        media_db_session,
-        "release_managed_backend",
-        lambda candidate: released.append(candidate),
-        raising=False,
-    )
+    def release(candidate):
+        released.append(candidate)
+        return candidate is backend
+
+    monkeypatch.setattr(media_db_session, "release_managed_backend", release)
 
     factory.close()
     factory.close()

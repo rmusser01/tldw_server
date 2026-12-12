@@ -16,8 +16,10 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import (
     DatabaseBackendFactory,
-    is_factory_managed_backend,
     release_managed_backend,
+)
+from tldw_Server_API.app.core.DB_Management.backends.factory import (
+    is_factory_managed_backend as is_factory_managed_backend,
 )
 
 DatabaseFactory = Callable[..., object]
@@ -178,9 +180,8 @@ class MediaDbFactory:
         # Retirement removes the registry entry while central cleanup owns the pool.
         if (
             getattr(backend, "backend_type", None) == BackendType.SQLITE
-            and (getattr(backend, "_retired", False) or is_factory_managed_backend(backend))
+            and (getattr(backend, "_retired", False) or release_managed_backend(backend))
         ):
-            release_managed_backend(backend)
             return
         try:
             backend.get_pool().close_all()
