@@ -396,3 +396,41 @@ def test_a_local_chat_that_another_archive_chat_carries_by_id_is_not_a_reimport(
 
     assert (job.successful_items, job.skipped_items) == (1, 1), job.warnings
     assert _local_titles(service) == [SHARED_TITLE, SHARED_TITLE]
+
+
+@pytest.mark.parametrize("version", [ChatbookVersion.V1, ChatbookVersion.V1_1])
+def test_a_changed_fork_keeps_its_parent_when_the_parent_was_imported_before(service, tmp_path, version):
+    """A fork that imports links to the local chat its skipped parent matched, as when the
+    parent's id is local, and to the matched message it was forked from."""
+    parent = _chat("Trip", "", chat_id="archive-parent", messages=_exported_messages(*TURNS))
+    fork = {
+        **_chat("Trip (fork)", "", chat_id="archive-fork", messages=_exported_messages(*TURNS, ("user", "Porto instead"))),
+        "parent_conversation_id": "archive-parent",
+        "root_id": "archive-parent",
+        "forked_from_message_id": "archive-message-1",
+    }
+    first_map: dict[str, str] = {}
+    _import_chats(
+        service, tmp_path, [parent, fork], version=version, resolution=ConflictResolution.SKIP,
+        conversation_id_map=first_map,
+    )
+    local_parent = first_map["archive-parent"]
+    changed_fork = {**fork, "messages": _exported_messages(*TURNS, ("user", "Porto instead"), ("assistant", "Porto it is."))}
+
+    second_map: dict[str, str] = {}
+    job = _import_chats(
+        service, tmp_path, [parent, changed_fork], version=version, resolution=ConflictResolution.SKIP,
+        conversation_id_map=second_map,
+    )
+
+    assert (job.successful_items, job.skipped_items) == (1, 1), job.warnings
+    new_fork = service.db.get_conversation_by_id(second_map["archive-fork"])
+    forked_from = service.db.message_store.get_messages_for_conversation(local_parent)[1]["id"]
+    assert (new_fork["parent_conversation_id"], new_fork["root_id"], new_fork["forked_from_message_id"]) == (
+        local_parent,
+        local_parent,
+        forked_from,
+    )
+    # Like a parent skipped by id, the skipped parent is not this import's write, so
+    # other archive content that points at it is not linked to the local chat.
+    assert "archive-parent" not in second_map
