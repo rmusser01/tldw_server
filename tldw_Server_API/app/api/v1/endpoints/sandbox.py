@@ -37,6 +37,7 @@ from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, User, get_request_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Sandbox import default_service as _sandbox_default
+from tldw_Server_API.app.core.Sandbox import streams as sandbox_streams
 from tldw_Server_API.app.api.v1.schemas.sandbox_schemas import (
     ArtifactListResponse,
     CancelResponse,
@@ -552,25 +553,6 @@ async def get_runtimes(current_user: User = Depends(get_request_user)) -> Sandbo
     return SandboxRuntimesResponse(runtimes=info)  # type: ignore[arg-type]
 
 
-async def _sandbox_redis_health(timings: dict) -> tuple[dict, bool]:
-    """Enabled fan-out requires both a confirmed listener and a successful ping."""
-    status = {"enabled": True, "connected": False}
-    try:
-        hub = get_hub()
-        status = hub.get_redis_status()
-        if not status.get("enabled"):
-            return status, True
-        if not status.get("connected"):
-            return status, False
-        pong = await asyncio.to_thread(hub.ping_redis)
-        status = hub.get_redis_status()
-        status["ping_ms"] = timings["redis_ping_ms"] = pong.get("ms")
-        status["ping_ok"] = pong.get("ok") is True
-        return status, bool(status.get("connected") and status["ping_ok"])
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        return status, False
-
-
 @router.get("/health", summary="Sandbox health and readiness probe")
 async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict:
     """Report sandbox store and Redis fan-out health.
@@ -602,7 +584,7 @@ async def sandbox_health(current_user: User = Depends(get_request_user)) -> dict
         logger.exception("Sandbox health: store mode detection failed")
         store_info["healthy"] = False
         store_info["code"] = "internal_error"
-    redis_status, redis_ok = await _sandbox_redis_health(timings)
+    redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
 
@@ -639,7 +621,7 @@ async def sandbox_health_public() -> dict:
         logger.exception("Sandbox public health: store mode detection failed")
         store_info["healthy"] = False
         store_info["code"] = "internal_error"
-    redis_status, redis_ok = await _sandbox_redis_health(timings)
+    redis_status, redis_ok = await sandbox_streams.redis_fanout_health(timings)
     ok = bool(store_info.get("healthy", True)) and redis_ok
     return {"ok": ok, "store": store_info, "redis": redis_status, "timings": timings}
 
