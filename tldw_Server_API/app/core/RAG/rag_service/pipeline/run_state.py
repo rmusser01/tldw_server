@@ -8,6 +8,7 @@ ladder does not catch, rather than an ``AttributeError``, which it would.
 
 from typing import Any
 
+from ..cache_identity import cache_identity_digest
 from .run_config import RagRunConfig
 from dataclasses import replace
 from typing import Literal
@@ -416,6 +417,8 @@ class PipelineState:
                 )
             ),
             "search_mode": normalized_search_mode,
+            "hybrid_alpha": self.hybrid_alpha if normalized_search_mode == "hybrid" else None,
+            "evaluation_fixed_base": self.rcfg.runtime.evaluation_fixed_base,
             "use_fts": normalized_search_mode in {"fts", "hybrid"},
             "use_vector": normalized_search_mode in {"vector", "hybrid"},
             "top_k": int(self.retrieval_top_k),
@@ -433,14 +436,14 @@ class PipelineState:
             "collection_names": collection_scope,
         }
         namespace_parts = [
-            f"owner:{up._cache_identity_digest(owner_scope)}",
-            f"workspace:{up._cache_identity_digest({'id': 'global' if self.workspace_id is None else str(self.workspace_id)})}",
-            f"retrieval:{up._cache_identity_digest(retrieval_scope)}",
+            f"owner:{cache_identity_digest(owner_scope)}",
+            f"workspace:{cache_identity_digest({'id': None if self.workspace_id is None else str(self.workspace_id)})}",
+            f"retrieval:{cache_identity_digest(retrieval_scope)}",
         ]
         if self.authorization_cache_scope is not None:
             namespace_parts.insert(
                 1,
-                f"authorization:{up._cache_identity_digest(self.authorization_cache_scope)}",
+                f"authorization:{cache_identity_digest(self.authorization_cache_scope)}",
             )
         return "|".join(namespace_parts)
 

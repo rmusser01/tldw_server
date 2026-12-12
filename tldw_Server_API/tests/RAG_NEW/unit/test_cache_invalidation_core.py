@@ -48,3 +48,15 @@ def test_invalidate_rag_caches_clears_shared_and_agentic_caches(monkeypatch: pyt
     assert len(clear_calls) == 3
     assert {namespace for (namespace,) in clear_calls} == {"4", "alice", "tenant-a"}
     assert agentic_calls == ["99"]
+
+
+def test_invalidate_uses_canonical_owner_even_without_legacy_aliases(monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service import semantic_cache
+
+    owners = []
+    cleared = []
+    monkeypatch.setattr(semantic_cache, "clear_owner_caches", owners.append)
+    monkeypatch.setattr(semantic_cache, "clear_shared_caches", lambda namespace: cleared.append(namespace))
+    invalidate_rag_caches(type("User", (), {"id_int": 42})())
+    assert owners == ["42"]
+    assert cleared == []
