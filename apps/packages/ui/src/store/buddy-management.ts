@@ -15,6 +15,12 @@ type BuddyManagementState = {
   ) => void
   close: () => void
   setAttached: (attached: boolean) => void
+  /** True while an avatar session runs (online, not demo), so Change can work. */
+  hostReady: boolean
+  /** The avatar the session currently shows. */
+  currentName: string | null
+  setHostReady: (hostReady: boolean) => void
+  setCurrentName: (currentName: string | null) => void
 }
 // Sensitive conversation/profile data stays in the authenticated shell lifetime.
 // Only the server owns the saved attachment; no global browser identity cache.
@@ -26,5 +32,9 @@ export const useBuddyManagementStore = create<BuddyManagementState>((set) => ({
   show: (target = null, conversationSettings = null) =>
     set({ open: true, target, conversationSettings }),
   close: () => set({ open: false, target: null, conversationSettings: null }),
-  setAttached: (attached) => set({ attached })
+  setAttached: (attached) => set({ attached }),
+  hostReady: false,
+  currentName: null,
+  setHostReady: (hostReady) => set({ hostReady }),
+  setCurrentName: (currentName) => set({ currentName })
 }))
