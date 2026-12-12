@@ -54,6 +54,9 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.TTS.adapter_registry import TTSProvider
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConverter
 from tldw_Server_API.app.core.TTS.gateway_preflight import gateway_route_provenance
+from tldw_Server_API.app.core.TTS.tts_request_resolution import (
+    infer_tts_provider_from_model as _infer_tts_provider_from_model,
+)
 from tldw_Server_API.app.core.TTS.tts_request_resolution import normalize_tts_provider as normalize_tts_provider_name
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
@@ -259,51 +262,6 @@ def _resolve_tts_voice(provider: str | None, voice: str | None) -> str:
     if provider_norm in {"pocket_tts_cpp", "pocket_tts"}:
         return CLONE_REQUIRED_TTS_VOICE
     return DEFAULT_KITTEN_TTS_VOICE
-
-
-def _infer_tts_provider_from_model(model: str | None) -> str | None:
-    canonical = _canonicalize_omnivoice_model(model)
-    if not canonical:
-        return None
-    m = canonical.lower()
-    if m in {"tts-1", "tts-1-hd"}:
-        return "openai"
-    if (
-        m.startswith("kitten_tts")
-        or m.startswith("kitten-tts")
-        or m.startswith("kittentts")
-        or m.startswith("kittenml/kitten-tts")
-    ):
-        return "kitten_tts"
-    if m.startswith("kokoro"):
-        return "kokoro"
-    if m.startswith("omnivoice") or m.startswith("omni-voice") or m.startswith("omni_voice"):
-        return "omnivoice"
-    if m.startswith("higgs"):
-        return "higgs"
-    if m.startswith("dia"):
-        return "dia"
-    if m.startswith("chatterbox"):
-        return "chatterbox"
-    if m.startswith("vibevoice"):
-        return "vibevoice"
-    if m.startswith("neutts"):
-        return "neutts"
-    if m.startswith("eleven"):
-        return "elevenlabs"
-    if m.startswith("index_tts") or m.startswith("indextts"):
-        return "index_tts"
-    if m.startswith("supertonic2") or m.startswith("supertonic-2") or m.startswith("tts-supertonic2"):
-        return "supertonic2"
-    if m.startswith("supertonic") or m.startswith("tts-supertonic"):
-        return "supertonic"
-    if m.startswith("pocket_tts_cpp") or m.startswith("pocket-tts-cpp"):
-        return "pocket_tts_cpp"
-    if m.startswith("pocket"):
-        return "pocket_tts"
-    if m.startswith("echo-tts") or m.startswith("echo_tts") or m.startswith("jordand/echo-tts"):
-        return "echo_tts"
-    return None
 
 
 def _sanitize_filename(value: str) -> str:

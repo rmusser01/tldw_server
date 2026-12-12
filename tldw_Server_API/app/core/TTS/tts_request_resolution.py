@@ -72,30 +72,44 @@ def normalize_tts_provider(provider: str | None) -> str | None:
     return _PROVIDER_ALIASES.get(lowered, lowered)
 
 
+# Family fallbacks for versioned models absent from the factory catalog.
+# Keep specific families ahead of overlapping prefixes.
+_MODEL_PREFIXES = (
+    (("pocket_tts_cpp", "pocket-tts-cpp"), "pocket_tts_cpp"),
+    (("pocket",), "pocket_tts"),
+    (("supertonic2", "supertonic-2", "tts-supertonic2"), "supertonic2"),
+    (("supertonic", "tts-supertonic"), "supertonic"),
+    (("kitten_tts", "kitten-tts", "kittentts", "kittenml/kitten-tts"), DEFAULT_KITTEN_TTS_PROVIDER),
+    (("kokoro",), "kokoro"),
+    (("higgs",), "higgs"),
+    (("dia",), "dia"),
+    (("chatterbox",), "chatterbox"),
+    (("vibevoice",), "vibevoice"),
+    (("neutts",), "neutts"),
+    (("eleven",), "elevenlabs"),
+    (("fish-s2", "fish_s2", "fishaudio/s2"), "fish_s2"),
+    (("omnivoice", "omni-voice", "omni_voice"), "omnivoice"),
+    (("index_tts", "indextts"), "index_tts"),
+    (("echo-tts", "echo_tts", "jordand/echo-tts"), "echo_tts"),
+    (("qwen3_tts", "qwen3-tts", "qwen/qwen3-tts"), "qwen3_tts"),
+)
+
+
 def infer_tts_provider_from_model(model: str | None) -> str | None:
+    """Resolve registered models, then provider aliases, then legacy model families."""
     cleaned = _clean_optional_text(model)
     if cleaned is None:
         return None
-    lowered = cleaned.lower()
-    if lowered in {"tts-1", "tts-1-hd", "gpt-4o-mini-tts"}:
-        return "openai"
-    if lowered.startswith("kokoro"):
-        return "kokoro"
-    if lowered.startswith("pocket_tts_cpp") or lowered.startswith("pocket-tts-cpp"):
-        return "pocket_tts_cpp"
-    if lowered.startswith("pocket_tts") or lowered.startswith("pocket-tts"):
-        return "pocket_tts"
-    if (
-        lowered.startswith("kitten_tts")
-        or lowered.startswith("kitten-tts")
-        or lowered.startswith("kittentts")
-        or lowered.startswith("kittenml/kitten-tts")
-    ):
-        return DEFAULT_KITTEN_TTS_PROVIDER
-    if lowered.startswith("eleven"):
-        return "elevenlabs"
-    if lowered.startswith("omnivoice") or lowered.startswith("omni-voice") or lowered.startswith("omni_voice"):
-        return "omnivoice"
+
+    from .adapter_registry import TTSAdapterFactory, TTSAdapterRegistry
+
+    key = cleaned.lower()
+    mapped = TTSAdapterFactory.MODEL_PROVIDER_MAP.get(key) or TTSAdapterRegistry.resolve_provider(key)
+    if mapped is not None:
+        return mapped.value
+    for prefixes, provider in _MODEL_PREFIXES:
+        if key.startswith(prefixes):
+            return provider
     return None
 
 
@@ -125,7 +139,6 @@ def resolve_tts_request_defaults(
     cleaned_model = _clean_optional_text(model)
     cleaned_voice = _clean_optional_text(voice)
     explicit_provider = normalize_tts_provider(provider)
-    inferred_provider = infer_tts_provider_from_model(cleaned_model)
 
     configured_provider: str | None = None
     configured_voice: str | None = None
@@ -139,7 +152,7 @@ def resolve_tts_request_defaults(
 
     resolved_provider = (
         explicit_provider
-        or inferred_provider
+        or infer_tts_provider_from_model(cleaned_model)
         or configured_provider
         or DEFAULT_KITTEN_TTS_PROVIDER
     )
