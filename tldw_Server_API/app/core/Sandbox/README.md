@@ -300,9 +300,11 @@ recommended, or unavailable.
 the same startup records and returns full current-process warning items plus
 grouped counts.
 `POST /api/v1/sandbox/admin/macos-reconciliation/repair` is the separate
-admin-only repair surface. Repair defaults to dry-run, skips active sessions,
-can delete stale or unhealthy inactive persisted session-control rows when
-requested, and can terminate orphan helper VMs only when
+admin-only repair surface. Repair defaults to dry-run. It reads persisted
+controls and counts of queued, starting, and running work in a single snapshot.
+Before deleting a stale or unhealthy control, the store checks that the session
+is still idle and the control still identifies the same VM.
+Repair can terminate orphan helper VMs only when
 `terminate_orphaned_vms=true` is explicitly requested and the reconciliation item
 is ownership-eligible. Ownership-eligible means helper metadata proves
 `owner=tldw`, `runtime=vz_linux`, a non-empty `run_id`, a non-empty

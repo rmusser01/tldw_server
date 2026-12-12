@@ -392,6 +392,14 @@ class SandboxStore:
     def delete_vz_session_control(self, session_id: str) -> bool:
         raise NotImplementedError
 
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Return repair fields and active run counts from one snapshot."""
+        raise NotImplementedError
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Return None for active work, False for a missing or replaced VM, True on deletion."""
+        raise NotImplementedError
+
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         raise NotImplementedError
 
@@ -1023,6 +1031,30 @@ class InMemoryStore(SandboxStore):
     def delete_vz_session_control(self, session_id: str) -> bool:
         with self._lock:
             return self._vz_sessions.pop(str(session_id), None) is not None
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        """Count active work in a single pass over runs under the store lock."""
+        with self._lock:
+            counts = dict.fromkeys(self._vz_sessions, 0)
+            for run in self._runs.values():
+                if run.session_id in counts and run.phase in (RunPhase.queued, RunPhase.starting, RunPhase.running):
+                    counts[run.session_id] += 1
+            return [
+                {"id": sid, "vm_id": row["vm_id"], "template_id": row["template_id"], "active_runs": counts[sid]}
+                for sid, row in self._vz_sessions.items()
+            ]
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        """Exclude new runs and VM replacements until the deletion is complete."""
+        with self._lock:
+            if any(
+                run.session_id == session_id and run.phase in (RunPhase.queued, RunPhase.starting, RunPhase.running)
+                for run in self._runs.values()
+            ):
+                return None
+            if self._vz_sessions.get(session_id, {}).get("vm_id") != vm_id:
+                return False
+            return self.delete_vz_session_control(session_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -2442,6 +2474,18 @@ class SQLiteStore(SandboxStore):
             except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
                 deleted = 0
             return deleted > 0
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import list_vz_session_controls_with_activity
+
+        with self._lock, self._conn() as con:
+            return list_vz_session_controls_with_activity(con)
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import delete_idle_vz_control_sqlite
+
+        with self._lock, self._conn() as con:
+            return delete_idle_vz_control_sqlite(con, session_id, vm_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock, self._conn() as con:
@@ -3976,6 +4020,18 @@ class PostgresStore(SandboxStore):
             except _SANDBOX_STORE_NONCRITICAL_EXCEPTIONS:
                 deleted = 0
             return deleted > 0
+
+    def list_vz_session_controls_with_activity(self) -> list[dict[str, Any]]:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import list_vz_session_controls_with_activity
+
+        with self._lock, self._conn() as con:
+            return list_vz_session_controls_with_activity(con)
+
+    def delete_idle_vz_session_control(self, session_id: str, vm_id: str) -> bool | None:
+        from tldw_Server_API.app.core.DB_Management.Sandbox_VZ_DB import delete_idle_vz_control_postgres
+
+        with self._lock, self._conn() as con:
+            return delete_idle_vz_control_postgres(con, session_id, vm_id)
 
     def list_vz_session_controls(self) -> list[dict[str, Any]]:
         with self._lock, self._conn() as con, con.cursor() as cur:
