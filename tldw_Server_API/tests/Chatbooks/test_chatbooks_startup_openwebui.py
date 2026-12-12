@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -10,7 +11,11 @@ import pytest
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportJob, ImportStatus
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import core_jobs_worker
+from tldw_Server_API.app.services.lifecycle_worker_engine import LifecycleWorkerEngine
+from tldw_Server_API.app.services.lifecycle_worker_specs import WorkerLifecycleContext
+from tldw_Server_API.app.services.startup_primary_jobs_pollers import provide_primary_jobs_worker_specs
 from tldw_Server_API.tests.Chatbooks.test_openwebui_db_import_adapter import _write_openwebui_db
 from tldw_Server_API.tests.Chatbooks.test_openwebui_hydration_service import _write_openwebui_hydration_db
 
@@ -159,7 +164,8 @@ async def test_startup_import_routes_actual_source_format(service, monkeypatch, 
     }  # nosec B101 -- Completion retains lease authority.
 
 
-async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, monkeypatch):
+def _stage_hydration_case(service, tmp_path, monkeypatch):
+    """Prepare an OpenWebUI upload and its imported Chatbooks attachment reference."""
     root = tmp_path / "openwebui"
     (root / "uploads").mkdir(parents=True)
     _write_openwebui_hydration_db(root)
@@ -169,13 +175,19 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
     conversation = service.db.add_conversation({"title": "S02 hydration", "character_id": character["id"]})
     message = service.db.add_message({"conversation_id": conversation, "sender": "user", "content": QUESTION})
     service.db.add_message_metadata(message, extra={"openwebui_import": {"attachment_refs": [{"id": "file-image"}]}})
+    payload = {
+        "openwebui_data_root": str(root),
+        "scope": {"conversation_ids": [conversation], "source_user_id": "ow-user"},
+        "process_supported_files": False,
+    }
+    return payload, message
+
+
+async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, monkeypatch):
+    payload, message = _stage_hydration_case(service, tmp_path, monkeypatch)
     outcomes = await run_startup(
         service,
-        {
-            "openwebui_data_root": str(root),
-            "scope": {"conversation_ids": [conversation], "source_user_id": "ow-user"},
-            "process_supported_files": False,
-        },
+        payload,
         monkeypatch,
         job_type="openwebui_attachment_hydration",
     )
@@ -183,6 +195,51 @@ async def test_startup_runs_real_openwebui_attachment_job(service, tmp_path, mon
     images = service.db.get_message_images(message)
     assert len(images) == 1 and images[0]["image_data"] == IMAGE  # nosec B101 -- Actual storage, no handler stub.
     assert outcomes[0][2]["result"]["hydrated_images"] == 1  # nosec B101 -- Truthful completion data.
+
+
+@pytest.mark.parametrize("legacy_env", ["CHATBOOKS_JOBS_BACKEND", "TLDW_JOBS_BACKEND"])
+async def test_worker_spec_consumes_chatbooks_job_with_legacy_backend(service, tmp_path, monkeypatch, legacy_env):
+    monkeypatch.delenv("CHATBOOKS_JOBS_BACKEND", raising=False)
+    monkeypatch.delenv("TLDW_JOBS_BACKEND", raising=False)
+    monkeypatch.delenv("CHATBOOKS_CORE_WORKER_ENABLED", raising=False)
+    monkeypatch.setenv(legacy_env, "redis")
+    payload, message = _stage_hydration_case(service, tmp_path, monkeypatch)
+    manager = JobManager(tmp_path / "jobs.db", backend="sqlite", enforce_leases=True)
+    job = manager.create_job(
+        domain="chatbooks",
+        queue="default",
+        job_type="openwebui_attachment_hydration",
+        payload=payload,
+        owner_user_id="101",
+    )
+    monkeypatch.setattr(core_jobs_worker, "JobManager", lambda: manager)
+    monkeypatch.setattr(core_jobs_worker, "_build_chacha_db_for_user", lambda _owner: service.db)
+    monkeypatch.setattr(core_jobs_worker, "ChatbookService", lambda *_args, **_kwargs: service)
+    context = WorkerLifecycleContext(
+        app=SimpleNamespace(state=SimpleNamespace()),
+        settings={},
+        test_mode=True,
+        route_enabled=lambda _name: True,
+        logger=None,
+        startup_guard_exceptions=(),
+        import_exceptions=(),
+    )
+    spec = next(spec for spec in provide_primary_jobs_worker_specs(context) if spec.name == "core_jobs_task")
+    engine = LifecycleWorkerEngine()
+    session = await engine.start(context, (spec,))
+
+    try:
+        assert spec.name in session.enabled_names, session.disabled_names  # nosec B101 -- Check the built-in spec gate.
+        async with asyncio.timeout(5):
+            row = manager.get_job(job["id"])
+            while row["status"] in {"queued", "processing"}:
+                await asyncio.sleep(0.02)
+                row = manager.get_job(job["id"])
+    finally:
+        await engine.stop_phase(session, spec.phase)
+    assert row["status"] == "completed", row  # nosec B101 -- The real Jobs row reached its terminal outcome.
+    assert row["result"]["hydrated_images"] == 1  # nosec B101 -- The real handler stored the image.
+    assert service.db.get_message_images(message)[0]["image_data"] == IMAGE  # nosec B101 -- Check persisted content.
 
 
 @pytest.mark.parametrize("retryable,backoff", [(True, 7), (False, 1)])
