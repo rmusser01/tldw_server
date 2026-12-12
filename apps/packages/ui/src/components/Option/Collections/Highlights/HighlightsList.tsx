@@ -1,6 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  Alert,
   Button,
   Empty,
   Input,
@@ -17,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Search, RefreshCw, ExternalLink, Layers, BookOpen } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { HighlightCard } from "@/components/Option/Collections/Highlights/HighlightCard"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useCollectionsStore } from "@/store/collections"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import type { Highlight, HighlightColor } from "@/types/collections"
@@ -421,9 +421,15 @@ function OwnedHighlights({ ownerKey, scope, isCurrent }: OwnedHighlightsProps) {
       ) : (
         <>
           {partial && (
-            <Alert type="warning" showIcon role="alert"
+            <Alert
+              variant="warning"
               title={t("collections:highlights.partialLoad", "Some articles could not load their highlights.")}
-              action={<Button size="small" onClick={retryMissing} loading={highlightsFetching}>{t("common:retry", "Retry")}</Button>}
+              action={{
+                label: t("common:retry", "Retry"),
+                onClick: retryMissing,
+                loading: highlightsFetching,
+                variant: "outline"
+              }}
             />
           )}
 
