@@ -170,6 +170,8 @@ class MediaDetailResponse(BaseModel):
     """Response model for retrieving a single media item's details (GET /{media_id})."""
     media_id: int = Field(..., description="Unique identifier for the media item.", json_schema_extra={"example": 123})
     uuid: str | None = Field(default=None, exclude_if=lambda value: value is None, description="Stable Media identity.")
+    author: Optional[str] = Field(None, description="Author recorded on the media item, if any.", json_schema_extra={"example": "Ada Lovelace"})
+    safe_metadata: Optional[dict[str, Any]] = Field(None, description="Bibliographic metadata of the latest version (doi, journal, year, license, ...); same value as processing.safe_metadata.")
     source: MediaSourceDetail = Field(..., description="Details about the original source.")
     processing: MediaProcessingDetail = Field(..., description="Details about the processing applied.")
     content: MediaContentDetail = Field(..., description="Details about the extracted content.")
