@@ -347,12 +347,18 @@ async def test_inline_run_decodes_once_per_file_off_loop(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_inline_rejections_preserve_mcp_errors_and_skip_runner():
+    from tldw_Server_API.app.core.Sandbox.policy import SandboxPolicy, SandboxPolicyConfig
+
     module = _sandbox_module()
+    module._svc.policy = SandboxPolicy(SandboxPolicyConfig(workspace_cap_mb=1))
     args = {"base_image": "python", "command": ["echo"], "files": [{"path": "x", "content_b64": "%%%!"}]}
     ctx = RequestContext(request_id="invalid", user_id="77", client_id="test", session_id=None, metadata={})
     with pytest.raises(ValueError, match="must be valid base64"):
         await module.execute_tool("sandbox.run", args, context=ctx)
     args["files"] = [{"path": "x", "content_b64": "YQ=="}] * 33
     with pytest.raises(ValueError, match="files"):
+        await module.execute_tool("sandbox.run", args, context=ctx)
+    args["files"] = [{"path": name, "content_b64": "YWFh" * (256 * 1024)} for name in ("a", "b")]
+    with pytest.raises(ValueError, match="inline files exceed the byte limit"):
         await module.execute_tool("sandbox.run", args, context=ctx)
     assert module._svc.specs == []
