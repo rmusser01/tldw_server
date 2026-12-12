@@ -13,22 +13,18 @@ import {
   TTS_PROVIDER_VALUES,
   type TtsProviderValue
 } from "@/services/tts-providers"
+import {
+  readSavedTtsSelection,
+  SUPPORTED_TLDW_TTS_FORMATS,
+  ttsSelectionFields
+} from "@/services/settings/tts-backend-preferences"
 
 export const DEFAULT_TTS_PROVIDER: TtsProviderValue = "tldw"
-export const DEFAULT_TLDW_TTS_MODEL = "KittenML/kitten-tts-nano-0.8"
-export const DEFAULT_TLDW_TTS_VOICE = "Bella"
-
-export const SUPPORTED_TLDW_TTS_FORMATS = [
-  "mp3",
-  "opus",
-  "aac",
-  "flac",
-  "wav",
-  "pcm",
-  "ogg",
-  "webm",
-  "ulaw"
-] as const
+export {
+  DEFAULT_TLDW_TTS_MODEL,
+  DEFAULT_TLDW_TTS_VOICE,
+  SUPPORTED_TLDW_TTS_FORMATS
+} from "@/services/settings/tts-backend-preferences"
 type SupportedTldwTtsFormat = (typeof SUPPORTED_TLDW_TTS_FORMATS)[number]
 const SUPPORTED_TLDW_TTS_FORMAT_SET = new Set(SUPPORTED_TLDW_TTS_FORMATS)
 
@@ -148,26 +144,6 @@ const SPEECH_PLAYBACK_SPEED_SETTING = defineSetting(
   "speechPlaybackSpeed",
   1,
   (value) => coercePositiveNumber(value, 1)
-)
-const TLDW_TTS_MODEL_SETTING = defineSetting(
-  "tldwTtsModel",
-  DEFAULT_TLDW_TTS_MODEL,
-  (value) => coerceString(value, DEFAULT_TLDW_TTS_MODEL)
-)
-const TLDW_TTS_BACKEND_SETTING = defineSetting(
-  "tldwTtsBackend",
-  "",
-  (value) => coerceOptionalString(value) || ""
-)
-const TLDW_TTS_VOICE_SETTING = defineSetting(
-  "tldwTtsVoice",
-  DEFAULT_TLDW_TTS_VOICE,
-  (value) => coerceString(value, DEFAULT_TLDW_TTS_VOICE)
-)
-const TLDW_TTS_RESPONSE_FORMAT_SETTING = defineSetting(
-  "tldwTtsResponseFormat",
-  "mp3" as SupportedTldwTtsFormat,
-  (value) => normalizeTldwTtsResponseFormat(String(value || ""))
 )
 const TLDW_TTS_SPEED_SETTING = defineSetting(
   "tldwTtsSpeed",
@@ -390,34 +366,11 @@ export const setSpeechPlaybackSpeed = async (speechPlaybackSpeed: number) => {
   await setSetting(SPEECH_PLAYBACK_SPEED_SETTING, speechPlaybackSpeed)
 }
 
-export const getTldwTTSModel = async () => getSetting(TLDW_TTS_MODEL_SETTING)
-
-export const setTldwTTSModel = async (model: string) => {
-  await setSetting(TLDW_TTS_MODEL_SETTING, model)
-}
-
-export const getTldwTTSBackend = async () =>
-  getSetting(TLDW_TTS_BACKEND_SETTING)
-
-export const setTldwTTSBackend = async (backend: string) => {
-  await setSetting(TLDW_TTS_BACKEND_SETTING, backend)
-}
-
-export const getTldwTTSVoice = async () => getSetting(TLDW_TTS_VOICE_SETTING)
-
-export const setTldwTTSVoice = async (voice: string) => {
-  await setSetting(TLDW_TTS_VOICE_SETTING, voice)
-}
-
-export const getTldwTTSResponseFormat = async () =>
-  getSetting(TLDW_TTS_RESPONSE_FORMAT_SETTING)
-
-export const setTldwTTSResponseFormat = async (fmt: string) => {
-  await setSetting(
-    TLDW_TTS_RESPONSE_FORMAT_SETTING,
-    normalizeTldwTtsResponseFormat(fmt)
-  )
-}
+export const getTldwTTSSelection = (mode?: "legacy") => readSavedTtsSelection(undefined, mode)
+export const getTldwTTSModel = async () => (await getTldwTTSSelection()).model
+export const getTldwTTSVoice = async () => (await getTldwTTSSelection()).voice
+export const getTldwTTSBackend = async () => ttsSelectionFields(await getTldwTTSSelection()).tldwTtsBackend
+export const getTldwTTSResponseFormat = async () => normalizeTldwTtsResponseFormat((await getTldwTTSSelection()).format)
 
 export const getTldwTTSSpeed = async () => getSetting(TLDW_TTS_SPEED_SETTING)
 
@@ -518,10 +471,7 @@ const getTTSPreferences = async () => {
     ttsAutoPlay,
     playbackSpeed,
     // tldw_server TTS
-    tldwTtsBackend,
-    tldwTtsModel,
-    tldwTtsVoice,
-    tldwTtsResponseFormat,
+    selection,
     tldwTtsSpeed,
     tldwTtsLanguage,
     tldwTtsStreaming,
@@ -555,10 +505,7 @@ const getTTSPreferences = async () => {
     isTTSAutoPlayEnabled(),
     getSpeechPlaybackSpeed(),
     // tldw_server TTS
-    getTldwTTSBackend(),
-    getTldwTTSModel(),
-    getTldwTTSVoice(),
-    getTldwTTSResponseFormat(),
+    getTldwTTSSelection(),
     getTldwTTSSpeed(),
     getTldwTTSLanguage(),
     getTldwTTSStreamingEnabled(),
@@ -592,10 +539,7 @@ const getTTSPreferences = async () => {
     openAITTSKeyTestedAt,
     ttsAutoPlay,
     playbackSpeed,
-    tldwTtsBackend,
-    tldwTtsModel,
-    tldwTtsVoice,
-    tldwTtsResponseFormat,
+    ...ttsSelectionFields(selection),
     tldwTtsSpeed,
     tldwTtsLanguage,
     tldwTtsStreaming,
@@ -647,10 +591,6 @@ export const setTTSSettings = async ({
   openAITTSKeyTestedAt,
   ttsAutoPlay,
   playbackSpeed,
-  tldwTtsBackend,
-  tldwTtsModel,
-  tldwTtsVoice,
-  tldwTtsResponseFormat,
   tldwTtsSpeed,
   tldwTtsLanguage,
   tldwTtsStreaming,
@@ -682,10 +622,11 @@ export const setTTSSettings = async ({
   openAITTSKeyTestedAt?: string
   ttsAutoPlay: boolean
   playbackSpeed: number
+  // Older settings callers may pass these; only the scoped store writes them.
   tldwTtsBackend?: string
-  tldwTtsModel: string
-  tldwTtsVoice: string
-  tldwTtsResponseFormat: string
+  tldwTtsModel?: string
+  tldwTtsVoice?: string
+  tldwTtsResponseFormat?: string
   tldwTtsSpeed: number
   tldwTtsLanguage: string
   tldwTtsStreaming: boolean
@@ -714,9 +655,6 @@ export const setTTSSettings = async ({
     setOpenAITTSVoice(openAITTSVoice),
     setTTSAutoPlayEnabled(ttsAutoPlay),
     setSpeechPlaybackSpeed(playbackSpeed),
-    setTldwTTSModel(tldwTtsModel),
-    setTldwTTSVoice(tldwTtsVoice),
-    setTldwTTSResponseFormat(tldwTtsResponseFormat),
     setTldwTTSSpeed(tldwTtsSpeed),
     setTldwTTSLanguage(tldwTtsLanguage),
     setTldwTTSStreamingEnabled(tldwTtsStreaming),
@@ -729,9 +667,6 @@ export const setTTSSettings = async ({
     setTldwTTSNormalizePhones(tldwTtsNormalizePhones),
     setTldwTTSNormalizePlurals(tldwTtsNormalizePlurals)
   ]
-  if (tldwTtsBackend !== undefined) {
-    updates.push(setTldwTTSBackend(tldwTtsBackend))
-  }
   if (elevenLabsKeyValid !== undefined) {
     updates.push(setElevenLabsKeyValid(elevenLabsKeyValid))
   }

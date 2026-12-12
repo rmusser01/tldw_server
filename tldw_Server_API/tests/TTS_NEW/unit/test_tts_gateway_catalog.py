@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.TTS.gateway_catalog import (
     GatewayCatalog,
 )
 from tldw_Server_API.app.core.TTS.gateway_config import normalize_gateway_specs
+from tldw_Server_API.app.core.TTS.gateway_preflight import preflight_gateway_speech
 
 
 class FakeClock:
@@ -77,6 +78,224 @@ def _spec(
         },
     }
     return normalize_gateway_specs({}, {slug: gateway})[f"gateway:{slug}"]
+
+
+def _openrouter_spec(**overrides):
+    raw = {
+        "enabled": True,
+        "api_key": "admin-secret",
+        "default_model": "configured/default",
+        "default_voice": "ConfiguredVoice",
+        "allow_discovered_models": overrides.get("allowed_models") is None,
+        "discovery": {"ttl_seconds": 10, "stale_ttl_seconds": 30},
+        **overrides,
+    }
+    return normalize_gateway_specs({"openrouter": raw}, {})["openrouter"]
+
+
+_VOXTRAL = "mistralai/voxtral-mini-tts-2603"
+_SPEECH = {"output_modalities": ["speech"]}
+_PROMPT_ONLY = {"prompt": "0.000016", "completion": "0"}
+
+
+@pytest.mark.parametrize(
+    ("pricing", "expected_status", "expected_reason", "expected_rate"),
+    [
+        (_PROMPT_ONLY, "comparable", None, "0.000016"),
+        ({"prompt": "0", "completion": "0"}, "comparable", None, "0"),
+        ({"prompt": "0.000001", "completion": "0.00002"}, "incomparable", "additional_charge", None),
+        ({**_PROMPT_ONLY, "request": "0.01"}, "incomparable", "additional_charge", None),
+        ({**_PROMPT_ONLY, "request": "-0.01"}, "incomparable", "additional_charge", None),
+        ({**_PROMPT_ONLY, "tiers": [{"prompt": "0.001"}]}, "incomparable", "additional_charge", None),
+        ({**_PROMPT_ONLY, "future_fee": "0"}, "incomparable", "additional_charge", None),
+        ({"prompt": "0.000015"}, "unknown", "invalid_rate", None),
+        *(({**_PROMPT_ONLY, "prompt": invalid}, "unknown", "invalid_rate", None)
+          for invalid in ("NaN", "1e-6", "-0.01", True, 0.016, "0\n", "1001", "0." + "0" * 31 + "1")),
+    ],
+)
+async def test_openrouter_catalog_classifies_speech_pricing(
+    monkeypatch, pricing, expected_status, expected_reason, expected_rate,
+):
+    async def fetch(**_kwargs):
+        return {"data": [{"id": _VOXTRAL, "architecture": _SPEECH, "pricing": pricing}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+    )
+
+    quote = result.model_metadata[_VOXTRAL].pricing
+    assert (quote.status, quote.reason) == (expected_status, expected_reason)
+    if expected_rate is None:
+        assert quote.tariff is None
+    else:
+        assert quote.tariff.model_dump() == {
+            "currency": "USD", "basis": "input_character", "rate": expected_rate, "per": 1,
+        }
+
+
+async def test_openrouter_billing_units_require_confirmed_exact_id_and_speech_row(monkeypatch):
+    undocumented = f"{_VOXTRAL}-suffix"
+
+    async def fetch(**_kwargs):
+        return {"data": [
+            {"id": _VOXTRAL, "architecture": {"output_modalities": ["audio"]}, "pricing": _PROMPT_ONLY},
+            {"id": undocumented, "architecture": _SPEECH, "pricing": _PROMPT_ONLY},
+        ]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+    )
+
+    assert _VOXTRAL in result.models
+    assert _VOXTRAL not in result.model_metadata
+    quote = result.model_metadata[undocumented].pricing
+    assert (quote.status, quote.reason, quote.tariff) == ("unknown", "ambiguous_unit", None)
+
+
+@pytest.mark.parametrize(
+    ("pricing", "expected"),
+    [
+        ({"prompt": "0", "completion": "0.005"}, ("unknown", "ambiguous_unit")),
+        ({"prompt": "0.000016", "completion": "0.005"}, ("incomparable", "additional_charge")),
+        ({**_PROMPT_ONLY, "request": "0.01"}, ("incomparable", "additional_charge")),
+    ],
+)
+async def test_unconfirmed_model_exposes_mixed_charges_without_assigning_a_unit(monkeypatch, pricing, expected):
+    async def fetch(**_kwargs):
+        return {"data": [{"id": "vendor/speech", "architecture": _SPEECH, "pricing": pricing}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+    )
+
+    quote = result.model_metadata["vendor/speech"].pricing
+    assert (quote.status, quote.reason) == expected
+    assert quote.tariff is None
+
+
+@pytest.mark.parametrize(
+    ("allowed_models", "allow_discovered_models", "listed_upstream"),
+    [(None, False, True), (["configured/default"], False, True), (None, True, False)],
+)
+@pytest.mark.parametrize("price", [None, {"currency": "USD", "basis": "input_character", "rate": "2", "per": 1000}])
+async def test_price_entries_are_not_model_admission(
+    monkeypatch, allowed_models, allow_discovered_models, listed_upstream, price,
+):
+    upstream = [{"id": "Vendor/Denied"}] if listed_upstream else []
+
+    async def fetch(**_kwargs):
+        return {"data": upstream}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    spec = _openrouter_spec(
+        allowed_models=allowed_models, allow_discovered_models=allow_discovered_models,
+        model_prices={"Vendor/Denied": price},
+    )
+    result = await GatewayCatalog().get(spec, credential_scope_token="scope", api_key="key")
+
+    assert not spec.allows_model("Vendor/Denied", frozenset(row["id"] for row in upstream))
+    assert "Vendor/Denied" not in spec.model_overrides
+    assert result.models == ("configured/default",)
+    with pytest.raises(ValueError, match="must be statically configured"):
+        preflight_gateway_speech(
+            backend="openrouter", model="Vendor/Denied", voice="Narrator", voice_supplied=True,
+            response_format="mp3", allow_fallback=False, supplied_fields=(), gateway_specs={"openrouter": spec},
+        )
+
+
+async def test_openrouter_catalog_keeps_exact_suggestions_for_authorized_models_only(monkeypatch):
+    async def fetch(**_kwargs):
+        return {"data": [
+            {"id": "vendor/tts", "supported_voices": ["Guide", "guide", "Guide", "Guide\u202fFR"]},
+            {"id": "vendor/tts", "supported_voices": ["SecondRow"]},
+            {"id": "vendor/denied", "supported_voices": ["Other"]},
+        ]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(allowed_models=["vendor/tts", "configured/default"]),
+        credential_scope_token="scope",
+        api_key="key",
+    )
+
+    assert result.models == ("vendor/tts", "configured/default")
+    assert {key: item.voices for key, item in result.model_metadata.items()} == {
+        "vendor/tts": ("Guide", "guide", "Guide\u202fFR"),
+    }
+
+
+@pytest.mark.parametrize("unknown", [None, "Guide", [4], [" "], ["Guide\n"], ["x" * 513], ["Guide"] * 1001])
+async def test_unusable_voice_metadata_does_not_discard_an_admitted_model(monkeypatch, unknown):
+    async def fetch(**_kwargs):
+        return {"data": [{"id": "vendor/tts", "supported_voices": unknown}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    result = await GatewayCatalog().get(
+        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+    )
+
+    assert result.models == ("vendor/tts", "configured/default")
+    assert "vendor/tts" not in result.model_metadata
+
+
+@pytest.mark.parametrize("source", ["named", "alternate_origin", "alternate_path", "alternate_query"])
+async def test_nonofficial_model_catalogs_keep_ids_without_openrouter_voice_metadata(monkeypatch, source):
+    async def fetch(**_kwargs):
+        return {"data": [{
+            "id": _VOXTRAL, "supported_voices": ["Guide"], "architecture": _SPEECH, "pricing": _PROMPT_ONLY,
+        }]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    spec = {
+        "named": replace(_spec(), base_url="https://openrouter.ai/api/v1/",
+                         discovery_query=(("output_modalities", "speech"),)),
+        "alternate_origin": _openrouter_spec(base_url="https://private.example/v1/"),
+        "alternate_path": _openrouter_spec(discovery={"models_path": "providers/models"}),
+        "alternate_query": _openrouter_spec(discovery={"query": {"output_modalities": "audio"}}),
+    }[source]
+    result = await GatewayCatalog().get(spec, credential_scope_token="scope", api_key="key")
+
+    assert _VOXTRAL in result.models
+    assert not result.model_metadata
+
+
+async def test_openrouter_suggestions_follow_stale_deadline_and_scope(monkeypatch):
+    failing = False
+
+    async def fetch(**kwargs):
+        if failing:
+            raise NetworkError("catalog unavailable")
+        voice = "OldVoice" if kwargs["headers"]["Authorization"] == "Bearer first" else "NewVoice"
+        return {"data": [{"id": "vendor/tts", "supported_voices": [voice]}]}
+
+    monkeypatch.setattr(catalog_module, "afetch_json", fetch)
+    clock = FakeClock()
+    catalog = GatewayCatalog(clock=clock)
+    spec = _openrouter_spec()
+    first = await catalog.get(spec, credential_scope_token="old", api_key="first")
+    rotated = await catalog.get(spec, credential_scope_token="rotated", api_key="second")
+
+    failing = True
+    clock.advance(11)
+    stale = await catalog.get(spec, credential_scope_token="old", api_key="first")
+    changed_config = await catalog.get(
+        _openrouter_spec(display_name="Other configuration"),
+        credential_scope_token="old",
+        api_key="first",
+    )
+    clock.advance(20)
+    expired = await catalog.get(spec, credential_scope_token="old", api_key="first")
+
+    assert first.model_metadata["vendor/tts"].voices == ("OldVoice",)
+    assert rotated.model_metadata["vendor/tts"].voices == ("NewVoice",)
+    assert stale.discovery_status == "stale"
+    assert stale.model_metadata == first.model_metadata
+    assert not changed_config.model_metadata
+    assert expired.discovery_status == "unavailable"
+    assert not expired.model_metadata
 
 
 @pytest.mark.asyncio

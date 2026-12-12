@@ -69,7 +69,7 @@ import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import { usePageAssist } from "@/context"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
-import { DEFAULT_TLDW_TTS_MODEL, DEFAULT_TTS_PROVIDER } from "@/services/tts"
+import { DEFAULT_TTS_PROVIDER } from "@/services/tts"
 import {
   MacroRunDetailDrawer,
   PlaygroundMessageMacroAddon
@@ -268,13 +268,11 @@ export const PlaygroundChat = ({
   const resolvedDynamicUIAction = onDynamicUIAction ?? bridgedDynamicUIAction
   const [openReasoning] = useStorage("openReasoning", false)
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   // One audio status for all rows: a row-level hook gave every row its own
   // polling audio-health observers.
   const { healthState: audioHealthState, voicesAvailable: audioVoicesAvailable } = useTldwAudioStatus({
     enabled: messages.length > 0,
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
   const rowAudioStatus = React.useMemo(
     () => ({ healthState: audioHealthState, voicesAvailable: audioVoicesAvailable }),

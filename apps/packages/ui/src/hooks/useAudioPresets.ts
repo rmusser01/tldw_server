@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
+import { runTtsCatalogAction, useTtsCatalogRevision } from "@/hooks/useTtsCatalogScope"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type {
   AudioPreset,
@@ -44,24 +45,26 @@ export function useAudioPresets(
 ): UseAudioPresetsResult {
   const { kind, enabled = true } = options
   const queryClient = useQueryClient()
-  const queryKey = audioPresetsQueryKey(kind)
+  const revision = useTtsCatalogRevision()
+  const queryKey = [...audioPresetsQueryKey(kind), revision]
 
   const invalidatePresets = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey }),
-      queryClient.invalidateQueries({ queryKey: audioPresetsQueryKey() })
+      queryClient.invalidateQueries({ queryKey: [...audioPresetsQueryKey(), revision] })
     ])
   }
 
   const presetsQuery = useQuery<AudioPresetListResponse>({
     queryKey,
-    queryFn: () => tldwClient.listAudioPresets({ kind }),
-    enabled
+    queryFn: ({ signal }) => runTtsCatalogAction(revision, (signal) => tldwClient.listAudioPresets({ kind, signal }), signal),
+    enabled,
+    placeholderData: undefined
   })
 
   const createMutation = useMutation({
     mutationFn: (payload: AudioPresetCreatePayload) =>
-      tldwClient.createAudioPreset(payload),
+      runTtsCatalogAction(revision, (signal) => tldwClient.createAudioPreset(payload, { signal })),
     onSuccess: invalidatePresets
   })
 
@@ -72,17 +75,17 @@ export function useAudioPresets(
     }: {
       presetId: string
       payload: AudioPresetUpdatePayload
-    }) => tldwClient.updateAudioPreset(presetId, payload),
+    }) => runTtsCatalogAction(revision, (signal) => tldwClient.updateAudioPreset(presetId, payload, { signal })),
     onSuccess: invalidatePresets
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (presetId: string) => tldwClient.deleteAudioPreset(presetId),
+    mutationFn: (presetId: string) => runTtsCatalogAction(revision, (signal) => tldwClient.deleteAudioPreset(presetId, { signal })),
     onSuccess: invalidatePresets
   })
 
   const validateMutation = useMutation({
-    mutationFn: (presetId: string) => tldwClient.validateAudioPreset(presetId)
+    mutationFn: (presetId: string) => runTtsCatalogAction(revision, (signal) => tldwClient.validateAudioPreset(presetId, { signal }))
   })
 
   return {

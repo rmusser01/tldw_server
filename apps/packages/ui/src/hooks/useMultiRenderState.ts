@@ -4,6 +4,7 @@ import {
   type TtsProviderOverrides
 } from "@/services/tts-provider"
 import type { RenderStripConfig, RenderStripState } from "@/components/Option/Speech/RenderStrip"
+import type { TldwTtsProvidersInfo } from "@/services/tldw/audio-providers"
 import {
   classifyAudioError,
   type AudioErrorClassification
@@ -41,7 +42,7 @@ const configToOverrides = (config: RenderStripConfig): TtsProviderOverrides => {
   if (config.provider === "tldw") {
     overrides.tldwModel = config.model
     overrides.tldwVoice = config.voice
-    overrides.tldwBackend = config.backend
+    overrides.tldwBackend = config.backend ?? ""
     overrides.tldwAllowFallback = config.allowFallback
     overrides.tldwResponseFormat = config.format
     overrides.tldwSpeed = config.speed
@@ -61,7 +62,7 @@ const cloneConfig = (config: RenderStripConfig): RenderStripConfig => ({
   ...config
 })
 
-export const useMultiRenderState = () => {
+export const useMultiRenderState = (catalog?: TldwTtsProvidersInfo | null) => {
   const [renders, setRenders] = useState<RenderEntry[]>([])
   const [playingId, setPlayingId] = useState<string | null>(null)
   const objectUrlsRef = useRef<Map<string, string>>(new Map())
@@ -151,6 +152,9 @@ export const useMultiRenderState = () => {
 
       try {
         const overrides = configToOverrides(entry.config)
+        if (overrides.tldwBackend && overrides.tldwModel) {
+          overrides.tldwGatewayCapabilities = catalog?.providers[overrides.tldwBackend]?.model_capabilities?.[overrides.tldwModel]
+        }
         const context = await resolveTtsProviderContext(text, overrides)
 
         if (!context.supported || !context.synthesize) {
@@ -170,7 +174,7 @@ export const useMultiRenderState = () => {
 
         if (controller.signal.aborted) return
 
-        const audio = await context.synthesize(context.utterance)
+        const audio = await context.synthesize(context.utterance, { signal: controller.signal })
         const clientLatencyMs = performance.now() - start
 
         if (controller.signal.aborted) return
@@ -217,7 +221,7 @@ export const useMultiRenderState = () => {
         }
       }
     },
-    [renders, updateRender]
+    [catalog, renders, updateRender]
   )
 
   const generateAll = useCallback(

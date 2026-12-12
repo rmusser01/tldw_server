@@ -219,7 +219,7 @@ class OpenAICompatibleSpeechAdapter(TTSAdapter):
             try:
                 upstream = astream_bytes(
                     method="POST",
-                    url=self._speech_url,
+                    url=str(self._speech_url),
                     headers=headers,
                     json=payload,
                     timeout=self._timeout_seconds,

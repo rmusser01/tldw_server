@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from itertools import permutations
 
 import pytest
@@ -7,6 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.TTS.gateway_config import (
+    GatewayConfig,
     canonicalize_gateway_id,
     decode_json_pointer,
     normalize_gateway_specs,
@@ -98,3 +100,19 @@ def test_json_pointer_unescaping_round_trips_tokens(tokens):
     if tokens:
         pointer = "/" + "/".join(token.replace("~", "~0").replace("/", "~1") for token in tokens)
     assert decode_json_pointer(pointer) == tuple(tokens)
+
+
+@given(st.integers(min_value=0, max_value=10**15), st.sampled_from((1, 1000, 1000000)))
+@pytest.mark.unit
+def test_fixed_point_price_survives_config_normalization_exactly(picodollars, per):
+    expected = Decimal(picodollars).scaleb(-12)
+    tariff = {
+        "currency": "USD",
+        "basis": "input_character",
+        "rate": format(expected * per, "f"),
+        "per": per,
+    }
+    gateway = GatewayConfig(model_prices={"Vendor/Exact": tariff})
+    reloaded = GatewayConfig.model_validate_json(gateway.model_dump_json())
+    price = reloaded.model_prices["Vendor/Exact"]
+    assert Decimal(price.rate) / price.per == expected

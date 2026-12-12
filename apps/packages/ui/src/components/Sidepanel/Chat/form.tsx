@@ -130,6 +130,7 @@ import {
 import { ConnectionPhase } from "@/types/connection"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useLegacyTtsSelection } from "@/hooks/useTtsCatalogScope"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
   normalizeVoiceConversationRuntimeError,
@@ -372,10 +373,9 @@ export const SidepanelForm = ({
     [canonicalConnectionConfig, canonicalConnectionLoading]
   )
   const [ttsProvider] = useStorage("ttsProvider", "browser")
-  const [tldwTtsModel] = useStorage("tldwTtsModel", "kokoro")
-  const [tldwTtsVoice] = useStorage("tldwTtsVoice", "af_heart")
+  const { model: tldwTtsModel, voice: tldwTtsVoice, format: tldwTtsResponseFormat } =
+    useLegacyTtsSelection(ttsProvider === "tldw" || ttsProvider === "browser")
   const [tldwTtsSpeed] = useStorage("tldwTtsSpeed", 1)
-  const [tldwTtsResponseFormat] = useStorage("tldwTtsResponseFormat", "mp3")
   const [openAITTSModel] = useStorage("openAITTSModel", "tts-1")
   const [openAITTSVoice] = useStorage("openAITTSVoice", "alloy")
   const [elevenLabsModel] = useStorage("elevenLabsModel", "")

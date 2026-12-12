@@ -5,7 +5,7 @@
 
 import { bgRequest, bgUpload } from "@/services/background-proxy"
 import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
-import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
+import { getTldwTTSSelection } from "@/services/tts"
 import type {
   ClaimCluster,
   JobPreviewResult,
@@ -696,8 +696,9 @@ export interface WatchlistAudioSettingsTestRequest {
 export const testWatchlistAudioSettings = async (
   payload: WatchlistAudioSettingsTestRequest
 ): Promise<ArrayBuffer> => {
-  const model = payload.model || (await getTldwTTSModel())
-  const voice = payload.voice || (await getTldwTTSVoice())
+  const legacy = !payload.model || !payload.voice ? await getTldwTTSSelection("legacy") : undefined
+  const model = payload.model || legacy?.model
+  const voice = payload.voice || legacy?.voice
 
   return bgRequest<ArrayBuffer>({
     path: "/api/v1/audio/speech",

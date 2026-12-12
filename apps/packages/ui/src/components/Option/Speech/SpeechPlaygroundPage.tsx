@@ -44,20 +44,28 @@ import {
   OPENAI_TTS_VOICES,
   useTtsProviderData
 } from "@/hooks/useTtsProviderData"
+import { readTtsCatalog, runTtsCatalogAction, useTtsCatalogScope } from "@/hooks/useTtsCatalogScope"
+import { useTtsPlaygroundPreferences } from "@/hooks/useTtsPlaygroundPreferences"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
-  DEFAULT_TLDW_TTS_VOICE,
+  chooseTtsBackendSelection, isCanonicalTtsGateway, LEGACY_TTS_SELECTION,
+  restoreTtsBackendSelection, supportsTtsPreferencePersistence, withoutTtsSelectionFields,
+  type TtsBackendSelection
+} from "@/services/settings/tts-backend-preferences"
+import { TtsPriceComparison } from "./TtsPriceComparison"
+import { allowsManualGatewayVoice, gatewayModelVoiceIds, gatewayPreviewFormat, isPartialTtsDiscovery, isTtsGatewayBackend } from "@/services/tldw/tts-catalog-voices"
+import {
   DEFAULT_TTS_PROVIDER,
   getTTSProvider,
   getTTSSettings,
   setTTSSettings,
   SUPPORTED_TLDW_TTS_FORMATS,
   setTldwTTSSpeed,
-  setTldwTTSResponseFormat,
   setTldwTTSStreamingEnabled,
   setResponseSplitting as persistResponseSplitting
 } from "@/services/tts"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
+import { resolveServicePromptScope } from "@/services/service-prompts"
 import { buildWebSocketBaseFromHttpOrigin } from "@/services/tldw/browser-networking"
 import { resolveCookieSessionWebSocketBase } from "@/services/tldw/browser-websocket"
 import { copyToClipboard } from "@/utils/clipboard"
@@ -879,25 +887,20 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   // Compose & Compare: Multi-render strips + voice picker
   const [voicePickerOpen, setVoicePickerOpen] = React.useState(false)
   const [voicePickerTargetStripId, setVoicePickerTargetStripId] = React.useState<string | null>(null)
-  const multiRender = useMultiRenderState()
 
+  const preferenceScope = useTtsCatalogScope(true)
+  const playground = useTtsPlaygroundPreferences(preferenceScope)
   const { data: ttsSettings } = useQuery({
-    queryKey: ["fetchTTSSettings"],
-    queryFn: getTTSSettings
+    queryKey: ["fetchTTSSettings", "playground", ...preferenceScope.key],
+    queryFn: () => readTtsCatalog(preferenceScope.revision, getTTSSettings),
+    enabled: preferenceScope.ready,
+    placeholderData: undefined
   })
 
   const [elevenVoiceId, setElevenVoiceId] = React.useState<string | undefined>(undefined)
   const [elevenModelId, setElevenModelId] = React.useState<string | undefined>(undefined)
-  const [tldwModel, setTldwModel] = React.useState<string | undefined>(
-    DEFAULT_TLDW_TTS_MODEL
-  )
-  const [tldwVoice, setTldwVoice] = React.useState<string | undefined>(
-    DEFAULT_TLDW_TTS_VOICE
-  )
-  const [tldwFormat, setTldwFormat] = React.useState<string | undefined>(undefined)
   const [tldwLanguage, setTldwLanguage] = React.useState<string | undefined>(undefined)
   const [tldwStreaming, setTldwStreaming] = React.useState(false)
-  const [allowFallback, setAllowFallback] = React.useState(true)
   const [tldwEmotion, setTldwEmotion] = React.useState<string | undefined>(undefined)
   const [tldwEmotionIntensity, setTldwEmotionIntensity] = React.useState<number>(1)
   const [tldwNormalize, setTldwNormalize] = React.useState(true)
@@ -918,15 +921,18 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   const [inlineElevenLabsDetailsOpen, setInlineElevenLabsDetailsOpen] = React.useState(true)
   const provider = ttsSettings?.ttsProvider || DEFAULT_TTS_PROVIDER
   const isTldw = provider === "tldw"
-  const configuredTldwBackend = String(ttsSettings?.tldwTtsBackend || "").trim()
-  const inferredProviderKey = React.useMemo(() => {
-    if (!isTldw) return null
-    return inferTldwProviderFromModel(tldwModel || ttsSettings?.tldwTtsModel)
-  }, [isTldw, tldwModel, ttsSettings?.tldwTtsModel])
+  const desiredTldwSelection = playground.selection
+  const configuredTldwBackend = isCanonicalTtsGateway(desiredTldwSelection.backend) ? desiredTldwSelection.backend : ""
+  const legacyModel = configuredTldwBackend ? playground.legacy.model : desiredTldwSelection.model
   const {
     hasAudio,
     ffmpegAvailable,
     providersInfo,
+    providersError,
+    providersLoading,
+    providersRefreshing,
+    refetchTtsProviders,
+    catalogScope,
     tldwTtsModels,
     tldwVoiceCatalog,
     elevenLabsData,
@@ -936,23 +942,60 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   } = useTtsProviderData({
     provider,
     backend: configuredTldwBackend || undefined,
-    model: tldwModel || ttsSettings?.tldwTtsModel,
+    model: desiredTldwSelection.model,
     elevenLabsApiKey: ttsSettings?.elevenLabsApiKey,
-    inferredProviderKey
+    inferredProviderKey: isTldw ? inferTldwProviderFromModel(legacyModel) : null,
+    scope: preferenceScope
   })
-  const selectedTldwBackend =
-    providersInfo?.supports_explicit_backend === true
-      ? configuredTldwBackend
-      : ""
+  const catalogLoadFailed = catalogScope.ready && !providersInfo && Boolean(providersError)
+  const gateway = providersInfo?.supports_explicit_backend === true && configuredTldwBackend
+    ? providersInfo.providers[configuredTldwBackend] : undefined
+  const tldwSelection = !playground.transient && configuredTldwBackend && providersInfo
+    ? gateway
+      ? restoreTtsBackendSelection(desiredTldwSelection, { ...LEGACY_TTS_SELECTION, backend: configuredTldwBackend }, gateway)
+      : playground.legacy
+    : desiredTldwSelection
+  const selectedTldwBackend = isTldw && isCanonicalTtsGateway(tldwSelection.backend)
+    ? tldwSelection.backend : ""
+  const inferredProviderKey = isTldw && !selectedTldwBackend ? inferTldwProviderFromModel(tldwSelection.model) : null
+  const { model: tldwModel, voice: tldwVoice, format: tldwFormat, allowFallback } = tldwSelection
+  const updatePlaygroundSelection = (
+    selection: TtsBackendSelection, options?: Parameters<typeof playground.update>[1]
+  ) => {
+    void playground.update(selection, options).catch((error: unknown) => {
+      if (preferenceScope.revision !== getAuthConnectionRevision()) return
+      notification.error({
+        message: t("playground:tts.preferences.saveFailed", "Could not save speech choices"),
+        description: error instanceof Error ? error.message : undefined
+      })
+    })
+  }
+  const previewSelection = (patch: Partial<TtsBackendSelection>) =>
+    updatePlaygroundSelection({ ...tldwSelection, ...patch }, { transient: true })
+  const multiRender = useMultiRenderState(providersInfo)
+  const renderScopeKey = JSON.stringify(preferenceScope.key)
+  const renderScope = React.useRef(renderScopeKey)
+  const clearRenderStrips = multiRender.clearAll
+  React.useLayoutEffect(() => {
+    if (renderScope.current === renderScopeKey) return
+    renderScope.current = renderScopeKey
+    clearRenderStrips()
+    setUseVoiceRoles(false)
+    setVoiceCards([])
+    setVoicePickerOpen(false)
+    setVoicePickerTargetStripId(null)
+  }, [clearRenderStrips, renderScopeKey])
+  const voicePickerTarget = multiRender.renders.find((item) => item.id === voicePickerTargetStripId)?.config
 
   const { data: customVoices = [] } = useQuery<TldwCustomVoice[]>({
-    queryKey: ["tts-custom-voices"],
-    queryFn: listCustomVoices,
-    enabled: isTldw && hasAudio
+    queryKey: ["tts-custom-voices", ...catalogScope.key],
+    queryFn: () => readTtsCatalog(catalogScope.revision, listCustomVoices),
+    enabled: isTldw && catalogScope.ready && !selectedTldwBackend,
+    placeholderData: undefined
   })
 
   const currentTtsSelection = React.useMemo(() => {
-    const format = tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3"
+    const format = tldwFormat
     const speed = ttsSettings?.tldwTtsSpeed ?? 1
 
     if (provider === "browser") {
@@ -997,14 +1040,8 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       provider,
       backend: selectedTldwBackend || undefined,
       allowFallback,
-      model:
-        tldwModel ||
-        ttsSettings?.tldwTtsModel ||
-        DEFAULT_TLDW_TTS_MODEL,
-      voice:
-        tldwVoice ||
-        ttsSettings?.tldwTtsVoice ||
-        DEFAULT_TLDW_TTS_VOICE,
+      model: tldwModel,
+      voice: tldwVoice,
       format,
       speed
     }
@@ -1072,7 +1109,10 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       if (stored) lastVoice = JSON.parse(stored)
     } catch {}
 
-    const matchingLastVoice = lastVoice?.provider === provider ? lastVoice : null
+    const matchingLastVoice = lastVoice?.provider === provider &&
+      provider !== "tldw" && !isTtsGatewayBackend(lastVoice?.backend)
+      ? lastVoice
+      : null
     const defaultConfig = {
       ...currentTtsSelection,
       voice: matchingLastVoice?.voice || currentTtsSelection.voice,
@@ -1086,21 +1126,16 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
 
   const handleVoicePickerSelect = React.useCallback(
     (selection: VoiceSelection) => {
-      // Persist last-used voice config
+      const backend = selection.backend
+      const pickedFallback = selection.allowFallback ?? (
+        (backend || "legacy") === tldwSelection.backend ? allowFallback : true
+      )
       try {
-        localStorage.setItem(
-          "tts-last-render-config",
-          JSON.stringify({
-            provider: selection.provider,
-            voice: selection.voice,
-            model: selection.model,
-            backend:
-              selection.backend ??
-              (selection.provider === "tldw" ? selectedTldwBackend || undefined : undefined),
-            allowFallback:
-              selection.provider === "tldw" ? allowFallback : undefined
-          })
-        )
+        if (selection.provider !== "tldw" && !isTtsGatewayBackend(backend)) {
+          localStorage.setItem("tts-last-render-config", JSON.stringify({
+            provider: selection.provider, voice: selection.voice, model: selection.model
+          }))
+        }
       } catch {}
 
       if (voicePickerTargetStripId) {
@@ -1110,12 +1145,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           multiRender.updateConfig(voicePickerTargetStripId, {
             ...existing.config,
             provider: selection.provider,
-            backend:
-              selection.backend ??
-              (selection.provider === "tldw" ? selectedTldwBackend || undefined : undefined),
+            backend,
             allowFallback:
-              selection.provider === "tldw" ? allowFallback : undefined,
+              selection.provider === "tldw" ? pickedFallback : undefined,
             voice: selection.voice,
+            format: selection.format ?? existing.config.format,
             // Only preserve old model if the provider didn't change; otherwise use selection.model
             // (which is undefined for openai/elevenlabs/browser — that's intentional)
             model: selection.provider === existing.config.provider
@@ -1128,14 +1162,12 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         // Add new render strip with the selected voice
         multiRender.addRender({
           provider: selection.provider,
-          backend:
-            selection.backend ??
-            (selection.provider === "tldw" ? selectedTldwBackend || undefined : undefined),
+          backend,
           allowFallback:
-            selection.provider === "tldw" ? allowFallback : undefined,
+            selection.provider === "tldw" ? pickedFallback : undefined,
           voice: selection.voice,
           model: selection.model,
-          format: tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3",
+          format: selection.format ?? tldwFormat,
           speed: ttsSettings?.tldwTtsSpeed ?? 1
         })
       }
@@ -1145,7 +1177,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       multiRender,
       tldwFormat,
       ttsSettings,
-      selectedTldwBackend,
+      tldwSelection.backend,
       allowFallback
     ]
   )
@@ -1189,9 +1221,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     if (!ttsSettings) return
     setElevenVoiceId(ttsSettings.elevenLabsVoiceId || undefined)
     setElevenModelId(ttsSettings.elevenLabsModel || undefined)
-    setTldwModel(ttsSettings.tldwTtsModel || DEFAULT_TLDW_TTS_MODEL)
-    setTldwVoice(ttsSettings.tldwTtsVoice || DEFAULT_TLDW_TTS_VOICE)
-    setTldwFormat(ttsSettings.tldwTtsResponseFormat || undefined)
     setTldwLanguage(ttsSettings.tldwTtsLanguage || undefined)
     setTldwStreaming(Boolean(ttsSettings.tldwTtsStreaming))
     setTldwEmotion(ttsSettings.tldwTtsEmotion || undefined)
@@ -1228,14 +1257,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setDraftErrors({})
     }
   }, [useDraftEditor])
-
-  React.useEffect(() => {
-    if (!useVoiceRoles) return
-    const primary = voiceCards[0]?.voiceId
-    if (primary && primary !== tldwVoice) {
-      setTldwVoice(primary)
-    }
-  }, [useVoiceRoles, voiceCards, tldwVoice, setTldwVoice])
 
   const handleAudioTimeUpdate = () => {
     const el = audioRef.current
@@ -1306,6 +1327,8 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
 
   const handleApplyServerTtsPreset = React.useCallback(
     async (config: Record<string, unknown>) => {
+      const revision = preferenceScope.revision
+      if (revision !== getAuthConnectionRevision()) return
       const normalizedProvider =
         typeof config.provider === "string" ? config.provider.trim().toLowerCase() : ""
       const nextProvider =
@@ -1314,11 +1337,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           : provider
       const nextModel =
         typeof config.model === "string" && config.model.trim()
-          ? config.model.trim()
+          ? isCanonicalTtsGateway(config.backend) ? config.model : config.model.trim()
           : undefined
       const nextVoice =
         typeof config.voice === "string" && config.voice.trim()
-          ? config.voice.trim()
+          ? isCanonicalTtsGateway(config.backend) ? config.voice : config.voice.trim()
           : undefined
       const nextFormat =
         typeof config.response_format === "string" && config.response_format.trim()
@@ -1370,19 +1393,23 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         if (nextModel) setElevenModelId(nextModel)
         if (nextVoice) setElevenVoiceId(nextVoice)
       } else if (nextProvider !== "browser") {
-        if (nextModel) setTldwModel(nextModel)
-        if (nextVoice) setTldwVoice(nextVoice)
+        const backend = isCanonicalTtsGateway(nextBackend) ? nextBackend : "legacy"
+        const model = nextModel || tldwModel
+        const voiceCaps = providersInfo?.providers[backend]?.model_capabilities?.[model]
+        previewSelection({
+          backend,
+          ...(nextModel ? { model: nextModel } : {}),
+          ...(nextVoice ? { voice: nextVoice, voiceMode: allowsManualGatewayVoice(voiceCaps) && !gatewayModelVoiceIds(voiceCaps).includes(nextVoice) ? "manual" : "catalog" } : {}),
+          ...(nextFormat ? { format: nextFormat } : {}),
+          ...(nextAllowFallback !== undefined ? { allowFallback: nextAllowFallback } : {})
+        })
       }
-      if (nextFormat) setTldwFormat(nextFormat)
       if (nextSplitting) setResponseSplitting(nextSplitting)
       if (nextLanguage) setTldwLanguage(nextLanguage)
       if (typeof nextStreaming === "boolean") setTldwStreaming(nextStreaming)
       if (nextEmotion) setTldwEmotion(nextEmotion)
       if (typeof nextEmotionIntensity === "number") {
         setTldwEmotionIntensity(nextEmotionIntensity)
-      }
-      if (typeof nextAllowFallback === "boolean") {
-        setAllowFallback(nextAllowFallback)
       }
       setTldwNormalize(boolOr(normalizers.normalize, tldwNormalize))
       setTldwNormalizeUnits(
@@ -1403,9 +1430,10 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       )
 
       try {
-        const currentSettings = await getTTSSettings()
+        const currentSettings = await readTtsCatalog(revision, getTTSSettings)
+        if (revision !== getAuthConnectionRevision()) return
         await setTTSSettings({
-          ...currentSettings,
+          ...withoutTtsSelectionFields(currentSettings),
           ttsProvider: nextProvider,
           responseSplitting: nextSplitting ?? currentSettings.responseSplitting,
           openAITTSModel:
@@ -1424,22 +1452,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
             nextProvider === "elevenlabs" && nextVoice
               ? nextVoice
               : currentSettings.elevenLabsVoiceId,
-          tldwTtsModel:
-            nextProvider !== "openai" && nextProvider !== "elevenlabs" && nextProvider !== "browser" && nextModel
-              ? nextModel
-              : currentSettings.tldwTtsModel,
-          tldwTtsBackend:
-            nextProvider !== "openai" &&
-            nextProvider !== "elevenlabs" &&
-            nextProvider !== "browser" &&
-            nextBackend !== undefined
-              ? nextBackend
-              : currentSettings.tldwTtsBackend,
-          tldwTtsVoice:
-            nextProvider !== "openai" && nextProvider !== "elevenlabs" && nextProvider !== "browser" && nextVoice
-              ? nextVoice
-              : currentSettings.tldwTtsVoice,
-          tldwTtsResponseFormat: nextFormat ?? currentSettings.tldwTtsResponseFormat,
           tldwTtsSpeed: nextSpeed ?? currentSettings.tldwTtsSpeed,
           tldwTtsLanguage: nextLanguage ?? currentSettings.tldwTtsLanguage,
           tldwTtsStreaming: nextStreaming ?? currentSettings.tldwTtsStreaming,
@@ -1473,6 +1485,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         })
         await queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
       } catch (error: unknown) {
+        if (revision !== getAuthConnectionRevision()) return
         notification.error({
           message: t("playground:tts.presetApplyFailedTitle", "Preset apply failed"),
           description:
@@ -1487,7 +1500,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     },
     [
       provider,
+      preferenceScope.revision,
       queryClient,
+      previewSelection,
+      providersInfo,
+      tldwModel,
       t,
       tldwNormalize,
       tldwNormalizeEmails,
@@ -1563,7 +1580,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     setTtsJobError(null)
   }, [])
 
-  const handleStreamPlay = React.useCallback(async () => {
+  const handleStreamPlay = React.useCallback(async (revision: number) => {
     if (!ttsText.trim()) return
     stopStreaming()
     const run = streamRunRef.current
@@ -1575,7 +1592,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     setStreamErrorSafe(null)
 
     const config = await tldwClient.getConfig()
-    if (streamRunRef.current !== run) return
+    if (streamRunRef.current !== run || revision !== getAuthConnectionRevision()) return
     const serverUrl = String(config?.serverUrl || "").trim()
     const cookieBase = resolveCookieSessionWebSocketBase({
       serverUrl,
@@ -1605,7 +1622,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     wsRef.current = ws
 
     const reportConnectionError = () => {
-      if (wsRef.current !== ws) return
+      if (wsRef.current !== ws || revision !== getAuthConnectionRevision()) return
       const classified = classifyAudioError("Streaming connection error")
       setStreamStatus("error")
       setStreamErrorSafe(classified.recovery)
@@ -1627,7 +1644,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       // Authenticate before awaiting provider settings and preparing the prompt.
       if (!cookieBase && !sendFrame({ type: "auth", token })) return
       void (async () => {
-        const requestedFormat = (tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3").toLowerCase()
+        const requestedFormat = tldwFormat.toLowerCase()
         const format = STREAMING_FORMATS.has(requestedFormat) ? requestedFormat : "mp3"
         if (format !== requestedFormat) {
           notification.warning({
@@ -1636,9 +1653,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           })
         }
         const model =
-          tldwModel || ttsSettings?.tldwTtsModel || DEFAULT_TLDW_TTS_MODEL
+          tldwModel
         const voice =
-          tldwVoice || ttsSettings?.tldwTtsVoice || DEFAULT_TLDW_TTS_VOICE
+          tldwVoice
         const speed = ttsSettings?.tldwTtsSpeed ?? 1
         const langCode = tldwLanguage || ttsSettings?.tldwTtsLanguage
         let utterance = markdownToText(ttsText)
@@ -1710,7 +1727,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         const url = URL.createObjectURL(blob)
         const format =
           streamMetaRef.current?.format ||
-          (tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3").toLowerCase()
+          tldwFormat.toLowerCase()
         const segment = {
           id: `stream-${Date.now()}`,
           index: 0,
@@ -1764,6 +1781,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   ])
 
   const handlePlay = async () => {
+    const revision = preferenceScope.revision
     const effectiveText = useDraftEditor ? transcriptDraft : ttsText
     if (!effectiveText.trim() || isTtsDisabled || isPlayDisabled) return
     if (useDraftEditor) {
@@ -1776,13 +1794,14 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     stopStreaming()
     stopTtsJob()
     const effectiveProvider = ttsSettings?.ttsProvider || (await getTTSProvider())
+    if (revision !== getAuthConnectionRevision()) return
     const shouldStream =
       effectiveProvider === "tldw" &&
       tldwStreaming &&
       canStream &&
       streamFormatSupported
     if (shouldStream) {
-      await handleStreamPlay()
+      await handleStreamPlay(revision)
     } else {
       const shouldUseJob = effectiveProvider === "tldw" && useTtsJob
       if (shouldUseJob) {
@@ -1795,19 +1814,19 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         setTtsJobMessage("tts_started")
         setTtsJobEta(null)
         setTtsJobError(null)
+        const controller = new AbortController()
+        ttsJobAbortRef.current = controller
         try {
-          const model =
-            tldwModel || ttsSettings?.tldwTtsModel || DEFAULT_TLDW_TTS_MODEL
-          const voice =
-            tldwVoice || ttsSettings?.tldwTtsVoice || DEFAULT_TLDW_TTS_VOICE
-          const responseFormat = (tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3").toLowerCase()
+          const model = tldwModel
+          const voice = tldwVoice
+          const responseFormat = tldwFormat.toLowerCase()
           const speed = ttsSettings?.tldwTtsSpeed ?? 1
           const langCode = tldwLanguage || ttsSettings?.tldwTtsLanguage
           let utterance = markdownToText(effectiveText)
           try {
             const ctx = await resolveTtsProviderContext(effectiveText, {
               provider: "tldw",
-              tldwBackend: selectedTldwBackend || undefined,
+              tldwBackend: selectedTldwBackend,
               tldwAllowFallback: allowFallback,
               tldwModel: model,
               tldwVoice: voice,
@@ -1817,25 +1836,29 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           } catch {
             // fallback to markdownToText
           }
-          const job = await tldwClient.createTtsJob({
+          // Keep the worker, progress stream, and download bound to the same
+          // owner, even if they begin after an async browser configuration read.
+          const requestScope = await runTtsCatalogAction(revision, (signal) =>
+            resolveServicePromptScope({ signal, verifyBrowserPrincipal: true }), controller.signal)
+          const job = await runTtsCatalogAction(revision, (signal) => tldwClient.createTtsJob({
             input: utterance,
             model,
             voice,
             response_format: responseFormat,
-            speed,
-            lang_code: langCode || undefined,
+            ...(!selectedTldwBackend || selectedModelCaps?.supports_speed ? { speed } : {}),
+            ...(!selectedTldwBackend || selectedModelCaps?.supports_language ? { lang_code: langCode || undefined } : {}),
             normalization_options: normalizationOptions,
             extra_params: extraParams,
             backend: selectedTldwBackend || undefined,
             allow_fallback: allowFallback
-          })
+          }, { signal, requestScope }), controller.signal)
           setTtsJobId(job.job_id)
-          const controller = new AbortController()
-          ttsJobAbortRef.current = controller
           for await (const payload of tldwClient.streamAudioJobProgress(job.job_id, {
             signal: controller.signal,
+            requestScope,
             streamIdleTimeoutMs: 120000
           })) {
+            if (revision !== getAuthConnectionRevision() || controller.signal.aborted) return
             const eventType = payload?.event
             const attrs = payload?.attrs || {}
             if (eventType === "job.snapshot" || eventType === "job.progress") {
@@ -1855,10 +1878,12 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
               }
             }
           }
-          const artifacts = await tldwClient.getTtsJobArtifacts(job.job_id)
+          const artifacts = await runTtsCatalogAction(revision, (signal) =>
+            tldwClient.getTtsJobArtifacts(job.job_id, { signal, requestScope }), controller.signal)
           const first = artifacts?.artifacts?.find((item) => item.type === "tts_audio") || artifacts?.artifacts?.[0]
           if (first?.output_id) {
-            const blob = await tldwClient.downloadOutput(String(first.output_id), first.format)
+            const blob = await runTtsCatalogAction(revision, (signal) =>
+              tldwClient.downloadOutput(String(first.output_id), first.format, { signal, requestScope }), controller.signal)
             const url = URL.createObjectURL(blob)
             setSegments([
               {
@@ -1905,11 +1930,12 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
             setTtsJobError(classified.recovery)
           }
         } catch (error: unknown) {
+          if (controller.signal.aborted || revision !== getAuthConnectionRevision()) return
           const classified = classifyAudioError(error)
           setTtsJobStatus("error")
           setTtsJobError(classified.recovery || "Long-form TTS job failed.")
         } finally {
-          ttsJobAbortRef.current = null
+          if (ttsJobAbortRef.current === controller) ttsJobAbortRef.current = null
         }
         return
       }
@@ -1924,7 +1950,8 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         elevenLabsVoiceId: elevenVoiceId,
         tldwModel,
         tldwVoice,
-        tldwBackend: selectedTldwBackend || undefined,
+        tldwBackend: selectedTldwBackend,
+        tldwGatewayCapabilities: selectedTldwBackend ? selectedModelCaps : undefined,
         tldwAllowFallback: allowFallback,
         tldwResponseFormat: tldwFormat,
         tldwSpeed: ttsSettings?.tldwTtsSpeed,
@@ -1936,7 +1963,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         openAiVoice
       })
 
-      if (created.length === 0) return
+      if (created.length === 0 || revision !== getAuthConnectionRevision()) return
       if (created.length > 0) {
         const nowIso = new Date().toISOString()
         addHistoryItem({
@@ -1965,6 +1992,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       }
     }
 
+    if (revision !== getAuthConnectionRevision()) return
     if (ttsSettings) {
       void setTTSSettings({
         ttsEnabled: ttsSettings.ttsEnabled,
@@ -1982,10 +2010,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         openAITTSVoice: openAiVoice ?? ttsSettings.openAITTSVoice,
         ttsAutoPlay: ttsSettings.ttsAutoPlay,
         playbackSpeed: ttsSettings.playbackSpeed,
-        tldwTtsBackend: selectedTldwBackend || ttsSettings.tldwTtsBackend,
-        tldwTtsModel: tldwModel ?? ttsSettings.tldwTtsModel,
-        tldwTtsVoice: tldwVoice ?? ttsSettings.tldwTtsVoice,
-        tldwTtsResponseFormat: tldwFormat ?? ttsSettings.tldwTtsResponseFormat,
         tldwTtsSpeed: ttsSettings.tldwTtsSpeed,
         tldwTtsLanguage: tldwLanguage ?? ttsSettings.tldwTtsLanguage,
         tldwTtsStreaming: tldwStreaming,
@@ -2042,27 +2066,14 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     [providersInfo, inferredProviderKey, selectedTldwBackend]
   )
 
-  const activeVoices = React.useMemo((): TldwTtsVoiceInfo[] => {
-    if (tldwVoiceCatalog && tldwVoiceCatalog.length > 0) {
-      return tldwVoiceCatalog.slice(0, 4)
-    }
-    if (!providersInfo || !activeProviderCaps) return []
-    const allVoices = providersInfo.voices || {}
-    const direct = allVoices[activeProviderCaps.key]
-    if (Array.isArray(direct) && direct.length > 0) {
-      return direct.slice(0, 4)
-    }
-    const fallbackKey = normalizeTtsProviderKey(activeProviderCaps.key)
-    const fallback = Object.entries(allVoices).find(
-      ([key]) => normalizeTtsProviderKey(key) === fallbackKey
-    )?.[1]
-    if (Array.isArray(fallback) && fallback.length > 0) {
-      return fallback.slice(0, 4)
-    }
-    return []
-  }, [providersInfo, activeProviderCaps, tldwVoiceCatalog])
+  const modelCapabilities = activeProviderCaps?.caps.model_capabilities
+  const selectedModelCaps = modelCapabilities?.[currentTtsSelection.model]
+  const allowsManualVoice = selectedTldwBackend ? allowsManualGatewayVoice(selectedModelCaps) : undefined
 
   const providerVoices = React.useMemo((): TldwTtsVoiceInfo[] => {
+    if (selectedTldwBackend && modelCapabilities) {
+      return gatewayModelVoiceIds(selectedModelCaps).map((id) => ({ id, name: id }))
+    }
     if (tldwVoiceCatalog && tldwVoiceCatalog.length > 0) {
       return tldwVoiceCatalog
     }
@@ -2080,17 +2091,17 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       return fallback
     }
     return []
-  }, [providersInfo, activeProviderCaps, tldwVoiceCatalog])
+  }, [providersInfo, activeProviderCaps, modelCapabilities, selectedModelCaps, selectedTldwBackend, tldwVoiceCatalog])
 
   const customVoiceOptions = React.useMemo<DefaultOptionType[]>(() => {
-    if (!customVoices || customVoices.length === 0) return []
+    if (selectedTldwBackend || !customVoices?.length) return []
     return customVoices
       .filter((voice) => Boolean(voice.voice_id))
       .map((voice) => ({
         label: `Custom: ${voice.name || voice.voice_id}`,
         value: `custom:${voice.voice_id}`
       }))
-  }, [customVoices])
+  }, [customVoices, selectedTldwBackend])
 
   const tldwVoiceOptions = React.useMemo<DefaultOptionType[]>(() => {
     const providerPrefix = customVoiceOptions.length > 0 ? "Server: " : ""
@@ -2108,7 +2119,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       if (prev.length > 0) return prev
       const defaultVoice =
         tldwVoice ||
-        ttsSettings?.tldwTtsVoice ||
         (tldwVoiceOptions[0]?.value as string | undefined) ||
         ""
       return [
@@ -2119,7 +2129,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         }
       ]
     })
-  }, [useVoiceRoles, tldwVoice, ttsSettings?.tldwTtsVoice, tldwVoiceOptions])
+  }, [useVoiceRoles, tldwVoice, tldwVoiceOptions])
 
   const openAiVoiceOptions = React.useMemo(() => {
     if (!openAiModel) {
@@ -2139,10 +2149,8 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
   }, [openAiModel])
 
   const tldwFormatOptions = React.useMemo(() => {
-    const formats =
-      activeProviderCaps?.caps.formats?.length
-        ? activeProviderCaps.caps.formats
-        : SUPPORTED_TLDW_TTS_FORMATS
+    const configuredFormats = (selectedTldwBackend ? selectedModelCaps?.formats : undefined) || activeProviderCaps?.caps.formats
+    const formats = configuredFormats?.length ? configuredFormats : SUPPORTED_TLDW_TTS_FORMATS
     const unique = Array.from(
       new Set(formats.map((fmt) => String(fmt).toLowerCase()))
     )
@@ -2150,7 +2158,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       label: fmt === "pcm" ? "pcm (raw)" : fmt,
       value: fmt
     }))
-  }, [activeProviderCaps])
+  }, [activeProviderCaps, selectedModelCaps, selectedTldwBackend])
 
   const tldwLanguageOptions = React.useMemo(() => {
     const languages = activeProviderCaps?.caps.languages || []
@@ -2193,7 +2201,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         const nextFormat = availableFormats.includes(preset.responseFormat)
           ? preset.responseFormat
           : (availableFormats[0] || "mp3")
-        setTldwFormat(nextFormat)
+        previewSelection({ format: nextFormat })
         setTldwStreaming(Boolean(preset.streaming) && canStream && STREAMING_FORMATS.has(nextFormat))
         setResponseSplitting(preset.splitBy)
         setTldwEmotionIntensity(1)
@@ -2201,7 +2209,6 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         try {
           await Promise.all([
             setTldwTTSSpeed(preset.speed),
-            setTldwTTSResponseFormat(nextFormat),
             setTldwTTSStreamingEnabled(Boolean(preset.streaming) && STREAMING_FORMATS.has(nextFormat)),
             persistResponseSplitting(preset.splitBy)
           ])
@@ -2218,7 +2225,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       persistResponseSplitting,
       setResponseSplitting,
       setTldwEmotionIntensity,
-      setTldwFormat,
+      previewSelection,
       setTldwNormalize,
       setTldwStreaming,
       setTtsPreset,
@@ -2249,7 +2256,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     return () => mq.removeEventListener("change", handler)
   }, [])
 
-  const requestedStreamFormat = (tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3").toLowerCase()
+  const requestedStreamFormat = tldwFormat.toLowerCase()
   const streamFormatSupported = STREAMING_FORMATS.has(requestedStreamFormat)
 
   const normalizedPreviewText = React.useMemo(
@@ -2294,6 +2301,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
     isTldw &&
     hasAudio &&
     Boolean(activeProviderCaps) &&
+    !allowsManualVoice &&
     tldwVoiceOptions.length === 0
   const elevenLabsCatalogEmpty =
     provider === "elevenlabs" &&
@@ -2307,7 +2315,10 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         "Open Settings -> Speech to connect the tldw audio/speech API before generating server TTS."
       )
     }
-    if (isTldw && providersInfo === undefined) {
+    if (isTldw && catalogLoadFailed) {
+      return t("playground:tts.providersLoadFailed", "Could not load speech providers")
+    }
+    if (isTldw && (providersInfo === undefined || !playground.ready)) {
       return t(
         "playground:tts.playDisabledProviderLoading",
         "Loading server TTS providers before generating."
@@ -2318,6 +2329,16 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         "playground:tts.playDisabledProviderMissing",
         "The selected TTS provider is not reported by the server. Open Settings -> Speech and choose a configured provider."
       )
+    }
+    if (selectedTldwBackend && !isPartialTtsDiscovery(gateway?.discovery) && !gateway?.models?.includes(tldwModel)) {
+      return t("playground:tts.voice.modelUnavailable", "This model is not available on the selected speech backend.")
+    }
+    if (selectedTldwBackend && allowsManualVoice && !currentTtsSelection.voice.trim()) {
+      return t("playground:tts.voice.required", "Enter a voice ID or choose a listed voice before generating.")
+    }
+    if (selectedTldwBackend && !allowsManualVoice && tldwVoiceOptions.length &&
+        !tldwVoiceOptions.some((option) => option.value === currentTtsSelection.voice)) {
+      return t("playground:tts.voice.requiredListed", "Choose a listed voice for this model before generating.")
     }
     if (selectedTldwVoiceCatalogMissing) {
       return withTemplateFallback(
@@ -2525,7 +2546,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
 
       const currentSettings = await getTTSSettings()
       await setTTSSettings({
-        ...currentSettings,
+        ...withoutTtsSelectionFields(currentSettings),
         elevenLabsApiKey: trimmedKey
       })
       await queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
@@ -2655,9 +2676,11 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
       setDuration(0)
 
       if (providerToUse === "tldw") {
-        if (item.model) setTldwModel(item.model)
-        if (item.voice) setTldwVoice(item.voice)
-        if (item.format) setTldwFormat(item.format)
+        previewSelection({
+          backend: isCanonicalTtsGateway(item.requestedBackend) ? item.requestedBackend : "legacy",
+          model: item.model || tldwModel, voice: item.voice || tldwVoice,
+          format: item.format || tldwFormat
+        })
       } else if (providerToUse === "openai") {
         if (item.model) setOpenAiModel(item.model)
         if (item.voice) setOpenAiVoice(item.voice)
@@ -2672,7 +2695,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
         elevenLabsVoiceId: item.voice || elevenVoiceId,
         tldwModel: item.model || tldwModel,
         tldwVoice: item.voice || tldwVoice,
-        tldwBackend: item.requestedBackend || selectedTldwBackend || undefined,
+        tldwBackend: item.requestedBackend ?? "",
         tldwAllowFallback: allowFallback,
         tldwResponseFormat: item.format || tldwFormat,
         tldwSpeed: ttsSettings?.tldwTtsSpeed,
@@ -3105,6 +3128,18 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                     />
 
                     {/* Error banners */}
+                    {catalogLoadFailed && (
+                      <StatePanel
+                        state="unavailable"
+                        role="status"
+                        title={t("playground:tts.providersLoadFailed", "Could not load speech providers")}
+                        primaryAction={{
+                          label: t("playground:tts.retryProviders", "Retry speech catalog"),
+                          onClick: () => { void refetchTtsProviders() },
+                          loading: providersRefreshing
+                        }}
+                      />
+                    )}
                     {isTldw && !hasAudio && (
                       <StatePanel
                         state="setup_required"
@@ -3287,8 +3322,22 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                     <div className="text-xs text-text-subtle">
                       {previewWordCount} words · {previewSegments.length} segments ({responseSplitting}) · Est. ~{formatDuration(estimatedDurationSeconds)}
                     </div>
+                    {isTldw && preferenceScope.ready && (!preferenceScope.key[1] || !supportsTtsPreferencePersistence()) && (
+                      <p className="text-xs text-text-subtle">
+                        {t("playground:tts.preferences.sessionOnly", "Speech selections are saved only for this session.")}
+                      </p>
+                    )}
 
                     {/* Compose & Compare: Render Strips Zone */}
+                    {catalogScope.ready && (
+                      <TtsPriceComparison
+                        key={catalogScope.revision}
+                        catalog={providersInfo}
+                        text={useDraftEditor ? transcriptDraft : ttsText}
+                        refresh={refetchTtsProviders}
+                        refreshing={providersRefreshing}
+                      />
+                    )}
                     {multiRender.renders.length > 0 && (
                       <div className="space-y-2" role="region" aria-label="Render strips for A/B comparison">
                         <div className="flex items-center justify-between">
@@ -3585,20 +3634,50 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                       previewDisabledReason={serverTtsDisabledReason}
                       model={currentTtsSelection.model}
                       voice={currentTtsSelection.voice}
+                      backend={currentTtsSelection.backend}
+                      backendOptions={isTldw && providersInfo?.supports_explicit_backend === true ? [
+                        { label: t("playground:tts.voice.legacyBackend", "Automatic (legacy model inference)"), value: "" },
+                        ...Object.entries(providersInfo.providers)
+                          .filter(([backend]) => isCanonicalTtsGateway(backend))
+                          .map(([backend, caps]) => ({ label: caps.display_name || backend, value: backend }))
+                      ] : undefined}
+                      onBackendChange={(backend) => updatePlaygroundSelection(
+                        backend ? chooseTtsBackendSelection(playground.record, backend, providersInfo) : playground.legacy,
+                        { switchBackend: true, outgoing: tldwSelection }
+                      )}
+                      selectionDisabled={isTldw && !playground.writable}
+                      transient={isTldw && playground.transient}
+                      allowFallback={currentTtsSelection.allowFallback}
+                      voiceMode={tldwSelection.voiceMode}
+                      previewFormat={selectedTldwBackend ? gatewayPreviewFormat(selectedModelCaps) : undefined}
+                      allowsManualVoice={allowsManualVoice}
+                      partialDiscovery={Boolean(selectedTldwBackend && isPartialTtsDiscovery(activeProviderCaps?.caps.discovery))}
                       onProviderChange={(val) => {
                         if (ttsSettings) {
                           void setTTSSettings({
-                            ...ttsSettings,
+                            ...withoutTtsSelectionFields(ttsSettings),
                             ttsProvider: val
                           }).then(() => {
                             queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
                           })
                         }
                       }}
-                      onModelChange={(val) => setTldwModel(val)}
-                      onVoiceChange={(val) => setTldwVoice(val)}
+                      onModelChange={(model) => {
+                        if (provider === "openai") setOpenAiModel(model)
+                        else if (provider === "elevenlabs") setElevenModelId(model)
+                        else if (isTldw) updatePlaygroundSelection(restoreTtsBackendSelection(
+                          { ...tldwSelection, model }, tldwSelection, gateway
+                        ))
+                      }}
+                      onVoiceChange={(voice, voiceMode = "catalog") => {
+                        if (provider === "openai") setOpenAiVoice(voice)
+                        else if (provider === "elevenlabs") setElevenVoiceId(voice)
+                        else if (isTldw) updatePlaygroundSelection({ ...tldwSelection, voice, voiceMode })
+                      }}
                       modelOptions={
-                        tldwTtsModels && tldwTtsModels.length > 0
+                        gateway?.models
+                          ? gateway.models.map((model) => ({ label: model, value: model }))
+                          : tldwTtsModels && tldwTtsModels.length > 0
                           ? tldwTtsModels.map((m) => ({ label: m.label, value: m.id }))
                           : []
                       }
@@ -3660,14 +3739,15 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                   }
                   outputTab={
                     <TtsOutputTab
-                      format={tldwFormat || ttsSettings?.tldwTtsResponseFormat || "mp3"}
+                      format={tldwFormat}
+                      formatDisabled={isTldw && !playground.writable}
                       synthesisSpeed={ttsSettings?.tldwTtsSpeed ?? 1}
                       playbackSpeed={ttsSettings?.playbackSpeed ?? 1}
                       responseSplitting={responseSplitting}
                       streaming={tldwStreaming}
                       canStream={canStream}
                       streamFormatSupported={streamFormatSupported}
-                      onFormatChange={(val) => setTldwFormat(val)}
+                      onFormatChange={(format) => isTldw && updatePlaygroundSelection({ ...tldwSelection, format })}
                       onSynthesisSpeedChange={(val) => {
                         void setTldwTTSSpeed(val).then(() => {
                           queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
@@ -3675,7 +3755,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                       }}
                       onPlaybackSpeedChange={(val) => {
                         if (ttsSettings) {
-                          void setTTSSettings({ ...ttsSettings, playbackSpeed: val }).then(() => {
+                          void setTTSSettings({ ...withoutTtsSelectionFields(ttsSettings), playbackSpeed: val }).then(() => {
                             queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
                           })
                         }
@@ -3708,7 +3788,7 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                       ssmlEnabled={ttsSettings?.ssmlEnabled ?? false}
                       onSsmlChange={(val) => {
                         if (ttsSettings) {
-                          void setTTSSettings({ ...ttsSettings, ssmlEnabled: val }).then(() => {
+                          void setTTSSettings({ ...withoutTtsSelectionFields(ttsSettings), ssmlEnabled: val }).then(() => {
                             queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
                           })
                         }
@@ -3716,19 +3796,22 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                       removeReasoning={ttsSettings?.removeReasoningTagTTS ?? true}
                       onRemoveReasoningChange={(val) => {
                         if (ttsSettings) {
-                          void setTTSSettings({ ...ttsSettings, removeReasoningTagTTS: val }).then(() => {
+                          void setTTSSettings({ ...withoutTtsSelectionFields(ttsSettings), removeReasoningTagTTS: val }).then(() => {
                             queryClient.invalidateQueries({ queryKey: ["fetchTTSSettings"] })
                           })
                         }
                       }}
                       allowFallback={allowFallback}
-                      onAllowFallbackChange={setAllowFallback}
+                      fallbackUnavailable={!playground.writable || (!!selectedTldwBackend && gateway?.fallback?.available === false)}
+                      onAllowFallbackChange={(allowFallback) => updatePlaygroundSelection({ ...tldwSelection, allowFallback })}
                       isTldw={isTldw}
                       onOpenVoiceCloning={() => openInspectorAt("advanced")}
                       voiceCloningContent={
                         <VoiceCloningManager
                           providersInfo={providersInfo}
-                          onSelectVoice={(val) => setTldwVoice(val)}
+                          onSelectVoice={(voice) => {
+                            if (!selectedTldwBackend) updatePlaygroundSelection({ ...tldwSelection, voice })
+                          }}
                         />
                       }
                     />
@@ -3954,8 +4037,26 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
           setVoicePickerTargetStripId(null)
         }}
         onSelect={handleVoicePickerSelect}
-        providersInfo={providersInfo}
+        providersInfo={providersInfo ?? null}
+        providersLoading={providersLoading}
+        backend={voicePickerTarget ? voicePickerTarget.backend : currentTtsSelection.backend}
+        model={voicePickerTarget ? voicePickerTarget.model : currentTtsSelection.model}
         allowFallback={allowFallback}
+        scopedRecentVoices={playground.record?.entries.flatMap((entry) => {
+          if (!entry.voice) return []
+          const backend = entry.backend === "legacy" ? undefined : entry.backend
+          if (backend) {
+            const caps = providersInfo?.providers[backend]
+            if (providersInfo?.supports_explicit_backend !== true || !caps?.models?.includes(entry.model)) return []
+            const model = caps.model_capabilities?.[entry.model]
+            if (!(entry.voiceMode === "manual" && allowsManualGatewayVoice(model)) &&
+              !gatewayModelVoiceIds(model).includes(entry.voice)) return []
+          }
+          return [{
+            provider: "tldw", backend, model: entry.model, voice: entry.voice,
+            format: entry.format, allowFallback: entry.allowFallback
+          }]
+        })}
       />
     </PageShell>
   )

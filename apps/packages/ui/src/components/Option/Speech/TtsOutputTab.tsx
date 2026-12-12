@@ -11,6 +11,7 @@ type Props = {
   canStream: boolean
   streamFormatSupported: boolean
   onFormatChange: (value: string) => void
+  formatDisabled?: boolean
   onSynthesisSpeedChange: (value: number) => void
   onPlaybackSpeedChange: (value: number) => void
   onResponseSplittingChange: (value: string) => void
@@ -60,6 +61,7 @@ export const TtsOutputTab: React.FC<Props> = (props) => {
           className="w-full"
           value={props.format}
           onChange={props.onFormatChange}
+          disabled={props.formatDisabled}
           options={props.formatOptions}
         />
       </div>

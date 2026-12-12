@@ -17,6 +17,8 @@ from fastapi.routing import APIRoute
 from tldw_Server_API.app.api.v1.endpoints import audio as audio_endpoints
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_tts
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
+from tldw_Server_API.app.core.exceptions import NetworkError
+from tldw_Server_API.app.core.TTS import gateway_catalog
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSResponse
 from tldw_Server_API.app.core.TTS.gateway_config import normalize_gateway_specs
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
@@ -523,6 +525,152 @@ async def test_gateway_provider_and_model_scoped_voice_catalog(
     assert [voice["id"] for voice in voices.json()["gateway:company"]] == ["Narrator", "Guide"]
     assert {voice["model"] for voice in voices.json()["gateway:company"]} == {"Vendor/Exact"}
     assert catalog_backends == [None, "gateway:company", "gateway:company"]
+
+
+async def test_openrouter_voice_suggestions_leave_legacy_voice_endpoints_and_fields_unchanged(
+    test_client, auth_headers, monkeypatch,
+) -> None:
+    models = ["vendor/manual", "vendor/default", "vendor/suppressed", "vendor/admin"]
+    specs = normalize_gateway_specs({"openrouter": {
+        "enabled": True,
+        "api_key": "admin-key",
+        "default_model": "vendor/default",
+        "default_voice": "AdminDefault",
+        "allowed_models": models,
+        "model_overrides": {
+            "vendor/suppressed": {"voices": []},
+            "vendor/admin": {"voices": ["AdminOnly"]},
+        },
+    }}, {})
+
+    async def fetch(**_kwargs):
+        return {"data": [
+            {"id": model, "supported_voices": ["Guide", "guide"]}
+            for model in models
+        ]}
+
+    monkeypatch.setattr(gateway_catalog, "afetch_json", fetch)
+    service = TTSServiceV2(
+        gateway_config_manager=SimpleNamespace(get_gateway_specs=lambda: specs),
+        gateway_catalog=gateway_catalog.GatewayCatalog(clock=lambda: 42.0),
+        gateway_credential_resolver=AsyncMock(return_value=SimpleNamespace(
+            api_key="admin-key", credential_scope_token="scope",
+        )),
+    )
+    test_client.app.dependency_overrides[audio_endpoints.get_tts_service] = lambda: service
+    voice_path = "/api/v1/audio/voices/catalog?provider=openrouter&model=vendor%2Fmanual"
+    try:
+        response = test_client.get(
+            "/api/v1/audio/tts/providers/openrouter/model-info", headers=auth_headers,
+        )
+        legacy = test_client.get(voice_path, headers=auth_headers)
+        flat = test_client.get(f"{voice_path}&format=openai", headers=auth_headers)
+    finally:
+        test_client.app.dependency_overrides.pop(audio_endpoints.get_tts_service, None)
+
+    assert response.status_code == status.HTTP_200_OK
+    caps = response.json()["capabilities"]["model_capabilities"]
+    manual = caps["vendor/manual"]
+    assert manual["voices"] == []
+    assert manual["requires_freeform_voice"] is True
+    assert legacy.status_code == flat.status_code == status.HTTP_200_OK
+    assert legacy.json() == {"openrouter": []}
+    assert flat.json()["data"] == []
+    assert manual["allows_manual_voice"] is True
+    assert manual["suggested_voices"] == ["Guide", "guide"]
+    assert manual["voice_catalog"] == {
+        "source": "openrouter", "freshness": "fresh", "fetched_at": 42.0,
+    }
+    assert caps["vendor/default"]["voices"] == ["AdminDefault"]
+    assert caps["vendor/default"]["suggested_voices"] == ["Guide", "guide"]
+    assert caps["vendor/suppressed"]["suggested_voices"] == []
+    assert caps["vendor/suppressed"]["allows_manual_voice"] is True
+    assert caps["vendor/admin"]["suggested_voices"] == []
+    assert caps["vendor/admin"]["allows_manual_voice"] is False
+
+
+@pytest.mark.parametrize("override", ["inherit", "suppress", "replace"])
+async def test_pricing_in_model_info_and_providers_uses_authorized_catalog_cache(
+    test_client, auth_headers, monkeypatch, override,
+) -> None:
+    model = "mistralai/voxtral-mini-tts-2603"
+    missing_unit = "Vendor/Unconfirmed"
+    denied = "Vendor/Denied"
+    admin_price = {"currency": "USD", "basis": "input_token", "rate": "0.001", "per": 1000}
+    prices = {denied: admin_price}
+    if override != "inherit":
+        prices[model] = None if override == "suppress" else admin_price
+    specs = normalize_gateway_specs({"openrouter": {
+        "enabled": True, "api_key": "admin-key", "default_model": model, "default_voice": "Narrator",
+        "allowed_models": [model, missing_unit], "model_prices": prices,
+        "discovery": {"ttl_seconds": 10, "stale_ttl_seconds": 30},
+    }}, {})
+    now = 100.0
+
+    async def fetch(**_kwargs):
+        if now > 100.0:
+            raise NetworkError("upstream unavailable")
+        return {"data": [
+            {"id": model_id, "architecture": {"output_modalities": ["speech"]},
+             "pricing": {"prompt": "0.00002", "completion": "0"}}
+            for model_id in [model, missing_unit, denied]
+        ]}
+
+    monkeypatch.setattr(gateway_catalog, "afetch_json", fetch)
+    service = TTSServiceV2(
+        gateway_config_manager=SimpleNamespace(get_gateway_specs=lambda: specs),
+        gateway_catalog=gateway_catalog.GatewayCatalog(clock=lambda: now),
+        gateway_credential_resolver=AsyncMock(return_value=SimpleNamespace(
+            api_key="admin-key", credential_scope_token="scope",
+        )),
+    )
+    test_client.app.dependency_overrides[audio_endpoints.get_tts_service] = lambda: service
+
+    def model_info():
+        response = test_client.get(
+            "/api/v1/audio/tts/providers/openrouter/model-info", headers=auth_headers,
+        )
+        assert response.status_code == status.HTTP_200_OK
+        return response.json()["capabilities"]["model_capabilities"]
+
+    try:
+        fresh = model_info()
+        providers = test_client.get("/api/v1/audio/providers", headers=auth_headers)
+        now = 111.0
+        stale = model_info()
+        now = 131.0
+        expired = model_info()
+    finally:
+        test_client.app.dependency_overrides.pop(audio_endpoints.get_tts_service, None)
+
+    assert providers.status_code == status.HTTP_200_OK
+    assert providers.json()["providers"]["openrouter"]["model_capabilities"] == fresh
+    assert set(fresh) == {model, missing_unit}
+    assert fresh[missing_unit]["pricing"]["status"] == "unknown"
+    assert fresh[missing_unit]["pricing"]["reason"] == "ambiguous_unit"
+    assert "rate" not in fresh[missing_unit]["pricing"]
+    if override == "inherit":
+        assert fresh[model]["pricing"] == {
+            "currency": "USD", "basis": "input_character", "rate": "0.00002", "per": 1,
+            "status": "comparable", "source": "openrouter", "freshness": "fresh",
+            "fetched_at": 100.0, "fresh_until": 110.0, "stale_until": 130.0,
+        }
+        assert stale[model]["pricing"] == {**fresh[model]["pricing"], "freshness": "stale"}
+        assert "pricing" not in expired[model]
+    else:
+        quote = fresh[model]["pricing"]
+        assert quote == stale[model]["pricing"] == expired[model]["pricing"]
+        assert quote["fetched_at"] is quote["fresh_until"] is quote["stale_until"] is None
+        if override == "suppress":
+            assert quote == {
+                "status": "unknown", "source": "unavailable", "freshness": "unavailable", "reason": "suppressed",
+                "fetched_at": None, "fresh_until": None, "stale_until": None,
+            }
+        else:
+            assert quote == {
+                **admin_price, "status": "incomparable", "source": "configuration", "freshness": "configured",
+                "fetched_at": None, "fresh_until": None, "stale_until": None,
+            }
 
 
 async def test_catalog_endpoints_do_not_normalize_malformed_gateway_ids_into_lookups(

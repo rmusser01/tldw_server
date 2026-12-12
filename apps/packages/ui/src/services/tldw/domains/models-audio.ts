@@ -82,6 +82,7 @@ export type TldwSpeechOptions = {
   normalizationOptions?: Record<string, unknown>
   extraParams?: Record<string, unknown>
   backend?: string
+  requireExplicitBackend?: boolean
   allowFallback?: boolean
   stream?: boolean
   returnDownloadLink?: boolean
@@ -1054,9 +1055,9 @@ export const modelsAudioMethods = {
       limit?: number
       offset?: number
       timeoutMs?: number
+      signal?: AbortSignal
     }
   ): Promise<AudioPresetListResponse> {
-    await this.ensureConfigForRequest(true)
     const query = buildQuery({
       kind: options?.kind,
       favorite: options?.favorite,
@@ -1064,60 +1065,65 @@ export const modelsAudioMethods = {
       limit: options?.limit,
       offset: options?.offset
     })
-    return await this.requestWithCurrentConfig<AudioPresetListResponse>({
+    return await this.requestWithCurrentConfig<AudioPresetListResponse>(() => ({
       path: `/api/v1/audio/presets${query}`,
       method: "GET",
-      timeoutMs: options?.timeoutMs
-    })
+      timeoutMs: options?.timeoutMs,
+      abortSignal: options?.signal
+    }))
   },
 
   async createAudioPreset(
     this: TldwApiClientCore,
-    payload: AudioPresetCreatePayload
+    payload: AudioPresetCreatePayload,
+    options?: { signal?: AbortSignal }
   ): Promise<AudioPreset> {
-    await this.ensureConfigForRequest(true)
-    return await this.requestWithCurrentConfig<AudioPreset>({
+    return await this.requestWithCurrentConfig<AudioPreset>(() => ({
       path: "/api/v1/audio/presets",
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: payload
-    })
+      body: payload,
+      abortSignal: options?.signal
+    }))
   },
 
   async updateAudioPreset(
     this: TldwApiClientCore,
     presetId: string,
-    payload: AudioPresetUpdatePayload
+    payload: AudioPresetUpdatePayload,
+    options?: { signal?: AbortSignal }
   ): Promise<AudioPreset> {
-    await this.ensureConfigForRequest(true)
-    return await this.requestWithCurrentConfig<AudioPreset>({
+    return await this.requestWithCurrentConfig<AudioPreset>(() => ({
       path: `/api/v1/audio/presets/${encodeURIComponent(presetId)}`,
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: payload
-    })
+      body: payload,
+      abortSignal: options?.signal
+    }))
   },
 
   async deleteAudioPreset(
     this: TldwApiClientCore,
-    presetId: string
+    presetId: string,
+    options?: { signal?: AbortSignal }
   ): Promise<void> {
-    await this.ensureConfigForRequest(true)
-    await this.requestWithCurrentConfig<void>({
+    await this.requestWithCurrentConfig<void>(() => ({
       path: `/api/v1/audio/presets/${encodeURIComponent(presetId)}`,
-      method: "DELETE"
-    })
+      method: "DELETE",
+      abortSignal: options?.signal
+    }))
   },
 
   async validateAudioPreset(
     this: TldwApiClientCore,
-    presetId: string
+    presetId: string,
+    options?: { signal?: AbortSignal }
   ): Promise<AudioPresetValidationResponse> {
-    await this.ensureConfigForRequest(true)
-    return await this.requestWithCurrentConfig<AudioPresetValidationResponse>({
+    return await this.requestWithCurrentConfig<AudioPresetValidationResponse>(() => ({
       path: `/api/v1/audio/presets/${encodeURIComponent(presetId)}/validate`,
-      method: "POST"
-    })
+      method: "POST",
+      abortSignal: options?.signal
+    }))
   },
 
   async transcribeAudio(
@@ -1183,6 +1189,7 @@ export const modelsAudioMethods = {
     text: string,
     options?: TldwSpeechOptions
   ): Promise<TldwSpeechDetailedResult> {
+    options?.signal?.throwIfAborted()
     if (options?.returnDownloadLink && options.stream === true) {
       throw new Error("Stored speech requires non-streaming audio.")
     }
@@ -1206,6 +1213,10 @@ export const modelsAudioMethods = {
       options?.backend && await supportsExplicitTtsBackend(this, config, options)
         ? getTtsCapabilityScope(config)
         : undefined
+    options?.signal?.throwIfAborted()
+    if (options?.requireExplicitBackend && !negotiatedScope) {
+      throw new Error("The selected TTS backend could not be confirmed.")
+    }
     const accept = (() => {
       switch ((options?.responseFormat || "").trim().toLowerCase()) {
         case "wav":
@@ -1230,6 +1241,7 @@ export const modelsAudioMethods = {
       }
     })()
     const buildRequest = (dispatchConfig: TldwConfig) => {
+      options?.signal?.throwIfAborted()
         const dispatchBody = { ...body }
         if (
           negotiatedScope &&
@@ -1237,6 +1249,8 @@ export const modelsAudioMethods = {
         ) {
           dispatchBody.backend = options?.backend
           dispatchBody.allow_fallback = options?.allowFallback ?? true
+      } else if (options?.requireExplicitBackend) {
+        throw new Error("The connection changed before the selected TTS backend could be used.")
         }
         const cfgTtsTimeout = Number(
           (dispatchConfig as any)?.ttsRequestTimeoutMs
@@ -1353,16 +1367,19 @@ export const modelsAudioMethods = {
     extra_params?: Record<string, any>
     backend?: string
     allow_fallback?: boolean
-  }): Promise<{ job_id: number; status: string }> {
+  }, options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }): Promise<{ job_id: number; status: string }> {
+    const scope = requestScopeFields(options?.requestScope)
     return await bgRequest<{ job_id: number; status: string }>({
       path: "/api/v1/audio/speech/jobs",
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      ...scope,
+      abortSignal: options?.signal,
+      headers: { "Content-Type": "application/json", ...scope.headers },
       body: payload
     })
   },
 
-  async getTtsJobArtifacts(jobId: number): Promise<{
+  async getTtsJobArtifacts(jobId: number, options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }): Promise<{
     job_id: number
     artifacts: Array<{
       output_id: number
@@ -1376,6 +1393,8 @@ export const modelsAudioMethods = {
     const id = encodeURIComponent(String(jobId))
     return await bgRequest({
       path: `/api/v1/audio/speech/jobs/${id}/artifacts`,
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       method: "GET"
     })
   },

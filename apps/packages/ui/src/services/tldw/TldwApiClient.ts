@@ -61,7 +61,7 @@ import {
 } from "./runtime-bootstrap-recovery"
 
 import { getNormalizedTldwModels } from "@/services/tldw/model-normalization"
-import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
+import { getTldwTTSSelection } from "@/services/tts"
 import {
   DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY,
   normalizeDefaultCharacterPreferenceId
@@ -5236,17 +5236,19 @@ export class TldwApiClientBase {
 
   async *streamAudioJobProgress(
     jobId: number,
-    options?: { signal?: AbortSignal; afterId?: number; streamIdleTimeoutMs?: number }
+    options?: { signal?: AbortSignal; afterId?: number; streamIdleTimeoutMs?: number; requestScope?: ServicePromptRequestScope }
   ): AsyncGenerator<any> {
     const id = encodeURIComponent(String(jobId))
     const query = options?.afterId
       ? `?after_id=${encodeURIComponent(String(options.afterId))}`
       : ""
     const path = `/api/v1/audio/jobs/${id}/progress/stream${query}` as const
+    const scope = requestScopeFields(options?.requestScope)
     for await (const line of bgStream({
       path,
       method: "GET",
-      headers: { Accept: "text/event-stream" },
+      ...scope,
+      headers: { Accept: "text/event-stream", ...scope.headers },
       abortSignal: options?.signal,
       streamIdleTimeoutMs: options?.streamIdleTimeoutMs
     })) {
@@ -5415,8 +5417,9 @@ export class TldwApiClientBase {
     options?: { model?: string; voice?: string }
   ): Promise<{ audio_url: string }> {
     const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}/tts` as const
-    const model = options?.model || (await getTldwTTSModel())
-    const voice = options?.voice || (await getTldwTTSVoice())
+    const legacy = !options?.model || !options?.voice ? await getTldwTTSSelection("legacy") : undefined
+    const model = options?.model || legacy?.model
+    const voice = options?.voice || legacy?.voice
     const data = await bgRequest<ArrayBuffer>({
       path,
       method: "POST",

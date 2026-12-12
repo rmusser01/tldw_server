@@ -107,7 +107,6 @@ import {
 import { hasVisibleAssistantResponse } from "./message-visibility"
 import { isDeepResearchCompletionMetadata } from "@/components/Option/Playground/research-chat-context"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
@@ -501,7 +500,6 @@ const PlaygroundMessageImpl = (props: Props) => {
     DEFAULT_CHAT_SETTINGS.renderMermaidDiagrams
   )
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   const { t } = useTranslation(["common", "playground"])
   const { message: messageApi } = App.useApp()
   const { capabilities } = useServerCapabilities()
@@ -520,8 +518,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const { cancel, isSpeaking, speak } = useTTS()
   const ownAudioStatus = useTldwAudioStatus({
     enabled: props.audioStatus === undefined,
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
   const { healthState: audioHealthState, voicesAvailable } =
     props.audioStatus ?? ownAudioStatus

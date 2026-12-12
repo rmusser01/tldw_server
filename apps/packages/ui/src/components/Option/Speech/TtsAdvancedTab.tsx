@@ -15,6 +15,7 @@ type Props = {
   removeReasoning: boolean
   onRemoveReasoningChange: (value: boolean) => void
   allowFallback: boolean
+  fallbackUnavailable?: boolean
   onAllowFallbackChange: (value: boolean) => void
   isTldw: boolean
   onOpenVoiceCloning?: () => void
@@ -40,7 +41,8 @@ const TOGGLE_ITEMS = (props: Props) => [
     description: "Permit the server to try an administrator-configured backup backend.",
     checked: props.allowFallback,
     onChange: props.onAllowFallbackChange,
-    hidden: !props.isTldw
+    hidden: !props.isTldw,
+    disabled: props.fallbackUnavailable
   },
   {
     label: "Enable SSML",
@@ -63,13 +65,13 @@ export const TtsAdvancedTab: React.FC<Props> = (props) => {
     <div className="space-y-4">
       {TOGGLE_ITEMS(props)
         .filter((item) => !item.hidden)
-        .map(({ label, description, checked, onChange }) => (
+        .map(({ label, description, checked, onChange, disabled }) => (
           <div key={label} className="flex items-start justify-between gap-3">
             <div>
               <div className="text-sm text-text">{label}</div>
               <div className="text-xs text-text-subtle">{description}</div>
             </div>
-            <Switch checked={checked} onChange={onChange} />
+            <Switch aria-label={label} checked={checked} onChange={onChange} disabled={disabled} />
           </div>
         ))}
 

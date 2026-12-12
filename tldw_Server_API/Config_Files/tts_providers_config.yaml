@@ -506,6 +506,14 @@ gateways:
         default_voice: "narrator"
         voices: ["narrator", "guide"]
         formats: ["mp3", "pcm"]
+    # Illustrative operator tariff, not a discovered rate. Quote the decimal;
+    # use null to suppress discovery for an otherwise admitted OpenRouter model.
+    model_prices:
+      "Vendor/Expressive-TTS":
+        currency: "USD"
+        basis: "input_character"
+        rate: "0.016"
+        per: 1000
 
     capability_defaults:
       formats: ["mp3", "pcm"]

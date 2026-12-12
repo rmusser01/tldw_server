@@ -7,6 +7,8 @@ export const applyVoiceSpeedOverrides = (
 ): TtsProviderOverrides => {
   if (!overrides) return {}
   const { speed, ...rest } = overrides
+  // Old chapter overrides predate gateway IDs and still select legacy speech.
+  if (rest.tldwBackend === undefined && (rest.tldwModel || rest.tldwVoice)) rest.tldwBackend = ""
   if (speed == null) return rest
 
   if (!rest.provider) {

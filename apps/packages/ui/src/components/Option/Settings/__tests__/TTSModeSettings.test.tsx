@@ -1,10 +1,18 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import * as simpleFormHook from "@/hooks/useSimpleForm"
+import { useTtsPlaygroundPreferences } from "@/hooks/useTtsPlaygroundPreferences"
+import {
+  captureTtsPreferenceScope, loadTtsBackendPreferences, rememberTtsBackendSelection, saveTtsBackendPreferences
+} from "@/services/settings/tts-backend-preferences"
 import { TTSModeSettings } from "../TTSModeSettings"
+
+vi.mock("@/services/recipe-persistence-uncertainty", () => ({
+  resolveRecipePersistenceOwnerView: vi.fn().mockResolvedValue(null)
+}))
 
 const {
   getTTSSettingsMock,
@@ -186,18 +194,32 @@ const buildTtsSettings = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
-const renderSettings = () => {
+const savedSelection = async () => (await loadTtsBackendPreferences(await captureTtsPreferenceScope(), "settings")).record?.active
+
+const renderSettings = async ({ seed = true } = {}) => {
+  const scope = await captureTtsPreferenceScope()
+  const values = await getTTSSettingsMock()
+  if (seed && values?.ttsProvider === "tldw" && values.tldwTtsModel) {
+    const snapshot = await loadTtsBackendPreferences(scope, "settings")
+    await saveTtsBackendPreferences(snapshot, rememberTtsBackendSelection(snapshot.record, {
+      backend: values.tldwTtsBackend || "legacy",
+      model: values.tldwTtsModel, voice: values.tldwTtsVoice,
+      voiceMode: values.tldwTtsBackend ? "manual" : "catalog",
+      format: values.tldwTtsResponseFormat, allowFallback: true
+    }))
+  }
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
     },
   })
 
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <TTSModeSettings />
     </QueryClientProvider>
   )
+  return { ...view, client }
 }
 
 describe("TTSModeSettings", () => {
@@ -264,7 +286,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     expect(await screen.findByText("Valid")).toBeInTheDocument()
     expect(screen.getByLabelText("valid")).toBeInTheDocument()
@@ -280,7 +302,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.change(await screen.findByPlaceholderText("sk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), {
       target: { value: "sk_valid" },
@@ -297,7 +319,7 @@ describe("TTSModeSettings", () => {
   })
 
   it("auto-revalidates a saved ElevenLabs key without saving unrelated settings", async () => {
-    renderSettings()
+    await renderSettings()
 
     await waitFor(() => {
       expect(setElevenLabsApiKeyMock).toHaveBeenCalledWith("sk_existing")
@@ -316,7 +338,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     expect(await screen.findByText("Failed")).toBeInTheDocument()
     expect(screen.getByLabelText("failed")).toBeInTheDocument()
@@ -335,7 +357,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
 
@@ -364,7 +386,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
 
@@ -400,7 +422,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
 
@@ -419,7 +441,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.change(await screen.findByPlaceholderText("sk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), {
       target: { value: "sk_unsaved" },
@@ -448,7 +470,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
 
@@ -470,7 +492,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     expect(
       await screen.findByText(/server speech API/i)
@@ -486,8 +508,9 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
+    fireEvent.change(await screen.findByRole("textbox", { name: "tldw TTS model" }), { target: { value: "" } })
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
 
     expect(await screen.findByText("Select a tldw TTS model first.")).toBeInTheDocument()
@@ -503,7 +526,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
     await screen.findByRole("button", { name: /Stop preview/i })
@@ -527,7 +550,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
     fireEvent.click(await screen.findByRole("button", { name: /Stop preview/i }))
@@ -544,7 +567,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    const { unmount } = renderSettings()
+    const { unmount } = await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
     await screen.findByRole("button", { name: /Stop preview/i })
@@ -563,7 +586,7 @@ describe("TTSModeSettings", () => {
       })
     )
 
-    renderSettings()
+    await renderSettings()
 
     fireEvent.click(await screen.findByTestId("tts-preview-button"))
     await screen.findByRole("button", { name: /Stop preview/i })
@@ -580,7 +603,7 @@ describe("TTSModeSettings", () => {
 const explicitBackendCatalog = {
   supports_explicit_backend: true,
   providers: {
-    "gateway:Company": {
+    "gateway:company": {
       display_name: "Company Speech",
       models: ["Vendor/Exact-Case", "Vendor/Free-Form"],
       default_model: "Vendor/Exact-Case",
@@ -608,7 +631,7 @@ const explicitBackendCatalog = {
       base_url: "https://private-gateway.invalid",
       credential_source: "user-api-key"
     },
-    "gateway:Backup": {
+    "gateway:backup": {
       display_name: "Backup Speech",
       models: ["Backup/Only"],
       default_model: "Backup/Only",
@@ -628,7 +651,7 @@ const explicitBackendCatalog = {
 }
 
 const selectAntOption = async (label: string, option: string) => {
-  fireEvent.mouseDown(await screen.findByLabelText(label))
+  fireEvent.mouseDown(await screen.findByRole("combobox", { name: label }))
   fireEvent.click(
     await screen.findByText(option, {
       selector: ".ant-select-item-option-content"
@@ -639,6 +662,7 @@ const selectAntOption = async (label: string, option: string) => {
 describe("TTSModeSettings explicit backend discovery", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.dispatchEvent(new Event("tldw:auth-principal-changed"))
     getTTSSettingsMock.mockResolvedValue(
       buildTtsSettings({
         ttsProvider: "tldw",
@@ -660,6 +684,86 @@ describe("TTSModeSettings explicit backend discovery", () => {
     })
   })
 
+  it("keeps backend switches in the draft until Save and restores a backend's edited voice", async () => {
+    const speech = {
+      models: ["Vendor/Exact"], default_model: "Vendor/Exact", discovery: { status: "fresh" },
+      model_capabilities: { "Vendor/Exact": {
+        voices: ["Narrator", "Guide"], default_voice: "Narrator", formats: ["mp3", "wav"], allows_manual_voice: true
+      } },
+      fallback: { available: true, targets: ["gateway:backup"] }
+    }
+    fetchTtsProvidersMock.mockResolvedValue({
+      supports_explicit_backend: true, voices: {},
+      providers: {
+        openrouter: { ...speech, display_name: "OpenRouter" },
+        "gateway:backup": { ...speech, display_name: "Backup" }
+      }
+    })
+    const scope = await captureTtsPreferenceScope()
+    await renderSettings({ seed: false })
+    await selectAntOption("tldw TTS backend", "OpenRouter")
+    await selectAntOption("tldw TTS voice", "Guide")
+    await selectAntOption("tldw response format", "wav")
+    await selectAntOption("tldw TTS backend", "Backup")
+    await selectAntOption("tldw TTS backend", "Automatic (legacy model inference)")
+    await selectAntOption("tldw TTS backend", "OpenRouter")
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+    await waitFor(() => expect(synthesizeSpeechMock).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ voice: "Guide", responseFormat: "wav" })
+    ))
+    expect((await loadTtsBackendPreferences(scope, "settings")).record).toBeNull()
+
+    fireEvent.click(screen.getByRole("switch", { name: "Allow configured fallback" }))
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(async () => expect((await loadTtsBackendPreferences(scope, "settings")).record?.active).toMatchObject({
+      backend: "openrouter", model: "Vendor/Exact", voice: "Guide", format: "wav", allowFallback: false
+    }))
+    expect(setTTSSettingsMock).toHaveBeenCalledWith(expect.not.objectContaining({ tldwTtsBackend: expect.anything() }))
+  })
+
+  it("loads the current selection on reopen even when an older snapshot is cached", async () => {
+    const first = await renderSettings()
+    await screen.findByRole("combobox", { name: "tldw TTS backend" })
+    first.unmount()
+
+    const snapshot = await loadTtsBackendPreferences(await captureTtsPreferenceScope(), "settings")
+    await saveTtsBackendPreferences(snapshot, rememberTtsBackendSelection(snapshot.record, {
+      backend: "gateway:company", model: "Vendor/Exact-Case", voice: "Guide",
+      voiceMode: "catalog", format: "wav", allowFallback: true
+    }))
+    render(<QueryClientProvider client={first.client}><TTSModeSettings /></QueryClientProvider>)
+
+    await waitFor(() => expect(screen.getByTestId("tts-preview-button")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+    await waitFor(() => expect(synthesizeSpeechMock).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ backend: "gateway:company", voice: "Guide" })
+    ))
+    await selectAntOption("tldw TTS voice", "Narrator")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({
+      backend: "gateway:company", voice: "Narrator", format: "wav"
+    }))
+  })
+
+  it("uses newly saved Settings defaults when returning to an untouched Playground", async () => {
+    const { client } = await renderSettings()
+    const scope = await captureTtsPreferenceScope()
+    const openPlayground = () => renderHook(
+      () => useTtsPlaygroundPreferences({ key: scope, ready: true, revision: scope[0] }),
+      { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+    )
+    const firstVisit = openPlayground()
+    await waitFor(() => expect(firstVisit.result.current.selection.model).toBe("legacy-model"))
+    firstVisit.unmount()
+
+    await selectAntOption("tldw TTS backend", "Company Speech")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({ backend: "gateway:company" }))
+
+    const secondVisit = openPlayground()
+    await waitFor(() => expect(secondVisit.result.current.selection.backend).toBe("gateway:company"))
+  })
+
   it("keeps legacy automatic mode when the server lacks explicit backend support", async () => {
     fetchTtsProvidersMock.mockResolvedValue({
       supports_explicit_backend: false,
@@ -667,11 +771,114 @@ describe("TTSModeSettings explicit backend discovery", () => {
       voices: {}
     })
 
-    renderSettings()
+    await renderSettings()
 
-    expect(await screen.findByLabelText("tldw TTS model")).toBeInTheDocument()
+    await screen.findByRole("combobox", { name: "tldw TTS model" })
     expect(screen.queryByLabelText("tldw TTS backend")).not.toBeInTheDocument()
     expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith(undefined)
+  })
+
+  it("offers suggestions without restricting an exact manual gateway voice in preview", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsSpeed: 1.4, tldwTtsLanguage: "en"
+    }))
+    fetchTtsProvidersMock.mockResolvedValue({
+      ...explicitBackendCatalog,
+      providers: {
+        openrouter: {
+          display_name: "OpenRouter", default_model: "Vendor/Exact", models: ["Vendor/Exact"],
+          model_capabilities: {
+            "Vendor/Exact": {
+              voices: ["Default"], default_voice: "Default", suggested_voices: ["Guide"], allows_manual_voice: true,
+              supports_speed: false, supports_language: false
+            }
+          }
+        }
+      }
+    })
+    await renderSettings()
+    await selectAntOption("tldw TTS backend", "OpenRouter")
+    await selectAntOption("tldw TTS voice", "Guide")
+    fireEvent.click(screen.getByRole("button", { name: "Enter a voice ID" }))
+    fireEvent.change(screen.getByLabelText("tldw TTS voice"), { target: { value: "Voice/MiXeD\u202fID" } })
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+
+    await waitFor(() => expect(synthesizeSpeechMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ backend: "openrouter", model: "Vendor/Exact", voice: "Voice/MiXeD\u202fID" })
+    ))
+    const previewOptions = synthesizeSpeechMock.mock.calls.at(-1)?.[1]
+    expect(previewOptions).not.toHaveProperty("speed")
+    expect(previewOptions).not.toHaveProperty("language")
+  })
+
+  it("shows a rate and source only for the selected admitted model", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsBackend: "gateway:company", tldwTtsModel: "Vendor/Exact"
+    }))
+    const infoFor = (models: string[]) => ({
+      supports_explicit_backend: true, voices: {},
+      providers: { "gateway:company": {
+        models, discovery: { status: "unavailable" },
+        model_capabilities: { "Vendor/Exact": { pricing: {
+          currency: "USD", basis: "input_character", rate: "0.016", per: 1000,
+          status: "comparable", source: "configuration", freshness: "configured",
+          fetched_at: null, fresh_until: null, stale_until: null
+        } } }
+      } }
+    })
+    fetchTtsProvidersMock.mockResolvedValue(infoFor(["Vendor/Exact"]))
+    const { client } = await renderSettings()
+    const info = await screen.findByText(/USD 0\.016 per 1,000 characters/)
+    expect(info).toHaveTextContent("Administrator configuration")
+    expect(screen.getByLabelText("tldw TTS model")).toHaveAccessibleDescription(/USD\s+0\.016 per 1,000 characters/)
+
+    fetchTtsProvidersMock.mockResolvedValue(infoFor([]))
+    await act(async () => { await client.refetchQueries({ queryKey: ["tldw-tts-providers"] }) })
+    await waitFor(() => expect(screen.queryByText(/USD 0\.016 per 1,000 characters/)).not.toBeInTheDocument())
+  })
+
+  it("does not reroute a saved gateway preview when provider discovery fails", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsBackend: "openrouter", tldwTtsModel: "Vendor/Exact", tldwTtsVoice: "ExactVoice"
+    }))
+    fetchTtsProvidersMock.mockRejectedValue(new Error("catalog temporarily offline"))
+    await renderSettings()
+
+    await screen.findByText(/Unable to load tldw voices\/models/)
+    fireEvent.click(screen.getByTestId("tts-preview-button"))
+
+    expect(synthesizeSpeechMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps a draft through static-only discovery and reconciles after a fresh refresh", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({
+      ttsProvider: "tldw", tldwTtsBackend: "openrouter", tldwTtsModel: "Vendor/Remembered", tldwTtsVoice: "CustomVoice"
+    }))
+    const infoFor = (status: "fresh" | "unavailable", models: string[]) => ({
+      supports_explicit_backend: true,
+      providers: { openrouter: {
+        display_name: "OpenRouter", models, default_model: "Vendor/Default", discovery: { status },
+        model_capabilities: {
+          "Vendor/Remembered": { allows_manual_voice: true },
+          "Vendor/Default": { default_voice: "DefaultVoice", voices: ["DefaultVoice"], allows_manual_voice: false }
+        }
+      } },
+      voices: {}
+    })
+    fetchTtsProvidersMock.mockResolvedValue(infoFor("fresh", ["Vendor/Default", "Vendor/Remembered"]))
+    const { client } = await renderSettings()
+    fireEvent.change(await screen.findByRole("textbox", { name: "tldw TTS voice" }), { target: { value: "NewDraft" } })
+
+    fetchTtsProvidersMock.mockResolvedValue(infoFor("unavailable", ["Vendor/Default"]))
+    await act(async () => { await client.refetchQueries({ queryKey: ["tldw-tts-providers"] }) })
+    expect(screen.getByRole("textbox", { name: "tldw TTS voice" })).toHaveValue("NewDraft")
+
+    fetchTtsProvidersMock.mockResolvedValue(infoFor("fresh", ["Vendor/Default"]))
+    await act(async () => { await client.refetchQueries({ queryKey: ["tldw-tts-providers"] }) })
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "tldw TTS voice" })).not.toBeInTheDocument())
+    expect(screen.queryByRole("button", { name: "Enter a voice ID" })).not.toBeInTheDocument()
+    expect(screen.getByText("DefaultVoice")).toBeInTheDocument()
   })
 
   it("ignores a saved explicit backend when connected to an older server", async () => {
@@ -689,9 +896,9 @@ describe("TTSModeSettings explicit backend discovery", () => {
       voices: {}
     })
 
-    renderSettings()
+    await renderSettings()
 
-    expect(await screen.findByLabelText("tldw TTS model")).toBeInTheDocument()
+    await screen.findByRole("combobox", { name: "tldw TTS model" })
     await waitFor(() => {
       expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith(undefined)
     })
@@ -711,15 +918,13 @@ describe("TTSModeSettings explicit backend discovery", () => {
 
     await waitFor(() => {
       expect(setTTSSettingsMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tldwTtsBackend: "gateway:company",
-          ttsAutoPlay: true
-        })
+        expect.objectContaining({ ttsAutoPlay: true })
       )
     })
+    expect(await savedSelection()).toMatchObject({ backend: "legacy" })
   })
 
-  it("does not rewrite form values when backend defaults already match", async () => {
+  it("reconciles an empty authorized catalog once without repeatedly rewriting the form", async () => {
     const realUseSimpleForm = simpleFormHook.useSimpleForm
     const setValuesCalls = vi.fn()
     const useSimpleFormSpy = vi
@@ -741,7 +946,7 @@ describe("TTSModeSettings explicit backend discovery", () => {
       buildTtsSettings({
         ttsProvider: "tldw",
         tldwTtsBackend: "gateway:empty",
-        tldwTtsModel: "",
+        tldwTtsModel: "Vendor/Removed",
         tldwTtsVoice: "",
         tldwTtsResponseFormat: "mp3"
       })
@@ -763,74 +968,60 @@ describe("TTSModeSettings explicit backend discovery", () => {
     })
 
     try {
-      renderSettings()
+      await renderSettings()
 
       await screen.findByLabelText("tldw TTS backend")
       await waitFor(() => {
         expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith("gateway:empty")
       })
-      expect(setValuesCalls).toHaveBeenCalledTimes(1)
+      expect(setValuesCalls).toHaveBeenCalledTimes(2)
     } finally {
       useSimpleFormSpy.mockRestore()
     }
   })
 
   it("shows display names while retaining canonical backend values", async () => {
-    renderSettings()
+    await renderSettings()
 
     await selectAntOption("tldw TTS backend", "Company Speech")
 
     expect(screen.getAllByText("Company Speech").length).toBeGreaterThan(0)
-    expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith("gateway:Company")
+    expect(fetchTldwTtsModelsMock).toHaveBeenCalledWith("gateway:company")
 
     fireEvent.click(screen.getByRole("button", { name: /save/i }))
-    await waitFor(() => {
-      expect(setTTSSettingsMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tldwTtsBackend: "gateway:Company",
-          tldwTtsModel: "Vendor/Exact-Case",
-          tldwTtsVoice: "Narrator",
-          tldwTtsResponseFormat: "mp3"
-        })
-      )
-    })
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({
+      backend: "gateway:company", model: "Vendor/Exact-Case", voice: "Narrator", format: "mp3"
+    }))
   })
 
-  it("resets an unsupported response format in the backend selection update", async () => {
+  it("does not copy a legacy response format into a newly selected gateway", async () => {
     getTTSSettingsMock.mockResolvedValue(
       buildTtsSettings({
         ttsProvider: "tldw",
         tldwTtsResponseFormat: "ogg"
       })
     )
-    renderSettings()
+    await renderSettings()
 
     await selectAntOption("tldw TTS backend", "Company Speech")
     fireEvent.click(screen.getByRole("button", { name: /save/i }))
 
-    await waitFor(() => {
-      expect(setTTSSettingsMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          tldwTtsBackend: "gateway:Company",
-          tldwTtsModel: "Vendor/Exact-Case",
-          tldwTtsVoice: "Narrator",
-          tldwTtsResponseFormat: "wav"
-        })
-      )
-    })
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({
+      backend: "gateway:company", model: "Vendor/Exact-Case", voice: "Narrator", format: "mp3"
+    }))
   })
 
   it("resets an unsupported response format in the model selection update", async () => {
     getTTSSettingsMock.mockResolvedValue(
       buildTtsSettings({
         ttsProvider: "tldw",
-        tldwTtsBackend: "gateway:Company",
+        tldwTtsBackend: "gateway:company",
         tldwTtsModel: "Vendor/Exact-Case",
         tldwTtsVoice: "Narrator",
         tldwTtsResponseFormat: "mp3"
       })
     )
-    renderSettings()
+    await renderSettings()
 
     await selectAntOption("tldw TTS model", "Vendor/Free-Form")
     const freeformVoice = await screen.findByLabelText("tldw TTS voice")
@@ -839,20 +1030,13 @@ describe("TTSModeSettings explicit backend discovery", () => {
     fireEvent.change(freeformVoice, { target: { value: "ManualVoice" } })
     fireEvent.click(screen.getByRole("button", { name: /save/i }))
 
-    await waitFor(() => {
-      expect(setTTSSettingsMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          tldwTtsBackend: "gateway:Company",
-          tldwTtsModel: "Vendor/Free-Form",
-          tldwTtsVoice: "ManualVoice",
-          tldwTtsResponseFormat: "wav"
-        })
-      )
-    })
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({
+      backend: "gateway:company", model: "Vendor/Free-Form", voice: "ManualVoice", format: "wav", voiceMode: "manual"
+    }))
   })
 
-  it("resets model and voice atomically without hidden per-backend history", async () => {
-    renderSettings()
+  it("restores the model and manual voice together when returning to a backend", async () => {
+    await renderSettings()
 
     await selectAntOption("tldw TTS backend", "Company Speech")
     await selectAntOption("tldw TTS model", "Vendor/Free-Form")
@@ -866,15 +1050,9 @@ describe("TTSModeSettings explicit backend discovery", () => {
     await selectAntOption("tldw TTS backend", "Company Speech")
 
     fireEvent.click(screen.getByRole("button", { name: /save/i }))
-    await waitFor(() => {
-      expect(setTTSSettingsMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          tldwTtsBackend: "gateway:Company",
-          tldwTtsModel: "Vendor/Exact-Case",
-          tldwTtsVoice: "Narrator"
-        })
-      )
-    })
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({
+      backend: "gateway:company", model: "Vendor/Free-Form", voice: "ManualVoice", voiceMode: "manual"
+    }))
   })
 
   it("shows sanitized possible fallback targets without authority details", async () => {
@@ -882,8 +1060,8 @@ describe("TTSModeSettings explicit backend discovery", () => {
       ...explicitBackendCatalog,
       providers: {
         ...explicitBackendCatalog.providers,
-        "gateway:Company": {
-          ...explicitBackendCatalog.providers["gateway:Company"],
+        "gateway:company": {
+          ...explicitBackendCatalog.providers["gateway:company"],
           fallback: {
             available: true,
             targets: [
@@ -902,7 +1080,7 @@ describe("TTSModeSettings explicit backend discovery", () => {
         }
       }
     })
-    renderSettings()
+    await renderSettings()
 
     await selectAntOption("tldw TTS backend", "Company Speech")
 
@@ -948,7 +1126,7 @@ describe("TTSModeSettings explicit backend discovery", () => {
     })
     fetchTtsProvidersMock.mockResolvedValue(normalized)
 
-    renderSettings()
+    await renderSettings()
     await selectAntOption("tldw TTS backend", "Safe Speech")
 
     expect(await screen.findByLabelText("tldw TTS model")).toBeInTheDocument()
@@ -957,8 +1135,8 @@ describe("TTSModeSettings explicit backend discovery", () => {
     expect(document.body).not.toHaveTextContent("user-api-key")
   })
 
-  it("returns to automatic inference and persists an empty backend", async () => {
-    renderSettings()
+  it("returns to automatic inference and saves the separate legacy entry", async () => {
+    await renderSettings()
 
     await selectAntOption("tldw TTS backend", "Company Speech")
     await selectAntOption(
@@ -967,10 +1145,6 @@ describe("TTSModeSettings explicit backend discovery", () => {
     )
     fireEvent.click(screen.getByRole("button", { name: /save/i }))
 
-    await waitFor(() => {
-      expect(setTTSSettingsMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ tldwTtsBackend: "" })
-      )
-    })
+    await waitFor(async () => expect(await savedSelection()).toMatchObject({ backend: "legacy" }))
   })
 })

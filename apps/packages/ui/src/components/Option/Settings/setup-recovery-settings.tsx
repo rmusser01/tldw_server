@@ -138,8 +138,17 @@ export const SetupRecoverySettings = () => {
       okText: t("setupRecovery.restartOnboarding.confirm", "Restart"),
       onOk: async () => {
         try {
-          await restartOnboarding()
+          const outcome = await restartOnboarding()
           navigate("/")
+          if (outcome === "speech-preferences-not-cleared") {
+            Modal.warning({
+              title: t("setupRecovery.restartOnboarding.speechWarningTitle", "Saved speech preferences remain"),
+              content: t(
+                "setupRecovery.restartOnboarding.speechWarningDescription",
+                "Setup restarted, but this browser could not clear your saved speech preferences. Reconnect with the same account and try again."
+              )
+            })
+          }
         } catch {
           Modal.error({
             content: t(

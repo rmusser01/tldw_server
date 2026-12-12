@@ -7,6 +7,7 @@ const MAX_VOICES = 1_000
 const MAX_FORMATS = 64
 const MAX_LANGUAGES = 256
 const MAX_FALLBACK_TARGETS = 64
+const MAX_VOICE_ID_LENGTH = 512
 
 export type TldwTtsVoiceInfo = {
   id?: string
@@ -18,6 +19,20 @@ export type TldwTtsVoiceInfo = {
   preview_url?: string | null
 }
 
+export type TldwTtsPricing = {
+  status: "comparable" | "incomparable" | "unknown"
+  source: "openrouter" | "configuration" | "unavailable"
+  freshness: "fresh" | "stale" | "configured" | "unavailable"
+  fetched_at: number | null
+  fresh_until: number | null
+  stale_until: number | null
+  reason?: "ambiguous_unit" | "additional_charge" | "invalid_rate" | "suppressed"
+  currency?: "USD"
+  basis?: "input_character" | "input_token" | "audio_second"
+  rate?: string
+  per?: 1 | 1000 | 1000000
+}
+
 export type TldwTtsModelCapabilities = {
   formats?: string[]
   native_formats?: string[]
@@ -25,7 +40,15 @@ export type TldwTtsModelCapabilities = {
   default_format?: string
   default_voice?: string | null
   voices?: string[]
+  suggested_voices?: string[]
   requires_freeform_voice?: boolean
+  allows_manual_voice?: boolean
+  voice_catalog?: {
+    source: "configuration" | "openrouter" | "unavailable"
+    freshness: "configured" | "fresh" | "stale" | "unavailable"
+    fetched_at?: number | null
+  }
+  pricing?: TldwTtsPricing
   supports_speed?: boolean
   supports_language?: boolean
   supports_target_sample_rate?: boolean
@@ -40,6 +63,15 @@ export type TldwTtsProviderCapabilities = {
   models?: string[]
   default_model?: string | null
   model_capabilities?: Record<string, TldwTtsModelCapabilities>
+  discovery?: {
+    status: "fresh" | "stale" | "disabled" | "unavailable"
+    source?: "discovery" | "stale_cache" | "static"
+    stale?: boolean
+    fetched_at?: number | null
+    fresh_until?: number | null
+    stale_until?: number | null
+    discovered_model_count?: number | null
+  }
   fallback?: {
     available?: boolean
     targets?: string[]
@@ -128,6 +160,27 @@ const copyPositiveNumber = (
   }
 }
 
+const copyNullableNonnegativeNumber = (
+  source: Record<string, unknown>,
+  target: Record<string, unknown>,
+  key: string
+) => {
+  const value = source[key]
+  if (value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)) {
+    target[key] = value
+  }
+}
+
+const normalizeSuggestedVoices = (value: unknown): string[] => {
+  if (!Array.isArray(value) || value.length > MAX_VOICES) return []
+  const voices = value.filter((voice): voice is string =>
+    typeof voice === "string" && voice.length <= MAX_VOICE_ID_LENGTH * 2 &&
+    Boolean(voice.trim()) && Array.from(voice).length <= MAX_VOICE_ID_LENGTH &&
+    !/[\p{C}\p{Zl}\p{Zp}]/u.test(voice)
+  )
+  return Array.from(new Set(voices))
+}
+
 const normalizeVoice = (value: unknown): TldwTtsVoiceInfo | null => {
   const legacyId = cleanString(value)
   if (legacyId) return { id: legacyId, name: legacyId }
@@ -159,6 +212,59 @@ const normalizeVoices = (value: unknown): TldwTtsVoiceInfo[] => {
   return voices
 }
 
+const isTimestamp = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0
+
+const normalizePricing = (value: unknown): TldwTtsPricing | undefined => {
+  if (!isRecord(value)) return
+  const {
+    status, source, freshness, fetched_at, fresh_until, stale_until, reason,
+    currency, basis, per, rate
+  } = value
+  if (
+    (status !== "comparable" && status !== "incomparable" && status !== "unknown") ||
+    (source !== "openrouter" && source !== "configuration" && source !== "unavailable") ||
+    (freshness !== "fresh" && freshness !== "stale" && freshness !== "configured" && freshness !== "unavailable")
+  ) return
+  const deadlines = [fetched_at, fresh_until, stale_until]
+  if (source === "openrouter") {
+    if (
+      (freshness !== "fresh" && freshness !== "stale") ||
+      !isTimestamp(fetched_at) || !isTimestamp(fresh_until) || !isTimestamp(stale_until) ||
+      fetched_at > fresh_until || fetched_at > stale_until
+    ) return
+  } else if (
+    freshness !== (source === "configuration" ? "configured" : "unavailable") ||
+    !deadlines.every((time) => time === null) ||
+    (source === "unavailable" && status !== "unknown") ||
+    (source === "configuration" && status === "unknown")
+  ) return
+
+  const quote: TldwTtsPricing = {
+    status, source, freshness,
+    fetched_at: isTimestamp(fetched_at) ? fetched_at : null,
+    fresh_until: isTimestamp(fresh_until) ? fresh_until : null,
+    stale_until: isTimestamp(stale_until) ? stale_until : null
+  }
+  if (
+    reason === "ambiguous_unit" || reason === "additional_charge" ||
+    reason === "invalid_rate" || reason === "suppressed"
+  ) quote.reason = reason
+
+  if (status !== "comparable" && source !== "configuration") return quote
+  if (
+    currency !== "USD" ||
+    (basis !== "input_character" && basis !== "input_token" && basis !== "audio_second") ||
+    (status === "comparable") !== (basis === "input_character") ||
+    (per !== 1 && per !== 1_000 && per !== 1_000_000) ||
+    typeof rate !== "string" || rate.length > 32 || rate.trim() !== rate ||
+    !/^[0-9]+(?:\.[0-9]+)?$/.test(rate)
+  ) return
+  const fractionalDigits = (rate.split(".")[1] ?? "").replace(/0+$/, "").length
+  if (fractionalDigits + Math.log10(per) > 12 || Number(rate) > 1000 * per) return
+  return { ...quote, currency, basis, per, rate }
+}
+
 const normalizeModelCapabilities = (
   value: unknown
 ): Record<string, TldwTtsModelCapabilities> => {
@@ -181,10 +287,27 @@ const normalizeModelCapabilities = (
         MAX_VOICES
       )
     }
+    if (hasOwn(rawCapabilities, "suggested_voices")) {
+      capabilities.suggested_voices = normalizeSuggestedVoices(rawCapabilities.suggested_voices)
+    }
+    if (isRecord(rawCapabilities.voice_catalog)) {
+      const { source, freshness } = rawCapabilities.voice_catalog
+      if (
+        (source === "configuration" || source === "openrouter" || source === "unavailable") &&
+        (freshness === "configured" || freshness === "fresh" || freshness === "stale" || freshness === "unavailable")
+      ) {
+        const catalog = { source, freshness }
+        copyNullableNonnegativeNumber(rawCapabilities.voice_catalog, catalog, "fetched_at")
+        capabilities.voice_catalog = catalog
+      }
+    }
+    const pricing = normalizePricing(rawCapabilities.pricing)
+    if (pricing) capabilities.pricing = pricing
     copyString(rawCapabilities, capabilities, "default_format")
     copyNullableString(rawCapabilities, capabilities, "default_voice")
     for (const key of [
       "requires_freeform_voice",
+      "allows_manual_voice",
       "supports_speed",
       "supports_language",
       "supports_target_sample_rate",
@@ -228,6 +351,19 @@ const normalizeProvider = (
     provider.model_capabilities = normalizeModelCapabilities(
       value.model_capabilities
     )
+  }
+
+  if (isRecord(value.discovery)) {
+    const { status, source } = value.discovery
+    if (status === "fresh" || status === "stale" || status === "disabled" || status === "unavailable") {
+      const discovery: Record<string, unknown> = { status }
+      if (source === "discovery" || source === "stale_cache" || source === "static") discovery.source = source
+      copyBoolean(value.discovery, discovery, "stale")
+      for (const key of ["fetched_at", "fresh_until", "stale_until", "discovered_model_count"]) {
+        copyNullableNonnegativeNumber(value.discovery, discovery, key)
+      }
+      provider.discovery = discovery
+    }
   }
 
   if (isRecord(value.fallback)) {

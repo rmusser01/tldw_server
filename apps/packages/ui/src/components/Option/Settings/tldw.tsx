@@ -919,14 +919,20 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
       setConnectionDetail("");
       setCoreStatus("unknown");
       setRagStatus("unknown");
-      if (outcome === "unconfirmed") {
+      if (outcome === "unconfirmed" || (typeof outcome === "object" && !outcome.remoteLogoutConfirmed)) {
         message.warning(
           t(
             "settings:tldw.logout.unconfirmed",
             "The server did not confirm sign-out. This session may still be active.",
           ),
         );
-      } else {
+      }
+      if (typeof outcome === "object") {
+        message.warning(t(
+          "settings:tldw.logout.speechPreferencesRetained",
+          "Signed out locally, but this browser could not clear your saved speech preferences. Sign in to the same account and try again.",
+        ));
+      } else if (!outcome) {
         message.success(
           t("settings:tldw.logout.success", "Logged out successfully"),
         );
