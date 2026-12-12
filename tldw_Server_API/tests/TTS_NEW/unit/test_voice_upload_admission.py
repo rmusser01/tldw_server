@@ -245,6 +245,9 @@ async def test_local_bytes_reject_before_conversion_and_after_metadata(tmp_path,
         await manager.upload_voice(
             1, b"sample", "input.wav", vm.VoiceUploadRequest(name="test", provider="higgs", reference_text="hello")
         )
-    for folder in ("uploads", "processed", "metadata"):
+    for folder in ("uploads", "processed"):
         assert not list((root / folder).iterdir())
+    # Metadata writers can retain a stable lock inode across removal.
+    for entry in (root / "metadata").iterdir():
+        assert entry.suffix == ".lock" and entry.stat().st_size == 0
     await _upload(manager)

@@ -1108,7 +1108,6 @@ class VoiceManager:
                 await self._unregister_voice_clone_generated_files(user_id=user_id, storage_path=storage_path)
                 await self.registry.remove_voice(user_id, voice_id)
                 await self._delete_persisted_voice(user_id, voice_id)
-                self._invalidate_registry_snapshot(user_id)
                 self.get_user_voice_metadata_path(user_id, voice_id).unlink(missing_ok=True)
 
     async def encode_voice_reference(
