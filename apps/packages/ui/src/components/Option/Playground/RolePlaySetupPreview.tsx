@@ -59,8 +59,8 @@ const PreviewRow = ({
   const changed = before !== after
   const { t } = useTranslation("playground")
   return (
-    <div className="grid gap-1 rounded-md border border-border bg-surface2 p-2 text-xs sm:grid-cols-[120px_1fr]">
-      <div className="font-medium text-text">{label}</div>
+    <div className="grid grid-cols-1 gap-1 rounded-md border border-border bg-surface2 p-2 text-caption sm:grid-cols-[120px_minmax(0,1fr)]">
+      <div className="text-label font-semibold uppercase text-text">{label}</div>
       <div className="min-w-0 text-text-muted">
         {changed ? (
           <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
@@ -125,16 +125,16 @@ export const RolePlaySetupPreview: React.FC<RolePlaySetupPreviewProps> = ({
   return (
     <section
       aria-label={t("playground:composer.rolePlayPreview", "Role-play preview")}
-      className="space-y-2">
+      className="space-y-2 break-words">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-text">
+        <h3 className="min-w-0 text-body font-semibold text-text">
           {t("playground:composer.rolePlayPreview", "Role-play preview")}
         </h3>
         {onRevert ? (
           <button
             type="button"
             onClick={onRevert}
-            className="rounded-md px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-text">
+            className="rounded-md px-2 py-1 text-caption text-text-muted transition hover:bg-surface2 hover:text-text">
             {t("common:revert", "Revert")}
           </button>
         ) : null}
