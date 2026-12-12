@@ -75,6 +75,7 @@ const renderUserMessage = (
       message="Review this research plan."
       isBot={false}
       name="You"
+      ariaLabel="User message 1 of 1"
       currentMessageIndex={0}
       totalMessages={1}
       onRegenerate={() => undefined}
@@ -89,6 +90,7 @@ describe("Playground user message design-system badges", () => {
   it("renders system and message-type chips through the shared Badge", () => {
     renderUserMessage({
       role: "system",
+      ariaLabel: "System message 1 of 1",
       message_type: "summary",
       messageId: "message-1"
     })
@@ -188,6 +190,7 @@ it("retains the question and names an unavailable attachment after image failure
 it("keeps an active user edit mounted when the message view changes", async () => {
   const props = {
     message: "Review this research plan.", isBot: false, name: "You",
+    ariaLabel: "User message 1 of 1",
     currentMessageIndex: 0, totalMessages: 1, onRegenerate: vi.fn(),
     onEditFormSubmit: vi.fn(), isProcessing: false, isStreaming: false, messageId: "retained-edit"
   }
