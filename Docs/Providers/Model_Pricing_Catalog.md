@@ -19,6 +19,19 @@ and available to the Chat API as `provider/model`.
 - Providers API: `GET /api/v1/llm/providers` includes models from the pricing catalog for commercial providers.
 - Embedding model IDs are intentionally filtered out from the Chat model lists.
 
+## Deployment names and estimates
+
+Exact model IDs take precedence. For an unlisted deployment such as `west/gpt-4o-mini-production`,
+the catalog uses the most specific complete model ID (`gpt-4o-mini`) and treats the price as
+an estimate by default. Separators can be a hyphen, underscore, slash, colon, at sign or dot.
+A decimal version stays together, so `gpt-4.9` cannot inherit a `gpt-4` rate.
+
+A shortened name, unrelated model IDs in one alias, or conflicting entries for the same ID
+across providers cannot identify a unique price. Supply the provider and full ID or add an
+explicit deployment override. A provider's `default` applies only within that provider and
+retains its configured estimate flag. Without an applicable default, cost estimates use the
+unknown billable rate. Exact-only reports leave missing or ambiguous prices unavailable.
+
 ## Editing the Catalog
 
 - Format: JSON object by provider, then model id → `{prompt: number, completion: number}` (USD per 1K tokens), with optional `cache_read`, `cache_write` and `cache_write_1h`: the prompt-cache read, 5-minute write and 1-hour write rates, also per 1K tokens (a missing `cache_write_1h` falls back to `cache_write`). Without them, cached tokens cost the `prompt` rate. An optional `long_prompt` object (`above_tokens` plus a full rate set) replaces the entry's rates for a request whose whole prompt is longer than `above_tokens`. A tier without a positive `above_tokens` or without both `prompt` and `completion` is ignored with a warning, and the base rates apply. A tier applies only where the caller knows the prompt length (usage costing), not in the no-length estimators `get_rates` and `compute_token_cost`, which use the base rates. An optional `"hidden": true` prices a model without listing it in selectors. Anthropic dotted names such as `claude-sonnet-4.5` need no entry: lookups, the model-availability check and the outgoing request map them to the dashed API ID (`claude-sonnet-4-5`). An override replaces the whole entry, so an override of an entry that has cache rates, a `long_prompt` or `hidden` must repeat them: an override of `claude-haiku-5-5` without `long_prompt` silently loses the tier.
