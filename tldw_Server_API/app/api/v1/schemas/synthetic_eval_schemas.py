@@ -21,6 +21,10 @@ from tldw_Server_API.app.core.DB_Management.synthetic_eval_schemas import (  # n
     SyntheticEvalReviewActionType,
     SyntheticEvalReviewState,
 )
+from tldw_Server_API.app.core.Evaluations.synthetic_eval_generation import (
+    MAX_SYNTHETIC_DRAFTS,
+    validate_generation_size,
+)
 
 
 class SyntheticEvalDraftSampleRecord(BaseModel):
@@ -74,7 +78,7 @@ SyntheticEvalReviewStateValue = Literal["draft", "in_review", "edited", "approve
 
 
 class SyntheticEvalGenerationRequest(BaseModel):
-    """Request payload for generating a draft batch."""
+    """Generate up to 500 drafts, counting real and seed examples together."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -84,9 +88,17 @@ class SyntheticEvalGenerationRequest(BaseModel):
     context_snapshot_ref: str | None = None
     retrieval_baseline_ref: str | None = None
     reference_answer: str | None = None
-    real_examples: list[dict[str, Any]] = Field(default_factory=list)
-    seed_examples: list[dict[str, Any]] = Field(default_factory=list)
-    target_sample_count: int = Field(default=0, ge=0, le=500)
+    real_examples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SYNTHETIC_DRAFTS)
+    seed_examples: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_SYNTHETIC_DRAFTS)
+    target_sample_count: int = Field(default=0, ge=0, le=MAX_SYNTHETIC_DRAFTS)
+
+    @model_validator(mode="after")
+    def _check_batch_size(self) -> SyntheticEvalGenerationRequest:
+        validate_generation_size(
+            example_count=len(self.real_examples) + len(self.seed_examples),
+            target_sample_count=self.target_sample_count,
+        )
+        return self
 
 
 class SyntheticEvalGenerationResponse(BaseModel):
