@@ -128,9 +128,25 @@ describe("Horizon 2.1: PersonalContextInspectorSection (X04, X07-X08)", () => {
     expect(screen.getByText("AGENTS.md")).toBeInTheDocument()
     expect(screen.getByText(/abcdef12/)).toBeInTheDocument()
 
+    const runtimeToggle = screen.getByTestId("personal-context-runtime-toggle")
+    expect(runtimeToggle).toHaveClass("text-primary")
+    const captions = [
+      runtimeToggle,
+      screen.getByTestId("personal-context-excluded-summary"),
+      screen.getByText("scope-global"),
+      screen.getByText("Detected preference for Rust examples"),
+      screen.getByRole("button", { name: "Accept" }),
+      screen.getByText("Read-only"),
+      screen.getByText("Use backlog-py for task tracking.")
+    ]
+    for (const caption of captions) {
+      expect(caption.closest(".text-caption")).toBeInTheDocument()
+    }
+
     // Edit & Accept pending proposal (X08)
     fireEvent.click(screen.getByTestId("proposal-edit-prop-1"))
     const input = screen.getByTestId("proposal-edit-input-prop-1")
+    expect(input).toHaveClass("text-caption")
     fireEvent.change(input, { target: { value: "Rust and TypeScript" } })
     fireEvent.click(screen.getByTestId("proposal-accept-prop-1"))
 

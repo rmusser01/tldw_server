@@ -137,7 +137,7 @@ export const PersonalContextInspectorSection: React.FC<
   const instructionsItems = workspaceInstructions?.items ?? []
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 text-caption">
       <section
         data-testid="inspector-personal-context"
         aria-label={t(
@@ -146,8 +146,8 @@ export const PersonalContextInspectorSection: React.FC<
         )}
         className="rounded-lg border border-border bg-surface2/40 p-3"
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-text">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-medium text-text">
             <ShieldCheck className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
             {t("playground:inspector.personalContextTitle", "Personal Context")}
           </span>
@@ -158,9 +158,9 @@ export const PersonalContextInspectorSection: React.FC<
               aria-pressed={snapshot.runtime_enabled}
               disabled={togglingRuntime}
               onClick={() => void handleToggleRuntime()}
-              className={`inline-flex min-h-7 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 ${
+              className={`inline-flex min-h-7 items-center rounded-full border px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50 ${
                 snapshot.runtime_enabled
-                  ? "border-primary/40 bg-primary/10 text-primaryStrong"
+                  ? "border-primary/40 bg-primary/10 text-primary"
                   : "border-border bg-surface text-text-muted"
               }`}
             >
@@ -172,26 +172,26 @@ export const PersonalContextInspectorSection: React.FC<
         </div>
 
         {loading && !snapshot ? (
-          <p className="mt-2 text-xs text-text-muted">
+          <p className="mt-2 text-text-muted">
             {t("common:loading.title", "Loading…")}
           </p>
         ) : null}
 
         {error ? (
-          <p className="mt-2 text-xs text-danger" role="alert">
+          <p className="mt-2 text-danger" role="alert">
             {error}
           </p>
         ) : null}
 
         {snapshot ? (
           <div className="mt-2 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-text-muted">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-text-muted">
               <span>
                 {snapshot.items.length}{" "}
                 {t("playground:inspector.agentVisibleRecords", "agent-visible")}
               </span>
               {snapshot.snapshot_version ? (
-                <span className="font-mono text-[10px]">
+                <span className="font-mono">
                   {snapshot.snapshot_version.slice(0, 14)}
                 </span>
               ) : null}
@@ -200,7 +200,7 @@ export const PersonalContextInspectorSection: React.FC<
             {excludedParts.length > 0 ? (
               <p
                 data-testid="personal-context-excluded-summary"
-                className="text-[11px] text-text-muted"
+                className="text-text-muted"
               >
                 {t("playground:inspector.excludedPrefix", "Excluded:")}{" "}
                 {excludedParts.join(" · ")}
@@ -212,24 +212,24 @@ export const PersonalContextInspectorSection: React.FC<
                 {snapshot.items.map((item) => (
                   <li
                     key={item.record_id}
-                    className="rounded-md border border-border/70 bg-surface px-2.5 py-1.5 text-xs"
+                    className="rounded-md border border-border/70 bg-surface px-2.5 py-1.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                       <span className="font-medium text-text capitalize">
                         {item.kind}
                       </span>
-                      <span className="font-mono text-[10px] text-text-muted">
+                      <span className="min-w-0 max-w-full break-all font-mono text-text-muted">
                         {item.scope_id}
                       </span>
                     </div>
-                    <p className="mt-0.5 break-words text-[11px] text-text-muted">
+                    <p className="mt-0.5 break-words text-text-muted">
                       {summarizePayload(item.payload)}
                     </p>
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="text-[11px] text-text-muted">
+              <p className="text-text-muted">
                 {snapshot.runtime_enabled
                   ? t(
                       "playground:inspector.noPersonalContextRecords",
@@ -243,7 +243,7 @@ export const PersonalContextInspectorSection: React.FC<
             )}
           </div>
         ) : !loading && !error ? (
-          <p className="mt-2 text-[11px] text-text-muted">
+          <p className="mt-2 text-text-muted">
             {t(
               "playground:inspector.personalContextUnavailable",
               "Personal Context is not initialized on this server."
@@ -253,14 +253,14 @@ export const PersonalContextInspectorSection: React.FC<
 
         {proposals.length > 0 ? (
           <div className="mt-3 space-y-2 border-t border-border/70 pt-2.5">
-            <div className="flex items-center justify-between text-[11px] font-medium text-text">
+            <div className="flex items-center justify-between font-medium text-text">
               <span>
                 {t(
                   "playground:inspector.pendingProposals",
                   "Pending proposals"
                 )}
               </span>
-              <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] text-text-muted tabular-nums">
+              <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-text-muted tabular-nums">
                 {proposals.length}
               </span>
             </div>
@@ -275,7 +275,7 @@ export const PersonalContextInspectorSection: React.FC<
                   <li
                     key={proposal.proposal_id}
                     data-testid={`personal-context-proposal-${proposal.proposal_id}`}
-                    className="rounded-md border border-border bg-surface p-2 text-xs"
+                    className="rounded-md border border-border bg-surface p-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-text capitalize">
@@ -284,7 +284,7 @@ export const PersonalContextInspectorSection: React.FC<
                       </span>
                     </div>
                     {proposal.rationale ? (
-                      <p className="mt-1 text-[11px] text-text-muted">
+                      <p className="mt-1 break-words text-text-muted">
                         {proposal.rationale}
                       </p>
                     ) : null}
@@ -304,11 +304,11 @@ export const PersonalContextInspectorSection: React.FC<
                             "playground:inspector.editProposalValue",
                             "Edit proposed value"
                           )}
-                          className="w-full rounded border border-border bg-surface2 px-2 py-1 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="w-full rounded border border-border bg-surface2 px-2 py-1 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         />
                       </div>
                     ) : (
-                      <p className="mt-1 break-words text-[11px] text-text">
+                      <p className="mt-1 break-words text-text">
                         {summarizePayload(proposal.proposed_record?.payload)}
                       </p>
                     )}
@@ -319,7 +319,7 @@ export const PersonalContextInspectorSection: React.FC<
                           data-testid={`proposal-edit-${proposal.proposal_id}`}
                           disabled={isBusy}
                           onClick={() => startEditing(proposal)}
-                          className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                          className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface2 px-2 py-0.5 font-medium text-text hover:bg-surface disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                         >
                           <Edit3 className="h-3 w-3" aria-hidden="true" />
                           {t("common:edit", "Edit")}
@@ -330,7 +330,7 @@ export const PersonalContextInspectorSection: React.FC<
                         data-testid={`proposal-reject-${proposal.proposal_id}`}
                         disabled={isBusy}
                         onClick={() => void handleReview(proposal, "reject")}
-                        className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-medium text-text-muted hover:bg-surface2 hover:text-text disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                         {t("common:reject", "Reject")}
@@ -340,7 +340,7 @@ export const PersonalContextInspectorSection: React.FC<
                         data-testid={`proposal-accept-${proposal.proposal_id}`}
                         disabled={isBusy}
                         onClick={() => void handleReview(proposal, "accept")}
-                        className="inline-flex min-h-7 items-center gap-1 rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                        className="inline-flex min-h-7 items-center gap-1 rounded bg-primary px-2 py-0.5 font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         <Check className="h-3 w-3" aria-hidden="true" />
                         {isEditing
@@ -365,15 +365,15 @@ export const PersonalContextInspectorSection: React.FC<
           )}
           className="rounded-lg border border-border bg-surface2/40 p-3"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-text">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium text-text">
               <FileText className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
               {t(
                 "playground:inspector.projectInstructionsTitle",
                 "Project instructions"
               )}
             </span>
-            <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-muted">
+            <span className="rounded-full border border-border bg-surface px-2 py-0.5 font-medium text-text-muted">
               {t("playground:inspector.readOnlyBadge", "Read-only")}
             </span>
           </div>
@@ -381,15 +381,15 @@ export const PersonalContextInspectorSection: React.FC<
             {instructionsItems.map((doc) => (
               <li
                 key={doc.relative_path}
-                className="rounded-md border border-border/70 bg-surface px-2.5 py-2 text-xs"
+                className="rounded-md border border-border/70 bg-surface px-2.5 py-2"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-text">{doc.filename}</span>
-                  <span className="font-mono text-[10px] text-text-muted">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="min-w-0 break-words font-medium text-text">{doc.filename}</span>
+                  <span className="shrink-0 font-mono text-text-muted">
                     {doc.sha256.slice(0, 8)}
                   </span>
                 </div>
-                <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-[11px] text-text-muted">
+                <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-text-muted">
                   {doc.excerpt}
                 </p>
               </li>
