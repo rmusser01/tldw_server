@@ -31,6 +31,28 @@ export const findInContentOffsets = (text: string, query: string): number[] => {
   return offsets
 }
 
+/** Case-insensitive matches of an already-normalized query within the text nodes under `root`. */
+export const findTextRanges = (root: Node, normalizedQuery: string): Range[] => {
+  const ranges: Range[] = []
+  if (!normalizedQuery) return ranges
+  const doc = root.ownerDocument ?? document
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = (node.nodeValue ?? '').toLowerCase()
+    for (
+      let index = text.indexOf(normalizedQuery);
+      index !== -1;
+      index = text.indexOf(normalizedQuery, index + normalizedQuery.length)
+    ) {
+      const range = doc.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + normalizedQuery.length)
+      ranges.push(range)
+    }
+  }
+  return ranges
+}
+
 export const getNextFindMatchIndex = (
   currentIndex: number,
   totalMatches: number,
@@ -295,6 +317,7 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
   const [activeFindMatchIndex, setActiveFindMatchIndex] = useState(-1)
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const findMatchElementRefs = useRef<Array<HTMLElement | null>>([])
+  const richFindRootRef = useRef<HTMLDivElement | null>(null)
 
   const normalizedFindQuery = useMemo(() => normalizeFindQuery(findQuery), [findQuery])
 
@@ -572,10 +595,42 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
 
     const container = contentScrollContainerRef.current
     const offset = findMatchOffsets[activeFindMatchIndex]
-    if (container && Number.isFinite(offset) && displayContent.length > 0) {
+    if (effectiveRenderMode === 'plain' && container && Number.isFinite(offset) && displayContent.length > 0) {
       scrollToCharOffset(container, offset, displayContent.length)
     }
-  }, [activeFindMatchIndex, displayContent.length, findMatchOffsets, contentScrollContainerRef])
+  }, [activeFindMatchIndex, displayContent.length, effectiveRenderMode, findMatchOffsets, contentScrollContainerRef])
+
+  // Rendered (markdown/HTML) views have no <mark>s: paint matches with the CSS
+  // Custom Highlight API, which leaves the rendered DOM untouched, and scroll
+  // the active match itself (not its paragraph) to the middle of the scroller.
+  useEffect(() => {
+    const root = richFindRootRef.current
+    if (effectiveRenderMode === 'plain' || !root || !normalizedFindQuery) return
+    const ranges = findTextRanges(root, normalizedFindQuery)
+    if (ranges.length === 0) return
+    // ponytail: the count comes from the source text, and rendered matches can
+    // differ (link URLs, markup), so the active highlight clamps to the last
+    // rendered match. Count from these ranges if that ever confuses readers.
+    const active = ranges[Math.min(Math.max(activeFindMatchIndex, 0), ranges.length - 1)]
+    const registry = typeof CSS !== 'undefined' ? (CSS as any).highlights : undefined
+    const HighlightCtor = (globalThis as any).Highlight
+    if (registry && HighlightCtor) {
+      registry.set('media-find', new HighlightCtor(...ranges))
+      registry.set('media-find-active', new HighlightCtor(active))
+    }
+    const container = contentScrollContainerRef.current
+    if (container && typeof active.getBoundingClientRect === 'function' && typeof container.scrollTo === 'function') {
+      const top = active.getBoundingClientRect().top - container.getBoundingClientRect().top
+      container.scrollTo({
+        top: container.scrollTop + top - container.clientHeight / 2,
+        behavior: smoothScrollBehavior()
+      })
+    }
+    return () => {
+      registry?.delete('media-find')
+      registry?.delete('media-find-active')
+    }
+  }, [activeFindMatchIndex, contentScrollContainerRef, displayContent, effectiveRenderMode, normalizedFindQuery])
 
   // Ctrl+F handler
   useEffect(() => {
@@ -623,6 +678,7 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
     activeFindMatchIndex,
     findInputRef,
     findMatchElementRefs,
+    richFindRootRef,
     // Computed
     normalizedFindQuery,
     shouldRenderTranscriptTimestampChips,
