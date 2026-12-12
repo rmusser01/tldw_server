@@ -358,6 +358,9 @@ When upgrading a deployment with multiple Jobs writers, stop the old writers, ru
 - Metrics:
   - Gauges: `jobs.queued{...}` (ready only), `jobs.scheduled{...}`, `jobs.processing{...}`, `jobs.backlog{...}` (ready + scheduled).
   - Histograms: `jobs.duration_seconds{...}`, `jobs.queue_latency_seconds{...}`, `jobs.retry_after_seconds{...}`.
+    - SQLite and PostgreSQL observe queue latency once, when the first lease commits. The sample is the elapsed time between job creation and acquisition. Releasing, retrying, or recovering the job leaves that initial sample unchanged.
+    - The histogram includes jobs with no enabled SLA policy. If the initial wait exceeds an enabled `max_queue_latency_seconds` threshold, the Jobs store records a breach tag and, when `JOBS_EVENTS_OUTBOX` is enabled, a `job.sla_breached` event in the same transaction. A successful write increments `jobs.sla_breaches_total` for `queue_latency`.
+    - During upgrades, stop older consumers before resuming claims with the new version. Existing jobs with recorded claim history are excluded from first-claim observations. A previously released legacy job can still receive one sample after upgrade if its prior claim left no durable evidence.
   - Counters: `jobs.created_total{...}`, `jobs.completed_total{...}`, `jobs.cancelled_total{...}`, `jobs.retries_total{...}`, `jobs.failures_total{...,reason}`, `jobs.failures_by_code_total{...,error_code}`.
   - Lease tuning: `jobs.time_to_expiry_seconds{...}` histogram reflects remaining time on active leases.
   - Per-owner SLO gauges: queue latency and duration P50/P90/P99 per `{domain,queue,job_type,owner_user_id}`:

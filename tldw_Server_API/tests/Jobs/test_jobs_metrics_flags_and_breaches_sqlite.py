@@ -61,8 +61,8 @@ def test_sla_breaches_metrics_sqlite(monkeypatch, tmp_path):
     acq = jm.acquire_next_job(domain="ps", queue="default", lease_seconds=5, worker_id="w")
     assert acq
     # Call internal breach recorder to emit metrics (queue_latency)
-    jm._record_sla_breach(int(j["id"]), "ps", "default", "slow", "queue_latency", 10.0, 0.0)
+    jm._record_sla_breach(j, "queue_latency", 10.0, 0.0)
     # And a duration breach
-    jm._record_sla_breach(int(j["id"]), "ps", "default", "slow", "duration", 20.0, 0.0)
+    jm._record_sla_breach(j, "duration", 20.0, 0.0)
     vals = list(reg.values["jobs.sla_breaches_total"])  # counters include labels
     assert len(vals) >= 1

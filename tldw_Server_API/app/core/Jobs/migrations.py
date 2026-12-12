@@ -348,6 +348,34 @@ _SLIDES_ARCHIVE_INDEXES = {
     ),
 }
 
+# Older databases lack a full claim count. A single known prior claim suffices
+# to keep those jobs out of first-claim latency observations after upgrade.
+SEED_PRIOR_CLAIMS_SQL = """
+UPDATE jobs SET claim_count = 1
+WHERE status = 'processing' OR acquired_at IS NOT NULL OR started_at IS NOT NULL OR retry_count > 0
+   OR CAST({timeline} AS TEXT) NOT IN ('', 'null', '[]')
+   OR no_attempt_recovery_fingerprint IS NOT NULL OR prepared_disposition_fingerprint IS NOT NULL
+   OR EXISTS (
+       SELECT 1 FROM job_events e
+       WHERE e.job_id = jobs.id AND e.event_type = 'job.acquired'
+         AND e.domain = jobs.domain AND e.queue = jobs.queue AND e.job_type = jobs.job_type
+         AND {timestamp}(e.created_at) >= {timestamp}(jobs.created_at)
+   )
+   OR EXISTS (
+       SELECT 1 FROM job_attachments a
+       WHERE a.job_id = jobs.id AND a.kind = 'tag'
+         AND {timestamp}(a.created_at) >= {timestamp}(jobs.created_at)
+         AND a.content_text LIKE 'SLA breach: queue_latency=%'
+   )
+"""
+
+SEED_WORKFLOW_CLAIMS_SQL = """
+UPDATE jobs SET claim_count = 1 WHERE claim_count = 0 AND EXISTS (
+    SELECT 1 FROM job_workflow_roots w
+    WHERE w.job_uuid = jobs.uuid AND w.owner_user_id = jobs.owner_user_id AND w.current_epoch > 0
+)
+"""
+
 JOBS_SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY,
@@ -379,6 +407,7 @@ CREATE TABLE IF NOT EXISTS jobs (
       no_attempt_recovery_fingerprint NOT GLOB '*[^0-9a-f]*'
     )
   ),
+  claim_count INTEGER NOT NULL DEFAULT 0,
   retry_count INTEGER DEFAULT 0,
   available_at TEXT,
   started_at TEXT,
@@ -1467,6 +1496,14 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                     "(LENGTH(no_attempt_recovery_fingerprint) = 64 AND "
                     "no_attempt_recovery_fingerprint NOT GLOB '*[^0-9a-f]*'))"
                 )
+            if "claim_count" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN claim_count INTEGER NOT NULL DEFAULT 0")
+                timeline = "failure_timeline" if "failure_timeline" in columns else "NULL"
+                conn.execute(SEED_PRIOR_CLAIMS_SQL.format(timestamp="julianday", timeline=timeline))
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_workflow_roots'"
+                ).fetchone():
+                    conn.execute(SEED_WORKFLOW_CLAIMS_SQL)
             archive_columns = {
                 str(row[1])
                 for row in conn.execute(

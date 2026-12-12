@@ -373,7 +373,7 @@ def _log_optional_sla_persistence_failure(job_id: int, error_type: str) -> None:
     """Report a recovered optional SLA write failure after the core commit."""
 
     logger.warning(
-        "Optional completion SLA persistence failed for job {}: {}",
+        "Optional SLA persistence failed for job {}: {}",
         job_id,
         error_type,
     )
@@ -2779,6 +2779,24 @@ class JobManager:
         finally:
             conn.close()
 
+    def _observe_initial_queue_wait(self, job: dict[str, Any]) -> None:
+        """Publish the wait from admission to the first committed claim."""
+        created_at = _as_utc_datetime(job.get("created_at"))
+        acquired_at = _as_utc_datetime(job.get("acquired_at"))
+        if created_at is None or acquired_at is None:
+            return
+        with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+            observe_queue_latency(job, acquired_at, created_at)
+        with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
+            domain, queue, job_type = job["domain"], job["queue"], job["job_type"]
+            policy = self._get_sla_policy(domain, queue, job_type)
+            if not policy or not policy.get("enabled"):
+                return
+            threshold = policy.get("max_queue_latency_seconds")
+            wait = max(0.0, (acquired_at - created_at).total_seconds())
+            if threshold is not None and wait > float(threshold):
+                self._record_sla_breach(job, "queue_latency", wait, float(threshold))
+
     def _duration_sla_breach(
         self,
         job: dict[str, Any],
@@ -2820,18 +2838,38 @@ class JobManager:
         outbox_enabled: bool,
         side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]],
     ) -> None:
-        """Stage optional SLA rows in the completion transaction.
-
-        A savepoint keeps attachment or SLA-outbox failures best-effort without
-        allowing them to abort the durable core completion.
-        """
-
+        """Isolate optional SLA writes from the caller's completion transaction."""
         breach = self._duration_sla_breach(job)
         if breach is None:
             return
         duration, threshold = breach
+        executor.execute("SAVEPOINT job_completion_sla")
+        try:
+            self._persist_sla_breach(
+                executor, job={**job, "id": job_id}, kind="duration", value=duration,
+                threshold=threshold, outbox_enabled=outbox_enabled, side_effects=side_effects,
+            )
+        except _JOB_NONCRITICAL_EXCEPTIONS as exc:
+            executor.execute("ROLLBACK TO SAVEPOINT job_completion_sla")
+            executor.execute("RELEASE SAVEPOINT job_completion_sla")
+            side_effects.append((_log_optional_sla_persistence_failure, (job_id, type(exc).__name__), {}))
+            return
+        executor.execute("RELEASE SAVEPOINT job_completion_sla")
+
+    def _persist_sla_breach(
+        self,
+        executor: Any,
+        *,
+        job: dict[str, Any],
+        kind: str,
+        value: float,
+        threshold: float,
+        outbox_enabled: bool,
+        side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]],
+    ) -> None:
+        """Write the tag and enabled outbox row together; publish observers after commit."""
         event_job = {
-            "id": int(job_id),
+            "id": int(job["id"]),
             "domain": job.get("domain"),
             "queue": job.get("queue"),
             "job_type": job.get("job_type"),
@@ -2840,41 +2878,30 @@ class JobManager:
             "trace_id": job.get("trace_id"),
         }
         attrs = {
-            "kind": "duration",
-            "value": float(duration),
+            "kind": kind,
+            "value": float(value),
             "threshold": float(threshold),
         }
-        message = (
-            f"SLA breach: duration={duration:.3f}s > {threshold:.3f}s"
+        message = f"SLA breach: {kind}={value:.3f}s > {threshold:.3f}s"
+        bind = "%s" if self.backend == "postgres" else "?"
+        result = executor.execute(
+            "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
+            f"SELECT id, uuid, {bind}, {bind} FROM jobs "  # nosec B608 - backend placeholders only
+            f"WHERE id = {bind} AND domain = {bind} AND uuid = {bind}",
+            ("tag", message, int(job["id"]), job["domain"], job["uuid"]),
         )
-        executor.execute("SAVEPOINT job_completion_sla")
-        try:
-            bind = "%s" if self.backend == "postgres" else "?"
-            executor.execute(
-                "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
-                f"SELECT id, uuid, {bind}, {bind} FROM jobs WHERE id = {bind}",  # nosec B608
-                ("tag", message, int(job_id)),
-            )
-            if outbox_enabled:
-                _insert_lifecycle_event(
-                    executor,
-                    backend=self.backend,
-                    event_type="job.sla_breached",
-                    job=event_job,
-                    attrs=attrs,
-                )
-        except _JOB_NONCRITICAL_EXCEPTIONS as exc:
-            executor.execute("ROLLBACK TO SAVEPOINT job_completion_sla")
-            executor.execute("RELEASE SAVEPOINT job_completion_sla")
-            side_effects.append(
-                (
-                    _log_optional_sla_persistence_failure,
-                    (int(job_id), type(exc).__name__),
-                    {},
-                )
-            )
+        # A post-commit queue observation can race archival or ID reuse.
+        cursor = executor if self.backend == "postgres" else result
+        if cursor.rowcount != 1:
             return
-        executor.execute("RELEASE SAVEPOINT job_completion_sla")
+        if outbox_enabled:
+            _insert_lifecycle_event(
+                executor,
+                backend=self.backend,
+                event_type="job.sla_breached",
+                job=event_job,
+                attrs=attrs,
+            )
         _queue_lifecycle_event_observer(
             side_effects,
             event_type="job.sla_breached",
@@ -2890,58 +2917,26 @@ class JobManager:
                         "queue": job.get("queue"),
                         "job_type": job.get("job_type"),
                     },
-                    "duration",
+                    kind,
                 ),
                 {},
             )
         )
 
     def _record_sla_breach(
-        self,
-        job_id: int,
-        domain: str,
-        queue: str,
-        job_type: str,
-        kind: str,
-        value: float,
-        threshold: float,
-        *,
-        job_uuid: str | None,
-        conn: Any | None = None,
+        self, job: dict[str, Any], kind: str, value: float, threshold: float,
     ) -> None:
-        try:
-            own_conn = conn is None
-            if own_conn:
-                conn = self._connect()
-            try:
-                msg = f"SLA breach: {kind}={value:.3f}s > {threshold:.3f}s"
-                bind = "%s" if self.backend == "postgres" else "?"
-                sql = (
-                    "INSERT INTO job_attachments(job_id,job_uuid,kind,content_text) "
-                    f"SELECT id, uuid, {bind}, {bind} FROM jobs "  # nosec B608
-                    f"WHERE id = {bind} AND domain = {bind} AND uuid = {bind}"
+        """Record a post-claim breach in this manager's Jobs store."""
+        side_effects: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+        with contextlib.closing(self._connect()) as conn, conn:
+            cursor = self._pg_cursor(conn) if self.backend == "postgres" else conn.cursor()
+            with contextlib.closing(cursor):
+                self._persist_sla_breach(
+                    cursor, job=job, kind=kind, value=value, threshold=threshold,
+                    outbox_enabled=self._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", "")),
+                    side_effects=side_effects,
                 )
-                params = ("tag", msg, int(job_id), domain, job_uuid)
-                if self.backend == "postgres":
-                    with self._pg_transaction(conn) if own_conn else contextlib.nullcontext():
-                        with self._pg_cursor(conn) as cur:
-                            cur.execute(sql, params)
-                else:
-                    with conn if own_conn else contextlib.nullcontext():
-                        conn.execute(sql, params)
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    emit_job_event(
-                        "job.sla_breached",
-                        job={"id": int(job_id), "domain": domain, "queue": queue, "job_type": job_type},
-                        attrs={"kind": kind, "value": float(value), "threshold": float(threshold)},
-                    )
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    increment_sla_breach({"domain": domain, "queue": queue, "job_type": job_type}, kind)
-            finally:
-                if own_conn and conn is not None:
-                    conn.close()
-        except _JOB_NONCRITICAL_EXCEPTIONS:
-            pass
+        _run_post_commit_side_effects(side_effects)
 
     # --- Encryption helpers ---
     def _should_encrypt(self, domain: str | None) -> bool:
@@ -4248,27 +4243,6 @@ class JobManager:
                         expired_lease_policy=expired_lease_policy,
                         quarantine_threshold=quarantine_threshold,
                     )
-                try:
-                    pol = self._get_sla_policy(d.get("domain"), d.get("queue"), d.get("job_type"))
-                    if pol and (pol.get("enabled") in (True, 1)):
-                        ca = _parse_dt(d.get("acquired_at"))
-                        cr = _parse_dt(d.get("created_at")) if d.get("created_at") else None
-                        if ca and cr and (pol.get("max_queue_latency_seconds") is not None):
-                            qlat = max(0.0, (ca - cr).total_seconds())
-                            if qlat > float(pol.get("max_queue_latency_seconds")):
-                                self._record_sla_breach(
-                                    int(d.get("id")),
-                                    str(d.get("domain")),
-                                    str(d.get("queue")),
-                                    str(d.get("job_type")),
-                                    "queue_latency",
-                                    qlat,
-                                    float(pol.get("max_queue_latency_seconds")),
-                                    job_uuid=d.get("uuid"),
-                                    conn=conn,
-                                )
-                except _JOB_NONCRITICAL_EXCEPTIONS:
-                    pass
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     self._assert_invariants(d)
                 self._emit_create_side_effects(result, backend="postgres", idempotency_key=idempotency_key)
@@ -7172,36 +7146,9 @@ class JobManager:
             # Everything below is observational and must run only after commit.
             with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                 self._assert_invariants(acquired)
-            try:
-                policy = self._get_sla_policy(
-                    str(acquired.get("domain")),
-                    str(acquired.get("queue")),
-                    str(acquired.get("job_type")),
-                )
-                created_at = _parse_dt(acquired.get("created_at"))
-                acquired_at = _parse_dt(acquired.get("acquired_at"))
-                threshold = policy.get("max_queue_latency_seconds") if policy else None
-                if policy and policy.get("enabled") in (True, 1) and created_at and acquired_at and threshold is not None:
-                    queue_latency = max(0.0, (acquired_at - created_at).total_seconds())
-                    if queue_latency > float(threshold):
-                        self._record_sla_breach(
-                            int(acquired["id"]),
-                            str(acquired.get("domain")),
-                            str(acquired.get("queue")),
-                            str(acquired.get("job_type")),
-                            "queue_latency",
-                            queue_latency,
-                            float(threshold),
-                            job_uuid=acquired.get("uuid"),
-                        )
-            except _JOB_NONCRITICAL_EXCEPTIONS:
-                pass
-            with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                observe_queue_latency(
-                    acquired,
-                    _parse_dt(acquired.get("acquired_at")),
-                    _parse_dt(acquired.get("created_at")),
-                )
+            with contextlib.suppress(OverflowError, *_JOB_NONCRITICAL_EXCEPTIONS):
+                if acquired["claim_count"] == 1:
+                    self._observe_initial_queue_wait(acquired)
             if isinstance(acquired.get("payload"), str):
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     acquired["payload"] = json.loads(acquired["payload"]) if acquired["payload"] else {}

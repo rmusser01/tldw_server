@@ -14,6 +14,8 @@ from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_m
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
 
 from .migrations import (
+    SEED_PRIOR_CLAIMS_SQL,
+    SEED_WORKFLOW_CLAIMS_SQL,
     SLIDES_ARCHIVE_COMPRESSED_FIELDS,
     SLIDES_ARCHIVE_EXACT_FIELDS,
     SLIDES_ARCHIVE_PAYLOAD_PRESENT,
@@ -270,6 +272,7 @@ CREATE TABLE IF NOT EXISTS jobs (
       no_attempt_recovery_fingerprint IS NULL OR
       no_attempt_recovery_fingerprint ~ '^[0-9a-f]{64}$'
     ),
+  claim_count INTEGER NOT NULL DEFAULT 0,
   retry_count INTEGER DEFAULT 0,
   available_at TIMESTAMPTZ,
   started_at TIMESTAMPTZ,
@@ -1671,6 +1674,18 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 _configure_pg_archive_migration_session(required_cur)
                 _ensure_pg_job_idempotency_indexes(required_cur)
                 _ensure_pg_execution_control_columns(required_cur)
+                required_cur.execute(
+                    "SELECT attname FROM pg_attribute WHERE attrelid='jobs'::regclass "
+                    "AND attname IN ('claim_count','failure_timeline') AND NOT attisdropped"
+                )
+                historical_columns = {row[0] for row in required_cur.fetchall()}
+                if "claim_count" not in historical_columns:
+                    required_cur.execute("ALTER TABLE jobs ADD COLUMN claim_count INTEGER NOT NULL DEFAULT 0")
+                    timeline = "failure_timeline" if "failure_timeline" in historical_columns else "NULL"
+                    required_cur.execute(SEED_PRIOR_CLAIMS_SQL.format(timestamp="", timeline=timeline))
+                    required_cur.execute("SELECT to_regclass('job_workflow_roots')")
+                    if required_cur.fetchone()[0] is not None:
+                        required_cur.execute(SEED_WORKFLOW_CLAIMS_SQL)
                 from .operations.postgres.resource import ensure_resource_schema
 
                 ensure_resource_schema(required_cur)
@@ -2084,6 +2099,16 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                         )
                     )
                     cur.execute(
+                        _sql.SQL("GRANT INSERT ON {}.job_attachments TO {}").format(
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
+                        )
+                    )
+                    cur.execute(
+                        _sql.SQL("GRANT USAGE ON SEQUENCE {}.job_attachments_id_seq TO {}").format(
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
+                        )
+                    )
+                    cur.execute(
                         psycopg.sql.SQL("GRANT INSERT ON {}.job_events TO {}").format(
                             psycopg.sql.Identifier(schema_name),
                             psycopg.sql.Identifier(role),
@@ -2261,42 +2286,22 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                 )
             except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
                 pass
-            # job_attachments policies (join to jobs for domain/owner)
-            try:
+            # Attachments inherit the owning job's tenant and domain scope.
+            attachment_scope = _sql.SQL("""(
+                {} OR EXISTS (
+                    SELECT 1 FROM jobs j WHERE j.id = job_attachments.job_id
+                    AND {} AND {}
+                )
+            )""").format(_sql.SQL(admin_expr), _sql.SQL(domain_filter), _sql.SQL(owner_filter))
+            with conn.transaction():
                 cur.execute("DROP POLICY IF EXISTS job_attachments_select ON job_attachments")
-                job_attachments_select_policy_template = """
-                        CREATE POLICY job_attachments_select ON job_attachments FOR SELECT
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.id = job_attachments.job_id
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_attachments_select_policy_sql = job_attachments_select_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_attachments_select_policy_sql
-                )
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_attachments_select ON job_attachments FOR SELECT USING {}"
+                ).format(attachment_scope))
                 cur.execute("DROP POLICY IF EXISTS job_attachments_modify ON job_attachments")
-                job_attachments_modify_policy_template = """
-                        CREATE POLICY job_attachments_modify ON job_attachments FOR ALL
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.id = job_attachments.job_id
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_attachments_modify_policy_sql = job_attachments_modify_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_attachments_modify_policy_sql
-                )
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-                pass
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_attachments_modify ON job_attachments FOR ALL USING {}"
+                ).format(attachment_scope))
             # job_dependencies policies (join to jobs for domain/owner)
             try:
                 cur.execute("DROP POLICY IF EXISTS job_dependencies_select ON job_dependencies")
