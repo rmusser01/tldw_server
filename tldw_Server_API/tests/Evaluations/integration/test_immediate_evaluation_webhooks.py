@@ -9,10 +9,11 @@ import pytest
 from fastapi import HTTPException, Request
 
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as routes
+from tldw_Server_API.app.core import testing
 from tldw_Server_API.app.core.Evaluations import ms_g_eval, user_rate_limiter
 from tldw_Server_API.app.core.Evaluations import unified_evaluation_service as services
 from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookEvent, WebhookManager
-from tldw_Server_API.app.core.Provider_Credentials import provider_credential_runtime
+from tldw_Server_API.app.core.Provider_Credentials import byok_helpers, provider_credential_runtime
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -48,7 +49,7 @@ async def evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         api_key="test", app_config={}, credentials_resolved=True, provider="openai"
     )
     monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", lambda **kwargs: runtime)
-    monkeypatch.setattr(routes._byok_helpers, "derive_trusted_credential_scope", lambda *args: (27, [], [], None))
+    monkeypatch.setattr(byok_helpers, "derive_trusted_credential_scope", lambda *args: (27, [], [], None))
     user = SimpleNamespace(id=27, id_str="27")
     kwargs = {
         "current_user": user,
@@ -91,7 +92,7 @@ async def test_each_subscription_receives_one_stored_completion(
     service, manager, delivered, kwargs = evaluation
     await _subscribe(manager)
     monkeypatch.setattr(services, "is_test_mode", lambda: not background)
-    monkeypatch.setattr(routes._testing, "is_test_context", lambda: not background)
+    monkeypatch.setattr(testing, "is_test_context", lambda: not background)
     request_type = {
         "geval": routes.GEvalRequest,
         "rag": routes.RAGEvaluationRequest,
