@@ -231,6 +231,7 @@ def test_the_enabled_flag_overrides_the_default() -> None:
         ({"SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC": "nan"}, {"request_wait_sec": 2.0}),
         ({"SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC": "later"}, {"request_wait_sec": 2.0}),
         ({"SYNC_V2_OUTBOX_STALE_WARN_SEC": "1"}, {"stale_warn_sec": 60}),
+        ({"SYNC_V2_OUTBOX_STALE_WARN_SEC": "99999999999"}, {"stale_warn_sec": 365 * 86400}),
         ({"SYNC_V2_OUTBOX_STALE_WARN_SEC": "?"}, {"stale_warn_sec": 86400}),
     ],
 )
@@ -259,6 +260,19 @@ async def test_a_pass_drains_each_owner_with_pending_rows(make_owner: Callable[[
     assert _published(first) == first_turn
     assert _published(second) == second_turn
     assert _outbox(first.db) == _outbox(second.db) == []
+
+
+@pytest.mark.asyncio
+async def test_the_largest_stale_threshold_still_lets_a_pass_drain(make_owner: Callable[[int], _Owner]) -> None:
+    """A huge ``SYNC_V2_OUTBOX_STALE_WARN_SEC`` is clamped, so the pass's threshold never overflows a date."""
+    owner = make_owner(1)
+    turn = _save_turn(owner.db)
+    config = load_sync_outbox_drain_config(env={"SYNC_V2_OUTBOX_STALE_WARN_SEC": "99999999999"})
+
+    result = await _pass({1: owner.db}, {1: owner.service}, stale_warn_sec=config.stale_warn_sec, now=NOW)
+
+    assert (result.published, result.failed_owners) == (3, 0)
+    assert _published(owner) == turn
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,8 @@ _MIN_SYNC_OUTBOX_DRAIN_INTERVAL_SEC = 30
 _MAX_SYNC_OUTBOX_DRAIN_BATCH = 1000
 _MAX_SYNC_OUTBOX_DRAIN_REQUEST_WAIT_SEC = 30.0
 _MIN_SYNC_OUTBOX_STALE_WARN_SEC = 60
+# A year: the sweep subtracts the threshold from now, which a larger value could overflow.
+MAX_SYNC_OUTBOX_STALE_WARN_SEC = 365 * 86400
 
 
 @dataclass(frozen=True)
@@ -37,8 +39,9 @@ class SyncOutboxDrainConfig:
             on. A drain still running then finishes in the background, still
             holding the projection fence, which a push's own projection may
             queue behind. A completion's reply never waits for its drain.
-        stale_warn_sec: ``SYNC_V2_OUTBOX_STALE_WARN_SEC``, at least 60: a row
-            still pending this long after it was saved is logged once as a warning.
+        stale_warn_sec: ``SYNC_V2_OUTBOX_STALE_WARN_SEC``, 60 to 31536000 (a
+            year): a row still pending this long after it was saved is logged
+            once as a warning.
     """
 
     enabled: bool | None
@@ -91,9 +94,12 @@ def load_sync_outbox_drain_config(env: Mapping[str, str] | None = None) -> SyncO
                 ),
             ),
         ),
-        stale_warn_sec=max(
-            _MIN_SYNC_OUTBOX_STALE_WARN_SEC,
-            _int_setting("SYNC_V2_OUTBOX_STALE_WARN_SEC", DEFAULT_SYNC_OUTBOX_STALE_WARN_SEC, env),
+        stale_warn_sec=min(
+            MAX_SYNC_OUTBOX_STALE_WARN_SEC,
+            max(
+                _MIN_SYNC_OUTBOX_STALE_WARN_SEC,
+                _int_setting("SYNC_V2_OUTBOX_STALE_WARN_SEC", DEFAULT_SYNC_OUTBOX_STALE_WARN_SEC, env),
+            ),
         ),
     )
 
@@ -103,6 +109,7 @@ __all__ = [
     "DEFAULT_SYNC_OUTBOX_DRAIN_INTERVAL_SEC",
     "DEFAULT_SYNC_OUTBOX_DRAIN_REQUEST_WAIT_SEC",
     "DEFAULT_SYNC_OUTBOX_STALE_WARN_SEC",
+    "MAX_SYNC_OUTBOX_STALE_WARN_SEC",
     "SyncOutboxDrainConfig",
     "load_sync_outbox_drain_config",
 ]

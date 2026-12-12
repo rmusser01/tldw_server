@@ -11,8 +11,8 @@ sweep. Settings, read through ``core/config_sections/sync_outbox.py``:
   Notes Trash job;
 * ``SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`` (300, at least 30);
 * ``SYNC_V2_OUTBOX_DRAIN_BATCH`` (200, 1 to 1000): rows per owner per pass;
-* ``SYNC_V2_OUTBOX_STALE_WARN_SEC`` (86400): a row still pending that long
-  after it was saved is logged once as a warning.
+* ``SYNC_V2_OUTBOX_STALE_WARN_SEC`` (86400, 60 to a year): a row still
+  pending that long after it was saved is logged once as a warning.
 
 Owners are walked as the Trash job walks them (``chacha_owner_sweep.py``). An
 owner without an active Sync profile is passed over before their ChaChaNotes is

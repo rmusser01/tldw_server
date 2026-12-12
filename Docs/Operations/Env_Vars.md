@@ -326,7 +326,7 @@ A chat a completion saves without a Sync selection is published to the owner's S
 - `SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`: Seconds between sweeps (default `300`, minimum `30`).
 - `SYNC_V2_OUTBOX_DRAIN_BATCH`: Outbox rows drained per owner per sweep, and the most rows a drain after a save or at a push or pull looks at (default `200`, clamped to `1..1000`).
 - `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`: Seconds a device's push or pull waits for its drain before it goes on (default `2`, clamped to `0..30`, fractions allowed). A drain still running then finishes in the background, and the devices get the rows on their next pull. `0` starts the drain without waiting. This bounds the wait, not the drain: a drain still running keeps the owner's Sync projection fence, so a push's own envelopes can queue behind it, on PostgreSQL for up to the fence's 10-second lock timeout, after which the push answers a retryable `sync_projection_busy` for them. A completion's reply does not use this wait.
-- `SYNC_V2_OUTBOX_STALE_WARN_SEC`: A row still waiting to be published this many seconds after it was saved is logged once as a warning by the sweep (default `86400`, minimum `60`).
+- `SYNC_V2_OUTBOX_STALE_WARN_SEC`: A row still waiting to be published this many seconds after it was saved is logged once as a warning by the sweep (default `86400`, minimum `60`, maximum `31536000`, a year; a larger value is clamped to it).
 
 ## Flashcards
 - `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
