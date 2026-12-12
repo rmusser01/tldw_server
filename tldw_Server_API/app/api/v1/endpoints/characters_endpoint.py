@@ -657,13 +657,15 @@ def _search_character_exemplars_hybrid_best_effort(
     search_request: CharacterExemplarSearchRequest,
 ) -> tuple[list[dict[str, Any]], int]:
     """Run best-effort lexical+embedding hybrid search with safe lexical fallback."""
-    def lexical_page(limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    filters = search_request.filter
+
+    def search_page(query: str | None, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         return db.search_character_exemplars(
             character_id,
-            query=search_request.query,
-            emotion=search_request.filter.emotion,
-            scenario=search_request.filter.scenario,
-            rhetorical=search_request.filter.rhetorical,
+            query=query,
+            emotion=filters.emotion,
+            scenario=filters.scenario,
+            rhetorical=filters.rhetorical,
             limit=limit,
             offset=offset,
         )
@@ -671,10 +673,10 @@ def _search_character_exemplars_hybrid_best_effort(
     limit, offset = search_request.limit, search_request.offset
     normalized_query = str(search_request.query or "").strip()
     if not (normalized_query and search_request.use_embedding_scores):
-        return lexical_page(limit, offset)
+        return search_page(search_request.query, limit, offset)
     user_id = _resolve_exemplar_embedding_user_id(db)
     if not user_id:
-        return lexical_page(limit, offset)
+        return search_page(search_request.query, limit, offset)
 
     base_window = max(1, limit + offset)
     candidate_pool_size = min(
@@ -682,7 +684,7 @@ def _search_character_exemplars_hybrid_best_effort(
         max(_EXEMPLAR_SEARCH_HYBRID_MIN_POOL, base_window * 4),
     )
 
-    lexical_candidates, lexical_total = lexical_page(candidate_pool_size, 0)
+    lexical_candidates, lexical_total = search_page(search_request.query, candidate_pool_size, 0)
     lexical_scores = _build_lexical_rank_scores(lexical_candidates)
 
     candidate_map: dict[str, dict[str, Any]] = {}
@@ -693,7 +695,10 @@ def _search_character_exemplars_hybrid_best_effort(
 
     if len(candidate_map) < candidate_pool_size:
         try:
-            listed = db.list_character_exemplars(character_id, limit=candidate_pool_size, offset=0)
+            if filters.emotion or filters.scenario or filters.rhetorical:
+                listed, _ = search_page(None, candidate_pool_size, 0)
+            else:
+                listed = db.list_character_exemplars(character_id, limit=candidate_pool_size, offset=0)
             for item in listed:
                 exemplar_id = str(item.get("id") or "").strip()
                 if exemplar_id and exemplar_id not in candidate_map:
@@ -721,7 +726,7 @@ def _search_character_exemplars_hybrid_best_effort(
     if not embedding_scores:
         end = min(offset + limit, lexical_total)
         if offset < end and end > len(lexical_candidates):
-            return lexical_page(limit, offset)
+            return search_page(search_request.query, limit, offset)
         return lexical_candidates[offset:end], lexical_total
 
     ranked: list[dict[str, Any]] = []
