@@ -15,7 +15,7 @@ import {
   useSidepanelChatTabsStore
 } from "@/store/sidepanel-chat-tabs"
 import type { SidepanelSendGate } from "@/hooks/chat/sidepanel-send-gate"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within as withinElement } from "@testing-library/react"
 import React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -604,12 +604,17 @@ describe("side-panel tabs that fall behind their server chat (XP-08)", () => {
     await refocusPanel()
 
     const notice = await screen.findByRole("status", { name: /chat update/i })
-    expect(notice).toHaveTextContent(STALE_NOTICE)
+    const noticeView = withinElement(notice)
+    expect(noticeView.getByText(STALE_NOTICE)).toHaveClass("text-body")
     expect(transcript()).toEqual(["chat-1 question", "chat-1 answer", "Unsent local reply"])
     expect(io.bookmarks.get("chat-1")).toBe("chat-1-a1")
 
     // Refreshing is the user's choice.
-    fireEvent.click(screen.getByRole("button", { name: /refresh/i }))
+    const refresh = noticeView.getByRole("button", { name: /refresh/i })
+    expect(withinElement(refresh).getByText("Refresh")).toHaveClass("text-caption")
+    const dismiss = noticeView.getByRole("button", { name: /dismiss/i })
+    expect(dismiss).toHaveAttribute("title", "Dismiss")
+    fireEvent.click(refresh)
     expect(await screen.findByText("chat-1 reply from the full page")).toBeInTheDocument()
     expect(io.bookmarks.get("chat-1")).toBe("chat-1-a2")
   })
