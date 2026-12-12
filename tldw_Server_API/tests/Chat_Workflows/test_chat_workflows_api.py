@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -545,3 +546,151 @@ async def test_chat_workflow_transcript_includes_dialogue_roles(tmp_path):
         assert "user" in roles
         assert "debate_llm" in roles
         assert "moderator" in roles
+
+
+@pytest.fixture
+def workflow_client(tmp_path):
+    db = ChatWorkflowsDatabase(db_path=tmp_path / "chat_workflows.db", client_id="test-client")
+    permissions = [CHAT_WORKFLOWS_READ, CHAT_WORKFLOWS_WRITE, CHAT_WORKFLOWS_RUN]
+    app = _build_app(db, principal_permissions=permissions, user_permissions=permissions)
+    try:
+        with TestClient(app, raise_server_exceptions=False) as client:
+            yield db, client
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload", "field"),
+    [
+        (
+            "POST",
+            "templates",
+            {"title": "Plan", "steps": [{"id": "q", "step_index": 0, "base_question": "Why?", "label": 3}]},
+            ["steps", 0, "label"],
+        ),
+        ("PUT", "templates/1", {"description": False}, ["description"]),
+        ("POST", "generate-draft", {"goal": "Plan", "base_question": {}}, ["base_question"]),
+        ("POST", "runs", {"template_id": 1, "question_renderer_model": []}, ["question_renderer_model"]),
+        ("POST", "runs/r/answer", {"step_index": 0, "answer_text": "Yes", "idempotency_key": 7}, ["idempotency_key"]),
+        ("POST", "runs/r/rounds/0/respond", {"user_message": "Yes", "idempotency_key": {}}, ["idempotency_key"]),
+    ],
+)
+def test_optional_text_type_errors_are_reported_before_mutation(workflow_client, method, path, payload, field):
+    db, client = workflow_client
+    step = {"id": "q", "step_index": 0, "base_question": "Why?"}
+    template = db.create_template(tenant_id="default", user_id="1", title="Current", description=None, version=1)
+    db.replace_template_steps(template, [step])
+    db.create_run(
+        tenant_id="default",
+        user_id="1",
+        template_id=template,
+        template_version=1,
+        source_mode="saved_template",
+        status="active",
+        template_snapshot={"title": "Current", "steps": [step]},
+        selected_context_refs=[],
+        resolved_context_snapshot=[],
+        run_id="r",
+    )
+    with db.transaction() as conn:
+        changes = conn.total_changes
+    response = client.request(method, f"/api/v1/chat-workflows/{path}", json=payload)
+    assert response.status_code == 422, response.text
+    assert [error["loc"] for error in response.json()["detail"]] == [["body", *field]]
+    with db.transaction() as conn:
+        assert conn.total_changes == changes
+
+
+@pytest.mark.parametrize("indices", [[2, 4], [1, 1], [1, 0]], ids=["sparse", "duplicate", "out-of-order"])
+def test_authored_template_indices_follow_array_order_on_create_and_update(workflow_client, indices):
+    db, client = workflow_client
+    steps = [
+        {"id": step_id, "step_index": index, "base_question": "Why?"}
+        for step_id, index in zip(("first", "second"), indices, strict=True)
+    ]
+    created = client.post("/api/v1/chat-workflows/templates", json={"title": "Plan", "steps": steps})
+    assert created.status_code == 201, created.text
+    template = created.json()
+    assert [(s["id"], s["step_index"]) for s in template["steps"]] == [("first", 0), ("second", 1)]
+    update = client.put(f"/api/v1/chat-workflows/templates/{template['id']}", json={"steps": steps[::-1]})
+    assert update.status_code == 200, update.text
+    persisted = db.list_template_steps(template["id"])
+    assert [(s["step_id"], s["step_index"]) for s in persisted] == [("second", 0), ("first", 1)]
+
+
+@pytest.mark.parametrize("indices", [[5, 8], [1, 1], [1, 0]], ids=["sparse", "duplicate", "out-of-order"])
+def test_legacy_workflow_transcript_uses_execution_positions(workflow_client, indices):
+    db, client = workflow_client
+
+    class Dialogue:
+        async def run_round(self, **kwargs):
+            return {
+                "debate_llm_message": "Counterpoint",
+                "moderator_decision": "finish",
+                "moderator_summary": "Finished",
+                "next_user_prompt": None,
+            }
+
+    service = ChatWorkflowService(db=db, question_renderer=None, dialogue_orchestrator=Dialogue())
+    client.app.dependency_overrides[chat_workflows_mod._get_service] = lambda: service
+    run_id = db.create_run(
+        tenant_id="default",
+        user_id="1",
+        template_id=None,
+        template_version=1,
+        source_mode="generated_draft",
+        status="active",
+        template_snapshot={
+            "title": "Legacy",
+            "steps": [
+                {"id": "q", "step_index": indices[0], "base_question": "Why?"},
+                {
+                    "id": "d",
+                    "step_index": indices[1],
+                    "step_type": "dialogue_round_step",
+                    "base_question": "Debate?",
+                    "dialogue_config": {"max_rounds": 1},
+                },
+            ],
+        },
+        selected_context_refs=[],
+        resolved_context_snapshot=[],
+    )
+    path = f"/api/v1/chat-workflows/runs/{run_id}"
+    active = client.get(f"{path}/transcript")
+    assert active.status_code == 200, active.text
+    answer = client.post(f"{path}/answer", json={"step_index": 0, "answer_text": "Because"})
+    assert answer.status_code == 200, answer.text
+    result = client.post(f"{path}/rounds/0/respond", json={"user_message": "Argument"})
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == "completed"
+    transcript = client.get(f"{path}/transcript")
+    assert transcript.status_code == 200, transcript.text
+    assert [(m["step_index"], m["role"], m["content"]) for m in transcript.json()["messages"]] == [
+        (0, "assistant", "Why?"),
+        (0, "user", "Because"),
+        (1, "user", "Argument"),
+        (1, "debate_llm", "Counterpoint"),
+        (1, "moderator", "Finished"),
+    ]
+    assert [(m["step_index"], m["content"]) for m in active.json()["messages"]] == [(0, "Why?")]
+
+
+def test_new_run_from_a_legacy_saved_template_uses_its_existing_order(workflow_client):
+    db, client = workflow_client
+    template_id = db.create_template(tenant_id="default", user_id="1", title="Legacy", description=None, version=1)
+    db.replace_template_steps(
+        template_id,
+        [
+            {"id": "second", "step_index": 9, "base_question": "When?"},
+            {"id": "first", "step_index": 2, "base_question": "Why?"},
+        ],
+    )
+    response = client.get(f"/api/v1/chat-workflows/templates/{template_id}")
+    assert response.status_code == 200, response.text
+    run = client.post("/api/v1/chat-workflows/runs", json={"template_id": template_id})
+    assert run.status_code == 200, run.text
+    snapshot = json.loads(db.get_run(run.json()["run_id"])["template_snapshot_json"])
+    for steps in (response.json()["steps"], snapshot["steps"]):
+        assert [(step["base_question"], step["step_index"]) for step in steps] == [("Why?", 0), ("When?", 1)]
