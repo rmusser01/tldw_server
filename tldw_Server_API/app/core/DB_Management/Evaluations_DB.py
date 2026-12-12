@@ -1110,6 +1110,9 @@ class EvaluationsDatabase:
         CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_provenance ON synthetic_eval_draft_samples(provenance);
         CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_review_state ON synthetic_eval_draft_samples(review_state);
         CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_created_at ON synthetic_eval_draft_samples(created_at DESC);
+        -- Exact equality only. A hash index accommodates long legacy metadata values.
+        CREATE INDEX IF NOT EXISTS idx_synth_eval_samples_batch
+            ON synthetic_eval_draft_samples USING HASH ((sample_metadata_json ->> 'generation_batch_id'));
         CREATE INDEX IF NOT EXISTS idx_synth_eval_actions_sample_created ON synthetic_eval_review_actions(sample_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_sample_created ON synthetic_eval_promotions(sample_id, created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_synth_eval_promotions_dataset ON synthetic_eval_promotions(dataset_id);
