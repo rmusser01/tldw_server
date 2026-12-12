@@ -322,6 +322,26 @@ Run final flow-check (manual suggest/auto modes):
 }
 ```
 
+## Job fetch controls
+
+Include these optional fields when creating or updating a job.
+
+```json
+{
+  "max_concurrency": 3,
+  "per_host_delay_ms": 750,
+  "retry_policy": {"retries": 2, "backoff_seconds": 1}
+}
+```
+
+- `max_concurrency` allows 1–32 source workers per run. Jobs default to one. `WATCHLIST_MAX_CONCURRENCY` caps the worker count and defaults to 8.
+- `per_host_delay_ms` sets 0–60000 ms between fetch starts on the same host. The greater of this value and `WATCHLIST_PER_HOST_DELAY_MS` applies. Both default to zero. Both server settings can be supplied through the environment or the `[watchlist]` configuration section.
+- `retry_policy.retries` allows 0–5 additional attempts on transient errors. The initial `backoff_seconds` delay defaults to 0.25 seconds and accepts 0–60. The delay doubles after each retry up to 60 seconds. The example permits three attempts with waits of one and two seconds. Set `retries` to zero to disable retries. Omitting the policy or sending an empty object keeps the HTTP retry defaults.
+
+HTTP 429 and retryable responses with a positive `Retry-After` defer the source. Cancellation interrupts waits. Site and resource controls still apply. Article extraction keeps its internal network policy and supports explicit retries for transient failures it reports. These controls leave Scheduler retries, item ingestion and previews unchanged.
+
+Requests with out-of-range values or unknown retry fields return HTTP 422. Correct unsupported settings on older jobs before running them.
+
 ## Filters (job-level)
 
 Payload shape:

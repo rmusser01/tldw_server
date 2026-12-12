@@ -30,6 +30,7 @@ from lxml.html import HtmlElement
 from tldw_Server_API.app.core.Security import egress as _egress
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
+from tldw_Server_API.app.core.Watchlists.fetch_controls import current_fetch_controls
 from tldw_Server_API.app.core.Web_Scraping.selectors import (
     clear_selector_caches,
     extract_schema_fields,
@@ -102,6 +103,21 @@ async def _close_response(resp: Any) -> None:
     close = getattr(resp, "close", None)
     if callable(close):
         close()
+
+
+def _job_fetch(fetch: Callable[..., Any]) -> Callable[..., Any]:
+    """Scope retry ownership to run workers. Previews keep their own policy."""
+    controls = current_fetch_controls.get()
+    if controls is None:
+        return fetch
+
+    from tldw_Server_API.app.core.http_client import RetryPolicy
+
+    async def request(**kwargs: Any) -> Any:
+        kwargs["retry"] = RetryPolicy(attempts=1)
+        return await controls.fetch(kwargs["url"], lambda: fetch(**kwargs), close=_close_response)
+
+    return request
 
 
 def _coerce_int(value: Any, default: int | None = None) -> int | None:
@@ -360,6 +376,10 @@ def fetch_site_article(url: str) -> dict[str, Any] | None:
         if not isinstance(content, str) or not content.strip():
             return None
         return {"title": title, "url": url, "content": content, "author": author}
+    except (ConnectionError, TimeoutError):
+        if current_fetch_controls.get() is not None:
+            raise
+        return None
     except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as e:
         logger.warning(f"fetch_site_article failed for {url}: {e}")
         return None
@@ -369,6 +389,10 @@ async def fetch_site_article_async(url: str) -> dict[str, Any] | None:
     """Async wrapper for blocking article extraction."""
     try:
         return await asyncio.to_thread(fetch_site_article, url)
+    except (ConnectionError, TimeoutError):
+        if current_fetch_controls.get() is not None:
+            raise
+        return None
     except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug(f"fetch_site_article_async failed for {url}: {exc}")
         return None
@@ -414,6 +438,7 @@ async def fetch_site_top_links(
         from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import is_content_page
         from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
 
+        afetch = _job_fetch(afetch)
         parsed = parsed_base
         base_netloc = parsed.netloc.lower()
         origin = f"{parsed.scheme}://{parsed.netloc}"
@@ -486,6 +511,9 @@ async def fetch_site_top_links(
                 return []
             scraper = EnhancedWebScraper()
             # We only need URLs; call scrape_sitemap then pluck the url fields
+            controls = current_fetch_controls.get()
+            if controls is not None:
+                await controls.admit(sitemap_to_use)
             results = await scraper.scrape_sitemap(sitemap_to_use, filter_func=is_content_page, max_urls=top_n)
             urls = []
             for r in results:
@@ -595,6 +623,7 @@ async def fetch_site_items_with_rules(
 
     try:
         from tldw_Server_API.app.core.http_client import afetch
+        afetch = _job_fetch(afetch)
         while queue and len(visited) < max_pages:
             page_url = queue.pop(0)
             if page_url in visited:
@@ -721,6 +750,7 @@ async def fetch_rss_feed(
         from tldw_Server_API.app.core.http_client import afetch
         resp = None
         status = 0
+        afetch = _job_fetch(afetch)
         resp_headers: dict[str, Any] = {}
         text = ""
         try:

@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_reposi
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
+from tldw_Server_API.app.core.exceptions import NetworkError
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
@@ -58,6 +59,7 @@ from tldw_Server_API.app.core.Watchlists.briefing_contract import (
     get_briefing_contract,
 )
 from tldw_Server_API.app.core.Watchlists.content_alerts import evaluate_content_alert_rules_for_item
+from tldw_Server_API.app.core.Watchlists.fetch_controls import FetchDeferred, FetchStopped, RunFetchControls
 from tldw_Server_API.app.core.Watchlists.fetchers import (
     fetch_rss_feed,
     fetch_rss_feed_history,
@@ -771,8 +773,6 @@ async def run_watchlist_job(
         )
         sources = [src for src in in_scope if src.active]
 
-        items_found = 0
-        items_ingested = 0
         # Allow tags on source to flow into ingestion keywords
         def _keywords_for_source(sr: SourceRow) -> list[str]:
             try:
@@ -824,15 +824,22 @@ async def run_watchlist_job(
         history_used = False
         source_statuses = _paused_source_statuses(in_scope)
 
-        for src in sources:
+        controls = RunFetchControls(job, lambda: _run_is_cancelled(db, run.id))
+        completed: dict[int, dict[str, Any]] = {}
+
+        async def _article(url: str) -> dict[str, Any] | None:
+            return await controls.fetch(url, lambda: _maybe_await(fetch_site_article(url)))
+
+        async def _process_source(src: SourceRow) -> None:
+            nonlocal _debug_count, history_pages_total, history_any_stop, history_used
             source_companion_events: list[dict[str, Any]] = []
-            source_items_found_start = items_found
-            source_items_ingested_start = items_ingested
+            items_found = 0
+            items_ingested = 0
             source_status = "ok"
             source_error: str | None = None
             if _run_is_cancelled(db, run.id):
                 logger.info(f"watchlists.run_cancelled: stopping run {run.id} before source {getattr(src, 'id', '?')}")
-                break
+                return
             try:
                 src_type = (src.source_type or "").lower()
                 if src_type == "forum":
@@ -840,9 +847,9 @@ async def run_watchlist_job(
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
                             db.update_source_scrape_meta(int(src.id), last_scraped_at=_utcnow_iso(), status="forum_disabled")
                         source_status = "forum_disabled"
-                        continue
+                        return
                     if not test_mode:
-                        await asyncio.sleep(_forum_delay_seconds())
+                        await controls.forum_delay(_forum_delay_seconds())
                 # Defer source if Retry-After previously set and not elapsed
                 if getattr(src, "defer_until", None):
                     try:
@@ -852,7 +859,7 @@ async def run_watchlist_job(
                         if now_utc < defer_dt:
                             # still deferred
                             source_status, source_error = _deferred_source_outcome(src)
-                            continue
+                            return
                         # past due: clear defer
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
                             db.clear_source_defer_until(int(src.id))
@@ -1042,23 +1049,22 @@ async def run_watchlist_job(
                                 **_check_outcome(src, "not_modified"),
                             )
                         source_status = "not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"
-                        continue
+                        return
                     if status == 429:
                         # Defer per Retry-After
                         ra = res.get("retry_after")
                         if isinstance(ra, int) and ra > 0:
-                            from datetime import timedelta
                             until = (datetime.utcnow().replace(tzinfo=timezone.utc) + timedelta(seconds=ra)).isoformat()
                             with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
                                 db.update_source_scrape_meta(int(src.id), status="deferred", defer_until=until)
                         source_status = "deferred"
-                        continue
+                        return
                     if status // 100 != 2:
                         # error path — track consecutive errors and apply backoff
                         source_status = f"error:{status}"
                         source_error = _safe_source_error_text(res.get("error") or f"HTTP {status}")
                         source_error = _record_failed_check(db, src, source_status, source_error)
-                        continue
+                        return
 
                     processing_failure_count = 0
                     # Accumulate history counters for run stats when applicable
@@ -1181,8 +1187,8 @@ async def run_watchlist_job(
                                     "content": feed_text,
                                     "author": it.get("author"),
                                 }
-                        if article is None:
-                            article = None if test_mode else await _maybe_await(fetch_site_article(link))
+                        if article is None and not test_mode:
+                            article = await _article(link)
                         if article is None and test_mode:
                             # In tests, fall back to summary as content
                             article = {
@@ -1328,7 +1334,7 @@ async def run_watchlist_job(
 
                     if processing_failure_count:
                         source_status, source_error = _processing_failure_outcome(
-                            processing_failure_count, items_ingested - source_items_ingested_start
+                            processing_failure_count, items_ingested
                         )
                     if not _run_is_cancelled(db, run.id):
                         # A failed item must remain fetchable on the next real retry.
@@ -1408,7 +1414,7 @@ async def run_watchlist_job(
 
                     if not urls_to_fetch:
                         source_status = "skipped:no_urls"
-                        continue
+                        return
 
                     skip_article_fetch = bool(scrape_rules.get("skip_article_fetch")) if isinstance(scrape_rules, dict) else False
 
@@ -1452,7 +1458,7 @@ async def run_watchlist_job(
                             if test_mode:
                                 article = {"title": src.name or "Untitled", "url": page_url, "content": "", "author": None}
                             else:
-                                article = await _maybe_await(fetch_site_article(page_url))
+                                article = await _article(page_url)
                         if (not article or not article.get("content")) and prefetch:
                             article = article or {}
                             article["title"] = article.get("title") or prefetch.get("title") or src.name
@@ -1681,8 +1687,17 @@ async def run_watchlist_job(
                 else:
                     # Unknown type - skip
                     source_status = "skipped:unknown_type"
-                    continue
-            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as e:
+                    return
+            except FetchStopped:
+                source_status = "cancelled"
+            except FetchDeferred as deferred:
+                source_status = "deferred"
+                if deferred.seconds:
+                    now = datetime.now(timezone.utc)
+                    remaining = (datetime.max.replace(tzinfo=timezone.utc) - now).days * 86400
+                    until = now + timedelta(seconds=min(deferred.seconds, remaining))
+                    db.update_source_scrape_meta(int(src.id), status=source_status, defer_until=until.isoformat())
+            except (*_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS, NetworkError) as e:
                 logger.debug(
                     "Source processing failed (id={}) error_type={}",
                     getattr(src, "id", "?"),
@@ -1692,16 +1707,14 @@ async def run_watchlist_job(
                 source_error = _safe_source_error_text(e) or type(e).__name__
                 source_error = _record_failed_check(db, src, source_status, source_error)
             finally:
-                source_statuses.append(
-                    {
-                        "source_id": int(getattr(src, "id", 0) or 0),
-                        "name": getattr(src, "name", None),
-                        "status": source_status,
-                        "error": source_error,
-                        "items_found": max(0, items_found - source_items_found_start),
-                        "items_ingested": max(0, items_ingested - source_items_ingested_start),
-                    }
-                )
+                completed[int(src.id)] = {
+                    "source_id": int(src.id),
+                    "name": src.name,
+                    "status": source_status,
+                    "error": source_error,
+                    "items_found": items_found,
+                    "items_ingested": items_ingested,
+                }
                 if companion_activity_db is not None and source_companion_events:
                     try:
                         companion_activity_db.insert_companion_activity_events_bulk(
@@ -1715,6 +1728,10 @@ async def run_watchlist_job(
                             exc,
                         )
 
+        await controls.process(sources, _process_source)
+        source_statuses.extend(completed[src.id] for src in sources if src.id in completed)
+        items_found = sum(entry["items_found"] for entry in completed.values())
+        items_ingested = sum(entry["items_ingested"] for entry in completed.values())
         run_status, source_errors = _run_outcome(source_statuses, items_ingested)
         stats = {
             "items_found": items_found,
