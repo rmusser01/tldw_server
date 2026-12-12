@@ -2,11 +2,12 @@ import React from "react"
 import { ConfigProvider } from "antd"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
-import { createInstance } from "i18next"
+import { createInstance, type ResourceLanguage } from "i18next"
 import { I18nextProvider } from "react-i18next"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import commonEn from "@/assets/locale/en/common.json"
 import settingsEn from "@/assets/locale/en/settings.json"
+import * as states from "@/design-system/states"
 import ICUWithInterpolation from "@/i18n/icu-format"
 import { apiSend } from "@/services/api-send"
 import { PromptPageErrorBoundary } from "../../../PromptPageErrorBoundary"
@@ -28,11 +29,11 @@ let client: QueryClient | undefined
 const envelope = (data: unknown) => ({ ok: true, status: 200, data: { success: true, data } })
 const calls = () => vi.mocked(apiSend).mock.calls.map(([request]) => request)
 
-async function mount() {
+async function mount(common: ResourceLanguage = commonEn) {
   const i18n = createInstance()
   await i18n.use(ICUWithInterpolation).init({
     lng: "en", fallbackLng: false, ns: ["settings", "common"], defaultNS: "settings",
-    resources: { en: { common: commonEn, settings: settingsEn } },
+    resources: { en: { common, settings: settingsEn } },
     interpolation: { escapeValue: false }
   })
   expect(i18n.t("managePrompts.studio.optimizations.progress.title")).toBe("Optimization Progress")
@@ -48,6 +49,12 @@ async function mount() {
       </ConfigProvider>
     </I18nextProvider>
   )
+}
+
+async function findBestScoreValue() {
+  return (await screen.findByText("Best Score"))
+    .closest(".ant-statistic")
+    ?.querySelector<HTMLElement>(".ant-statistic-content")
 }
 
 beforeEach(() => {
@@ -98,6 +105,25 @@ describe("optimization progress with real English resources and ICU", () => {
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50")
     expect(screen.getByText("Unavailable")).toBeInTheDocument()
     expect(screen.queryByTestId("prompts-error-boundary")).not.toBeInTheDocument()
+  })
+
+  it("uses the canonical fallback without a percent suffix or score color when Best Score is missing", async () => {
+    vi.spyOn(states, "UNAVAILABLE_STATE_LABEL", "get").mockReturnValue("Registry unavailable")
+    await mount({})
+    const value = await findBestScoreValue()
+    expect(value?.textContent).toBe("Registry unavailable")
+    expect(value?.style.color).toBe("")
+  })
+
+  it("prefers the translated unavailable label for a missing Best Score", async () => {
+    await mount({ ...commonEn, unavailable: "Score non disponible" })
+    expect((await findBestScoreValue())?.textContent).toBe("Score non disponible")
+  })
+
+  it("renders a stored zero Best Score as a percentage", async () => {
+    detail = { ...pending, final_metrics: { score: 0 } }
+    await mount()
+    expect((await findBestScoreValue())?.textContent).toBe("0.0%")
   })
 
   it("renders completed stored scores, iteration evidence and interpolated saved prompt", async () => {

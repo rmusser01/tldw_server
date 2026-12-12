@@ -266,17 +266,17 @@ describe("StarterListsBrowser", () => {
     )
 
     const errorAlert = await screen.findByTestId("starter-lists-error")
-    expect(errorAlert).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("starter-lists-retry"))
+    expect(errorAlert).toHaveAttribute("data-ds-component", "Alert")
+    fireEvent.click(within(errorAlert).getByRole("button", { name: "Retry" }))
 
     await waitFor(() => {
       expect(screen.getByTestId("starter-pack-card-world-news")).toBeInTheDocument()
     })
 
     // Expect "N already added" badge using in_watchlist_count when activeWatchlist is set
-    expect(screen.getByTestId("starter-pack-added-badge-world-news")).toHaveTextContent(
-      "1 already added"
-    )
+    const addedBadge = screen.getByTestId("starter-pack-added-badge-world-news")
+    expect(addedBadge).toHaveAttribute("data-ds-component", "Badge")
+    expect(addedBadge).toHaveTextContent("1 already added")
     expect(
       screen.queryByTestId("starter-pack-added-badge-cybersecurity-osint")
     ).not.toBeInTheDocument()
@@ -322,8 +322,17 @@ describe("StarterListsBrowser", () => {
     expect(nprCheckbox.checked).toBe(true)
     expect(screen.getByTestId("starter-pack-selected-count")).toHaveTextContent("1 of 2 selected")
 
-    expect(screen.getByText("In this watchlist")).toBeInTheDocument()
-    expect(screen.getByText("In another watchlist")).toBeInTheDocument()
+    expect(screen.getByText("In this watchlist")).toHaveAttribute(
+      "data-ds-variant",
+      "secondary"
+    )
+    expect(screen.getByText("In another watchlist")).toHaveAttribute(
+      "data-ds-variant",
+      "info"
+    )
+    expect(
+      within(screen.getByTestId("starter-feed-row-0")).getByText("Paywall-free")
+    ).toHaveAttribute("data-ds-variant", "success")
 
     // Select all / Deselect all convenience controls
     fireEvent.click(screen.getByTestId("starter-pack-select-all"))
@@ -344,7 +353,9 @@ describe("StarterListsBrowser", () => {
 
     const applyButton = screen.getByTestId("starter-pack-apply-button")
     expect(applyButton).toBeDisabled()
-    expect(screen.getByTestId("starter-pack-all-added-note")).toHaveTextContent(
+    const allAddedNote = screen.getByTestId("starter-pack-all-added-note")
+    expect(allAddedNote).toHaveAttribute("data-ds-component", "Alert")
+    expect(allAddedNote).toHaveTextContent(
       "All feeds in this pack are already in this watchlist"
     )
 
@@ -576,7 +587,10 @@ describe("StarterListsBrowser", () => {
 
     fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
 
-    expect(await screen.findByTestId("starter-pack-apply-error")).toBeInTheDocument()
+    expect(await screen.findByTestId("starter-pack-apply-error")).toHaveAttribute(
+      "data-ds-component",
+      "Alert"
+    )
     expect(screen.getByTestId("starter-pack-watchlist-name")).toHaveValue(
       "My Custom World List"
     )

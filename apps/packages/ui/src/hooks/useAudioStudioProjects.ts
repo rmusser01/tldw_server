@@ -61,6 +61,37 @@ export const useAudioStudioArtifacts = (projectId: string | null) => {
   });
 };
 
+export const useArchivedAudioStudioProjects = () => {
+  const session = useAudioStudioSession();
+  return useQuery({
+    queryKey: [...audioStudioProjectQueryKeys.projects(), "archived", session?.ownerKey],
+    queryFn: () => audioStudioService.listAudioStudioProjects({ archivedOnly: true }, session?.options),
+  });
+};
+
+export const useArchiveAudioStudioProject = () => {
+  const session = useAudioStudioSession();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ projectId, baseRevisionId }: { projectId: string; baseRevisionId: string }) => {
+      const archived = await audioStudioService.archiveAudioStudioProject(projectId, baseRevisionId, session?.options);
+      session?.options.assertCurrent?.();
+      await queryClient.cancelQueries({ queryKey: audioStudioProjectQueryKeys.projects() });
+      session?.options.assertCurrent?.();
+      const store = useAudioStudioStore.getState();
+      const project = store.projects.find((row) => row.project_id === projectId);
+      if (project) store.upsertProjectFromServer({
+        ...project,
+        status: "archived",
+        revision_id: archived.current_revision_id,
+        current_revision_id: archived.current_revision_id,
+      });
+      if (store.activeProjectId === projectId) store.setActiveProjectId(null);
+      return archived;
+    },
+  });
+};
+
 export const useCreateAudioStudioProject = () => {
   const session = useAudioStudioSession();
   const queryClient = useQueryClient();

@@ -1,6 +1,6 @@
 # ADR-149: Persona video packs require a reviewed raster fallback
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-04
 **Decision owner:** Persona Visuals maintainers
 **Related task:** TASK-15058.1

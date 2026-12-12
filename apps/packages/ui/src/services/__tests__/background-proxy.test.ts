@@ -1487,6 +1487,42 @@ describe("background proxy fallback safety", () => {
     )
   })
 
+  it("sends all Ready audio operations through the verified direct owner scope", async () => {
+    mocks.runtimeId = null
+    const serverUrl = "https://api.example.test"
+    const ownerId = 7
+    declareManualScope(serverUrl, ownerId)
+    mocks.tldwRequest.mockImplementation(async ({ path, method }) => ({
+      ok: true, status: 200, data: { path, method }
+    }))
+    const { changeSectionReady, reviewReadyExport, queueReadyExport, getReadyExportJob } =
+      await import("@/services/audio-studio")
+    const options = { requestScope: {
+      config: { serverUrl, authMode: "multi-user" as const, authSource: "manual" as const },
+      userId: ownerId
+    } }
+    const prefix = "/api/v1/audio-studio/projects/p1"
+    const editor = `${prefix}/sections/section1/editor/ready` as const
+    const readyExport = `${prefix}/ready-export` as const
+    await expect(changeSectionReady("p1", "section1", {
+      artifact_id: "a1", request_key: "ready-change-key", expected_audio_state_version: 1
+    }, options)).resolves.toEqual({ path: editor, method: "PUT" })
+    await expect(reviewReadyExport("p1", [], options))
+      .resolves.toEqual({ path: `${readyExport}/review`, method: "POST" })
+    await expect(queueReadyExport("p1", {
+      review_id: "review", idempotency_key: "queue-ready-key", omitted_section_ids: []
+    }, options)).resolves.toEqual({ path: readyExport, method: "POST" })
+    await expect(getReadyExportJob("p1", "archived-job", options))
+      .resolves.toEqual({ path: `${readyExport}/jobs/archived-job`, method: "GET" })
+
+    const { bgRequest } = await importProxy()
+    const servicePromptConfig = { ...options.requestScope.config, expectedUserId: ownerId }
+    await expect(bgRequest({ path: editor, method: "DELETE", servicePromptConfig })).rejects.toThrow(/can only be used/)
+    await expect(bgRequest({ path: `${readyExport}/review`, method: "GET", servicePromptConfig })).rejects.toThrow(/can only be used/)
+    await expect(bgRequest({ path: `${readyExport}/jobs/archived-job`, method: "POST", servicePromptConfig })).rejects.toThrow(/can only be used/)
+    expect(mocks.tldwRequest).toHaveBeenCalledTimes(4)
+  })
+
   it("does not bypass extension messaging for unrelated audio-studio arrayBuffer requests", async () => {
     const buffer = new Uint8Array([4, 5, 6]).buffer
     mocks.sendMessage.mockResolvedValue({

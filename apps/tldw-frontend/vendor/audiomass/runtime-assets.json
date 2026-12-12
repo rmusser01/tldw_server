@@ -1,0 +1,13 @@
+{
+  "scripts": [
+    "app.js",
+    "contextmenu.js",
+    "oneup.js",
+    "state.js",
+    "tldw-pcm.js",
+    "multitrack.js",
+    "tldw-bridge.js"
+  ],
+  "styles": ["main.css", "frame.css"],
+  "notices": ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+}

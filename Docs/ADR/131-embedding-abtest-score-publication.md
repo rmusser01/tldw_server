@@ -5,7 +5,7 @@
 **Backfilled from:** Not backfilled
 **Decision owner:** Evaluations maintainers, pending review
 **Related tasks:** TASK-15721.2421 and TASK-15721.2422
-**Related guide:** [Embedding A/B testing](../Evals/Embeddings_ABTest.md)
+**Related guide:** [Embedding A/B testing](https://tldwproject.com/server/docs/Evaluations/Embeddings_ABTest/)
 
 ## Decision
 

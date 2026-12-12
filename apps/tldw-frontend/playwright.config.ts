@@ -92,6 +92,18 @@ export default defineConfig({
       use: { ...devices['Desktop Safari'] },
     },
     {
+      name: 'audiomass-firefox',
+      testDir: 'e2e/workflows',
+      testMatch: 'audio-studio-audiomass-*.spec.ts',
+      use: { ...devices['Desktop Firefox'] },
+    },
+    {
+      name: 'audiomass-webkit',
+      testDir: 'e2e/workflows',
+      testMatch: 'audio-studio-audiomass-*.spec.ts',
+      use: { ...devices['Desktop Safari'] },
+    },
+    {
       name: 'tier-1',
       testDir: 'e2e/workflows/tier-1-critical',
       use: { ...devices['Desktop Chrome'] },

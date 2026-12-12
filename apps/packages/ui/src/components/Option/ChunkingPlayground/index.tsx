@@ -14,7 +14,6 @@ import {
   Collapse,
   Switch,
   Divider,
-  Alert,
   Spin,
   Typography,
   Upload,
@@ -23,6 +22,7 @@ import {
 import type { UploadProps } from "antd"
 import { UploadOutlined, ScissorOutlined, SaveOutlined, DownloadOutlined } from "@ant-design/icons"
 import { useQuery } from "@tanstack/react-query"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useDesktop } from "@/hooks/useMediaQuery"
 
 import {
@@ -772,14 +772,14 @@ export const ChunkingPlayground: React.FC<ChunkingPlaygroundProps> = ({
                   <div className="space-y-3">
                     {ocrBackendsErrorMessage ? (
                       <Alert
-                        type="warning"
-                        showIcon
+                        variant="warning"
                         title={t(
                           "settings:chunkingPlayground.ocrBackendsError",
                           "Failed to load OCR backends"
                         )}
-                        description={ocrBackendsErrorMessage}
-                      />
+                      >
+                        {ocrBackendsErrorMessage}
+                      </Alert>
                     ) : null}
                     <Form layout="vertical" size="small">
                       <Form.Item
@@ -1211,8 +1211,7 @@ export const ChunkingPlayground: React.FC<ChunkingPlaygroundProps> = ({
 
                     {templatesError && (templatesError as Error)?.message && (
                       <Alert
-                        type="warning"
-                        showIcon
+                        variant="warning"
                         title={(templatesError as Error)?.message}
                       />
                     )}
@@ -1339,10 +1338,11 @@ export const ChunkingPlayground: React.FC<ChunkingPlaygroundProps> = ({
       {/* Error display */}
       {error && (
         <Alert
-          type="error"
+          variant="error"
           title={error}
-          closable
-          onClose={() => setError(null)}
+          dismissible
+          dismissLabel={t("common:close", "Close")}
+          onDismiss={() => setError(null)}
         />
       )}
 

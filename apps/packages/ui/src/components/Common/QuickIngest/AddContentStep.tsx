@@ -1,4 +1,5 @@
 import { Badge, Alert as DesignSystemAlert } from "@/components/ui/primitives"
+import { READY_STATE_LABEL } from "@/design-system"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { PlaylistPreflightResult } from "@/services/tldw/playlist-preflight"
@@ -1031,7 +1032,7 @@ function SourceQueue({ items, eligibility, repairId, processingItems, setItems, 
     counts.outside && qi("source.outsideCount", "{{count}} outside this run", { count: counts.outside }),
   ].filter(Boolean).join(" · ")
   const rowLabels = {
-    ready: qi("source.ready", "Ready"),
+    ready: qi("source.ready", READY_STATE_LABEL),
     duplicate: qi("source.duplicate", "Duplicate · skipped"),
     invalid: qi("source.invalid", "Invalid · skipped"),
     unselected: qi("source.unselected", "Unselected · skipped"),

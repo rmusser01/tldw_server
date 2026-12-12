@@ -2,6 +2,7 @@ import React from "react"
 import { Button, Checkbox } from "antd"
 import { useTranslation } from "react-i18next"
 
+import { UNAVAILABLE_STATE_LABEL } from "@/design-system/states"
 import {
   asPersonaVisualStateId,
   isPersonaVisualBuiltinStateId,
@@ -100,7 +101,7 @@ export function PersonaVideoPackReview({ pack, manifest, sectionRef, confirmatio
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
             <dt>{copy("rasterAnimation", "Raster animation")}</dt>
             <dd className="break-words text-text">
-              {fallback?.animationId ?? copy("missingFallback", "Unavailable")}
+              {fallback?.animationId ?? copy("missingFallback", UNAVAILABLE_STATE_LABEL)}
               {!mappedFallback && fallback ? (
                 <span className="block text-text-muted">{copy("idleFallback", "Uses the idle raster.")}</span>
               ) : null}
@@ -108,7 +109,7 @@ export function PersonaVideoPackReview({ pack, manifest, sectionRef, confirmatio
             <dt>{copy("videoClip", "Video clip")}</dt>
             <dd className="break-words text-text">{video
               ? video.original_filename || video.id
-              : clip ? copy("missingClip", "Unavailable") : copy("noClip", "Raster only")}</dd>
+              : clip ? copy("missingClip", UNAVAILABLE_STATE_LABEL) : copy("noClip", "Raster only")}</dd>
             {animationId ? <>
               <dt>{copy("videoAnimation", "Video animation")}</dt>
               <dd className="break-words text-text">{animationId}</dd>
