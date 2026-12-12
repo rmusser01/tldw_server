@@ -110,7 +110,7 @@ export function applyThemeTokens(tokens: ThemeColorTokens, theme: ThemeDefinitio
     style.setProperty(cssVar, readableForeground(tokens[key]))
   }
 
-  // Text shades that stay readable on their own /10 tints (#3124).
+  // Text shades that stay readable on their own /10, /15 and /20 tints (#3124, W5-7).
   for (const [cssVar, value] of textOnTintTokens(tokens)) {
     style.setProperty(cssVar, value)
   }
