@@ -20,9 +20,7 @@ URL = "http://93.184.216.34/submit"
         (hc.RetryPolicy(attempts=2, retry_on_methods=("POST",), backoff_base_ms=1), 2),
     ],
 )
-def test_sync_post_replay_requires_permission(
-    failure: str, policy: hc.RetryPolicy, attempts: int
-) -> None:
+def test_sync_post_replay_requires_permission(failure: str, policy: hc.RetryPolicy, attempts: int) -> None:
     """A server can commit the payload even when its response is unusable."""
     applied: list[bytes] = []
 
@@ -33,9 +31,11 @@ def test_sync_post_replay_requires_permission(
         return httpx.Response(302)
 
     with hc.create_client(transport=httpx.MockTransport(accept)) as client:
-        with pytest.raises(hc.NetworkError):
+        with pytest.raises(hc.NetworkError) as exc:
             hc.fetch(method="POST", url=URL, client=client, data={"change": "1"}, retry=policy)
 
+    expected = "ReadError" if failure == "lost-response" else "Redirect without Location header"
+    assert str(exc.value) == expected
     assert applied == [b"change=1"] * attempts
 
 
@@ -67,9 +67,10 @@ async def test_async_post_lost_response_replay_is_bounded(
         client = hc.create_async_client(transport=httpx.MockTransport(accept))
 
     async with client:
-        with pytest.raises(hc.NetworkError):
+        with pytest.raises(hc.NetworkError) as exc:
             await hc.afetch(method="POST", url=URL, client=client, content=b"change", retry=policy)
 
+    assert str(exc.value) == ("ReadError" if backend == "httpx" else "ServerDisconnectedError")
     assert applied == [b"change"] * (3 if opt_in else 1)
 
 
