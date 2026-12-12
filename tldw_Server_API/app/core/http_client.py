@@ -4968,8 +4968,10 @@ def _fetch_httpx_response(
                         with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                             resp.close()
                         if not location:
-                            if attempt == attempts:
-                                raise NetworkError("Redirect without Location header")  # noqa: TRY003
+                            error = NetworkError("Redirect without Location header")
+                            should, _ = _should_retry(method, None, error, retry)
+                            if not should or attempt == attempts:
+                                raise error
                             delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
                             _retry_sleep(delay)
                             sleep_s = delay
