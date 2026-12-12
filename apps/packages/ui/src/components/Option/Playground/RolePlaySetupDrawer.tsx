@@ -816,7 +816,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             (settingsAccepted
               ? t(
                   "playground:composer.rolePlayScenePartialSaveError",
-                  "Identity and behavior were applied, but scene settings could not be saved. Your draft is still here; retry Apply."
+                  "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
                 )
               : t(
                   "playground:composer.rolePlayApplyError",
@@ -1184,7 +1184,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             "Character defaults are unavailable. You can still edit and save this scene.")}</p>
         ) : null}
         <section
-          aria-label={t("playground:composer.rolePlayLayers", "Role-play layers")}
+          aria-label={t("playground:composer.characterSceneSections", "Character & scene sections")}
           className="space-y-2 rounded-md border border-border bg-surface p-3">
           <div className="grid gap-3">
             <div className="space-y-1">

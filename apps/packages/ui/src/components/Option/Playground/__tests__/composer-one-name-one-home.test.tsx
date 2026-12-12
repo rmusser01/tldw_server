@@ -350,6 +350,24 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(focusedOnOpen).toBe(screen.getByRole("button", { name: "Modes" }))
   })
 
+  it("keeps role-play-era names out of the sheet's copy", () => {
+    const composer = readLocale("playground.json").composer
+    for (const gone of ["rolePlayLayers", "rolePlayRestoreError", "resetGeneration", "previewChanges", "sceneDetails"])
+      expect(composer).not.toHaveProperty(gone)
+    const offenders: string[] = []
+    const walk = (value: unknown, key: string) => {
+      if (typeof value === "string") {
+        if (/drawer|Identity and behavior were applied/i.test(value)) offenders.push(`${key} = ${value}`)
+      } else if (value && typeof value === "object") {
+        for (const [child, nested] of Object.entries(value)) walk(nested, `${key}.${child}`)
+      }
+    }
+    walk(composer, "composer")
+    expect(offenders).toEqual([])
+    const sheet = readFileSync(path.resolve(srcRoot, "components/Option/Playground/RolePlaySetupDrawer.tsx"), "utf8")
+    expect(sheet).not.toMatch(/Identity and behavior were applied|Role-play layers/)
+  })
+
   it("keeps character, scene and avatar in one Character & scene home", () => {
     const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
     const source = (file: string) =>

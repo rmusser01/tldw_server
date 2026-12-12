@@ -285,7 +285,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
           <p className="text-xs text-text-muted">
             {characterNote.saved
               ? t("playground:instructions.characterReplaces", {
-                  defaultValue: "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it.",
+                  defaultValue: "In a character chat like this, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it.",
                   name: characterNote.name
                 })
               : t("playground:instructions.characterAfter", {
@@ -298,7 +298,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
           <p className="text-xs text-text-muted">
             {t(
               "playground:instructions.savedPromptAsTyped",
-              "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
+              "A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions."
             )}
           </p>
         ) : null}

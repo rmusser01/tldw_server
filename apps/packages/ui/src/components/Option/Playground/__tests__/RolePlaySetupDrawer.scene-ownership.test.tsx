@@ -234,7 +234,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
     const f = renderDrawer(onApply)
     await stageAndApply()
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "scene settings could not be saved"
+      "the scene couldn't be saved"
     )
     expect(io.values.get(ownedKey(target))).toEqual(newer)
     expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue(
@@ -272,7 +272,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
       const f = renderDrawer(onApply)
       await stageAndApply()
       expect(await screen.findByRole("alert")).toHaveTextContent(
-        "scene settings could not be saved"
+        "the scene couldn't be saved"
       )
       fireEvent.click(
         screen.getByRole("button", { name: "Review saved scene" })
@@ -294,7 +294,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
       )
       if (changedAgain) {
         expect(await screen.findByRole("alert")).toHaveTextContent(
-          "scene settings could not be saved"
+          "the scene couldn't be saved"
         )
         expect(io.values.get(ownedKey(target))).toEqual(newest)
         expect(f.onClose).not.toHaveBeenCalled()
@@ -384,7 +384,7 @@ describe("actual role-play Scene ownership and original-read Save", () => {
       await stageAndApply()
       if (conflict) {
         expect(await screen.findByRole("alert")).toHaveTextContent(
-          "scene settings could not be saved"
+          "the scene couldn't be saved"
         )
         expect(io.values.get(ownedKey(destination!))).toMatchObject({
           value: foreignScene,

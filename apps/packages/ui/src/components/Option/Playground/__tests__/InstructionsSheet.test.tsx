@@ -141,15 +141,16 @@ describe("InstructionsSheet", () => {
     expect(box().value).toBe("Half-written rules")
   })
 
-  it("says a saved character chat's prompt is replaced", () => {
+  it("says the instructions replace the character's prompt without calling the chat saved", () => {
     renderSheet({
       characterNote: { name: "Ada", saved: true },
       defaultText: "Be kind.",
       current: { typedText: "Speak plainly.", templateId: null, libraryId: null }
     })
     expect(
-      screen.getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+      screen.getByText("In a character chat like this, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
     ).toBeInTheDocument()
+    expect(screen.queryByText(/saved character chat/i)).toBeNull()
     expect(screen.queryByText(/Also sent first/)).toBeNull()
   })
 
@@ -167,7 +168,7 @@ describe("InstructionsSheet", () => {
     fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
     fireEvent.click(within(rowOf("Research brief")).getByRole("button", { name: "Use" }))
     expect(
-      screen.getByText("A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions.")
+      screen.getByText("A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions.")
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     await vi.waitFor(() => expect(props.onClose).toHaveBeenCalled())

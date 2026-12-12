@@ -1007,8 +1007,8 @@
   "composer_rolePlayPreview": {
     "message": "Role-play preview"
   },
-  "composer_rolePlayLayers": {
-    "message": "Role-play layers"
+  "composer_characterSceneSections": {
+    "message": "Character & scene sections"
   },
   "composer_rolePlaySaveError": {
     "message": "Scene settings could not be saved. Your draft is still here; retry Apply."
@@ -1016,8 +1016,8 @@
   "composer_rolePlayApplyError": {
     "message": "Settings could not be applied. Your draft is still here; retry Apply."
   },
-  "composer_rolePlayRestoreError": {
-    "message": "Settings could not be applied, and the previous scene could not be restored. Keep this drawer open and retry Apply."
+  "composer_rolePlayScenePartialSaveError": {
+    "message": "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
   },
   "composer_behaviorDefault": {
     "message": "Default"
@@ -1030,9 +1030,6 @@
   },
   "composer_clearBehavior": {
     "message": "Clear behavior"
-  },
-  "composer_resetGeneration": {
-    "message": "Reset generation"
   },
   "composer_sceneEnabled": {
     "message": "Scene enabled"
@@ -4703,17 +4700,11 @@
   "composer_advancedCustomization": {
     "message": "Advanced customization"
   },
-  "composer_previewChanges": {
-    "message": "Preview changes"
-  },
   "composer_previewCurrent": {
     "message": "Current"
   },
   "composer_previewAfterApplying": {
     "message": "After applying"
-  },
-  "composer_sceneDetails": {
-    "message": "Scene details"
   },
   "cockpit_collapseContextSidechannel": {
     "message": "Hide context"
@@ -5305,13 +5296,13 @@
     "message": "{{name}}'s own prompt"
   },
   "instructions_characterReplaces": {
-    "message": "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
+    "message": "In a character chat like this, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
   },
   "instructions_characterAfter": {
     "message": "{{name}}'s prompt is sent after these instructions."
   },
   "instructions_savedPromptAsTyped": {
-    "message": "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
+    "message": "A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions."
   },
   "instructions_sourceTyped": {
     "message": "Typed"

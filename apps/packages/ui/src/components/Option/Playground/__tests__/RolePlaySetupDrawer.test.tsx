@@ -554,6 +554,13 @@ describe("RolePlaySetupDrawer", () => {
     expect(screen.getByRole("textbox", { name: "Scene notes" })).toBeVisible()
   })
 
+  it("names its sections Character & scene", async () => {
+    renderDrawer()
+    expect(
+      await screen.findByRole("region", { name: "Character & scene sections" })
+    ).toBeInTheDocument()
+  })
+
   it("opens Saved setups from the footer", async () => {
     renderDrawer({
       onSavedSetupDraftNameChange: vi.fn(),
@@ -762,7 +769,7 @@ describe("RolePlaySetupDrawer", () => {
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await screen.findByText(
-      /Identity and behavior were applied, but scene settings could not be saved/
+      /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
     )
     view.rerender(
       <RolePlaySetupDrawer
@@ -774,7 +781,7 @@ describe("RolePlaySetupDrawer", () => {
     await waitFor(() =>
       expect(
         screen.queryByText(
-          /Identity and behavior were applied, but scene settings could not be saved/
+          /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
         )
       ).not.toBeInTheDocument()
     )
@@ -1337,7 +1344,7 @@ describe("RolePlaySetupDrawer", () => {
     renderDrawer({ onApply, onClose })
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
-    await screen.findByText(/Identity and behavior were applied, but scene settings could not be saved/)
+    await screen.findByText(/The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./)
     expect(onApply).toHaveBeenCalledTimes(1)
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -1457,7 +1464,7 @@ describe("RolePlaySetupDrawer", () => {
       await new Promise((resolve) => setTimeout(resolve, 30))
     })
     await screen.findByText(
-      /Identity and behavior were applied, but scene settings could not be saved/
+      /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
     )
     expect(screen.getByLabelText("Scene notes")).toHaveValue(
       "Keep my edited scene after detachment"
