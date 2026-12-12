@@ -222,7 +222,9 @@ async def _sandbox_startup() -> None:
 async def _sandbox_shutdown() -> None:
     with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
         _sandbox_default.sandbox_service.shutdown()
-    await asyncio.to_thread(get_hub().stop_redis_fanout)
+    hub = get_hub()
+    if hub.get_redis_status()["enabled"]:
+        await asyncio.to_thread(hub.stop_redis_fanout)
 
 _SANDBOX_WS_QUOTA_LOCK = threading.Lock()
 _SANDBOX_WS_ACTIVE_TOTAL = 0
