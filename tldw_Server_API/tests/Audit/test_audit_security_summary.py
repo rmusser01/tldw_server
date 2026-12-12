@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 
 from tldw_Server_API.app.core.Audit import unified_audit_service as audit
-from tldw_Server_API.app.core.DB_Management.audit_security_summary import read_security_summary
+from tldw_Server_API.app.core.DB_Management.audit_store import read_security_summary
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -21,12 +21,15 @@ async def service(
 ) -> AsyncIterator[audit.UnifiedAuditService]:
     """Exercise both real storage layouts at a pinned risk threshold."""
     monkeypatch.setattr(audit, "HIGH_RISK_SCORE", 70)
+    target = tmp_path / "summary.db"
+    monkeypatch.setenv("AUDIT_SHARED_DB_PATH", str(target))
     instance = audit.UnifiedAuditService(
-        db_path=str(tmp_path / "summary.db"),
+        db_path=None if request.param == "shared" else str(target),
         storage_mode=request.param,
         enable_pii_detection=False,
         enable_risk_scoring=False,
     )
+    assert instance.db_path == target.resolve()
     await instance.initialize(start_background_tasks=False)
     try:
         yield instance
