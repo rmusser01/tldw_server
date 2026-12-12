@@ -246,11 +246,17 @@ def evaluate_content_alert_rules_for_item(
     watchlist_id: int,
     item: ScrapedItemRow,
     notifier: _Notifier | None = None,
+    source: SourceRow | None = None,
+    rules: tuple[WatchlistContentAlertRuleRow, ...] | None = None,
 ) -> list[WatchlistContentAlertRow]:
     """Evaluate enabled content alert rules for a recorded Watchlist item."""
     try:
-        source = db.get_source(int(item.source_id))
-        rules, _ = db.list_content_alert_rules(int(watchlist_id), enabled=True, limit=1000, offset=0)
+        if source is None:
+            source = db.get_source(int(item.source_id))
+        if source.id != item.source_id or str(source.user_id) != str(db.user_id):
+            return []
+        if rules is None:
+            rules = db.snapshot_content_alert_rules(watchlist_id)
     except _CONTENT_ALERT_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug("watchlist content alert setup skipped: {}", type(exc).__name__)
         return []
@@ -263,6 +269,8 @@ def evaluate_content_alert_rules_for_item(
     active_notifier = notifier
     for rule in rules:
         try:
+            if rule.watchlist_id != watchlist_id or str(rule.user_id) != str(db.user_id):
+                continue
             metadata = _loads_object(rule.metadata_json)
             expiry = parse_alert_expiry(metadata)
             if expiry is not None and expiry <= datetime.now(timezone.utc):
@@ -273,23 +281,15 @@ def evaluate_content_alert_rules_for_item(
             if match is None:
                 continue
             start, end, matched_text = match
-            dedupe_key = f"watchlist_content_alert:{int(watchlist_id)}:{int(rule.id)}:{int(item.id)}"
-            if db.content_alert_duplicate_exists(dedupe_key):
-                continue
-            alert = db.create_content_alert(
-                watchlist_id=int(watchlist_id),
-                rule_id=int(rule.id),
-                item_id=int(item.id),
-                run_id=int(item.run_id),
-                job_id=int(item.job_id),
-                source_id=int(item.source_id),
-                severity=rule.severity,
-                title=item.title,
+            alert = db.accept_content_alert_match(
+                rule=rule,
+                item=item,
                 snippet=_snippet(text, start, end),
                 matched_text=matched_text,
                 evidence=_evidence_payload(item=item, source=source, rule=rule, matched_text=matched_text),
-                dedupe_key=dedupe_key,
             )
+            if alert is None:
+                continue
             created.append(alert)
             if _notifications_snoozed(metadata):
                 outcome = "snoozed"
