@@ -34,6 +34,7 @@
   - Execution: `core/Embeddings/request_execution.py` (BYOK credentials, adapter calls, OAuth 401 retry), `request_policy.py` (allowlists, tokens, dimensions)
   - Runtime: `core/Embeddings/provider_runtime.py` (`create_embeddings_batch_async`: cache, circuit breaker, vector validation)
   - Engine: `Embeddings_Server/Embeddings_Create.py` provides provider adapters, batching, warmup, and model storage resolution
+  - Local Hugging Face and ONNX batches share the `[Embeddings]` limits `max_models_in_memory` and `max_model_memory_gb`. An idle unload frees the estimated memory while retaining the wrapper. Reloads reserve memory before inference. Under pressure, expired and then least recently used idle models make room only if the request can fit. Active models remain reserved through their last concurrent call.
   - Vector store: `ChromaDB_Library.py` manages per-user collections and safe pathing; pgvector via RAG vector store factory
   - Redis worker: `services/redis_worker.py` (media embeddings via Redis Streams; root Jobs status)
 - Key Components:

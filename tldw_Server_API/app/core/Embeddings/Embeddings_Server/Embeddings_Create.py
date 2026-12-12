@@ -1203,62 +1203,38 @@ def exponential_backoff(max_retries: int = 3, base_delay: int = 1):
     return decorator
 
 
-def evict_lru_models(keep_model_id: str | None = None) -> None:
-    """
-    Evict least recently used models to maintain resource limits.
+def evict_lru_models(keep_model_id: str | None = None, *, required_gb: float = 0.0) -> None:
+    """Remove expired and then least-recently-used idle models to admit a request.
 
-    Args:
-        keep_model_id: Model ID to keep regardless of LRU status
+    An unloaded wrapper already occupies its slot. Check whether a real request
+    can fit at all before discarding useful models. A standalone sweep retains
+    the existing behavior of making space for one new model when possible.
     """
-    global embedding_models, model_last_used, model_memory_usage
-
     with embedding_models_lock:
-        current_time = time.time()
+        target_count = MAX_MODELS_IN_MEMORY - int(keep_model_id not in embedding_models)
+        idle = [
+            key for key in embedding_models if key != keep_model_id and not model_in_use_counts.get(key)
+        ]
+        if keep_model_id is not None:
+            pinned = embedding_models.keys() - set(idle)
+            pinned_gb = sum(model_memory_usage.get(key, 0.0) for key in pinned)
+            if len(pinned) > target_count or pinned_gb + required_gb > MAX_MODEL_MEMORY_GB:
+                return
 
-        # Remove models that haven't been used within TTL
-        models_to_remove = []
-        for model_id, last_used in model_last_used.items():
-            if model_id != keep_model_id and (current_time - last_used) > MODEL_LRU_TTL_SECONDS:
-                if model_in_use_counts.get(model_id, 0) > 0:
-                    continue
-                models_to_remove.append(model_id)
-
-        for model_id in models_to_remove:
-            _remove_model(model_id)
-
-        # If still over limit, remove LRU models
-        while len(embedding_models) >= MAX_MODELS_IN_MEMORY:
-            if len(embedding_models) == 0:
-                break
-
-            # Find LRU model (excluding keep_model_id)
-            lru_model_id = None
-            oldest_time = current_time
-
-            for model_id, last_used in model_last_used.items():
-                if model_id == keep_model_id:
-                    continue
-                if model_in_use_counts.get(model_id, 0) > 0:
-                    continue
-                if last_used < oldest_time:
-                    oldest_time = last_used
-                    lru_model_id = model_id
-
-            if lru_model_id:
-                logger.info(f"Evicting LRU model: {lru_model_id}")
-                # Unified audit (non-blocking)
-                with contextlib.suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                    log_model_evicted(
-                        model_id=lru_model_id,
-                        memory_usage_gb=model_memory_usage.get(lru_model_id, 0),
-                        reason="lru_eviction",
-                    )
-                removed = _remove_model(lru_model_id)
-                if not removed:
-                    logger.debug(f"Unable to evict model '{lru_model_id}' because it is in use.")
+        now = time.time()
+        for key in sorted(idle, key=lambda candidate: model_last_used.get(candidate, 0.0)):
+            if now - model_last_used.get(key, 0.0) > MODEL_LRU_TTL_SECONDS:
+                _remove_model(key)
+                continue
+            size = model_memory_usage.get(key, 0.0)
+            if len(embedding_models) <= target_count:
+                if check_memory_limit(required_gb):
                     break
-            else:
-                break
+                if not size:
+                    continue
+            with contextlib.suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+                log_model_evicted(model_id=key, memory_usage_gb=size, reason="lru_eviction")
+            _remove_model(key)
 
 
 def _remove_model(model_id: str) -> bool:
@@ -1361,7 +1337,7 @@ def estimate_model_size(model_name: str, model_path: str | None = None) -> float
             return actual_size
 
     # Check if model is already loaded and we know its size
-    if model_name in model_memory_usage:
+    if model_memory_usage.get(model_name, 0.0) > 0:
         return model_memory_usage[model_name]
 
     # Fallback to name-based estimation
@@ -1375,6 +1351,21 @@ def estimate_model_size(model_name: str, model_path: str | None = None) -> float
         return 0.25
     else:
         return 1.0  # Default estimate
+
+
+def _unload_idle_model(model: HuggingFaceEmbedder | ONNXEmbedder) -> None:
+    """Serialize idle unload with admission using the cache-before-model lock order."""
+    key = model.model_identifier
+    with embedding_models_lock:
+        cached = embedding_models.get(key)
+        if cached is model and model_in_use_counts.get(key):
+            # The timeout can fire between loading and inference. Restart the
+            # timer when the last user leaves instead of dropping its weights.
+            model._unload_pending = True
+            return
+        model._unload_weights()
+        if (cached is None or cached is model) and key in model_memory_usage:
+            model_memory_usage[key] = 0.0
 
 
 class HuggingFaceEmbedder:
@@ -1394,6 +1385,7 @@ class HuggingFaceEmbedder:
         self.model: AutoModel | None = None  # AutoModel is a class that returns a model instance
 
         self.unload_timer: threading.Timer | None = None
+        self._unload_pending = False
         self.last_used_time: float = 0.0
         log_counter("huggingface_embedder_init", labels={"model_id": self.model_identifier})
         logger.info(f"HuggingFaceEmbedder initialized for {model_identifier} (model: {config.model_name_or_path})")
@@ -1442,8 +1434,9 @@ class HuggingFaceEmbedder:
                     revision=self.revision,
                     trust_remote_code=self.config.trust_remote_code,
                 )
-                self.model = loaded_model.to(self.device)
-                self.model.eval()
+                loaded_model = loaded_model.to(self.device)
+                loaded_model.eval()
+                self.model = loaded_model
 
                 ACTIVE_EMBEDDERS.labels(provider="huggingface", model_id=self.model_identifier).inc()
                 log_counter("huggingface_model_load_success", labels={"model_id": self.model_identifier})
@@ -1460,32 +1453,29 @@ class HuggingFaceEmbedder:
             log_histogram("huggingface_model_load_duration", load_time, labels={"model_id": self.model_identifier})
 
     def unload_model(self) -> None:
+        """Unload idle weights and return their reservation atomically."""
+        _unload_idle_model(self)
+
+    def _unload_weights(self) -> None:
         with self._lock:
             log_counter("huggingface_model_unload", labels={"model_id": self.model_identifier})
             if self.model is not None or self.tokenizer is not None:
                 logger.info(
                     f"Unloading HuggingFace model/tokenizer {self.config.model_name_or_path} (ID: {self.model_identifier})"
                 )
-                del self.model
-                del self.tokenizer
-                torch = _import_torch()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                had_model = self.model is not None
                 self.model = None
                 self.tokenizer = None
-                ACTIVE_EMBEDDERS.labels(provider="huggingface", model_id=self.model_identifier).dec()
+                if had_model:
+                    torch = _import_torch()
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                    ACTIVE_EMBEDDERS.labels(provider="huggingface", model_id=self.model_identifier).dec()
                 logger.info(f"HuggingFace model {self.model_identifier} unloaded.")
 
             if self.unload_timer:
                 self.unload_timer.cancel()
                 self.unload_timer = None
-        # Update memory accounting outside the model lock to avoid lock ordering issues.
-        try:
-            with embedding_models_lock:
-                if self.model_identifier in model_memory_usage:
-                    model_memory_usage[self.model_identifier] = 0.0
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
 
     def create_embeddings(self, texts: list[str]) -> np.ndarray:
         self.load_model()
@@ -1695,6 +1685,7 @@ class ONNXEmbedder:
         # Initialize critical attributes early so __del__/finalizers are safe even if setup fails
         self.session: ort.InferenceSession | None = None
         self.unload_timer: threading.Timer | None = None
+        self._unload_pending = False
         self.last_used_time: float = 0.0
         self.device_providers = config.onnx_providers
 
@@ -1813,6 +1804,10 @@ class ONNXEmbedder:
             log_histogram("onnx_model_load_duration", load_time, labels={"model_id": self.model_identifier})
 
     def unload_model(self) -> None:
+        """Unload idle weights and return their reservation atomically."""
+        _unload_idle_model(self)
+
+    def _unload_weights(self) -> None:
         with self._lock:  # Ensure thread-safety
             log_counter("onnx_model_unload", labels={"model_id": self.model_identifier})
             if self.session is not None:
@@ -1825,13 +1820,6 @@ class ONNXEmbedder:
             if self.unload_timer:
                 self.unload_timer.cancel()
                 self.unload_timer = None
-        # Update memory accounting outside the model lock to avoid lock ordering issues.
-        try:
-            with embedding_models_lock:
-                if self.model_identifier in model_memory_usage:
-                    model_memory_usage[self.model_identifier] = 0.0
-        except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-            pass
 
     def create_embeddings(self, texts: list[str]) -> np.ndarray:
         self.load_model()  # Handles locking, model loading/conversion, and timer reset
@@ -1909,6 +1897,89 @@ class ONNXEmbedder:
         except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
             # Guard against any unexpected attribute/state issues during GC
             pass
+
+
+def _admit_local_model(key: str, size_gb: float) -> None:
+    """Make room for one initialization or reload while the cache lock is held."""
+    needs_slot = key not in embedding_models
+    over_memory = not check_memory_limit(size_gb)
+    if over_memory:
+        with contextlib.suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+            log_memory_limit_exceeded(
+                model_id=key,
+                memory_usage_gb=size_gb,
+                current_usage_gb=sum(model_memory_usage.values()),
+                limit_gb=MAX_MODEL_MEMORY_GB,
+            )
+    if over_memory or (needs_slot and len(embedding_models) >= MAX_MODELS_IN_MEMORY):
+        evict_lru_models(keep_model_id=key, required_gb=size_gb)
+    if not check_memory_limit(size_gb):
+        raise RuntimeError(
+            f"Embeddings model '{key}' exceeds memory limit and no evictable models are available."
+        )
+    if needs_slot and len(embedding_models) >= MAX_MODELS_IN_MEMORY:
+        raise RuntimeError(
+            f"Embeddings model cache at capacity and no evictable models are available for '{key}'."
+        )
+
+
+def _reserve_local_model(
+    key: str, spec: HFModelCfg | ONNXModelCfg, base_dir: str
+) -> HuggingFaceEmbedder | ONNXEmbedder:
+    """Reserve the estimate before loading weights, including on cache hits after idle unload."""
+    model = embedding_models.get(key)
+    if model is not None:
+        MODEL_CACHE_HITS.labels(model_id=key).inc()
+        if model_memory_usage.get(key, 0.0) > 0:
+            return model
+
+    if isinstance(spec, HFModelCfg):
+        root = _safe_model_storage_subdir(base_dir, spec.hf_cache_dir_subpath, "hf_cache_dir_subpath")
+        label = "model_cache_dir"
+    else:
+        root = _safe_model_storage_subdir(base_dir, spec.onnx_storage_dir_subpath, "onnx_storage_dir_subpath")
+        label = "onnx_model_cache_dir"
+    os.makedirs(root, exist_ok=True)
+    path = _safe_model_storage_subdir(root, _model_cache_subdir_name(key), label)
+    estimated_size = estimate_model_size(key, path)
+    _admit_local_model(key, estimated_size)
+    if model is None:
+        if isinstance(spec, HFModelCfg):
+            os.makedirs(path, exist_ok=True)
+            model = HuggingFaceEmbedder(key, spec, path)
+        else:
+            model = ONNXEmbedder(key, spec, root, model_storage_dir=path)
+        embedding_models[key] = model
+    model_memory_usage[key] = estimated_size
+    return model
+
+
+def _local_embeddings_batch(
+    key: str, spec: HFModelCfg | ONNXModelCfg, base_dir: str, texts: list[str]
+) -> list[list[float]]:
+    """Lease one reservation across all concurrent users without locking inference globally."""
+    with embedding_models_lock:
+        model = _reserve_local_model(key, spec, base_dir)
+        model_last_used[key] = time.time()
+        _mark_model_in_use(key)
+
+    succeeded = False
+    try:
+        vectors = model.create_embeddings(texts)
+        succeeded = True
+        return vectors.tolist()
+    finally:
+        with embedding_models_lock:
+            _release_model_in_use(key)
+            if not model_in_use_counts.get(key):
+                # An inference error may leave fully loaded weights resident.
+                # Release only a failed load, after the last concurrent user.
+                weights = "model" if isinstance(spec, HFModelCfg) else "session"
+                if not succeeded and getattr(model, weights, None) is None:
+                    _remove_model(key)
+                elif getattr(model, "_unload_pending", False):
+                    model._unload_pending = False
+                    model._reset_timer()
 
 
 # Exponential backoff decorator with fixed parameters.
@@ -2015,181 +2086,14 @@ def create_embeddings_batch(
     embeddings_list: list[list[float]] = []
 
     try:
-        embedder_instance: Any = None  # To hold HFEmbedder or ONNXEmbedder
-
         if provider.strip().lower() == "huggingface" and is_test_mode() and env_flag_enabled("E2E_INPROCESS"):
             logger.info(
                 "Using deterministic synthetic embeddings for {} in in-process test mode",
                 model_id_to_use,
             )
             embeddings_list = [_synthetic_test_embedding(text) for text in texts]
-        elif provider.lower() == "huggingface":
-            if not isinstance(model_spec, HFModelCfg):
-                raise ValueError(f"Model spec for {model_id_to_use} is not HFModelCfg.")
-
-            model_id_in_use: str | None = None
-            with embedding_models_lock:  # Protect access to the global embedding_models cache
-                if model_id_to_use not in embedding_models:
-                    logger.info(f"HuggingFace model ID {model_id_to_use} not in cache. Initializing.")
-
-                    # Setup cache directory
-                    hf_cache_dir = _safe_model_storage_subdir(
-                        base_dir,
-                        model_spec.hf_cache_dir_subpath,
-                        "hf_cache_dir_subpath",
-                    )
-                    os.makedirs(hf_cache_dir, exist_ok=True)
-
-                    cache_subdir = _model_cache_subdir_name(model_id_to_use)
-                    model_cache_dir = _safe_model_storage_subdir(
-                        hf_cache_dir,
-                        cache_subdir,
-                        "model_cache_dir",
-                    )
-
-                    # Check resource limits before loading - use actual path if available
-                    estimated_size = estimate_model_size(model_id_to_use, model_cache_dir)
-
-                    if not check_memory_limit(estimated_size):
-                        logger.warning(
-                            f"Memory limit would be exceeded by loading {model_id_to_use} (size: {estimated_size:.2f} GB)"
-                        )
-                        with contextlib.suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                            log_memory_limit_exceeded(
-                                model_id=model_id_to_use,
-                                memory_usage_gb=estimated_size,
-                                current_usage_gb=sum(model_memory_usage.values()),
-                                limit_gb=MAX_MODEL_MEMORY_GB,
-                            )
-                        evict_lru_models(keep_model_id=model_id_to_use)
-                        if not check_memory_limit(estimated_size):
-                            logger.error(
-                                "Memory limit still exceeded after eviction; refusing to load model {}.",
-                                model_id_to_use,
-                            )
-                            raise RuntimeError(
-                                f"Embeddings model '{model_id_to_use}' exceeds memory limit and no evictable models are available."
-                            )
-
-                    # Evict LRU models if at capacity
-                    if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
-                        logger.info(f"At model capacity ({MAX_MODELS_IN_MEMORY}), evicting LRU models")
-                        evict_lru_models(keep_model_id=model_id_to_use)
-                        if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
-                            logger.error(
-                                "Model cache still at capacity after eviction; refusing to load model {}.",
-                                model_id_to_use,
-                            )
-                            raise RuntimeError(
-                                f"Embeddings model cache at capacity and no evictable models are available for '{model_id_to_use}'."
-                            )
-
-                    os.makedirs(model_cache_dir, exist_ok=True)
-                    embedding_models[model_id_to_use] = HuggingFaceEmbedder(
-                        model_id_to_use,
-                        model_spec,
-                        model_cache_dir,
-                    )
-                    model_memory_usage[model_id_to_use] = estimated_size
-                    model_last_used[model_id_to_use] = time.time()
-                    logger.info(f"Loaded model {model_id_to_use} (size: {estimated_size:.2f} GB)")
-                else:
-                    MODEL_CACHE_HITS.labels(model_id=model_id_to_use).inc()
-                    model_last_used[model_id_to_use] = time.time()
-                embedder_instance = embedding_models[model_id_to_use]
-                _mark_model_in_use(model_id_to_use)
-                model_id_in_use = model_id_to_use
-
-            if embedder_instance:
-                try:
-                    embeddings_np = embedder_instance.create_embeddings(texts)
-                    embeddings_list = embeddings_np.tolist()
-                finally:
-                    if model_id_in_use:
-                        _release_model_in_use(model_id_in_use)
-
-        elif provider.lower() == "onnx":
-            if not isinstance(model_spec, ONNXModelCfg):
-                raise ValueError(f"Model spec for {model_id_to_use} is not ONNXModelCfg.")
-
-            model_id_in_use = None
-            with embedding_models_lock:
-                if model_id_to_use not in embedding_models:
-                    logger.info(f"ONNX model ID {model_id_to_use} not in cache. Initializing.")
-
-                    onnx_root_dir = _safe_model_storage_subdir(
-                        base_dir,
-                        model_spec.onnx_storage_dir_subpath,
-                        "onnx_storage_dir_subpath",
-                    )
-                    os.makedirs(onnx_root_dir, exist_ok=True)
-                    cache_subdir = _model_cache_subdir_name(model_id_to_use)
-                    onnx_model_path = _safe_model_storage_subdir(
-                        onnx_root_dir,
-                        cache_subdir,
-                        "onnx_model_cache_dir",
-                    )
-
-                    # Check resource limits before loading - use actual path if available
-                    estimated_size = estimate_model_size(model_id_to_use, onnx_model_path)
-
-                    if not check_memory_limit(estimated_size):
-                        logger.warning(
-                            f"Memory limit would be exceeded by loading {model_id_to_use} (size: {estimated_size:.2f} GB)"
-                        )
-                        with contextlib.suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
-                            log_memory_limit_exceeded(
-                                model_id=model_id_to_use,
-                                memory_usage_gb=estimated_size,
-                                current_usage_gb=sum(model_memory_usage.values()),
-                                limit_gb=MAX_MODEL_MEMORY_GB,
-                            )
-                        evict_lru_models(keep_model_id=model_id_to_use)
-                        if not check_memory_limit(estimated_size):
-                            logger.error(
-                                "Memory limit still exceeded after eviction; refusing to load ONNX model {}.",
-                                model_id_to_use,
-                            )
-                            raise RuntimeError(
-                                f"Embeddings model '{model_id_to_use}' exceeds memory limit and no evictable models are available."
-                            )
-
-                    # Evict LRU models if at capacity
-                    if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
-                        logger.info(f"At model capacity ({MAX_MODELS_IN_MEMORY}), evicting LRU models")
-                        evict_lru_models(keep_model_id=model_id_to_use)
-                        if len(embedding_models) >= MAX_MODELS_IN_MEMORY:
-                            logger.error(
-                                "Model cache still at capacity after eviction; refusing to load ONNX model {}.",
-                                model_id_to_use,
-                            )
-                            raise RuntimeError(
-                                f"Embeddings model cache at capacity and no evictable models are available for '{model_id_to_use}'."
-                            )
-
-                    embedding_models[model_id_to_use] = ONNXEmbedder(
-                        model_id_to_use,
-                        model_spec,
-                        onnx_root_dir,
-                        model_storage_dir=onnx_model_path,
-                    )
-                    model_memory_usage[model_id_to_use] = estimated_size
-                    model_last_used[model_id_to_use] = time.time()
-                    logger.info(f"Loaded ONNX model {model_id_to_use} (size: {estimated_size:.2f} GB)")
-                else:
-                    MODEL_CACHE_HITS.labels(model_id=model_id_to_use).inc()
-                    model_last_used[model_id_to_use] = time.time()
-                embedder_instance = embedding_models[model_id_to_use]
-                _mark_model_in_use(model_id_to_use)
-                model_id_in_use = model_id_to_use
-
-            if embedder_instance:
-                try:
-                    embeddings_np = embedder_instance.create_embeddings(texts)
-                    embeddings_list = embeddings_np.tolist()
-                finally:
-                    if model_id_in_use:
-                        _release_model_in_use(model_id_in_use)
+        elif isinstance(model_spec, (HFModelCfg, ONNXModelCfg)):
+            embeddings_list = _local_embeddings_batch(model_id_to_use, model_spec, base_dir, texts)
 
         elif provider.lower() == "openai":
             if not isinstance(model_spec, OpenAIModelCfg):
