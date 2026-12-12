@@ -20,6 +20,12 @@ row as the drain listed it. A tombstone can upgrade a create between the drain
 publishing it and deleting its row, and the guard keeps that tombstone pending
 for the next drain.
 
+``delete`` and ``record_attempt`` commit their own write unless the caller has
+an explicit transaction open, which they join. On PostgreSQL the drain's reads
+of the owner's rows leave the driver's implicit transaction open; joining it
+would leave the settle uncommitted, so it would be lost with an operation's
+checkout or keep its row locks on a thread's connection.
+
 PostgreSQL forces owner row-level security on the table; every query also
 filters on ``owner_id``.
 """
@@ -211,7 +217,8 @@ class SyncOutboxStore:
         if not wanted:
             return 0
         deleted = 0
-        with self._ctx.transaction(preserve_existing=True) as conn:
+        # Not preserve_existing: commit even over a driver-open read (see the module docstring).
+        with self._ctx.transaction() as conn:
             for chunk in self._ctx.chunk_list(wanted, _DELETE_CHUNK):
                 marks = ", ".join("?" for _ in chunk)
                 query = f"DELETE FROM sync_outbox WHERE seq IN ({marks})"  # nosec B608 - placeholders only
@@ -237,5 +244,5 @@ class SyncOutboxStore:
         if kind is not None:
             query += " AND kind = ?"
             params += (kind,)
-        with self._ctx.transaction(preserve_existing=True) as conn:
+        with self._ctx.transaction() as conn:
             return conn.execute(query, params).rowcount > 0

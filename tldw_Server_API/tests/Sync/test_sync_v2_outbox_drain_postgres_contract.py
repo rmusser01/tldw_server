@@ -20,7 +20,9 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Sync.v2.adapters import AdapterRejected
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import message_tombstone_payload
 from tldw_Server_API.app.core.Sync.v2.outbox import drain_sync_outbox
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
@@ -28,6 +30,7 @@ from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import USER,
 from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
     ANSWER,
     CHAT,
+    QUESTION,
     TURN,
     _blocker,
     _drain,
@@ -190,3 +193,145 @@ def test_postgres_a_drain_cannot_reach_another_owners_rows_under_rls(
     finally:
         for database in (mine, projection, theirs):
             database.close_all_connections()
+
+
+# ---------------------------------------------------------------------------
+# What another session sees after a drain
+# ---------------------------------------------------------------------------
+#
+# The drain reads the owner's rows (inside the Sync fence) before it settles
+# the outbox. On PostgreSQL such a read opens a transaction on the owner's
+# connection that nothing closes. The settle writes must not join it: joined,
+# they never commit, so an operation's checkout throws them away when it is
+# returned, and a thread's own connection keeps their row locks. The tests
+# above read back through that same connection, which hides both; these read
+# through a handle with a pool of its own.
+
+KEPT = "outbox-kept"
+
+
+@pytest.fixture
+def owner_on_postgres(
+    tmp_path: Path, pg_database_config: DatabaseConfig
+) -> Iterator[tuple[CharactersRAGDB, CharactersRAGDB, SyncV2Service]]:
+    """The owner's database on PostgreSQL, an observer with its own connection pool, and an active profile."""
+    backends: list[DatabaseBackend] = []
+
+    def handle() -> CharactersRAGDB:
+        backend = DatabaseBackendFactory.create_backend(pg_database_config)
+        backends.append(backend)
+        return CharactersRAGDB(db_path=":memory:", client_id=USER, backend=backend)
+
+    chacha_db, observer, projection_db = handle(), handle(), handle()
+    try:
+        yield chacha_db, observer, _active_profile(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db"), projection_db)
+    finally:
+        for database in (projection_db, observer, chacha_db):
+            database.close_all_connections()
+        for backend in backends:
+            backend.get_pool().close_all()
+
+
+def _outbox_to_publish_drop_and_fail(monkeypatch: pytest.MonkeyPatch, db: CharactersRAGDB, service: SyncV2Service) -> None:
+    """A turn whose question the adapter refuses, plus a stale tombstone row of a message that is still live.
+
+    Every outcome is settled after the drain has read rows: three published,
+    one failed and one dropped.
+    """
+    _save_turn(db)
+    _save_message(db, KEPT, parent=ANSWER, enqueue=False)
+    with db.transaction() as conn:
+        db.sync_outbox.enqueue(
+            conn,
+            owner_id=USER,
+            domain="chat.message",
+            object_id=KEPT,
+            conversation_id=CHAT,
+            tombstone_payload=message_tombstone_payload(KEPT, CHAT, USER),
+        )
+    evaluate = service._evaluate_envelope
+
+    def refuse_the_question(dataset: Any, envelope: Any, **kwargs: Any) -> Any:
+        if envelope.object_id == QUESTION:
+            return AdapterRejected(
+                client_envelope_id=envelope.client_envelope_id, error_code="chat_payload_invalid", message="no"
+            )
+        return evaluate(dataset, envelope, **kwargs)
+
+    monkeypatch.setattr(service, "_evaluate_envelope", refuse_the_question)
+
+
+def _settled_outbox() -> list[dict[str, Any]]:
+    return [
+        {
+            "object_domain": "chat.message",
+            "object_id": QUESTION,
+            "kind": "create",
+            "state": "failed",
+            "attempts": 1,
+            "last_error_code": "chat_payload_invalid",
+        }
+    ]
+
+
+def _outbox_rows_are_locked(observer: CharactersRAGDB) -> bool:
+    """Whether another session still holds a row lock on one of the owner's outbox rows."""
+    try:
+        with observer.transaction() as conn:
+            conn.execute("SELECT seq FROM sync_outbox WHERE owner_id = ? FOR UPDATE NOWAIT", (USER,)).fetchall()
+    except Exception as exc:  # noqa: BLE001 - the driver's LockNotAvailable, wrapped or not
+        if "lock" in str(exc).lower():
+            return True
+        raise
+    return False
+
+
+@pytest.mark.parametrize("checkout", ["thread_connection", "operation_checkout"])
+def test_postgres_a_drain_commits_what_it_settles(
+    monkeypatch: pytest.MonkeyPatch,
+    owner_on_postgres: tuple[CharactersRAGDB, CharactersRAGDB, SyncV2Service],
+    checkout: str,
+) -> None:
+    """Published and dropped rows are gone for every session, the failed row's attempt is kept, and no lock stays."""
+    chacha_db, observer, sync_service = owner_on_postgres
+    _outbox_to_publish_drop_and_fail(monkeypatch, chacha_db, sync_service)
+
+    if checkout == "operation_checkout":
+        # As in a request: the operation owns the checkout and returns it when it ends.
+        with chacha_operation(independent=True):
+            result = _drain(chacha_db, sync_service)
+    else:
+        result = _drain(chacha_db, sync_service)
+
+    assert result == _result(published=3, dropped=1, failed=1)
+    assert _outbox(observer) == _settled_outbox()
+    assert _outbox_rows_are_locked(observer) is False
+    # A caller that commits again afterwards (the sweep does) changes nothing.
+    chacha_db.get_connection().commit()
+    assert _outbox(observer) == _settled_outbox()
+
+
+@pytest.mark.parametrize("outcome", ["commits", "rolls_back"])
+def test_postgres_a_drain_inside_a_callers_transaction_leaves_the_decision_to_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+    owner_on_postgres: tuple[CharactersRAGDB, CharactersRAGDB, SyncV2Service],
+    outcome: str,
+) -> None:
+    chacha_db, observer, sync_service = owner_on_postgres
+    _outbox_to_publish_drop_and_fail(monkeypatch, chacha_db, sync_service)
+    before = _outbox(observer)
+
+    class _CallerRollsBack(Exception):
+        pass
+
+    try:
+        with chacha_db.transaction():
+            assert _drain(chacha_db, sync_service) == _result(published=3, dropped=1, failed=1)
+            assert _outbox(observer) == before  # nothing is committed under the caller
+            if outcome == "rolls_back":
+                raise _CallerRollsBack
+    except _CallerRollsBack:
+        pass
+
+    assert _outbox(observer) == (_settled_outbox() if outcome == "commits" else before)
+    assert _outbox_rows_are_locked(observer) is False
