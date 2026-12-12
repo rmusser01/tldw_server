@@ -41,6 +41,10 @@ Note: This README follows the project-wide template to help contributors quickly
   - Current support matrix is fail-closed: `AUTH_MODE=multi_user` plus a PostgreSQL `DATABASE_URL` are required.
   - `MCP_CREDENTIAL_BROKER_ENABLED` also requires `SECRET_BACKENDS_ENABLED`.
   - Explicit `PROFILE` values must be enterprise-compatible (`multi-user-postgres` / `enterprise*`) or the derived helpers report the feature as unsupported.
+- A federated subject belongs to one local account per identity provider.
+  Subsequent sign-ins can refresh that account's claims and last-seen time.
+  A competing callback for a different account receives HTTP 409 before the
+  server applies grants or issues a session.
 - Key Classes/Functions:
   - `settings.py` (`get_settings`, `is_single_user_mode`) for configuration.
   - `jwt_service.JWTService` issues/verifies tokens, password reset/email verification/virtual access tokens.
