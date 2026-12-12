@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -25,6 +26,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     GraphFormat,
     NoteGraphRequest,
+    NoteGraphResponse,
     NoteLinkCreate,
     NoteLinkRestore,
     NoteLinkUpdate,
@@ -171,6 +173,32 @@ _enforce_graph_request_rate_limit._tldw_rate_limit_resources = (
     "notes.graph.read",
     "notes.graph.semantic.read",
 )
+
+
+async def _generate_graph_off_loop(
+    service: NoteGraphService,
+    req: NoteGraphRequest,
+    db: CharactersRAGDB,
+) -> NoteGraphResponse:
+    """Build the graph on a worker thread so its database reads do not block the event loop (W7-2).
+
+    The worker thread's database connection is released on that thread, as
+    the Notes graph suggestion routes do.
+    """
+
+    def build() -> NoteGraphResponse:
+        try:
+            return service.generate_graph(req)
+        finally:
+            release = getattr(db, "release_context_connection", None)
+            close = release if callable(release) else getattr(db, "close_connection", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
+                    logger.warning("Notes graph worker database release failed")
+
+    return await run_in_threadpool(build)
 
 
 def _build_semantic_graph_projector(
@@ -503,7 +531,7 @@ async def get_notes_graph(
             cache=_GRAPH_CACHE,
             allow_heavy_limits=heavy_limits_allowed,
         )
-        graph = service.generate_graph(req)
+        graph = await _generate_graph_off_loop(service, req, db)
         if req.semantic_requested:
             projector = _build_semantic_graph_projector(
                 owner_user_id=str(current_user.id_str),
@@ -664,7 +692,7 @@ async def get_note_neighbors(
             cache=_GRAPH_CACHE,
             allow_heavy_limits=heavy_limits_allowed,
         )
-        graph = service.generate_graph(req)
+        graph = await _generate_graph_off_loop(service, req, db)
         if req.format == GraphFormat.cytoscape:
             return to_cytoscape(graph)
         return graph
