@@ -16,7 +16,6 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Backend abstraction for SQLite and PostgreSQL (pooling, transactions, FTS, schema management).
   - Per-user database layout and helpers (paths, structure validation, backups).
   - Media DB v2 with soft-deletes, versioning, sync logs, FTS5, chunking support, claims, templates, and scope columns (org/team).
-  - Media search logs include the backend, use of full-text search, fallback errors by type, and match and page counts. Keep search terms, filter values, SQL, database paths, document titles and exception text out of search logs at every level.
   - ChaChaNotes DB for chat, characters, messages, and note-taking.
   - Prompt Studio DB (projects, prompts, iterations, tests) + FTS and indices.
   - Evaluations DB for unified evaluation flows and metrics.
@@ -72,6 +71,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
 - Error Handling & Security:
   - Custom `DatabaseError`/`ConflictError`/`InputError` in content DBs; exceptions surface as HTTP errors in endpoints.
   - Parameterized queries throughout; strict path handling in `db_path_utils`; row-level scope (`scope_context`) feeds RLS.
+  - Media search logs include the backend, use of full-text search, fallback errors by type, and match and page counts. Keep search terms, filter values, SQL, database paths, document titles and exception text out of search logs at every level.
   - Soft deletes and versioning minimize data loss and aid synchronization.
 
 ## 3. Developer-Related/Relevant Information for Contributors
