@@ -278,8 +278,22 @@ Not available on the unified router. Poll `GET /api/v1/evaluations/runs/{run_id}
 ## Specialized Evaluation Endpoints
 
 ### RAG Pipeline Presets
+
+Preset names belong to the authenticated user. Two users can each save a
+`Default` preset. Saving the same name again updates only that user's
+configuration and retains the creation time. Listing, reading, and deleting
+presets use the same owner scope.
+
+On upgrade, existing configurations, timestamps, and stored owner IDs stay
+intact. A legacy numeric JWT owner such as `user_17` shares the namespace of
+`17`. Other IDs such as `team` and `user_team` remain distinct. Legacy presets
+with a null or empty owner stay outside every user's API results. Only
+ownerless database calls access those presets. If a manually combined store
+already contains the same name under both numeric aliases, the upgrade
+fails without choosing a winner. Resolve the duplicate before retrying.
+
 `POST /api/v1/evaluations/rag/pipeline/presets`
-Create a named RAG pipeline preset.
+Create or update a named RAG pipeline preset.
 
 Request:
 ```json
@@ -287,7 +301,7 @@ Request:
 ```
 
 Responses:
-- `201` PipelinePresetResponse `{ "name": "...", "config": {..}, "created_at": 123, "updated_at": 123 }`
+- `200` PipelinePresetResponse `{ "name": "...", "config": {..}, "created_at": 123, "updated_at": 123 }`
 
 `GET /api/v1/evaluations/rag/pipeline/presets`
 List presets. Response `{ "items": [ {"name": "...", "config": {...}} ], "total": 1 }`
