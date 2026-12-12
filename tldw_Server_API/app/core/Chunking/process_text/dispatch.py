@@ -204,6 +204,23 @@ def _dispatch_normal(
     resolved: ResolvedProcessOptions,
 ) -> list[NormalizedChunk]:
     """Dispatch the standard non-hierarchical process-text path."""
+    if resolved.method_lower in {"rolling_summarize", "propositions"}:
+        results = context.chunk_text_with_metadata(
+            processed_text, method=resolved.method, max_size=resolved.max_size, overlap=resolved.overlap,
+            language=resolved.language, align_text_to_source=resolved.align_text_to_source,
+            **resolved.method_options_for_chunk,
+        )
+        return [
+            NormalizedChunk(
+                text=item.text,
+                metadata={
+                    "start_offset": item.metadata.start_char,
+                    "end_offset": item.metadata.end_char,
+                    **item.metadata.proposition_metadata(),
+                },
+            )
+            for item in results
+        ]
     base_chunks = context.chunk_text(
         processed_text,
         method=resolved.method,

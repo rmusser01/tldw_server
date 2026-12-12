@@ -16,15 +16,13 @@ Options (via **options):
 - min_proposition_length (int): minimum characters per proposition before merging (default: 15)
 - keep_markers (bool): keep the split markers at the edges (default: True)
 
-Notes:
-- For higher quality, a future variant can use spaCy dependency parses;
-  this baseline avoids requiring model downloads. If spaCy with en_core_web_* is
-  available, we can upgrade later to leverage it behind a feature flag.
+Extractive engines return original character ranges. Generated claims do not
+have exact source coordinates.
 """
 
-import contextlib
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from loguru import logger
@@ -32,6 +30,17 @@ from loguru import logger
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
+from ..exceptions import ProcessingError
+from .provider_call import LLM_USAGE_SUCCEEDED_KEY, LLM_USAGE_TRACKER_KEY, call_chunk_analyzer
+
+
+@dataclass(frozen=True)
+class _Extraction:
+    """One selected engine produces either source spans or rewritten claims."""
+
+    engine: str
+    spans: list[tuple[int, int]] | None = None
+    claims: list[str] | None = None
 
 
 class PropositionChunkingStrategy(BaseChunkingStrategy):
@@ -65,148 +74,77 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
         self.llm_config = (llm_config or {}).copy()
 
     def chunk(self, text: str, max_size: int, overlap: int = 0, **options) -> list[str]:
-        if not self.validate_parameters(text, max_size, overlap):
-            return []
+        """Use the same extraction and packing as metadata callers."""
+        return [
+            self._normalize_space(item.text)
+            for item in self.chunk_with_metadata(text, max_size, overlap, **options)
+        ]
 
-        # Engine selection: 'heuristic' | 'spacy' | 'llm' | 'auto'
-        engine = str(options.get("engine", options.get("proposition_engine", "heuristic"))).lower()
-        aggressiveness = int(options.get("aggressiveness", options.get("proposition_aggressiveness", 1)))
-        min_prop_len = int(options.get("min_proposition_length", 15))
-
-        # Select engine behavior
-        prompt_profile = str(options.get("proposition_prompt_profile", options.get("prompt_profile", "generic"))).lower()
-
-        if engine in ("auto", "spacy"):
-            propositions = self._propositions_via_spacy(text, aggressiveness, min_prop_len)
-            if not propositions and engine == "auto":
-                # Fallback to heuristic
-                propositions = self._propositions_via_heuristics(text, aggressiveness, min_prop_len)
-        elif engine == "llm":
-            propositions = self._propositions_via_llm(text, min_prop_len, prompt_profile)
-            if not propositions:
-                logger.warning("LLM extraction unavailable/failed; falling back to heuristics")
-                propositions = self._propositions_via_heuristics(text, aggressiveness, min_prop_len)
-        else:
-            # heuristic default
-            propositions = self._propositions_via_heuristics(text, aggressiveness, min_prop_len)
-
-        if not propositions:
-            # Fallback: return original text as a single chunk
-            return [text.strip()] if text.strip() else []
-
-        # Step 3: pack propositions into chunks with overlap (by proposition count)
-        step = max(1, max_size - overlap)
-        chunks: list[str] = []
-        for i in range(0, len(propositions), step):
-            window = propositions[i:i + max_size]
-            if not window:
-                continue
-            chunk_text = self._join_props(window)
-            chunks.append(chunk_text)
-
-        logger.debug(f"Created {len(chunks)} chunks from {len(propositions)} propositions")
-        return chunks
+    def _extract(
+        self, text: str, engine: str, aggressiveness: int, minimum: int, profile: str,
+    ) -> _Extraction:
+        """Resolve auto locally and report the engine that produced usable output."""
+        if engine == "llm":
+            claims = self._propositions_via_llm(text, minimum, profile)
+            if claims:
+                return _Extraction("llm", claims=claims)
+        elif engine in {"auto", "spacy"}:
+            try:
+                spans = self._propositions_via_spacy(text, aggressiveness, minimum)
+            except (AttributeError, ImportError, LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                logger.warning("spaCy extraction failed, using heuristics ({})", type(exc).__name__)
+            else:
+                if spans:
+                    return _Extraction("spacy", spans=spans)
+        spans = self._proposition_spans_with_offsets(text, aggressiveness, minimum)
+        return _Extraction("heuristic", spans=spans or [(0, len(text))])
 
     def chunk_with_metadata(self, text: str, max_size: int, overlap: int = 0, **options) -> list[ChunkResult]:
-        """Chunk text and return metadata with reliable source offsets.
-
-        For proposition chunking, offsets are derived from source spans using a
-        normalization-aware mapping (whitespace collapsing and dash handling)
-        to keep offsets stable even when chunk text is normalized.
-        """
-        if not self.validate_parameters(text, max_size, overlap):
+        """Pack extractive ranges or generated claims with explicit provenance."""
+        if not self.validate_parameters(text, max_size, overlap) or not text.strip():
             return []
-
-        if overlap >= max_size:
-            logger.warning(f"Overlap ({overlap}) >= max_size ({max_size}), setting to max_size - 1")
-            overlap = max_size - 1
-
-        # Extract options (mirror chunk())
-        engine = str(options.get("engine", options.get("proposition_engine", "heuristic"))).lower()
+        overlap = min(overlap, max_size - 1)
+        requested = str(options.get("engine") or options.get("proposition_engine") or "heuristic").lower()
         aggressiveness = int(options.get("aggressiveness", options.get("proposition_aggressiveness", 1)))
-        min_prop_len = int(options.get("min_proposition_length", 15))
-
-        # Build proposition spans from source text (heuristic path for reliable offsets)
-        spans = self._proposition_spans_with_offsets(
-            text=text,
-            aggressiveness=aggressiveness,
-            min_prop_len=min_prop_len,
-        )
-
-        if not spans:
-            # Fallback: return original text as a single chunk when no propositions extracted
-            if not text.strip():
-                return []
-            md = ChunkMetadata(
-                index=0,
-                start_char=0,
-                end_char=len(text),
-                word_count=len(text.split()),
-                language=self.language,
-                overlap_with_previous=0,
-                overlap_with_next=0,
-                method='propositions',
-                options={
-                    'engine': engine,
-                    'aggressiveness': aggressiveness,
-                    'min_proposition_length': min_prop_len,
-                },
-            )
-            return [ChunkResult(text=text, metadata=md)]
-
+        minimum = int(options.get("min_proposition_length", options.get("proposition_min_proposition_length", 15)))
+        profile = str(options.get("proposition_prompt_profile", options.get("prompt_profile", "generic"))).lower()
+        extracted = self._extract(text, requested, aggressiveness, minimum, profile)
+        total = len(extracted.spans or extracted.claims or [])
         results: list[ChunkResult] = []
-        step = max(1, max_size - overlap)
-        total_props = len(spans)
-
-        for i in range(0, total_props, step):
-            window = spans[i:i + max_size]
-            if not window:
-                continue
-            start_char = min(s for s, _e in window)
-            end_char = max(e for _s, e in window)
-            if end_char < start_char:
-                end_char = start_char
-            with contextlib.suppress(Exception):
-                end_char = self._expand_end_to_grapheme_boundary(text, end_char, options=options)
-            chunk_text = text[start_char:end_char]
-            md = ChunkMetadata(
+        step = max_size - overlap
+        for i in range(0, total, step):
+            if extracted.spans is not None:
+                window = extracted.spans[i:i + max_size]
+                start = window[0][0]
+                end = self._expand_end_to_grapheme_boundary(text, window[-1][1], options=options)
+                value = text[start:end]
+            else:
+                start = end = None
+                value = self._join_props((extracted.claims or [])[i:i + max_size])
+            metadata = ChunkMetadata(
                 index=len(results),
-                start_char=start_char,
-                end_char=end_char,
-                word_count=len(chunk_text.split()) if chunk_text else 0,
+                start_char=start,
+                end_char=end,
+                word_count=len(value.split()),
                 language=self.language,
-                overlap_with_previous=overlap if i > 0 else 0,
-                overlap_with_next=overlap if (i + step) < total_props else 0,
-                method='propositions',
+                overlap_with_previous=min(overlap, total - i) if i else 0,
+                overlap_with_next=min(overlap, max(0, total - i - step)),
+                method="propositions",
                 options={
-                    'engine': engine,
-                    'aggressiveness': aggressiveness,
-                    'min_proposition_length': min_prop_len,
+                    "requested_engine": requested,
+                    "engine": extracted.engine,
+                    "offsets_valid": extracted.spans is not None,
+                    "aggressiveness": aggressiveness,
+                    "min_proposition_length": minimum,
                 },
             )
-            results.append(ChunkResult(text=chunk_text, metadata=md))
-
+            results.append(ChunkResult(text=value, metadata=metadata))
         return results
 
-    # --- helpers ---
-    def _propositions_via_heuristics(self, text: str, aggressiveness: int, min_prop_len: int) -> list[str]:
-        # Step 1: sentence segmentation (reuse sentence strategy heuristics)
-        sentences = self._split_sentences_fast(text)
-        if not sentences:
-            return []
-
-        # Step 2: split each sentence into propositions
-        propositions: list[str] = []
-        for sent in sentences:
-            props = self._split_sentence_into_propositions(sent, aggressiveness)
-            props = self._merge_short_propositions(props, min_prop_len)
-            for p in props:
-                p_clean = self._normalize_space(p)
-                if p_clean:
-                    propositions.append(p_clean)
-        return propositions
-
-    def _propositions_via_spacy(self, text: str, aggressiveness: int, min_prop_len: int) -> list[str]:
+    def _propositions_via_spacy(
+        self, text: str, aggressiveness: int, min_prop_len: int,
+    ) -> list[tuple[int, int]]:
+        """Keep the parser's character coordinates even for repeated or irregularly spaced text."""
         try:
             import spacy  # type: ignore
         except Exception:
@@ -227,14 +165,13 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
             return []
 
         doc = nlp(text)
-        propositions: list[str] = []
+        spans: list[tuple[int, int]] = []
 
         for sent in getattr(doc, "sents", [doc]):
             # If no parser is available, fall back to heuristic splitting within the sentence
             if not nlp.has_pipe("parser") and not any(t.dep_ for t in sent):
-                props = self._split_sentence_into_propositions(sent.text, aggressiveness)
-                props = self._merge_short_propositions(props, min_prop_len)
-                propositions.extend(props)
+                for start, end in self._proposition_spans_with_offsets(sent.text, aggressiveness, min_prop_len):
+                    spans.append((sent.start_char + start, sent.start_char + end))
                 continue
 
             # Identify clause boundary indices using dependency labels: 'mark', 'cc' + 'conj'
@@ -261,13 +198,17 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
             # Slice by boundaries
             for bi in range(len(boundaries) - 1):
                 start, end = boundaries[bi], boundaries[bi+1]
-                seg = sent[start:end].text.strip()
-                if seg:
-                    propositions.append(seg)
-
-        propositions = self._merge_short_propositions(propositions, min_prop_len)
-        propositions = [self._normalize_space(p) for p in propositions if p and self._normalize_space(p)]
-        return propositions
+                clause = sent[start:end]
+                value = clause.text
+                if not value.strip():
+                    continue
+                left = clause.start_char + len(value) - len(value.lstrip())
+                right = clause.start_char + len(value.rstrip())
+                if spans and right - left < min_prop_len:
+                    spans[-1] = (spans[-1][0], right)
+                else:
+                    spans.append((left, right))
+        return spans
 
     def _propositions_via_llm(self, text: str, min_prop_len: int, prompt_profile: str = "generic") -> list[str]:
         if not self.llm_call_func:
@@ -275,16 +216,15 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
             return []
 
         results: list[str] = []
+        tracker = self.llm_config.get(LLM_USAGE_TRACKER_KEY)
         for prompt in self.llm_window_prompts(text, prompt_profile):
-            try:
-                extracted = self._call_llm(prompt)
-                self.append_llm_window(results, extracted, min_prop_len)
-            except Exception as e:
-                logger.warning(
-                    "LLM proposition extraction failed on a window; error_type={}",
-                    type(e).__name__,
-                )
-                continue
+            extracted = self._call_llm(prompt)
+            appended = self.append_llm_window(results, extracted, min_prop_len)
+            if isinstance(tracker, dict) and not appended:
+                raise ProcessingError("Proposition extraction provider returned no usable result.",
+                                      stage="propositions", operation="provider_response")
+        if results and isinstance(tracker, dict):
+            tracker[LLM_USAGE_SUCCEEDED_KEY] = True
 
         return results
 
@@ -293,10 +233,11 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
         for window in self._windows_by_chars(text, target=self.llm_config.get("window_chars", 1200)):
             yield self._build_llm_prompt(window, profile=profile)
 
-    def append_llm_window(self, results: list[str], output: str | None, min_prop_len: int) -> None:
+    def append_llm_window(self, results: list[str], output: str | None, min_prop_len: int) -> bool:
         """Parse and normalize one response, merging short continuations across windows."""
         props = [self._normalize_space(prop) for prop in self._parse_llm_props(output)]
         self._merge_short_propositions(props, min_prop_len, into=results)
+        return bool(props)
 
     def _windows_by_chars(self, text: str, target: int = 1200) -> list[str]:
         # Split into windows near target size, preferring sentence boundaries
@@ -365,30 +306,12 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
 
     def call_llm_window(self, prompt: str) -> str | None:
         """Call the configured analyzer and expose failures to its dispatch owner."""
-        config = self.llm_config.copy()
-        snapshot_kwargs = {}
-        if 'app_config' in config:
-            snapshot_kwargs['app_config'] = config['app_config']
-        if 'credentials_resolved' in config:
-            snapshot_kwargs['credentials_resolved'] = config['credentials_resolved']
-        if 'provider_credentials' in config:
-            snapshot_kwargs['provider_credentials'] = config['provider_credentials']
-        result = self.llm_call_func(
-            config.get('api_name', 'openai'),
-            prompt,
-            None,
-            config.get('api_key'),
-            config.get('system_message', 'You extract atomic factual propositions.'),
-            config.get('temp', 0.2),
-            False,
-            False,
-            False,
-            model_override=config.get('model_override'),
-            **snapshot_kwargs,
-        )
-        if isinstance(result, tuple) and result:
-            result = result[0]
-        return result if isinstance(result, str) else None
+        config = self.llm_config
+        return call_chunk_analyzer(self.llm_call_func, config, (
+            config.get("api_name", "openai"), prompt, None, config.get("api_key"),
+            config.get("system_message", "You extract atomic factual propositions."),
+            config.get("temp", 0.2), False, False, False,
+        ), include_default_model=True)
 
     def _parse_llm_props(self, output: Optional[str]) -> list[str]:
         if not output:

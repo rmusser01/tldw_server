@@ -36,8 +36,8 @@ class ChunkingMethod(Enum):
 class ChunkMetadata:
     """Metadata for a text chunk."""
     index: int
-    start_char: int
-    end_char: int
+    start_char: int | None
+    end_char: int | None
     word_count: int
     token_count: Optional[int] = None
     section: Optional[str] = None
@@ -48,6 +48,13 @@ class ChunkMetadata:
     sentence_count: Optional[int] = None  # Add for compatibility
     method: Optional[str] = None  # Add chunking method used
     options: Optional[dict[str, Any]] = field(default=None)  # Add options used
+
+    def proposition_metadata(self) -> dict[str, Any]:
+        """Expose engine provenance without publishing arbitrary strategy options."""
+        if self.method != "propositions":
+            return {}
+        options = self.options or {}
+        return {key: options[key] for key in ("requested_engine", "engine", "offsets_valid") if key in options}
 
     def __post_init__(self):
         """Calculate derived fields if not provided."""
