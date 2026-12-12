@@ -19,6 +19,7 @@ from .attachment_refs_v2 import attachment_ref_v2_object_hash
 from .errors import (
     SyncIdempotencyConflictError,
     SyncMaterializationPredecessorError,
+    SyncNoteAlreadyExistsError,
     SyncStoreError,
 )
 from .materializers.guarded_product_mutation import (
@@ -35,6 +36,7 @@ from .models import (
     SyncEnvelope,
     SyncEnvelopeCreate,
     SyncOperation,
+    is_server_note_create,
     server_frontend_mutation_enabled_for_policy,
 )
 from .mutation_group_validation import (
@@ -301,6 +303,8 @@ def capture_server_origin_mutation_batch(
             )
     except SyncIdempotencyConflictError as exc:
         raise SyncServerOriginBatchIdempotencyConflictError(mutation_group_id) from exc
+    except SyncNoteAlreadyExistsError:
+        raise
     except SyncStoreError as exc:
         raise SyncServerOriginBatchAppendError(mutation_group_id) from exc
     return _materialize_group(
@@ -559,8 +563,6 @@ def _evaluate_plan(
             if step.object_revision is None
             else step.object_revision
         )
-        if bootstrap_id is None and step.domain in {"notes.note", "notes.provenance"} and step.object_revision is not None and step.object_revision != _next_object_revision(prior_head):
-            raise SyncStoreError("notes_version_conflict")
         payload_hash, payload_size = canonical_payload_hash(dict(step.payload))
         if step.domain == "notes.provenance":
             from .notes_provenance_contract import notes_provenance_object_hash
@@ -653,6 +655,10 @@ def _evaluate_plan(
             mutation_step_count=step_count,
             mutation_plan_hash=mutation_plan_hash,
         )
+        if prior_head is not None and is_server_note_create(envelope, dataset.owner_user_id):
+            raise SyncNoteAlreadyExistsError()
+        if bootstrap_id is None and step.domain in {"notes.note", "notes.provenance"} and step.object_revision is not None and step.object_revision != _next_object_revision(prior_head):
+            raise SyncStoreError("notes_version_conflict")
         if service._payload_exceeds_size_limit(envelope):
             raise SyncStoreError("Sync envelope payload exceeds the server size limit")
         history = service.store.list_envelopes_for_entity(
@@ -708,6 +714,10 @@ def _evaluate_plan(
         if isinstance(outcome, AdapterRejected | AdapterDeferred):
             raise SyncStoreError(outcome.message)
         if isinstance(outcome, AdapterConflict):
+            if is_server_note_create(envelope, dataset.owner_user_id) and service.store.get_current_head(
+                dataset.dataset_id, step.domain, step.object_id
+            ) is not None:
+                raise SyncNoteAlreadyExistsError()
             raise SyncStoreError(outcome.message or "Sync server-origin mutation conflicted")
         if not isinstance(outcome, AdapterAccepted):
             raise SyncStoreError("Sync server-origin mutation was not accepted")

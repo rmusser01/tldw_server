@@ -18,7 +18,7 @@ from .adapters import (
     AdapterRejected,
     SyncAdapterContext,
 )
-from .errors import SyncMaterializationPredecessorError, SyncStoreError
+from .errors import SyncMaterializationPredecessorError, SyncNoteAlreadyExistsError, SyncStoreError
 from .materializers.satisfied_tombstone import held_by_another_dataset, other_datasets_of_owner
 from .models import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
@@ -30,6 +30,7 @@ from .models import (
     SyncEnvelopeCreate,
     SyncObjectState,
     SyncOperation,
+    is_server_note_create,
     server_frontend_mutation_enabled_for_policy,
 )
 from .personal_context_ongoing_contract import PersonalContextAuthorityMetadata
@@ -274,6 +275,10 @@ def _append_server_origin_mutation(
     if isinstance(outcome, AdapterDeferred):
         raise SyncStoreError(outcome.message)
     if isinstance(outcome, AdapterConflict):
+        if is_server_note_create(envelope, dataset.owner_user_id) and service.store.get_current_head(
+            dataset.dataset_id, domain, object_id
+        ) is not None:
+            raise SyncNoteAlreadyExistsError()
         raise SyncStoreError(outcome.message or "Sync server-origin mutation conflicted")
     if not isinstance(outcome, AdapterAccepted):
         raise SyncStoreError("Sync server-origin mutation was not accepted")

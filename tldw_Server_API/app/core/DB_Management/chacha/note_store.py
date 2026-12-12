@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import NoteIdentityUniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import MAX_FTS_QUERY_LENGTH
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
@@ -23,6 +24,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     FTSQueryTranslator,
     InputError,
+    NoteAlreadyExistsError,
     logger,
 )
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
@@ -274,6 +276,10 @@ class NoteStore:
                             f"Note with ID '{final_note_id}' already exists.", entity="notes", entity_id=final_note_id
                         ) from e  # noqa: TRY003
                     raise
+                except NoteIdentityUniqueConstraintError as e:
+                    raise NoteAlreadyExistsError(
+                        "Note already exists.", entity="notes", entity_id=final_note_id
+                    ) from e
                 except BackendDatabaseError as e:
                     if "foreign key" in str(e).lower():
                         raise ConflictError(
@@ -334,12 +340,14 @@ class NoteStore:
         object_hash: str,
         expected_product_version: int | None = None,
         projection_timestamp: str | None = None,
+        create_envelope_id: str | None = None,
         conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
         semantic_dataset_id: str | None = None,
     ) -> bool:
         """Create or update a note projection from an accepted Sync v2 envelope."""
 
-        del object_hash
+        if create_envelope_id is not None and (not semantic_dataset_id or not object_hash or expected_product_version != 0):
+            raise InputError("A create projection requires its dataset, payload hash and absent product precondition.")
         normalized_note_id = str(note_id).strip()
         exact_title = title if isinstance(title, str) else ""
         if not normalized_note_id:
@@ -399,6 +407,11 @@ class NoteStore:
 
         try:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> bool:
+                if create_envelope_id is not None and not self._ctx.db.note_provenance_store.claim_sync_note_create(
+                    dataset_id=semantic_dataset_id, envelope_id=create_envelope_id,
+                    note_id=normalized_note_id, payload_hash=object_hash, conn=transaction_conn,
+                ):
+                    return False
                 self._ctx.require_owner_row(transaction_conn, "messages", normalized_message_id, self._ctx.client_id)
                 self._ctx.require_owner_row(transaction_conn, "conversations", normalized_conversation_id, self._ctx.client_id)
                 previous = transaction_conn.execute(
@@ -410,8 +423,15 @@ class NoteStore:
                     if cursor.rowcount == 0:
                         raise ConflictError("Note not found for Sync projection", entity="notes", entity_id=normalized_note_id)  # noqa: TRY003
                 elif expected_product_version == 0:
-                    cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    try:
+                        cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    except NoteIdentityUniqueConstraintError as exc:
+                        raise NoteAlreadyExistsError(
+                            "Note already exists.", entity="notes", entity_id=normalized_note_id
+                        ) from exc
                     if cursor.rowcount == 0:
+                        if create_envelope_id is not None:
+                            raise NoteAlreadyExistsError("Note already exists.", entity="notes", entity_id=normalized_note_id)
                         if self._matches_ingestion_postcondition(
                             transaction_conn,
                             note_id=normalized_note_id,

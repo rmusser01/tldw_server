@@ -40,6 +40,10 @@ class UniqueConstraintError(ConstraintViolationError):
     """A uniqueness conflict, without driver diagnostics or identifying payload."""
 
 
+class NoteIdentityUniqueConstraintError(UniqueConstraintError):
+    """A Notes identity collided on its secondary owner/ID index."""
+
+
 class SavedViewNameUniqueConstraintError(UniqueConstraintError):
     """A saved-view owner/workspace/name conflict without driver payload."""
 
