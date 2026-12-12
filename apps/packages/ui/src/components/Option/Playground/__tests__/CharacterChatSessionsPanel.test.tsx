@@ -255,7 +255,11 @@ describe("CharacterChatSessionsPanel", () => {
     fireEvent.click(resumeLast);
     expect(selectServerChatMock).toHaveBeenCalledWith(lastCharacterChat);
 
-    const row = screen.getByText("Campfire opening").closest("li");
+    const row = screen.getByRole("listitem");
+    const card = within(row);
+    expect(card.getByText("Campfire opening")).toHaveClass("text-body");
+    expect(card.getByText("Act I").parentElement).toHaveClass("text-caption");
+    expect(card.getByText("Resume")).toHaveClass("text-caption");
     expect(row).toHaveTextContent("Mira");
     expect(row).toHaveTextContent("Act I");
     expect(row).toHaveTextContent("6 messages");
