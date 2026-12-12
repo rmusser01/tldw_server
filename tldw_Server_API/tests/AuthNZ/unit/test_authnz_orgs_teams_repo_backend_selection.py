@@ -1313,7 +1313,7 @@ async def test_membership_reads_use_supplied_connection_without_secondary_acquis
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "operation",
-    ("list_memberships_for_user", "list_org_memberships_for_user"),
+    ("list_memberships_for_user", "list_org_memberships_for_user", "list_active_scope_memberships_for_user"),
 )
 async def test_membership_read_failures_are_sanitized(
     monkeypatch: pytest.MonkeyPatch,
