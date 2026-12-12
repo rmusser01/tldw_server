@@ -354,7 +354,7 @@ async def finalize_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
             state.result.errors.append(f"Retrieval metrics failed: {_rm_err}")
 
     # ---- Faithfulness evaluation (optional) ----
-    if rcfg.verification.enable_faithfulness_eval and state.result.generated_answer:
+    if rcfg.verification.enable_faithfulness_eval and state.result.generated_answer and not asyncio.current_task().cancelling():
         try:
             from ..faithfulness import FaithfulnessEvaluator as _FaithEval
 

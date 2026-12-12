@@ -74,6 +74,16 @@ except (ImportError, *_EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
         return "./models/embedding_models_data/"
 
 
+def local_hf_model_config(config: dict[str, Any], model_id: str) -> HFModelCfg:
+    """Share local model settings between input budgeting and dispatch."""
+    return HFModelCfg(
+        provider="huggingface", model_name_or_path=config.get("model_name_or_path", model_id),
+        trust_remote_code=config.get("trust_remote_code", False),
+        hf_cache_dir_subpath=config.get("hf_cache_dir_subpath", "huggingface_cache"),
+        revision=config.get("revision"), max_length=config.get("max_length", 512),
+    )
+
+
 async def run_engine_embeddings(provider: str, request: Mapping[str, Any]) -> list[list[float]]:
     """Embed ``request["input"]`` on the engine for ``provider`` and return the raw vectors."""
     texts = request["input"]
@@ -84,12 +94,7 @@ async def run_engine_embeddings(provider: str, request: Mapping[str, Any]) -> li
 
     # Build proper typed ModelCfg based on provider
     if provider == "huggingface":
-        model_cfg = HFModelCfg(
-            provider="huggingface",
-            model_name_or_path=config.get("model_name_or_path", model_id),
-            trust_remote_code=config.get("trust_remote_code", False),
-            hf_cache_dir_subpath=config.get("hf_cache_dir_subpath", "huggingface_cache"),
-        )
+        model_cfg = local_hf_model_config(config, model_id)
     elif provider == "openai":
         dim_override = dimensions if dimensions is not None else config.get("dimensions")
         model_cfg = OpenAIModelCfg(

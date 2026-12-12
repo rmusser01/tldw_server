@@ -33,14 +33,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_dat
 from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import DownloadError, LLMQuotaExceededError, NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
+    apply_chunking_template_if_any,
+    async_resolve_chunking_options_and_plan,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
+    prepare_chunking_options_dict as prepare_chunking_options_dict,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import (
     PDF_SAVE_PROGRESS_PERCENT,
     pdf_job_progress,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
-    async_resolve_chunking_options_and_plan,
-    apply_chunking_template_if_any,
-    prepare_chunking_options_dict,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     PreparedMediaBatch,
@@ -49,6 +51,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     is_retryable_ingest_failure,
     process_batch_media,
     process_document_like_item,
+    store_original_files,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.staged_upload import (
     bound_upload_source,
@@ -780,6 +783,11 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
 
             result_item = results[0] if results else {}
 
+            await store_original_files(
+                results=results, form_data=form_data, db=db, user_id=user_id,
+                temp_dir=temp_dir, url_list=[str(input_ref)] if source_kind == "url" else [],
+            )
+
         if cancel_check() or (not publish_progress(90, "finalize") and is_pdf):
             raise _MediaIngestStopped()
 
@@ -820,6 +828,15 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
             "warnings": result_item.get("warnings"),
             "db_message": result_item.get("db_message") or (result_item.get("message") if skipped else None),
         }
+        if "original_file_stored" in result_item:
+            job_result["original_file_stored"] = result_item["original_file_stored"]
+        if isinstance(result_metadata, dict):
+            page_metadata = {
+                key: result_metadata[key] for key in ("page_count", "page_map", "page_map_content_hash")
+                if key in result_metadata
+            }
+            if page_metadata:
+                job_result["metadata"] = page_metadata
         if media_id is None:
             job_result["child_db_results"] = result_item["child_db_results"]
         if final_chunking_plan is not None:
@@ -968,9 +985,8 @@ async def run_media_ingest_heavy_jobs_worker(stop_event: asyncio.Event | None = 
 
 async def main(heavy: bool = False) -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
-    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
-
     from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
     register_moderation_gateway_hooks()
     async with standalone_llm_provider_overrides():

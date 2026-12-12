@@ -586,6 +586,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                                     "imported_items": imported_items,
                                     "inventory_summary": result.get("inventory_summary"),
                                     "skipped_non_restorable": skipped_non_restorable,
+                                    **({"id_maps": result["id_maps"]} if isinstance(result.get("id_maps"), dict) else {}),
                                 }
                             else:
                                 ij.total_items = 0

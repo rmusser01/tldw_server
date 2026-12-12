@@ -134,9 +134,12 @@ _RAG_NEW_UNIT = [
     "test_evidence_chain_provider_isolation",
     "test_generation_executor",
     "test_guardrail_evidence",
+    "test_hybrid_lane_fusion",
     "test_hyde",
     "test_knowledge_source_retrieval_coverage",
     "test_learned_fusion_simple",
+    "test_media_context_expansion_pipeline",
+    "test_natural_query_facets",
     "test_pipeline_generation_controls",
     "test_pipeline_post_verification_metadata",
     "test_pipeline_state_release",
@@ -162,6 +165,7 @@ _RAG_NEW_UNIT = [
     "test_retrieval_plan_usage",
     "test_retrieval",
     "test_search_depth_explicit_overrides",
+    "test_security_filter_authority",
     "test_slides_source_retrieval_hardening",
     "test_source_contract",
     "test_standard_core_contract_threading",
@@ -176,6 +180,7 @@ _RAG_NEW_UNIT = [
     "test_unified_pipeline_security_cache_helpers",
     "test_unified_pipeline_structured_writer",
     "test_unified_pipeline",
+    "test_vector_chunk_provenance",
 ]
 _RAG_NEW_INTEGRATION = [
     "test_rag_ablate_api",

@@ -307,6 +307,28 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
         ) as e:
             state.result.errors.append(f"Gap analysis failed: {e}")
 
+    # ========== BOUNDED MEDIA CONTEXT ==========
+    verify_vector_locations = any(up._document_metadata(doc).get("retrieval_method") == "vector" for doc in state.result.documents)
+    if state.result.documents and (state.enable_parent_expansion or rcfg.processing.include_sibling_chunks or verify_vector_locations):
+        context_start = time.time()
+        context_seeds = state.result.documents
+        # A failed parent read must not return evidence that bypassed the
+        # filters below when the outer pipeline handler reports the error.
+        state.result.documents = []
+        state.result.documents, context_metadata = await up.expand_media_context(
+            context_seeds,
+            media_db=rcfg.runtime.media_db,
+            media_db_path=state.media_db_path,
+            enable_parent_expansion=state.enable_parent_expansion,
+            parent_context_size=state.parent_context_size,
+            include_sibling_chunks=rcfg.processing.include_sibling_chunks,
+            sibling_window=rcfg.processing.sibling_window,
+            verify_locations=verify_vector_locations,
+        )
+        state.result.metadata.update(context_metadata)
+        state.result.timings["context_expansion"] = time.time() - context_start
+        state.apply_workspace_filtering_to_result()
+
     # ========== KEYWORD FILTERING ==========
     if rcfg.scope.keyword_filter and state.result.documents:
         filter_start = time.time()

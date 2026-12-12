@@ -317,6 +317,7 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
         from tldw_Server_API.app.core.Embeddings.provider_runtime import (
             _is_embeddings_credential_http_exception,
             create_embeddings_batch_async,
+            prepare_media_chunks_for_embedding,
         )
 
         def publish(*, texts, embeddings, metadatas, model):
@@ -447,6 +448,8 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
             publish(texts=chunk_texts, embeddings=embeddings_list, metadatas=metadatas, model=model_name)
 
         try:
+            chunks = await prepare_media_chunks_for_embedding(chunks, embedding_provider, embedding_model)
+            chunk_texts = [chunk["text"] for chunk in chunks]
             embeddings = await create_embeddings_batch_async(
                 texts=chunk_texts,
                 provider=embedding_provider,
@@ -457,6 +460,8 @@ async def _generate_media_vectors(media_id, media_content, embedding_model, embe
             if embedding_model != FALLBACK_EMBEDDING_MODEL:
                 logger.warning("Primary embedding generation failed; trying fallback model")
                 try:
+                    chunks = await prepare_media_chunks_for_embedding(chunks, "huggingface", FALLBACK_EMBEDDING_MODEL)
+                    chunk_texts = [chunk["text"] for chunk in chunks]
                     embeddings = await create_embeddings_batch_async(
                         texts=chunk_texts,
                         provider="huggingface",

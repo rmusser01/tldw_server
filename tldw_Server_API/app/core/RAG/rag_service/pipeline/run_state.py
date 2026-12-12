@@ -410,12 +410,14 @@ class PipelineState:
                 "end": str(self.date_range.get("end") or ""),
             }
         retrieval_scope = {
+            "matching_policy_version": up._RETRIEVAL_MATCHING_POLICY_VERSION,
             "sources": sorted(
                 up._normalize_pipeline_sources(
                     list(self.retrieval_sources) if self.retrieval_sources is not None else None
                 )
             ),
             "search_mode": normalized_search_mode,
+            "hybrid_alpha": float(self.hybrid_alpha) if normalized_search_mode == "hybrid" else None,
             "use_fts": normalized_search_mode in {"fts", "hybrid"},
             "use_vector": normalized_search_mode in {"vector", "hybrid"},
             "top_k": int(self.retrieval_top_k),
@@ -490,7 +492,8 @@ class PipelineState:
 
     async def with_timeout(self, coro, timeout: Optional[float]):
         if timeout and timeout > 0:
-            return await asyncio.wait_for(coro, timeout=timeout)
+            async with asyncio.timeout(timeout):
+                return await coro
         return await coro
 
     async def resilient_call(self,

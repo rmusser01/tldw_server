@@ -102,6 +102,7 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
             }
             return True, "ok", {
                 "imported_items": {"media": 1, "embedding": 1},
+                "id_maps": {"media": {"42": 7}, "notes": {}},
                 "warnings": ["restore warning"],
             }
 
@@ -130,6 +131,7 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
     assert import_job.metadata["source_format"] == "chatbook"
     assert import_job.metadata["audit_id"] == "audit-1"
     assert import_job.metadata["imported_items"] == {"media": 1, "embedding": 1}
+    assert import_job.metadata["id_maps"] == {"media": {"42": 7}, "notes": {}}
     assert public_job_status == "completed"
 
 

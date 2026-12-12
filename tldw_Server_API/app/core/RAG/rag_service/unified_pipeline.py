@@ -67,11 +67,14 @@ from tldw_Server_API.app.core.testing import (
 )
 
 from .generation_executor import execute_generation_phase  # noqa: F401  # read as up.execute_generation_phase
+from .media_context_expansion import expand_media_context  # noqa: F401
 from .hyde import _embed_texts_via_runtime
 from .retrieval_executor import execute_retrieval_phase  # noqa: F401 - patched here; pipeline/retrieval.py reads up.execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan
 
 _RERANK_DEBUG_DOCUMENT_CONTENT_MAX_CHARS = 500
+# Invalidate persisted retrieval snapshots when matching behavior changes.
+_RETRIEVAL_MATCHING_POLICY_VERSION = 6
 _RAG_PROVIDER_FAILURES = (ByokResolutionError, ChatAPIError)
 
 
@@ -2132,7 +2135,7 @@ async def unified_rag_pipeline(
     generation_prompt: Optional[str] = None,
     enable_pre_retrieval_clarification: Optional[bool] = None,
     clarification_timeout_sec: Optional[float] = None,
-    max_generation_tokens: int = 500,
+    max_generation_tokens: int = 4096,
     # Abstention & multi-turn synthesis
     enable_abstention: bool = False,
     abstention_behavior: Literal["continue", "ask", "decline"] = "continue",
@@ -2366,6 +2369,13 @@ async def unified_rag_pipeline(
 
 
 async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
+    """Bound all retrieval passes and downstream work by one request deadline."""
+    timeout = rcfg.resilience.timeout_seconds
+    async with asyncio.timeout(timeout if timeout and timeout > 0 else None):
+        return await _run_rag_pipeline(rcfg)
+
+
+async def _run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
     state = _run_state.PipelineState(rcfg)
     stage_rankings = _rerank.get_evaluation_stage_rankings()
     try:

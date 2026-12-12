@@ -9,11 +9,10 @@ import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from tldw_Server_API.app.api.v1.endpoints.media import document_outline as outline_endpoint
-from tldw_Server_API.app.main import app
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.media import document_outline as outline_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-
+from tldw_Server_API.app.main import app
 
 # Sample PDF bytes (minimal valid PDF header for testing)
 # This is NOT a real PDF but enough for mocking purposes
@@ -86,13 +85,6 @@ class TestDocumentOutlineEndpoint:
             "storage_path": "user_1/media/1/original.pdf",
             "mime_type": "application/pdf",
         }
-
-        # Mock PyMuPDF extraction
-        mock_outline_entries = [
-            MagicMock(level=1, title="Chapter 1", page=1),
-            MagicMock(level=2, title="Section 1.1", page=3),
-            MagicMock(level=1, title="Chapter 2", page=10),
-        ]
 
         app.dependency_overrides[get_request_user] = lambda: mock_user
         app.dependency_overrides[get_media_db_for_user] = lambda: mock_db

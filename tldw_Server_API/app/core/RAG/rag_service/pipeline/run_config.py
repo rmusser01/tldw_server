@@ -208,7 +208,7 @@ class GenerationOptions:
     generation_model: Optional[str] = None
     generation_provider: Optional[str] = None
     generation_prompt: Optional[str] = None
-    max_generation_tokens: int = 500
+    max_generation_tokens: int = 4096
     enable_abstention: bool = False
     abstention_behavior: Literal['continue', 'ask', 'decline'] = 'continue'
     enable_multi_turn_synthesis: bool = False

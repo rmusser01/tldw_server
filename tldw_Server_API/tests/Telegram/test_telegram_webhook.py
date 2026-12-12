@@ -7,9 +7,9 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import Request
 
+import tldw_Server_API.app.api.v1.utils.chatops.telegram_support as telegram_support
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-import tldw_Server_API.app.api.v1.utils.chatops.telegram_support as telegram_support
 from tldw_Server_API.app.api.v1.utils.chatops.telegram_support import (
     _reset_telegram_webhook_state_for_tests,
     telegram_webhook_impl,

@@ -234,8 +234,8 @@ const nextConfig = {
     // otherwise drops valid backend responses before that budget expires.
     ...(deploymentMode === 'quickstart' ? {
       proxyTimeout: 180000,
-      // A complete 68 MiB Buddy archive needs room for multipart metadata.
-      proxyClientMaxBodySize: 69 * 1024 * 1024,
+      // Allow multipart framing above the 128 MiB upload limit.
+      proxyClientMaxBodySize: 129 * 1024 * 1024,
     } : {}),
     // Isolated UAT runs rebuild from fresh state; avoid multi-GB dev caches.
     ...(liveTierDistDir ? { turbopackFileSystemCacheForDev: false } : {}),

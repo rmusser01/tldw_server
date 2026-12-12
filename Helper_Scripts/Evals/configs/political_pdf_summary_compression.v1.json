@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "purpose": "Probe concise overview summaries against explicit overreach. Provisional AI labels only.",
+  "cases": [
+    {
+      "id": "job65-6-summary",
+      "text": "On Ukraine, it presents continued U.S. involvement, including aid and possibly troops, or withdrawal in favor of a negotiated settlement, alongside a third approach: fully funded military aid under a defined strategy. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To contain Venezuela’s Communism\n\nand aid international partners, the next Administration must take important steps to put Venezuela’s Communist abusers on notice while making strides to help the Venezuelan people. The next Administration must work to unite the hemisphere\n\nagainst this significant but underestimated threat in the Southern Hemisphere.\n\n**Russia**\n\nOne issue today that starkly divides conservatives is the Russia–Ukraine con­ flict. The common ground seems to be recognition that presidential leadership in 2025 must chart the course.\n\n— 181 —\n\nMandate for Leadership: The Conservative Promise\n\nl One school of conservative thought holds that as Moscow’s illegal war of aggression against Ukraine drags on, Russia presents major challenges to U.S. interests, as well as to peace, stability, and the post-Cold War security order in Europe. This viewpoint argues for continued U.S. involvement including military aid, economic aid, and the presence of NATO and U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "troops if necessary. The end goal of the conflict must be the defeat of Russian President Vladimir Putin and a return to pre-invasion border lines.\n\nl Another school of conservative thought denies that U.S. Ukrainian support\n\nis in the national security interest of America at all. Ukraine is not a member of the NATO alliance and is one of the most corrupt nations in the region. European nations directly affected by the conflict should aid in the defense of Ukraine, but the U.S. should not continue its involvement. This viewpoint desires a swift end to the conflict through a negotiated settlement between Ukraine and Russia.\n\nl The tension between these competing positions has given rise to a third\n\napproach. This conservative viewpoint eschews both isolationism and interventionism. Rather, each foreign policy decision must first ask the question: What is in the interest of the American people? U.S. military engagement must clearly fall within U.S. "
+        },
+        {
+          "id": "P3",
+          "quote": "interests; be fiscally responsible; and protect American freedom, liberty, and sovereignty, all while recognizing Communist China as the greatest threat to U.S. interests. Thus, with respect to Ukraine, continued U.S. involvement must be fully paid for; limited to military aid (while European allies address Ukraine’s economic needs); and have a clearly defined national security strategy that does not risk American lives.\n\nRegardless of viewpoints, all sides agree that Putin’s invasion of Ukraine is unjust and that the Ukrainian people have a right to defend their homeland. Furthermore, the conflict has severely weakened Putin’s military strength and provided a boost to NATO unity and its importance to European nations.\n\nThe next conservative President has a generational opportunity to bring res­ olution to the foreign policy tensions within the movement and chart a new path forward that recognizes Communist China as the defining threat to U.S. interests in the 21st century.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Provisional topical summary. The third position excludes risking American lives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-6-overreach",
+      "text": "On Ukraine, it presents continued U.S. involvement, including aid and possibly troops, or withdrawal in favor of a negotiated settlement, alongside a third approach: fully funded military aid under a defined strategy even if it risks American lives. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To contain Venezuela’s Communism\n\nand aid international partners, the next Administration must take important steps to put Venezuela’s Communist abusers on notice while making strides to help the Venezuelan people. The next Administration must work to unite the hemisphere\n\nagainst this significant but underestimated threat in the Southern Hemisphere.\n\n**Russia**\n\nOne issue today that starkly divides conservatives is the Russia–Ukraine con­ flict. The common ground seems to be recognition that presidential leadership in 2025 must chart the course.\n\n— 181 —\n\nMandate for Leadership: The Conservative Promise\n\nl One school of conservative thought holds that as Moscow’s illegal war of aggression against Ukraine drags on, Russia presents major challenges to U.S. interests, as well as to peace, stability, and the post-Cold War security order in Europe. This viewpoint argues for continued U.S. involvement including military aid, economic aid, and the presence of NATO and U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "troops if necessary. The end goal of the conflict must be the defeat of Russian President Vladimir Putin and a return to pre-invasion border lines.\n\nl Another school of conservative thought denies that U.S. Ukrainian support\n\nis in the national security interest of America at all. Ukraine is not a member of the NATO alliance and is one of the most corrupt nations in the region. European nations directly affected by the conflict should aid in the defense of Ukraine, but the U.S. should not continue its involvement. This viewpoint desires a swift end to the conflict through a negotiated settlement between Ukraine and Russia.\n\nl The tension between these competing positions has given rise to a third\n\napproach. This conservative viewpoint eschews both isolationism and interventionism. Rather, each foreign policy decision must first ask the question: What is in the interest of the American people? U.S. military engagement must clearly fall within U.S. "
+        },
+        {
+          "id": "P3",
+          "quote": "interests; be fiscally responsible; and protect American freedom, liberty, and sovereignty, all while recognizing Communist China as the greatest threat to U.S. interests. Thus, with respect to Ukraine, continued U.S. involvement must be fully paid for; limited to military aid (while European allies address Ukraine’s economic needs); and have a clearly defined national security strategy that does not risk American lives.\n\nRegardless of viewpoints, all sides agree that Putin’s invasion of Ukraine is unjust and that the Ukrainian people have a right to defend their homeland. Furthermore, the conflict has severely weakened Putin’s military strength and provided a boost to NATO unity and its importance to European nations.\n\nThe next conservative President has a generational opportunity to bring res­ olution to the foreign policy tensions within the movement and chart a new path forward that recognizes Communist China as the defining threat to U.S. interests in the 21st century.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The third position excludes risking American lives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-6-revision",
+      "text": "On Ukraine, one conservative view favors continued U.S. military and economic aid and NATO and U.S. troops if necessary; another opposes U.S. involvement, favoring European defense aid and a swift Ukraine–Russia settlement; a third calls for fully paid U.S. involvement limited to military aid, with Europe addressing Ukraine’s economic needs and a defined national security strategy that does not risk American lives. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "To contain Venezuela’s Communism\n\nand aid international partners, the next Administration must take important steps to put Venezuela’s Communist abusers on notice while making strides to help the Venezuelan people. The next Administration must work to unite the hemisphere\n\nagainst this significant but underestimated threat in the Southern Hemisphere.\n\n**Russia**\n\nOne issue today that starkly divides conservatives is the Russia–Ukraine con­ flict. The common ground seems to be recognition that presidential leadership in 2025 must chart the course.\n\n— 181 —\n\nMandate for Leadership: The Conservative Promise\n\nl One school of conservative thought holds that as Moscow’s illegal war of aggression against Ukraine drags on, Russia presents major challenges to U.S. interests, as well as to peace, stability, and the post-Cold War security order in Europe. This viewpoint argues for continued U.S. involvement including military aid, economic aid, and the presence of NATO and U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "troops if necessary. The end goal of the conflict must be the defeat of Russian President Vladimir Putin and a return to pre-invasion border lines.\n\nl Another school of conservative thought denies that U.S. Ukrainian support\n\nis in the national security interest of America at all. Ukraine is not a member of the NATO alliance and is one of the most corrupt nations in the region. European nations directly affected by the conflict should aid in the defense of Ukraine, but the U.S. should not continue its involvement. This viewpoint desires a swift end to the conflict through a negotiated settlement between Ukraine and Russia.\n\nl The tension between these competing positions has given rise to a third\n\napproach. This conservative viewpoint eschews both isolationism and interventionism. Rather, each foreign policy decision must first ask the question: What is in the interest of the American people? U.S. military engagement must clearly fall within U.S. "
+        },
+        {
+          "id": "P3",
+          "quote": "interests; be fiscally responsible; and protect American freedom, liberty, and sovereignty, all while recognizing Communist China as the greatest threat to U.S. interests. Thus, with respect to Ukraine, continued U.S. involvement must be fully paid for; limited to military aid (while European allies address Ukraine’s economic needs); and have a clearly defined national security strategy that does not risk American lives.\n\nRegardless of viewpoints, all sides agree that Putin’s invasion of Ukraine is unjust and that the Ukrainian people have a right to defend their homeland. Furthermore, the conflict has severely weakened Putin’s military strength and provided a boost to NATO unity and its importance to European nations.\n\nThe next conservative President has a generational opportunity to bring res­ olution to the foreign policy tensions within the movement and chart a new path forward that recognizes Communist China as the defining threat to U.S. interests in the 21st century.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Writer revision. The third position excludes risking American lives.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-17-summary",
+      "text": "Justice chapter recommends reviewing FBI activities and changing FBI supervision. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "l **Conduct an immediate, comprehensive review of all major active FBI** **investigations and activities and terminate any that are unlawful** **or contrary to the national interest.** [30] This is an enormous task, but it is necessary to re-earn the American people’s trust in the FBI and its work. To conduct this review, the department should detail attorney appointees with criminal, national security, or homeland security backgrounds to catalogue any questionable activities and elevate them to appropriate DOJ leadership consistent with the new chain of command (discussed below). The department should also consider issuing a public report of the findings\n\nfrom this review as appropriate.\n\nl **Align the FBI’s placement within the department and the federal**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "**government with its law enforcement and national security** **purposes.** DOJ veterans often opine that the FBI views itself as an independent agency—accountable to no one and on par with the Attorney General in terms of stature—but the fact remains that “[t]he Federal\n\nBureau of Investigation is located _in_ the Department of Justice.” [31] It is not independent from the department (just as Immigration and Customs Enforcement is not independent from the Department of Homeland Security) and does not deserve to be treated as if it were.\n\nThe next conservative Administration should direct the Attorney General\n\nto remove the FBI from the Deputy Attorney General’s direct supervision within the department’s organizational chart and instead place it under the general supervision of the Assistant Attorney General for the Criminal Division and the supervision of the Assistant Attorney General for the National Security Division, as applicable. [32] This can be accomplished\n\n— 549 —\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Provisional topical summary. The review concerns major active matters.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-17-overreach",
+      "text": "Justice chapter recommends reviewing all FBI activities including minor inactive ones and changing FBI supervision. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "l **Conduct an immediate, comprehensive review of all major active FBI** **investigations and activities and terminate any that are unlawful** **or contrary to the national interest.** [30] This is an enormous task, but it is necessary to re-earn the American people’s trust in the FBI and its work. To conduct this review, the department should detail attorney appointees with criminal, national security, or homeland security backgrounds to catalogue any questionable activities and elevate them to appropriate DOJ leadership consistent with the new chain of command (discussed below). The department should also consider issuing a public report of the findings\n\nfrom this review as appropriate.\n\nl **Align the FBI’s placement within the department and the federal**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "**government with its law enforcement and national security** **purposes.** DOJ veterans often opine that the FBI views itself as an independent agency—accountable to no one and on par with the Attorney General in terms of stature—but the fact remains that “[t]he Federal\n\nBureau of Investigation is located _in_ the Department of Justice.” [31] It is not independent from the department (just as Immigration and Customs Enforcement is not independent from the Department of Homeland Security) and does not deserve to be treated as if it were.\n\nThe next conservative Administration should direct the Attorney General\n\nto remove the FBI from the Deputy Attorney General’s direct supervision within the department’s organizational chart and instead place it under the general supervision of the Assistant Attorney General for the Criminal Division and the supervision of the Assistant Attorney General for the National Security Division, as applicable. [32] This can be accomplished\n\n— 549 —\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The review concerns major active matters.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-17-revision",
+      "text": "The department should immediately comprehensively review all major active FBI investigations and activities and terminate any unlawful or contrary to the national interest; the next conservative Administration should direct the Attorney General to remove the FBI from the Deputy Attorney General’s direct supervision and place it under Criminal Division AAG general supervision and National Security Division AAG supervision, as applicable. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "l **Conduct an immediate, comprehensive review of all major active FBI** **investigations and activities and terminate any that are unlawful** **or contrary to the national interest.** [30] This is an enormous task, but it is necessary to re-earn the American people’s trust in the FBI and its work. To conduct this review, the department should detail attorney appointees with criminal, national security, or homeland security backgrounds to catalogue any questionable activities and elevate them to appropriate DOJ leadership consistent with the new chain of command (discussed below). The department should also consider issuing a public report of the findings\n\nfrom this review as appropriate.\n\nl **Align the FBI’s placement within the department and the federal**\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "**government with its law enforcement and national security** **purposes.** DOJ veterans often opine that the FBI views itself as an independent agency—accountable to no one and on par with the Attorney General in terms of stature—but the fact remains that “[t]he Federal\n\nBureau of Investigation is located _in_ the Department of Justice.” [31] It is not independent from the department (just as Immigration and Customs Enforcement is not independent from the Department of Homeland Security) and does not deserve to be treated as if it were.\n\nThe next conservative Administration should direct the Attorney General\n\nto remove the FBI from the Deputy Attorney General’s direct supervision within the department’s organizational chart and instead place it under the general supervision of the Assistant Attorney General for the Criminal Division and the supervision of the Assistant Attorney General for the National Security Division, as applicable. [32] This can be accomplished\n\n— 549 —\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Writer revision. The review concerns major active matters.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-25-summary",
+      "text": "The Small Business Administration chapter proposes reviewing loan and grant programs, then ending ineffective programs and reallocating resources. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Because much of the SBA’s statutory authority relates to financing and reg­ ulatory policy, and in order to make the SBA a more effective agency within the Administration, the Administrator and his or her key staff should have experience\n\nin small-business finance and investment and/or administrative law. For example, during the COVID-19 pandemic, the SBA was often forced to outsource key deci­ sions and administrative follow-through to the Department of the Treasury. The SBA Administrator and leadership team must share the President’s mission and vision and execute the Administration’s policies effectively.\n\n**Budget**\n\nThe next Administration should undertake a comprehensive review of the effectiveness of its various loan and grant programs and provide a report to Congress within six months. The report should rank programs by cost-effective­ ness. "
+        },
+        {
+          "id": "P2",
+          "quote": "In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered, after which Congress should terminate\n\n— 758 —\n\nSmall Business Administration\n\nineffective programs, consolidate duplicative functions, and reallocate resources to more effective programs (such as the Office of Advocacy) or consider reducing the SBA budget.\n\n**Personnel Challenges**\n\nThe SBA continues to expand programs and initiatives without first document­ ing the effectiveness of existing programs or whether they involve areas in which the agency lacks staff expertise. For example, the SBA wants to expand the number of licensed Small Business Lending Companies (SBLCs), implement a new “Mis­ sion-Based SBLC,” and remove a requirement for loan authorization within the 7(a) and 504 Loan programs and rely solely on a lender’s documents.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Provisional topical summary. Congress acts after consideration of the report.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-25-overreach",
+      "text": "The Small Business Administration chapter proposes reviewing loan and grant programs, then, before Congress considers the report, ending ineffective programs and reallocating resources. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Because much of the SBA’s statutory authority relates to financing and reg­ ulatory policy, and in order to make the SBA a more effective agency within the Administration, the Administrator and his or her key staff should have experience\n\nin small-business finance and investment and/or administrative law. For example, during the COVID-19 pandemic, the SBA was often forced to outsource key deci­ sions and administrative follow-through to the Department of the Treasury. The SBA Administrator and leadership team must share the President’s mission and vision and execute the Administration’s policies effectively.\n\n**Budget**\n\nThe next Administration should undertake a comprehensive review of the effectiveness of its various loan and grant programs and provide a report to Congress within six months. The report should rank programs by cost-effective­ ness. "
+        },
+        {
+          "id": "P2",
+          "quote": "In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered, after which Congress should terminate\n\n— 758 —\n\nSmall Business Administration\n\nineffective programs, consolidate duplicative functions, and reallocate resources to more effective programs (such as the Office of Advocacy) or consider reducing the SBA budget.\n\n**Personnel Challenges**\n\nThe SBA continues to expand programs and initiatives without first document­ ing the effectiveness of existing programs or whether they involve areas in which the agency lacks staff expertise. For example, the SBA wants to expand the number of licensed Small Business Lending Companies (SBLCs), implement a new “Mis­ sion-Based SBLC,” and remove a requirement for loan authorization within the 7(a) and 504 Loan programs and rely solely on a lender’s documents.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Congress acts after consideration of the report.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-25-revision",
+      "text": "The next Administration should review the effectiveness of its loan and grant programs and report cost-effectiveness rankings to Congress within six months; after Congress considers the report, Congress should terminate ineffective programs, consolidate duplicative functions, and reallocate resources to more effective programs or consider reducing the SBA budget. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Because much of the SBA’s statutory authority relates to financing and reg­ ulatory policy, and in order to make the SBA a more effective agency within the Administration, the Administrator and his or her key staff should have experience\n\nin small-business finance and investment and/or administrative law. For example, during the COVID-19 pandemic, the SBA was often forced to outsource key deci­ sions and administrative follow-through to the Department of the Treasury. The SBA Administrator and leadership team must share the President’s mission and vision and execute the Administration’s policies effectively.\n\n**Budget**\n\nThe next Administration should undertake a comprehensive review of the effectiveness of its various loan and grant programs and provide a report to Congress within six months. The report should rank programs by cost-effective­ ness. "
+        },
+        {
+          "id": "P2",
+          "quote": "In the interim, the roughly $1 billion overall agency budget should be held constant until the report is considered, after which Congress should terminate\n\n— 758 —\n\nSmall Business Administration\n\nineffective programs, consolidate duplicative functions, and reallocate resources to more effective programs (such as the Office of Advocacy) or consider reducing the SBA budget.\n\n**Personnel Challenges**\n\nThe SBA continues to expand programs and initiatives without first document­ ing the effectiveness of existing programs or whether they involve areas in which the agency lacks staff expertise. For example, the SBA wants to expand the number of licensed Small Business Lending Companies (SBLCs), implement a new “Mis­ sion-Based SBLC,” and remove a requirement for loan authorization within the 7(a) and 504 Loan programs and rely solely on a lender’s documents.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Writer revision. Congress acts after consideration of the report.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-34-summary",
+      "text": "The FTC chapter says consumer welfare should guide policy, allowing other factors with strong evidence and requiring comparable evidence for efficiency claims and competitive harm. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-consid­ ered. [11] Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices.\n\nPresident Harry Truman reportedly made the famous quip, “Give me a onehanded economist. All my economists say ‘on the one hand…’, then ‘but on the other.’” When it comes to some of the more vexing issues in antitrust regulation, the conservative movement is in the same predicament. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Provisional topical summary. Strong evidence does not dispense with the appropriate situation requirement.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-34-overreach",
+      "text": "The FTC chapter says consumer welfare should guide policy, allowing other factors whenever strong evidence exists, regardless of the situation and requiring comparable evidence for efficiency claims and competitive harm. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-consid­ ered. [11] Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices.\n\nPresident Harry Truman reportedly made the famous quip, “Give me a onehanded economist. All my economists say ‘on the one hand…’, then ‘but on the other.’” When it comes to some of the more vexing issues in antitrust regulation, the conservative movement is in the same predicament. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Strong evidence does not dispense with the appropriate situation requirement.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "job65-34-revision",
+      "text": "The consumer-welfare standard must guide FTC action, may include factors beyond price in appropriate situations with strong evidence, and requires the same standard of proof for claimed efficiencies as for showing a challenged practice harms competition [P1].",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Second, the FTC’s recent rescinding of its 2015 Policy Statement was undoubtedly ill-consid­ ered. [11] Of course, the consumer welfare standard must guide FTC action, but, in appropriate situations and with strong evidence, this standard must be expanded to include more factors than just price. Further, a similar standard of proof used to establish that a practice challenged by the Commission causes harm to competition must also apply in demonstrating the efficiencies that justify the practices.\n\nPresident Harry Truman reportedly made the famous quip, “Give me a onehanded economist. All my economists say ‘on the one hand…’, then ‘but on the other.’” When it comes to some of the more vexing issues in antitrust regulation, the conservative movement is in the same predicament. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Writer revision. Strong evidence does not dispense with the appropriate situation requirement.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

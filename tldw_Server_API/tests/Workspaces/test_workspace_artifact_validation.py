@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.exceptions import WorkspaceArtifactExportStateError
 from tldw_Server_API.app.core.Workspaces.artifact_validation import (
@@ -12,7 +13,6 @@ from tldw_Server_API.app.core.Workspaces.artifact_validation import (
 from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
 )
-
 
 GENERATED_ARTIFACT_TYPES = (
     "quiz",
@@ -269,3 +269,39 @@ def test_export_metadata_includes_validation_result() -> None:
     assert validation["status"] == "passed"
     assert validation["claims_validation_required"] is True
     assert validation["claims_validation"]["unsupported_claim_count"] == 0
+
+
+@pytest.mark.parametrize("fmt", ["md", "html", "json"])
+@pytest.mark.parametrize("part", ["chapter", "overview", "body", "receipt"])
+def test_accepted_section_report_cannot_export_unresolved_citations(fmt, part):
+    valid = "Proposal [E24.1.1]"
+    invalid = "Proposal [E24.1.1, E2.5]"
+    section = {"content": invalid if part == "chapter" else valid, "batches": [{"evidence": [{"id": "E24.1.1"}]}]}
+    if part == "receipt":
+        section["claim_verification"] = {"findings": [{"reason": "citation_not_resolved"}]}
+    analysis = {"sections": [section], "synthesis": invalid if part == "overview" else valid}
+    artifact = {"review_state": "accepted", "content": invalid if part == "body" else valid,
+                "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
+    with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
+        export_workspace_artifact_version(artifact, export_format=fmt)
+
+
+def test_malformed_section_records_fail_closed():
+    analysis = {"sections": [{"content": "[E1.1.1]", "batches": [None]}]}
+    artifact = {"review_state": "accepted", "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
+    with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
+        export_workspace_artifact_version(artifact, export_format="md")
+
+
+@pytest.mark.parametrize("tail", ["", "\nUnmatched [E2.5]"])
+def test_export_exempts_only_exact_rendered_source_quotes(tail):
+    quote = "URL%20%E2%80\n[2015] Policy [55] /pdf/E9-31418.pdf"
+    entry = {"id": "E1.1.1", "quote": quote}
+    analysis = {"sections": [{"content": "Fact [E1.1.1]", "batches": [{"evidence": [entry]}]}]}
+    artifact = {"review_state": "accepted", "content": f"Fact [E1.1.1]\n  > {quote}\n{tail}",
+                "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}
+    if tail:
+        with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_unresolved_citation"):
+            export_workspace_artifact_version(artifact, export_format="md")
+    else:
+        assert quote in export_workspace_artifact_version(artifact, export_format="md")["content"]

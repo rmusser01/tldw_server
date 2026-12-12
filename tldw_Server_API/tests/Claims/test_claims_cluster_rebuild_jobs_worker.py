@@ -462,8 +462,8 @@ async def test_malformed_vectors_are_permanent_and_preflight_is_lowered(manager,
         assert threading.get_ident() == observed[0][0]
 
     monkeypatch.setattr(handlers, "open_claim_cluster_vector_reader", reader, raising=False)
-    monkeypatch.setitem(claims_jobs.settings, "CLAIMS_CLUSTER_REBUILD_MAX_VECTOR_WIDTH", 2)
-    monkeypatch.setitem(claims_jobs.settings, "CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_COMPONENTS", 3)
+    monkeypatch.setenv("CLAIMS_CLUSTER_REBUILD_MAX_VECTOR_WIDTH", "2")
+    monkeypatch.setenv("CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_COMPONENTS", "3")
     job = enqueue(manager, settings=EMBEDDINGS).job
     await run_worker(manager)
     stored = manager.get_job(job["id"])

@@ -582,7 +582,13 @@ async def run_generation(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     if isinstance(_writer_policy, dict):
                         state.result.metadata["structured_writer"]["depth_policy"] = _writer_policy
                 else:
-                    state.context = "\n\n".join([getattr(doc, "content", str(doc)) for doc in state.context_docs])
+                    from ..response_writer import format_page_content, format_page_location
+
+                    state.context = "\n\n".join(
+                        f"[{index}] {format_page_location(getattr(doc, 'metadata', {}) or {})}\n"
+                        f"{format_page_content(getattr(doc, 'content', str(doc)), getattr(doc, 'metadata', {}) or {})}"
+                        for index, doc in enumerate(state.context_docs, 1)
+                    )
 
                 if rcfg.generation.enable_multi_turn_synthesis:
                     await synthesize_multi_turn(rcfg, state)

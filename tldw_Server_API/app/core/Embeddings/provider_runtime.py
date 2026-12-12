@@ -602,6 +602,8 @@ def get_cache_key(
 ) -> str:
     """Generate cache key for embedding"""
     key_parts = [text, provider, model]
+    if provider.lower() == "huggingface":
+        key_parts.append("complete-input-v1")
     if dimensions:
         key_parts.append(str(dimensions))
     if backend_identity:
@@ -871,6 +873,27 @@ async def _embed_with_adapter(provider: str, request: dict[str, Any]) -> Any:
     return rows
 
 
+async def prepare_media_chunks_for_embedding(chunks: list[dict[str, Any]], provider: str,
+                                             model_id: str) -> list[dict[str, Any]]:
+    """Refine exact media spans before local HF batching; keep other providers unchanged."""
+    provider = provider.strip().lower()
+    prefixed, bare_model = _split_provider_model(model_id)
+    if prefixed:
+        if prefixed != provider:
+            raise ValueError("Embedding model/provider mismatch")
+        model_id = bare_model
+    if provider != "huggingface":
+        return chunks
+    # Apply the same policy as dispatch before a fallback can load a tokenizer.
+    _refuse_admin_denied_provider(provider, f"{provider}:{model_id}")
+    config = build_provider_config(EmbeddingProvider.HUGGINGFACE, model_id)
+    if config.get("api_url"):
+        return chunks
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import refine_hf_embedding_chunks
+    return await asyncio.to_thread(refine_hf_embedding_chunks, chunks, f"{provider}:{model_id}",
+        _engine_execution.local_hf_model_config(config, model_id), _engine_execution.resolve_model_storage_base_dir())
+
+
 async def create_embeddings_with_circuit_breaker(
     texts: list[str],
     provider: str,
@@ -880,6 +903,10 @@ async def create_embeddings_with_circuit_breaker(
     dimensions: int | None = None,
 ) -> list[list[float]]:
     """Create embeddings with circuit breaker protection"""
+    if provider == "huggingface" and not config.get("api_url"):
+        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import validate_hf_embedding_inputs
+        await asyncio.to_thread(validate_hf_embedding_inputs, texts, f"{provider}:{model_id}",
+            _engine_execution.local_hf_model_config(config, model_id), _engine_execution.resolve_model_storage_base_dir())
     private_runtime_credentials = config.get("_runtime_credentials_private") is True
     breaker = None if private_runtime_credentials else get_or_create_circuit_breaker(provider)
 
@@ -1169,6 +1196,13 @@ async def create_embeddings_batch_async(
 
     # Process uncached texts
     if uncached_texts:
+        # Local transformers pad every item to the longest sequence in its batch.
+        # Approximate token length without tokenizing twice. Scatter back through
+        # the paired indices below so cache keys and media spans retain their order.
+        if provider == "huggingface" and not config.get("api_url") and len(uncached_texts) > MAX_BATCH_SIZE:
+            uncached_indices.sort(key=lambda index: len(texts[index]), reverse=True)
+            uncached_texts = [texts[index] for index in uncached_indices]
+
         # Process in batches with circuit breaker (or synthesize in test mode for OpenAI)
         all_new_embeddings = []
         if (
