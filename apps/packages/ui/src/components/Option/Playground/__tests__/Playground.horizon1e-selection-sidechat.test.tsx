@@ -209,10 +209,11 @@ describe("Horizon 1.5: Transcript Selection Pill & Ephemeral Selection Side-Chat
       />
     )
 
-    expect(screen.getByTestId("playground-selection-sidechat")).toBeInTheDocument()
+    expect(screen.getByTestId("playground-selection-sidechat")).toHaveClass("text-caption")
     expect(screen.getByText(/Zero mutation of main conversation/)).toBeInTheDocument()
 
     const input = screen.getByTestId("sidechat-input")
+    expect(input).toHaveClass("text-caption")
     fireEvent.change(input, { target: { value: "Explain why this matters?" } })
     fireEvent.click(screen.getByTestId("sidechat-send-button"))
 
