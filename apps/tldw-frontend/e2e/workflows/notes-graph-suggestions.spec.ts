@@ -382,6 +382,12 @@ class NotesGraphFixture {
       return
     }
 
+    // Graph view with no note open asks which note to centre on (R2-LNK-04).
+    if (requestPath === "/api/v1/notes/graph/hub" && method === "GET") {
+      await this.fulfill(route, { note_id: SOURCE_NOTE_ID })
+      return
+    }
+
     if (requestPath.includes("/graph/suggestions")) {
       const commandUuid = request.headers()["idempotency-key"] ?? null
       this.calls.push({ method, path: requestPath, commandUuid })
