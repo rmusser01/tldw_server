@@ -29,6 +29,7 @@ Continue N25 in GitHub #3132 by applying the shared type scale to Chat Tools pop
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment. This change reuses the existing type roles in one popover. No new ADR is needed.
 Verification on remote dev fe964be96f. The regression test failed on the original type roles, and local Chromium reproduced overflow from unbroken labels in the original popover. All 57 focused Vitest tests, 48 Chromium layout cases at 240, 320, and 768 px, WebUI typecheck, extension compile, and scoped ESLint passed. The composer integration fixture logged unconfigured-server messages while passing. Bandit found zero Python lines in the touched scope. Shared UI typechecking and the product-state guard match the 12 diagnostics and 27 findings on dev.
+Rebased #4107 onto b517cdabd3. Kept the current scope labels, Open Model Playground link and icon, and trigger accessibility attributes. Applied wrapping to the labels and actions. All 37 tests in six suites passed, including voice availability, keyboard support and tool scope. Shared ESLint passed without warnings. No Python files changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
