@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from datetime import date
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,11 +155,13 @@ async def test_user_count_does_not_grow_exports_or_lose_durable_detail(
 ) -> None:
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'usage.sqlite'}")
-    monkeypatch.setattr(usage_tracker, "_get_tokens_daily_ledger", AsyncMock(return_value=None))
     reset_settings()
     pool = await get_db_pool()
     await _ensure_llm_tables(pool)
     await _ensure_llm_cache_columns(pool)
+    ledger = ResourceDailyLedger(db_pool=pool)
+    await ledger.initialize()
+    monkeypatch.setattr(usage_tracker, "_tokens_daily_ledger", ledger)
     count = 128
     for index in range(count):
         await _record(user_id=10001 + index, prompt_tokens=3 + index)
@@ -185,6 +188,10 @@ async def test_user_count_does_not_grow_exports_or_lose_durable_detail(
             (row,) = report.items
             assert (row.user_id, row.total_tokens, row.total_cost_usd) == (user_id, tokens, 0.25)
 
+    # Check the entire isolated ledger so a UTC rollover cannot split this test.
+    for user_id, tokens in ((10001, 5), (10000 + count, count + 4)):
+        totals = await ledger.peek_range("user", str(user_id), "tokens", date.min.isoformat(), date.max.isoformat())
+        assert totals["total"] == tokens
     exported = registry.export_prometheus_format()
     series = [line for line in exported.splitlines() if line.startswith(("llm_cost_", "llm_tokens_"))]
     assert len(series) == 6
