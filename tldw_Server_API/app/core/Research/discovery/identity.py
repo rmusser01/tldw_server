@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 
 from .catalog import default_source_catalog
 from .models import (
@@ -110,31 +110,43 @@ def normalize_doi(value: Any) -> str | None:
     return text if text.startswith("10.") and "/" in text else None
 
 
+def checked_urlsplit(value: str) -> SplitResult | None:
+    """Return None for malformed authorities, including lazy host and port errors."""
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme in {"http", "https"}:
+            if not parsed.hostname:
+                return None
+            # Reading the port validates both its syntax and its range.
+            _ = parsed.port
+        return parsed
+    except ValueError:
+        return None
+
+
+def http_authority(parsed: SplitResult, *, omit_default_port: bool) -> str:
+    """Rebuild a checked HTTP authority without userinfo, retaining IPv6 brackets."""
+    hostname = (parsed.hostname or "").lower()
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    port = parsed.port
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port is None or (omit_default_port and port == default_port):
+        return host
+    return f"{host}:{port}"
+
+
 def canonicalize_url(value: Any) -> str | None:
     """Return a deterministic, query-free URL representation for identity use."""
     text = _coerce_string(value)
     if text is None:
         return None
 
-    parsed = urlsplit(text)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    parsed = checked_urlsplit(text)
+    if parsed is None or parsed.scheme not in {"http", "https"}:
         return None
 
-    hostname = parsed.hostname.lower() if parsed.hostname else ""
-    if not hostname:
-        return None
-
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    netloc = hostname
-    if port and not (
-        (parsed.scheme.lower() == "http" and port == 80) or (parsed.scheme.lower() == "https" and port == 443)
-    ):
-        netloc = f"{hostname}:{port}"
-
-    if _url_path_has_unsafe_material(parsed.path):
+    netloc = http_authority(parsed, omit_default_port=True)
+    if url_path_has_unsafe_material(parsed.path):
         return None
 
     path = quote(unquote(parsed.path or ""), safe="/:@!$&'()*+,;=-._~")
@@ -218,10 +230,12 @@ def has_unsafe_url_path_material(value: Any) -> bool:
     text = _coerce_string(value)
     if text is None:
         return False
-    parsed = urlsplit(text)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+    parsed = checked_urlsplit(text)
+    if parsed is None:
+        return True
+    if parsed.scheme not in {"http", "https"}:
         return False
-    return _url_path_has_unsafe_material(parsed.path)
+    return url_path_has_unsafe_material(parsed.path)
 
 
 def normalize_and_merge_records(
@@ -745,22 +759,22 @@ def _is_unsafe_url_like_value(value: str) -> bool:
     text = value.strip()
     if not text:
         return False
-    parsed = urlsplit(text)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
-        return False
-    try:
-        return bool(
-            parsed.query
-            or parsed.fragment
-            or parsed.username
-            or parsed.password
-            or _url_path_has_unsafe_material(parsed.path)
-        )
-    except ValueError:
+    parsed = checked_urlsplit(text)
+    if parsed is None:
         return True
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    return bool(
+        parsed.query
+        or parsed.fragment
+        or parsed.username
+        or parsed.password
+        or url_path_has_unsafe_material(parsed.path)
+    )
 
 
-def _url_path_has_unsafe_material(path: str) -> bool:
+def url_path_has_unsafe_material(path: str) -> bool:
+    """Inspect a parsed URL path for encoded secrets or sensitive parameters."""
     decoded_path = unquote(path or "")
     if not decoded_path:
         return False

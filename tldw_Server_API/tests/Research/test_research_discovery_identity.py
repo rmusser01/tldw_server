@@ -530,3 +530,34 @@ def test_phase2a_candidate_helper_accepts_only_stable_pdf():
     assert is_phase2a_media_handoff_candidate(candidate(safe_url=None)) is False
     assert is_phase2a_media_handoff_candidate(candidate(url_redacted=True)) is False
     assert is_phase2a_media_handoff_candidate(candidate(requires_reresolution=True)) is False
+
+
+def test_malformed_authority_is_omitted_from_identity_metadata_and_candidates():
+    from tldw_Server_API.app.core.Research.discovery.identity import (
+        canonicalize_url,
+        has_unsafe_url_path_material,
+        safe_provider_metadata,
+    )
+    from tldw_Server_API.app.core.Research.discovery.oa import sanitize_candidate_url
+
+    for raw in ("https://[broken/paper", "https://invalid:bad/paper", "https://host／other/paper"):
+        assert canonicalize_url(raw) is None
+        assert has_unsafe_url_path_material(raw)
+        assert safe_provider_metadata({"link": raw, "name": "kept"}) == {"name": "kept"}
+        assert sanitize_candidate_url(raw) == (None, False)
+
+
+def test_ipv6_authority_preserves_brackets_and_display_port():
+    from tldw_Server_API.app.core.Research.discovery.identity import canonicalize_url
+    from tldw_Server_API.app.core.Research.discovery.oa import sanitize_candidate_url
+
+    for scheme, display_port, canonical_port in [
+        ("https", "", ""),
+        ("https", ":443", ""),
+        ("http", ":80", ""),
+        ("https", ":8843", ":8843"),
+    ]:
+        base = f"{scheme}://[2001:db8::1]"
+        raw = f"{base}{display_port}/a%62?token=SECRET"
+        assert canonicalize_url(raw) == f"{base}{canonical_port}/ab"
+        assert sanitize_candidate_url(raw) == (f"{base}{display_port}/a%62", True)
