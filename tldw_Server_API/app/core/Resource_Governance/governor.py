@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from .daily_caps import check_daily_cap, consume_daily_cap, reconcile_daily_cap
+from .daily_caps import check_daily_cap, consume_daily_cap, discard_unpublished_daily_cap, reconcile_daily_cap
 from .metrics_rg import _labels, ensure_rg_metrics_registered, rg_metrics_entity_label_enabled
 from .policy_eval import (
     clamp_token_units,
@@ -73,6 +73,80 @@ class RGDecision:
 
 
 class ResourceGovernor:
+    @staticmethod
+    async def _undo_daily_admission(daily_caps: dict[str, _DailyCapReservation], entity_scope: str, entity_value: str) -> None:
+        """Return only charges inserted by this attempted admission."""
+        for category, reservation in daily_caps.items():
+            restored = await discard_unpublished_daily_cap(
+                entity_scope=entity_scope, entity_value=entity_value, category=category,
+                units=reservation.units, op_id=reservation.op_id, day_utc=reservation.day_utc, entry_id=reservation.entry_id,
+            )
+            if not restored:
+                logger.warning("Resource Governor could not reverse the daily {} charge for a failed reservation", category)
+
+    async def _consume_daily_caps_for_reserve(
+        self,
+        *,
+        req: RGRequest,
+        policy_id: str,
+        policy: dict[str, Any],
+        entity_scope: str,
+        entity_value: str,
+        reserve_op_id: str,
+        decision: RGDecision,
+        daily_caps: dict[str, _DailyCapReservation],
+    ) -> RGDecision | None:
+        try:
+            categories = dict((decision.details or {}).get("categories") or {})
+        except (AttributeError, TypeError, ValueError):
+            categories = {}
+
+        retry_after = int(decision.retry_after or 0)
+        spent = False
+        try:
+            for category, cfg in req.categories.items():
+                try:
+                    units = int((cfg or {}).get("units") or 0)
+                    daily_cap = int((policy.get(category) or {}).get("daily_cap") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if units <= 0 or daily_cap <= 0:
+                    continue
+                daily_op_id = f"{policy_id}:{reserve_op_id}:{category}"
+                allowed, daily_ra, daily_details = await consume_daily_cap(
+                    entity_scope=entity_scope,
+                    entity_value=entity_value,
+                    category=category,
+                    daily_cap=daily_cap,
+                    units=units,
+                    op_id=daily_op_id,
+                )
+                retry_after = max(retry_after, int(daily_ra or 0))
+                current = dict(categories.get(category) or {})
+                current.update(daily_details or {})
+                current["retry_after"] = max(int(current.get("retry_after") or 0), int(daily_ra or 0))
+                if not allowed:
+                    current["allowed"] = False
+                    categories[category] = current
+                    return RGDecision(
+                        allowed=False,
+                        retry_after=(retry_after or None),
+                        details={"policy_id": policy_id, "categories": categories},
+                    )
+                if daily_details.get("daily_inserted") and daily_details.get("daily_day_utc"):
+                    daily_caps[category] = _DailyCapReservation(
+                        op_id=daily_op_id, day_utc=daily_details["daily_day_utc"], units=units,
+                        entry_id=daily_details["daily_entry_id"],
+                    )
+                current.setdefault("allowed", True)
+                categories[category] = current
+            spent = True
+            return None
+        finally:
+            if not spent:
+                await self._undo_daily_admission(daily_caps, entity_scope, entity_value)
+                daily_caps.clear()
+
     async def check(self, req: RGRequest) -> RGDecision:  # pragma: no cover - interface
         raise NotImplementedError
 
@@ -171,6 +245,7 @@ class _DailyCapReservation:
     op_id: str
     day_utc: str
     units: int  # original daily units, before minute-window relief
+    entry_id: int
 
 
 @dataclass
@@ -453,69 +528,20 @@ class MemoryResourceGovernor(ResourceGovernor):
         details = {"limit": int(limit), "remaining": int(effective_remaining), "ttl_sec": ttl_sec, "retry_after": retry_after}
         return allowed, int(retry_after or 0) if retry_after is not None else 0, details
 
-    async def _consume_daily_caps_for_reserve(
-        self,
-        *,
-        req: RGRequest,
-        policy_id: str,
-        policy: dict[str, Any],
-        entity_scope: str,
-        entity_value: str,
-        reserve_op_id: str,
-        decision: RGDecision,
-        handle: _ReservationHandle,
-    ) -> RGDecision | None:
-        try:
-            categories = dict((decision.details or {}).get("categories") or {})
-        except (AttributeError, TypeError, ValueError):
-            categories = {}
-
-        retry_after = int(decision.retry_after or 0)
-        for category, cfg in req.categories.items():
-            try:
-                units = int((cfg or {}).get("units") or 0)
-                daily_cap = int((policy.get(category) or {}).get("daily_cap") or 0)
-            except (TypeError, ValueError):
-                continue
-            if units <= 0 or daily_cap <= 0:
-                continue
-            daily_op_id = f"{policy_id}:{reserve_op_id}:{category}"
-            allowed, daily_ra, daily_details = await consume_daily_cap(
-                entity_scope=entity_scope,
-                entity_value=entity_value,
-                category=category,
-                daily_cap=daily_cap,
-                units=units,
-                op_id=daily_op_id,
-            )
-            retry_after = max(retry_after, int(daily_ra or 0))
-            current = dict(categories.get(category) or {})
-            current.update(daily_details or {})
-            current["retry_after"] = max(int(current.get("retry_after") or 0), int(daily_ra or 0))
-            if not allowed:
-                current["allowed"] = False
-                categories[category] = current
-                for consumed_category, reservation in handle.daily_caps.items():
-                    await reconcile_daily_cap(
-                        entity_scope=entity_scope,
-                        entity_value=entity_value,
-                        category=consumed_category,
-                        units=0,
-                        op_id=reservation.op_id,
-                        day_utc=reservation.day_utc,
-                    )
-                return RGDecision(
-                    allowed=False,
-                    retry_after=(retry_after or None),
-                    details={"policy_id": policy_id, "categories": categories},
-                )
-            if daily_details.get("daily_inserted") and daily_details.get("daily_day_utc"):
-                handle.daily_caps[category] = _DailyCapReservation(
-                    op_id=daily_op_id, day_utc=daily_details["daily_day_utc"], units=units
-                )
-            current.setdefault("allowed", True)
-            categories[category] = current
-        return None
+    def _live_headroom(
+        self, category: str, cfg: dict[str, int], policy_id: str, policy: dict[str, Any],
+        entity_scope: str, entity_value: str, now: float,
+    ) -> tuple[bool, int, dict[str, Any]]:
+        """Inspect the live buckets/leases using just the current in-process state."""
+        args = {
+            "policy_id": policy_id, "policy": policy, "category": category, "entity_scope": entity_scope,
+            "entity_value": entity_value, "units": int(cfg.get("units") or 0), "now": now,
+        }
+        if category in ("requests", "tokens"):
+            return self._compute_headroom_requests_tokens(**args)
+        if category in ("streams", "jobs"):
+            return self._acquire_concurrency(**args, request_cfg=cfg)
+        return True, 0, {"remaining": 10**9}
 
     # --- Public API ---
     async def check(self, req: RGRequest) -> RGDecision:
@@ -532,31 +558,9 @@ class MemoryResourceGovernor(ResourceGovernor):
         retry_after_overall = 0
 
         for category, cfg in req.categories.items():
-            units = int(cfg.get("units") or 0)
-            if category in ("requests", "tokens"):
-                allowed, retry_after, details = self._compute_headroom_requests_tokens(
-                    policy_id=policy_id,
-                    policy=pol,
-                    category=category,
-                    entity_scope=entity_scope,
-                    entity_value=entity_value,
-                    units=units,
-                    now=now,
-                )
-            elif category in ("streams", "jobs"):
-                allowed, retry_after, details = self._acquire_concurrency(
-                    policy_id=policy_id,
-                    policy=pol,
-                    category=category,
-                    entity_scope=entity_scope,
-                    entity_value=entity_value,
-                    units=units,
-                    now=now,
-                    request_cfg=cfg,
-                )
-            else:
-                # Minutes and other ledgers are not enforced in memory; allow by default here
-                allowed, retry_after, details = True, 0, {"remaining": 10**9}
+            allowed, retry_after, details = self._live_headroom(
+                category, cfg, policy_id, pol, entity_scope, entity_value, now
+            )
 
             # Optional durable daily caps (v1.1) backed by ResourceDailyLedger.
             try:
@@ -677,7 +681,6 @@ class MemoryResourceGovernor(ResourceGovernor):
         now = self._time()
         policy_id = dec.details.get("policy_id") or req.tags.get("policy_id") or "default"
         pol = self._get_policy(policy_id)
-        req = dataclasses.replace(req, categories=clamp_token_units(pol, req.categories, capacity_includes_burst=True))
         entity_scope, entity_value = self._parse_entity(req.entity)
         handle_id = str(uuid.uuid4())
         ttl = self._default_handle_ttl
@@ -698,7 +701,7 @@ class MemoryResourceGovernor(ResourceGovernor):
             entity_value=entity_value,
             reserve_op_id=op_id or handle_id,
             decision=dec,
-            handle=h,
+            daily_caps=h.daily_caps,
         )
         if daily_denial is not None:
             if reserve_key:
@@ -715,36 +718,36 @@ class MemoryResourceGovernor(ResourceGovernor):
         now = self._time()
         h.created_at = now
         h.expires_at = now + ttl
+        # No await between checking all live capacities and publishing all charges.
+        # Another caller can have consumed any of them during the daily ledger I/O.
+        pol = self._get_policy(policy_id)
+        req = dataclasses.replace(req, categories=clamp_token_units(pol, req.categories, capacity_includes_burst=True))
+        categories = dec.details["categories"]
+        denied_retry = 0
+        bounded_rates = set()
+        for category, cfg in req.categories.items():
+            allowed, retry, details = self._live_headroom(category, cfg, policy_id, pol, entity_scope, entity_value, now)
+            if category in ("requests", "tokens") and not details.get("unbounded"):
+                bounded_rates.add(category)
+            if not allowed:
+                categories[category].update(details, allowed=False)
+                denied_retry = max(denied_retry, retry or 1)
+        if denied_retry:
+            dec = RGDecision(allowed=False, retry_after=denied_retry, details=dec.details)
+            await self._undo_daily_admission(h.daily_caps, entity_scope, entity_value)
+            if reserve_key:
+                self._ops[reserve_key] = {"type": "reserve", "decision": dec, "handle_id": None, "created_at": self._time()}
+            return dec, None
+
         for category, cfg in req.categories.items():
             units = int(cfg.get("units") or 0)
             h.categories[category] = units
-            if category in ("requests", "tokens"):
-                # consume from both global and entity buckets when applicable
-                cl_allowed, _ra, _det = self._compute_headroom_requests_tokens(
-                    policy_id=policy_id,
-                    policy=pol,
-                    category=category,
-                    entity_scope=entity_scope,
-                    entity_value=entity_value,
-                    units=units,
-                    now=now,
-                )
-                if not cl_allowed:
-                    logger.warning("reserve inconsistency: allowed in check but deny on consume; ignoring for memory backend")
-                cfg = self._category_limits(pol, category)
-                if category == "requests":
-                    rpm = float(cfg.get("rpm") or 0)
-                    burst = float(cfg.get("burst") or 1.0)
-                    refill_per_sec = rpm / 60.0
-                    capacity = rpm * max(1.0, burst)
-                else:
-                    per_min = float(cfg.get("per_min") or 0)
-                    burst = float(cfg.get("burst") or 1.0)
-                    refill_per_sec = per_min / 60.0
-                    capacity = per_min * max(1.0, burst)
-                for sc, ev in scope_pairs(pol, entity_scope, entity_value):
-                    b = self._get_bucket(policy_id, category, sc, ev, capacity=capacity, refill_per_sec=refill_per_sec)
-                    _ = b.consume(units, now)
+            if units <= 0:
+                continue
+            if category in bounded_rates:
+                for sc, ev in dict.fromkeys(scope_pairs(pol, entity_scope, entity_value)):
+                    bucket = self._buckets[self._bucket_key(policy_id, category, sc, ev)]
+                    bucket.consume(units, now)
 
             elif category in ("streams", "jobs"):
                 limit, ttl_sec, lease_scopes = lease_limits(pol, category, cfg, entity_scope, entity_value)
@@ -753,12 +756,6 @@ class MemoryResourceGovernor(ResourceGovernor):
                     if limit <= 0:
                         continue
                     m = self._get_lease_map(policy_id, category, sc, ev)
-                    self._purge_expired_leases(m, now)
-                    if units <= 0:
-                        continue
-                    if (len(m) + units) > limit:
-                        logger.debug("lease contention on reserve: scope={} ev={}", sc, ev)
-                        continue
                     for i in range(units):
                         lid = f"{handle_id}:{sc}:{ev}:{i}"
                         m[lid] = _Lease(lease_id=lid, expires_at=now + ttl_sec)
@@ -769,9 +766,6 @@ class MemoryResourceGovernor(ResourceGovernor):
                             float(len(m)),
                             {"category": category, "scope": sc, "policy_id": policy_id},
                         )
-            else:
-                # minutes / others: no-op in memory (allow)
-                pass
 
         self._handles[handle_id] = h
         if reserve_key:
