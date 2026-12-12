@@ -523,126 +523,6 @@ def _build_voice_info(request: OpenAISpeechRequest, metadata: dict[str, Any]) ->
     return voice_info or None
 
 
-def _history_recorder(
-    request: OpenAISpeechRequest,
-    user_id: str,
-    provider_hint: str | None,
-    job_id: int,
-    request_id: str,
-    start_ts: float,
-) -> tuple[bool, Any, Any]:
-    """Prepare best-effort history only for the worker creating an output."""
-    history_cfg = _tts_history_config()
-    history_enabled = history_cfg.get("enabled", False)
-    history_db: Any | None = _open_media_db_for_history(user_id) if history_enabled else None
-    history_written = False
-
-    def _record_history(
-        status: str,
-        *,
-        error_message: str | None = None,
-        output_id: int | None = None,
-        artifact_ids: list[Any] | None = None,
-    ) -> None:
-        nonlocal history_written
-        if history_written or history_db is None:
-            return
-        if status == "failed" and not history_cfg.get("store_failed", True):
-            return
-        try:
-            text_hash = compute_tts_history_text_hash(request.input, history_cfg.get("hash_key"))
-        except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
-            logger.bind(error_type=type(exc).__name__).debug(
-                "TTS jobs worker failed to compute text hash (job_id={}, request_id={})",
-                job_id,
-                request_id or "unknown",
-            )
-            return
-        metadata = getattr(request, "_tts_metadata", None)
-        if not isinstance(metadata, dict):
-            metadata = {}
-        provider = (
-            metadata.get("actual_backend")
-            or metadata.get("actual_provider")
-            or metadata.get("provider")
-            or provider_hint
-        )
-        model = metadata.get("model") or request.model
-        voice_name = metadata.get("voice") or request.voice
-        voice_id = metadata.get("voice_id")
-        fmt = metadata.get("format") or request.response_format
-
-        duration_ms = None
-        duration_val = metadata.get("duration_ms")
-        if isinstance(duration_val, (int, float)):
-            duration_ms = int(duration_val)
-        else:
-            duration_seconds = metadata.get("duration_seconds") or metadata.get("duration")
-            if isinstance(duration_seconds, (int, float)):
-                duration_ms = int(float(duration_seconds) * 1000)
-
-        segments_json = build_tts_segments_payload(metadata.get("segments"))
-        generation_time_ms = int(max(0.0, (asyncio.get_event_loop().time() - start_ts) * 1000))
-        text_length = tts_history_text_length(request.input)
-        text_value = request.input if history_cfg.get("store_text", True) else None
-        params_json = _sanitize_params_json(request, metadata)
-        voice_info = _build_voice_info(request, metadata)
-
-        final_status = status
-        if final_status == "success" and parse_bool(metadata.get("partial"), default=False):
-            final_status = "partial"
-
-        try:
-            insert_start = asyncio.get_event_loop().time()
-            history_db.create_tts_history_entry(
-                user_id=str(user_id),
-                text_hash=text_hash,
-                text=text_value,
-                text_length=text_length,
-                provider=str(provider) if provider is not None else None,
-                model=str(model) if model is not None else None,
-                voice_id=str(voice_id) if voice_id is not None else None,
-                voice_name=str(voice_name) if voice_name is not None else None,
-                voice_info=voice_info,
-                format=str(fmt) if fmt is not None else None,
-                duration_ms=duration_ms,
-                generation_time_ms=generation_time_ms,
-                params_json=params_json if params_json else None,
-                status=final_status,
-                segments_json=segments_json,
-                job_id=job_id if job_id > 0 else None,
-                output_id=output_id,
-                artifact_ids=artifact_ids,
-                error_message=error_message,
-            )
-            try:
-                log_counter(
-                    "tts_history_writes_total",
-                    labels={
-                        "status": str(final_status or "unknown"),
-                        "provider": str(provider or "unknown"),
-                    },
-                )
-                log_histogram(
-                    "tts_history_write_latency_ms",
-                    value=max(0.0, (asyncio.get_event_loop().time() - insert_start) * 1000),
-                    labels={"status": str(final_status or "unknown")},
-                )
-            except Exception as exc:  # noqa: BLE001 - metrics cannot affect job outcome
-                logger.bind(error_type=type(exc).__name__).debug(
-                    "TTS jobs worker failed to record history metrics"
-                )
-            history_written = True
-        except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
-            logger.bind(error_type=type(exc).__name__).debug(
-                "TTS jobs worker failed to write history record (job_id={}, request_id={})",
-                job_id,
-                request_id or "unknown",
-            )
-
-    return history_enabled, history_db, _record_history
-
-
 def _write_failure() -> TTSJobError:
     return TTSJobError("write_failed", retryable=False, failure_code="tts_output_persistence_failed")
 
@@ -981,6 +861,126 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
     finally:
         _close_history(history_db)
         await output.aclose()
+
+
+def _history_recorder(
+    request: OpenAISpeechRequest,
+    user_id: str,
+    provider_hint: str | None,
+    job_id: int,
+    request_id: str,
+    start_ts: float,
+) -> tuple[bool, Any, Any]:
+    """Prepare best-effort history only for the worker creating an output."""
+    history_cfg = _tts_history_config()
+    history_enabled = history_cfg.get("enabled", False)
+    history_db: Any | None = _open_media_db_for_history(user_id) if history_enabled else None
+    history_written = False
+
+    def _record_history(
+        status: str,
+        *,
+        error_message: str | None = None,
+        output_id: int | None = None,
+        artifact_ids: list[Any] | None = None,
+    ) -> None:
+        nonlocal history_written
+        if history_written or history_db is None:
+            return
+        if status == "failed" and not history_cfg.get("store_failed", True):
+            return
+        try:
+            text_hash = compute_tts_history_text_hash(request.input, history_cfg.get("hash_key"))
+        except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
+            logger.bind(error_type=type(exc).__name__).debug(
+                "TTS jobs worker failed to compute text hash (job_id={}, request_id={})",
+                job_id,
+                request_id or "unknown",
+            )
+            return
+        metadata = getattr(request, "_tts_metadata", None)
+        if not isinstance(metadata, dict):
+            metadata = {}
+        provider = (
+            metadata.get("actual_backend")
+            or metadata.get("actual_provider")
+            or metadata.get("provider")
+            or provider_hint
+        )
+        model = metadata.get("model") or request.model
+        voice_name = metadata.get("voice") or request.voice
+        voice_id = metadata.get("voice_id")
+        fmt = metadata.get("format") or request.response_format
+
+        duration_ms = None
+        duration_val = metadata.get("duration_ms")
+        if isinstance(duration_val, (int, float)):
+            duration_ms = int(duration_val)
+        else:
+            duration_seconds = metadata.get("duration_seconds") or metadata.get("duration")
+            if isinstance(duration_seconds, (int, float)):
+                duration_ms = int(float(duration_seconds) * 1000)
+
+        segments_json = build_tts_segments_payload(metadata.get("segments"))
+        generation_time_ms = int(max(0.0, (asyncio.get_event_loop().time() - start_ts) * 1000))
+        text_length = tts_history_text_length(request.input)
+        text_value = request.input if history_cfg.get("store_text", True) else None
+        params_json = _sanitize_params_json(request, metadata)
+        voice_info = _build_voice_info(request, metadata)
+
+        final_status = status
+        if final_status == "success" and parse_bool(metadata.get("partial"), default=False):
+            final_status = "partial"
+
+        try:
+            insert_start = asyncio.get_event_loop().time()
+            history_db.create_tts_history_entry(
+                user_id=str(user_id),
+                text_hash=text_hash,
+                text=text_value,
+                text_length=text_length,
+                provider=str(provider) if provider is not None else None,
+                model=str(model) if model is not None else None,
+                voice_id=str(voice_id) if voice_id is not None else None,
+                voice_name=str(voice_name) if voice_name is not None else None,
+                voice_info=voice_info,
+                format=str(fmt) if fmt is not None else None,
+                duration_ms=duration_ms,
+                generation_time_ms=generation_time_ms,
+                params_json=params_json if params_json else None,
+                status=final_status,
+                segments_json=segments_json,
+                job_id=job_id if job_id > 0 else None,
+                output_id=output_id,
+                artifact_ids=artifact_ids,
+                error_message=error_message,
+            )
+            try:
+                log_counter(
+                    "tts_history_writes_total",
+                    labels={
+                        "status": str(final_status or "unknown"),
+                        "provider": str(provider or "unknown"),
+                    },
+                )
+                log_histogram(
+                    "tts_history_write_latency_ms",
+                    value=max(0.0, (asyncio.get_event_loop().time() - insert_start) * 1000),
+                    labels={"status": str(final_status or "unknown")},
+                )
+            except Exception as exc:  # noqa: BLE001 - metrics cannot affect job outcome
+                logger.bind(error_type=type(exc).__name__).debug(
+                    "TTS jobs worker failed to record history metrics"
+                )
+            history_written = True
+        except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
+            logger.bind(error_type=type(exc).__name__).debug(
+                "TTS jobs worker failed to write history record (job_id={}, request_id={})",
+                job_id,
+                request_id or "unknown",
+            )
+
+    return history_enabled, history_db, _record_history
 
 
 async def run_tts_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
