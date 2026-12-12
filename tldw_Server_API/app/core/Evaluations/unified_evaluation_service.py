@@ -876,31 +876,24 @@ class UnifiedEvaluationService:
 
             # Run evaluation
             provider_norm = canonical_provider_name(api_name)
-            # LLM credentials are not embedding credentials, even when both
-            # deployments identify as OpenAI. Until embeddings have their own
-            # authoritatively resolved runtime handle, resolved LLM secrets
-            # must use the existing LLM answer-similarity fallback.
-            runtime_credentials = (
-                provider_credentials is not None
-                or credentials_resolved
+            # Keep the original OpenAI defaults only for callers with no judge
+            # deployment or handle. A separate deployment may use the same provider.
+            legacy_openai = (
+                provider_norm == "openai" and app_config is None
+                and not credentials_resolved and provider_credentials is None
             )
-            embedding_kwargs = (
-                {"embedding_provider": None, "embedding_model": None}
-                if runtime_credentials or provider_norm != "openai"
-                else {}
-            )
-            if runtime_credentials:
-                evaluator = RAGEvaluator(
-                    api_key=api_key,
-                    app_config=app_config,
-                    credentials_resolved=True,
-                    provider_credentials=provider_credentials,
-                    **embedding_kwargs,
-                )
-            elif not api_key and provider_norm == "openai":
+            if legacy_openai and not api_key:
                 evaluator = self.get_rag_evaluator()
             else:
-                evaluator = RAGEvaluator(api_key=api_key, **embedding_kwargs)
+                evaluator = RAGEvaluator(
+                    api_key=api_key,
+                    judge_provider=provider_norm,
+                    app_config=app_config,
+                    credentials_resolved=credentials_resolved,
+                    provider_credentials=provider_credentials,
+                    embedding_api_key=api_key if legacy_openai else None,
+                    **({} if legacy_openai else {"embedding_provider": None, "embedding_model": None}),
+                )
             results = await await_owned_worker(
                 evaluator.evaluate(
                     query=query,

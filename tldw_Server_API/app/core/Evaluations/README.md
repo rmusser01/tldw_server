@@ -69,6 +69,7 @@ The Evaluations module provides a unified, API- and CLI-driven system for model 
     - `rate_limit_subject` for limiter keys
     - `webhook_user_id` for webhook manager ownership
   - Never use the raw `verify_api_key` return value as an ownership, limiter, or storage-routing subject; it is an auth artifact, not the canonical evaluations identity.
+  - RAG judge credentials stay with the selected provider. The API uses the judge for answer similarity when it resolves a credential handle. Direct callers can set `judge_provider` and pass an independent OpenAI `embedding_api_key` to `RAGEvaluator`. Without an embedding key, probes use only the configured server model. A legacy raw key can still score a pair when both providers are OpenAI and no authoritative judge configuration was supplied.
   - Endpoint access policy:
     - `GET /api/v1/evaluations/health` is public.
     - `GET /api/v1/evaluations/metrics` requires authenticated `EVALS_READ`.
