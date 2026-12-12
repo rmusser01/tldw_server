@@ -28,7 +28,10 @@ vi.mock('react-i18next', () => ({
       fallbackOrOptions?: string | { defaultValue?: string; [k: string]: unknown }
     ) => {
       if (typeof fallbackOrOptions === 'string') return fallbackOrOptions
-      return fallbackOrOptions?.defaultValue || key
+      const template = fallbackOrOptions?.defaultValue || key
+      return template.replace(/\{\{(\w+)\}\}/g, (match, name) =>
+        fallbackOrOptions?.[name] != null ? String(fallbackOrOptions[name]) : match
+      )
     }
   })
 }))
@@ -544,6 +547,23 @@ describe('ViewMediaPage metadata search integration', () => {
         request.path.startsWith('/api/v1/media/keywords?')
       )
     ).toHaveLength(0)
+  })
+
+  it('says what typed text does in metadata mode until a filter exists (2026-12-11 review F19)', async () => {
+    renderMediaPage('/media')
+
+    fireEvent.change(screen.getByTestId('search-bar'), { target: { value: 'marsh' } })
+    fireEvent.click(screen.getByTestId('set-metadata-mode'))
+
+    expect(screen.getByTestId('search-bar')).toHaveAccessibleName('Narrow metadata matches by title/content')
+    expect(await screen.findByTestId('media-metadata-query-hint')).toHaveTextContent(
+      'Add a metadata filter to search. “marsh” then narrows the matches.'
+    )
+
+    fireEvent.click(screen.getByTestId('set-metadata-filter'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('media-metadata-query-hint')).toBeNull()
+    })
   })
 
   it('serializes metadata-mode constraints and preserves server-authoritative totals/results', async () => {
