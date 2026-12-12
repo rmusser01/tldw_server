@@ -40,7 +40,7 @@ except ImportError:
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError, ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chunking import chunk_for_embedding
-from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_propositions
+from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions_async
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_evaluations_database as _create_evals_db,
 )
@@ -1979,7 +1979,7 @@ class EvaluationRunner:
             threshold = float(eval_spec.get("threshold", 0.7))
             f1_threshold = float(eval_spec.get("threshold_f1", threshold))
 
-            result = eval_propositions(extracted=extracted, reference=reference, method=method, threshold=threshold)
+            result = await evaluate_propositions_async(extracted, reference, method, threshold)
 
             scores = {
                 "precision": result.precision,
@@ -1998,6 +1998,7 @@ class EvaluationRunner:
                 "scores": scores,
                 "passed": passed,
                 "avg_score": avg_score,
+                "details": result.details,
                 "counts": {
                     "matched": result.matched,
                     "total_extracted": result.total_extracted,

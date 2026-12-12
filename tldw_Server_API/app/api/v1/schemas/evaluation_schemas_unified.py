@@ -19,6 +19,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_cursor_pagination_aliases,
 )
+from tldw_Server_API.app.core.Evaluations.proposition_limits import validate_proposition_work
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus, normalize_run_status
 
 try:
@@ -566,10 +567,14 @@ class PropositionEvaluationRequest(BaseModel):
     method: Optional[Literal['semantic', 'jaccard']] = Field('semantic', description="Matching method")
     threshold: Optional[float] = Field(0.7, ge=0.0, le=1.0, description="Match threshold")
 
-    @field_validator('extracted', 'reference')
-    @classmethod
-    def strip_items(cls, v: list[str]) -> list[str]:
-        return [sanitize_html_text(x) or '' for x in v]
+    @model_validator(mode="after")
+    def validate_claims(self) -> "PropositionEvaluationRequest":
+        # Check raw input first. Escaping HTML can also expand the sanitized text.
+        validate_proposition_work([(self.extracted, self.reference)])
+        self.extracted = [sanitize_html_text(x) or "" for x in self.extracted]
+        self.reference = [sanitize_html_text(x) or "" for x in self.reference]
+        validate_proposition_work([(self.extracted, self.reference)])
+        return self
 
 
 class PropositionEvaluationResponse(BaseModel):
@@ -835,6 +840,12 @@ class BatchEvaluationRequest(BaseModel):
     items: list[dict[str, Any]] = Field(..., min_length=1, max_length=1000)
     parallel_workers: int = Field(4, ge=1, le=20)
     continue_on_error: bool = Field(True)
+
+    @model_validator(mode="after")
+    def validate_proposition_batch(self) -> "BatchEvaluationRequest":
+        if self.evaluation_type == "propositions":
+            validate_proposition_work((item.get("extracted", []), item.get("reference", [])) for item in self.items)
+        return self
 
 
 class BatchEvaluationResponse(BaseModel):

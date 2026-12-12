@@ -47,7 +47,9 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_READ
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
+    SYNC_ADAPTER_CALL_POOL,
     DaemonCapacityError,
+    await_bounded_sync_call,
     await_owned_worker,
 )
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
@@ -559,6 +561,23 @@ def _estimate_tokens_from_texts(*texts: Optional[str], provider: Optional[str] =
         if isinstance(t, str):
             total_chars += len(t)
     return max(0, total_chars // 4)
+
+
+async def _estimate_proposition_tokens(pairs: list[tuple[list[str], list[str]]]) -> int:
+    """Run the existing quota estimate once per pair, with one bounded dispatch per request."""
+
+    def estimate() -> int:
+        return sum(_estimate_tokens_from_texts("\n".join(ex), "\n".join(ref)) for ex, ref in pairs)
+
+    try:
+        return await await_bounded_sync_call(
+            estimate, pool=SYNC_ADAPTER_CALL_POOL, exhaustion_message="Proposition tokenization capacity is exhausted"
+        )
+    except DaemonCapacityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proposition tokenization is temporarily busy.",
+        ) from exc
 
 
 # ============= Rate Limiting =============
@@ -1613,10 +1632,7 @@ async def evaluate_propositions_endpoint(
     try:
         # Per-user usage limits (approximate with total text tokens)
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
-        tokens_est = _estimate_tokens_from_texts(
-            "\n".join(request.extracted or []),
-            "\n".join(request.reference or []),
-        )
+        tokens_est = await _estimate_proposition_tokens([(request.extracted, request.reference)])
         allowed, meta = await limiter.check_rate_limit(
             str(current_user.id),
             endpoint="evals:propositions",
@@ -1637,7 +1653,7 @@ async def evaluate_propositions_endpoint(
             extracted=request.extracted,
             reference=request.reference,
             method=request.method or 'semantic',
-            threshold=request.threshold or 0.7,
+            threshold=request.threshold if request.threshold is not None else 0.7,
             user_id=stable_user_id
         )
 
@@ -1666,6 +1682,11 @@ async def evaluate_propositions_endpoint(
             pass
         return resp_payload
 
+    except DaemonCapacityError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proposition scoring is temporarily busy.",
+        ) from exc
     except _EVALS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Proposition evaluation failed: {e}")
         raise HTTPException(
@@ -1737,6 +1758,7 @@ async def batch_evaluate(
         # Per-user usage limits (aggregate all items)
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
         tokens_total = 0
+        proposition_pairs = []
         etype = (request.evaluation_type or "").lower()
         for item in request.items or []:
             provider_hint = item.get("api_name") if isinstance(item, dict) else None
@@ -1774,17 +1796,9 @@ async def batch_evaluate(
                     model=model_hint,
                 )
             elif etype == "propositions":
-                extracted = []
-                reference = []
-                if isinstance(item, dict):
-                    if isinstance(item.get("extracted"), list):
-                        extracted = item.get("extracted")
-                    if isinstance(item.get("reference"), list):
-                        reference = item.get("reference")
-                tokens_total += _estimate_tokens_from_texts(
-                    "\n".join(extracted),
-                    "\n".join(reference),
-                )
+                proposition_pairs.append((item.get("extracted", []), item.get("reference", [])))
+        if proposition_pairs:
+            tokens_total = await _estimate_proposition_tokens(proposition_pairs)
 
         allowed, meta = await limiter.check_rate_limit(
             str(current_user.id),

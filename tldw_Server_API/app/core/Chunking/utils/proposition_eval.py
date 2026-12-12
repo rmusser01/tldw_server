@@ -6,13 +6,21 @@ diagnostics such as density and average length. Designed to be dependency-light
 but can use scikit-learn TF-IDF for semantic matching when available.
 """
 
+import asyncio
+import threading
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from loguru import logger
+from tldw_Server_API.app.core.Evaluations.proposition_limits import validate_proposition_work
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import SYNC_ADAPTER_CALL_POOL, await_bounded_sync_call
+
+# At most 512 KiB of float64 pair scores per block, including for the widest allowed reference list.
+MAX_SIMILARITY_CELLS = 65_536
 
 try:
     from sklearn.feature_extraction.text import TfidfVectorizer  # type: ignore
     from sklearn.metrics.pairwise import cosine_similarity  # type: ignore
+
     _SKLEARN_AVAILABLE = True
 except Exception:
     _SKLEARN_AVAILABLE = False
@@ -29,57 +37,68 @@ class PropositionEvalResult:
     claim_density_per_100_tokens: float
     avg_prop_len_tokens: float
     dedup_rate: float
-    details: dict[str, float]
+    details: dict[str, float | str]
 
 
 def simple_tokenize(s: str) -> list[str]:
-    return [t for t in s.strip().split() if t]
+    """Split on whitespace for claim-length diagnostics and Jaccard scoring."""
+    return s.split()
 
 
-def _greedy_match_semantic(extracted: list[str], reference: list[str], threshold: float = 0.7) -> tuple[int, list[int]]:
-    """Greedy matching by cosine similarity over TF-IDF vectors.
-    Returns number of matches and matched indices of reference.
-    """
-    if not _SKLEARN_AVAILABLE:
-        logger.warning("scikit-learn not available; semantic matching disabled")
-        return 0, []
-    if not extracted or not reference:
-        return 0, []
-    vect = TfidfVectorizer()
-    corpus = reference + extracted
-    X = vect.fit_transform(corpus)
-    ref_X = X[: len(reference)]
-    ext_X = X[len(reference) :]
-    sim = cosine_similarity(ext_X, ref_X)  # shape (E, R)
-    matched_ref = set()
-    matches = 0
-    for i in range(sim.shape[0]):
-        j = int(sim[i].argmax())
-        if sim[i, j] >= threshold and j not in matched_ref:
-            matched_ref.add(j)
-            matches += 1
-    return matches, sorted(matched_ref)
+def _semantic_rows(extracted: list[str], reference: list[str]) -> Iterator[Iterable[float]] | None:
+    """Fit one shared vocabulary, then yield bounded blocks in extraction order."""
+    try:
+        vectors = TfidfVectorizer().fit_transform(reference + extracted)
+    except ValueError as exc:
+        # The default analyzer ignores punctuation and one-character words.
+        if "empty vocabulary" in str(exc):
+            return None
+        raise
+
+    def rows() -> Iterator[Iterable[float]]:
+        width = len(reference)
+        block_size = max(1, MAX_SIMILARITY_CELLS // width)
+        references = vectors[:width]
+        for start in range(width, vectors.shape[0], block_size):
+            block = cosine_similarity(vectors[start : start + block_size], references)
+            # Sparse dot products of identical vectors can round just below the exact-match threshold.
+            block[block >= 1.0 - 1e-12] = 1.0
+            yield from block
+
+    return rows()
 
 
-def _greedy_match_jaccard(extracted: list[str], reference: list[str], threshold: float = 0.6) -> tuple[int, list[int]]:
-    def jaccard(a: str, b: str) -> float:
-        A = set(simple_tokenize(a.lower()))
-        B = set(simple_tokenize(b.lower()))
-        if not A or not B:
-            return 0.0
-        return len(A & B) / len(A | B)
+def _jaccard_rows(extracted_tokens: list[list[str]], reference: list[str]) -> Iterator[Iterable[float]]:
+    """Construct each token set once. Only the intersection needs to be materialized."""
+    references = [set(simple_tokenize(claim.lower())) for claim in reference]
 
-    matched_ref = set()
-    matches = 0
-    for e in extracted:
-        scores = [jaccard(e, r) for r in reference]
-        if not scores:
-            continue
-        j = int(max(range(len(scores)), key=lambda k: scores[k]))
-        if scores[j] >= threshold and j not in matched_ref:
-            matched_ref.add(j)
-            matches += 1
-    return matches, sorted(matched_ref)
+    def scores(words: set[str]) -> Iterator[float]:
+        for other in references:
+            common = len(words & other)
+            yield common / (len(words) + len(other) - common) if common else 0.0
+
+    for tokens in extracted_tokens:
+        yield scores({token.lower() for token in tokens})
+
+
+def _greedy_match(
+    rows: Iterable[Iterable[float]], width: int, threshold: float, cancel_event: threading.Event | None
+) -> int:
+    """Assign each claim to its best eligible reference. Input order breaks equal-score ties."""
+    used: set[int] = set()
+    for row in rows:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError
+        best = None
+        best_score = threshold
+        for index, score in enumerate(row):
+            if index not in used and (score > best_score or (best is None and score == best_score)):
+                best, best_score = index, score
+        if best is not None:
+            used.add(best)
+            if len(used) == width:
+                break
+    return len(used)
 
 
 def evaluate_propositions(
@@ -87,47 +106,41 @@ def evaluate_propositions(
     reference: list[str],
     method: str = "semantic",
     threshold: float = 0.7,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> PropositionEvalResult:
-    """Compute precision/recall/F1 for extracted propositions vs reference.
-
-    method: 'semantic' (TF-IDF cosine) or 'jaccard' (token Jaccard)
-    """
-    ex = [e.strip() for e in extracted if e and e.strip()]
-    ref = [r.strip() for r in reference if r and r.strip()]
+    """Measure one-to-one claim matches and report the actual scoring policy."""
+    validate_proposition_work([(extracted, reference)])
+    ex = [claim.strip() for claim in extracted if claim.strip()]
+    ref = [claim.strip() for claim in reference if claim.strip()]
     total_ex = len(ex)
     total_ref = len(ref)
-    if total_ex == 0 and total_ref == 0:
-        return PropositionEvalResult(1.0, 1.0, 1.0, 0, 0, 0, 0.0, 0.0, 0.0, {})
-    if total_ex == 0 or total_ref == 0:
-        return PropositionEvalResult(0.0, 0.0, 0.0, 0, total_ex, total_ref, 0.0, 0.0, 0.0, {})
+    effective = "semantic" if method == "semantic" and _SKLEARN_AVAILABLE else "jaccard"
+    matched = 0
+    token_count = 0
+    if ex and ref:
+        tokens = [simple_tokenize(claim) for claim in ex]
+        token_count = sum(map(len, tokens))
+        rows = _semantic_rows(ex, ref) if effective == "semantic" else None
+        if rows is None:
+            effective = "jaccard"
+            rows = _jaccard_rows(tokens, ref)
+        matched = _greedy_match(rows, total_ref, threshold, cancel_event)
 
-    if method == "semantic" and _SKLEARN_AVAILABLE:
-        matched, matched_indices = _greedy_match_semantic(ex, ref, threshold)
-    elif method == "semantic" and not _SKLEARN_AVAILABLE:
-        matched, matched_indices = _greedy_match_jaccard(ex, ref, 0.6)
-    else:
-        matched, matched_indices = _greedy_match_jaccard(ex, ref, threshold)
-
-    precision = matched / total_ex if total_ex else 0.0
-    recall = matched / total_ref if total_ref else 0.0
-    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
-
-    # Density per 100 tokens in the extracted set
-    token_count = sum(len(simple_tokenize(e)) for e in ex)
-    density = (len(ex) / token_count * 100) if token_count else 0.0
-
-    # Average proposition length (tokens)
-    avg_len = (token_count / len(ex)) if ex else 0.0
-
-    # Dedup rate (exact string duplicates)
-    dedup_rate = 1 - (len({e.lower() for e in ex}) / len(ex)) if ex else 0.0
-
-    details = {
-        "matched_reference_indices": len(matched_indices),
+    details: dict[str, float | str] = {
+        "matched_reference_indices": matched,
         "threshold": threshold,
-        "method": 1.0 if method == "semantic" else 0.0,
+        "method": 1.0 if effective == "semantic" else 0.0,
+        "requested_method": method,
+        "effective_method": effective,
     }
+    if not ex or not ref:
+        score = 1.0 if not ex and not ref else 0.0
+        return PropositionEvalResult(score, score, score, 0, total_ex, total_ref, 0.0, 0.0, 0.0, details)
 
+    precision = matched / total_ex
+    recall = matched / total_ref
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
     return PropositionEvalResult(
         precision=precision,
         recall=recall,
@@ -135,8 +148,21 @@ def evaluate_propositions(
         matched=matched,
         total_extracted=total_ex,
         total_reference=total_ref,
-        claim_density_per_100_tokens=density,
-        avg_prop_len_tokens=avg_len,
-        dedup_rate=dedup_rate,
+        claim_density_per_100_tokens=total_ex / token_count * 100,
+        avg_prop_len_tokens=token_count / total_ex,
+        dedup_rate=1 - len({e.lower() for e in ex}) / total_ex,
         details=details,
+    )
+
+
+async def evaluate_propositions_async(
+    extracted: list[str], reference: list[str], method: str, threshold: float
+) -> PropositionEvalResult:
+    """Run a bounded scoring call and drain the worker before propagating cancellation."""
+    stop = threading.Event()
+    return await await_bounded_sync_call(
+        lambda: evaluate_propositions(extracted, reference, method, threshold, cancel_event=stop),
+        pool=SYNC_ADAPTER_CALL_POOL,
+        exhaustion_message="Proposition scoring capacity is exhausted",
+        cancel_event=stop,
     )
