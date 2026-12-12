@@ -112,7 +112,7 @@ Each is a named test in its task. None is left to a PR-body line.
     - The flags live in the message's local `metadataExtra`; server-synced copies don't carry them, as the spec says.
     - The notes are opt-in on the shared message component, so the side panel is unchanged.
     - Stage 1's failure toast stays, without its advice to regenerate, which can't work while web search is on.
-14. **"Retry with search" can't be a regenerate.** Every /chat regenerate refuses while web search is on (`useChatActions.ts:3747-3753`, `:4283`). So Retry asks the same question again as a new message with web search on. **This is provisional, pending the user's choice.**
+14. **"Retry with search" can't be a regenerate.** Every /chat regenerate refuses while web search is on (`useChatActions.ts:3747-3753`, `:4283`). So Retry asks the same question again as a new message with web search on. **The user chose this (option A) on 2026-12-12.**
     - Because web search now stays on per chat, Regenerate says why it is unavailable while web search is on, instead of failing after the click.
 15. **Tool choice labels.** None → "Off" and Required → "Always", changed on the existing keys so the cockpit and the panel say the same.
 16. **One PR for Stage 4**, per the spec's "one PR per stage".
@@ -1059,7 +1059,7 @@ Tabs and files reuse `composer.contextTabs` and `composer.contextFiles`.
     - pass `showAnswerNotes`;
     - pass `onRetryWithWebSearch` only to the last answer whose search failed;
     - pass `regenerateBlockedReason` while web search is on.
-  - **Retry with search (provisional, call 14):** it sends the preceding question again as a new message with `requestOverrides: { webSearch: true }`, through the same `onSubmit` the composer's Send uses (`useChatActions.ts:3454`).
+  - **Retry with search (call 14, user-approved):** it sends the preceding question again as a new message with `requestOverrides: { webSearch: true }`, through the same `onSubmit` the composer's Send uses (`useChatActions.ts:3454`).
 - Test:
   - `components/Common/Playground/__tests__/AnswerNotes.test.tsx`
   - `components/Option/Playground/__tests__/PlaygroundChat.answer-notes.test.tsx`
