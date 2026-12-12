@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import UserDict
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -269,15 +270,28 @@ async def test_rules_response_waits_for_its_real_audit_commit(rule_case, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["cancel", "failed_spill"])
-async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, monkeypatch, outcome):
+async def test_rules_write_acknowledges_only_committed_recovered_events(rule_case, monkeypatch, outcome):
+    """TASK-15721.1681 retains overflow on cancellation and failed fallback writes."""
     case = rule_case
     assert case.audit._inline_io  # nosec B101 -- Use the service's configured synchronous flushing.
+    first_id = await case.audit.log_event(
+        AuditEventType.CONFIG_CHANGED, context=AuditContext(user_id="41"), action="controlled.first"
+    )
     case.audit.buffer_size = 1
     entered, release = asyncio.Event(), asyncio.Event()
     transaction = case.audit._immediate_write_transaction
     attempts = 0
     tasks = []
-    request_event_ids = []
+    expected_ids = {first_id}
+    committed_before_response = set()
+    flush_event = case.audit.flush_event
+
+    async def observe_commit(event_id):
+        await flush_event(event_id)
+        async with case.audit._read_db() as db:
+            committed_before_response.update(
+                await case.audit._fetch_existing_event_ids(db, list(expected_ids))
+            )
 
     @asynccontextmanager
     async def held_first_transaction(db):
@@ -305,7 +319,7 @@ async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, m
                 ]
                 if matching:
                     assert len(matching) == 1  # nosec B101 -- Capture the exact one-shot request event.
-                    request_event_ids.extend(matching)
+                    expected_ids.update(event.event_id for event in case.audit.event_buffer)
                     assert len(case.audit.event_buffer) == 3  # nosec B101 -- Normal arrivals exceed the two-event recovery cap.
                     return
             await asyncio.sleep(0)
@@ -314,11 +328,8 @@ async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, m
         with monkeypatch.context() as injection:
             injection.setattr(case.audit, "_immediate_write_transaction", held_first_transaction)
             injection.setattr(case.audit, "_append_events_to_fallback", failed_spill)
-            first = asyncio.create_task(
-                case.audit.log_event(
-                    AuditEventType.CONFIG_CHANGED, context=AuditContext(user_id="41"), action="controlled.first"
-                )
-            )
+            injection.setattr(case.audit, "flush_event", observe_commit)
+            first = asyncio.create_task(case.audit.flush())
             tasks.append(first)
             await asyncio.wait_for(entered.wait(), 5)
             for index in range(2):
@@ -336,15 +347,68 @@ async def test_rules_write_never_acknowledges_a_lost_overflow_event(rule_case, m
             )
             tasks.append(request)
             await asyncio.wait_for(queued_request_event(), 5)
+            assert len(expected_ids) == 4
+            assert not request.done()
             if outcome == "cancel":
                 first.cancel()
             release.set()
             response = await asyncio.wait_for(request, 5)
-            assert response.status_code == 503  # nosec B101 -- Missing mandatory event cannot be acknowledged.
-            async with case.audit._read_db() as db:
-                assert await case.audit._fetch_existing_event_ids(db, request_event_ids) == set()  # nosec B101 -- Exact request event really is missing, without auto-flush.
-            assert case.service.get_blocklist_lines() == [PRIVATE_PATTERN]  # nosec B101 -- Do not falsely roll back the applied change.
-            assert "read the current rules/settings before retrying" in response.json()["detail"].lower()  # nosec B101 -- Truthful uncertain-write recovery.
+            assert response.status_code == 200
+            assert committed_before_response == expected_ids
+            assert case.service.get_blocklist_lines() == [PRIVATE_PATTERN]
     finally:
         release.set()
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 10)
+
+
+@pytest.mark.asyncio
+async def test_rules_write_never_acknowledges_a_missing_request_event(rule_case, monkeypatch):
+    """Simulate actual event loss before the mandatory flush, leaving a different event intact."""
+    audit = rule_case.audit
+    other_id = await audit.log_event(AuditEventType.CONFIG_CHANGED, action="other")
+    flush_event = audit.flush_event
+    missing_ids = []
+
+    async def drop_request_then_flush(event_id):
+        async with audit.buffer_lock:
+            target = next(event for event in audit.event_buffer if event.event_id == event_id)
+            audit.event_buffer.remove(target)
+            missing_ids.append(event_id)
+        await flush_event(event_id)
+
+    monkeypatch.setattr(audit, "flush_event", drop_request_then_flush)
+    response = await rule_case.client.put("/api/v1/moderation/blocklist", json={"lines": [PRIVATE_PATTERN]})
+    assert response.status_code == 503
+    assert len(missing_ids) == 1
+    async with audit._read_db() as db:
+        assert await audit._fetch_existing_event_ids(db, [other_id, *missing_ids]) == {other_id}
+    assert rule_case.service.get_blocklist_lines() == [PRIVATE_PATTERN]
+    assert "read the current rules/settings before retrying" in response.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_single_override_routes_do_not_list_other_users(rule_case, monkeypatch):
+    """Only the explicit full-list route should enumerate the override mapping."""
+    service = rule_case.service
+
+    entries = {str(key): {} for key in range(10000)}
+    users = "/api/v1/moderation/users"
+    client = rule_case.client
+    with monkeypatch.context() as reads:
+        indexed = UserDict(entries)
+        reads.setattr(service, "_user_overrides", indexed)
+        reads.setattr(indexed, "keys", lambda: pytest.fail("copied overrides on single-user read"))
+        reads.setattr(indexed, "items", lambda: pytest.fail("enumerated overrides on single-user read"))
+        reads.setattr(service, "list_user_overrides", lambda: pytest.fail("listed users for a GET"))
+        assert (await client.get(users + "/1")).json() == {"exists": True, "override": {}}
+        assert (await client.get(users + "/absent")).json() == {"exists": False, "override": {}}
+    service._user_overrides = entries
+    with monkeypatch.context() as changes:
+        changes.setattr(service, "list_user_overrides", lambda: pytest.fail("listed users after writing"))
+        response = await client.put(users + "/1", json={"enabled": False, "categories_enabled": " One, Two "})
+        assert response.status_code == 200
+        assert response.json() == {"enabled": False, "categories_enabled": ["One", "Two"], "persisted": True}
+    snapshot = (await client.get(users)).json()["overrides"]
+    assert len(snapshot) == 10000
+    assert snapshot["1"] == {"enabled": False, "categories_enabled": ["One", "Two"]}
+    assert snapshot["2"] == {}

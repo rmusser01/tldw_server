@@ -60,6 +60,9 @@ class _StubModerationService:
         self.last_set: tuple[str, dict] | None = None
         self.set_result = dict(set_result) if set_result is not None else None
 
+    def get_user_override(self, user_id: str) -> dict | None:
+        return self.overrides.get(str(user_id))
+
     def list_user_overrides(self) -> dict[str, dict]:
         return self.overrides
 
@@ -68,7 +71,7 @@ class _StubModerationService:
         if self.set_result is not None:
             return dict(self.set_result)
         self.overrides[str(user_id)] = dict(override)
-        return {"ok": True, "persisted": True, **dict(override)}
+        return {"ok": True, "persisted": True, "override": dict(override)}
 
     def delete_user_override(self, user_id: str) -> dict:
         if str(user_id) not in self.overrides:

@@ -188,7 +188,7 @@ async def list_user_overrides() -> ModerationUserOverridesResponse:
 async def get_user_override(user_id: str) -> ModerationUserOverrideLookupResponse:
     """Return the per-user moderation override for the given user id."""
     svc = get_moderation_service()
-    data = svc.list_user_overrides().get(str(user_id))
+    data = svc.get_user_override(user_id)
     if data is None:
         return ModerationUserOverrideLookupResponse(exists=False, override={})
     return ModerationUserOverrideLookupResponse(exists=True, override=data)
@@ -219,10 +219,8 @@ async def set_user_override(
             status_code=status_code,
             detail=error_detail if status_code == status.HTTP_400_BAD_REQUEST else "Failed to persist override",
         )
-    data = svc.list_user_overrides().get(str(user_id), {})
-    # Surface whether the change was persisted
-    if isinstance(data, dict):
-        data = {**data, "persisted": bool(status_dict.get("persisted", False))}
+    # Use this write's normalized entry even if another writer has already replaced it.
+    data = {**status_dict["override"], "persisted": bool(status_dict.get("persisted", False))}
     await _audit_rules_action(
         request,
         principal,
