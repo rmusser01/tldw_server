@@ -767,7 +767,7 @@ The preparation binds the latest chunk creation batch and checks the retained st
 
 ADR-020, ADR-050, ADR-080 and ADR-152 govern the existing erasure boundaries. This reuses the storage and publication contracts in ADR-095 and ADR-123. No new ADR is needed.
 
-All 14 focused embedding-backed SQLite cases and five configured PostgreSQL cases passed. Scoped Ruff and Bandit found no issues. Independent review cleared P1 and P2 after the fixes for stale publications, pre-readiness copies, live arrays, collection recreation, and detached provenance.
+Verification passed 127 focused SQLite cases across the main and detached-proof recovery runs, plus five configured PostgreSQL cases. The recovery cases check that the acceptance evidence and prepared provenance survive rollback, a lost acknowledgement, and an alias blocker. Scoped Ruff and Bandit found no issues. Independent review cleared P1 and P2.
 
 **Files:** Create `core/Chat/native_chat_erasure.py`; extend `chacha/native_erasure_store.py`, `native_owner_store.py`, `native_fork_store.py` erased-key-first paths; modify `api/v1/API_Deps/ChaCha_Notes_DB_Deps.py:460,784,883` expected-namespace owner loader; existing macro/Sync/Jobs repositories for narrowly scoped owner chat payload redaction; no raw service SQL. Test new `tests/Chat/test_native_chat_erasure.py`, `tests/DB_Management/test_chat_erasure_residuals.py`, existing DSR/native paths.
 

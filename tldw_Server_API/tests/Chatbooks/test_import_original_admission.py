@@ -537,6 +537,23 @@ async def test_hydration_claim_is_durable_and_held_work_cannot_cross_epoch(
         assert image.read_bytes() == PNG_BYTES
 
 
+def _assert_detached_hydration_proofs(service, accepted, closed_epoch: int, media_uuids: set[str]) -> None:
+    """A blocked or retried cleanup retains acceptance and the detached copy proofs."""
+    current = dict(service._get_import_job(accepted.job_id).metadata)
+    prepared = current.pop(native_import_residuals.HYDRATION_MEDIA_METADATA_KEY)
+    assert current == accepted.metadata
+    assert prepared["closed_epoch"] == closed_epoch
+    proofs = prepared["metadata_proofs"]
+    assert set(proofs) == media_uuids
+    inventory = accepted.metadata["openwebui_media_inventory_v1"]
+    copies = inventory[native_import_residuals.HYDRATION_COPIES_KEY]["copies"]
+    original_history = {copy["identities"][0]: copy["history_digest"] for copy in copies}
+    for media_uuid, proof in proofs.items():
+        assert proof["detached"] is True
+        assert proof["history"] == original_history[media_uuid]
+        assert proof["provenance"]
+
+
 async def _exercise_hydration_media_inventory(
     setup, receipt_setup, manager, scenario, consumer, tmp_path, monkeypatch, *, cleanup_case=None,
 ):
@@ -806,7 +823,7 @@ async def _exercise_hydration_media_inventory(
                     with pytest.raises(ValueError, match="fixture lost acknowledgement"):
                         await _drive_to(receipt, epoch, "reopened")
                 assert not file_path.exists()
-                assert service._get_import_job(accepted.job_id).metadata == accepted.metadata
+                _assert_detached_hydration_proofs(service, accepted, epoch.closed_epoch, {media["uuid"]})
                 epoch = await ensure_chat_erasure_binding(receipt)
             if cleanup_case == "late_copy":
                 epoch, _ = await _drive_to(receipt, epoch, "verified")
@@ -1215,6 +1232,7 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
             with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
                 await _drive_to(receipt, epoch, "reopened")
             assert await resolve_chat_erasure_outcome(receipt) is None
+            assert (await ensure_chat_erasure_binding(receipt)).phase == "verify"
             assert not original_path.exists()
             tagged = chroma.get_collection("another_collection").get(ids=["tagged"], include=["metadatas"])
             assert tagged["metadatas"] == [{"source_chat_id": [chat_fields["source_chat_id"]]}]
@@ -1535,7 +1553,9 @@ async def test_retained_hydration_copy_does_not_block_detached_sibling_cleanup(
     if retention == "alias":
         with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
             await _drive_to(receipt, epoch, "reopened")
-        assert service._get_import_job(accepted.job_id).metadata == accepted.metadata
+        _assert_detached_hydration_proofs(
+            service, accepted, epoch.closed_epoch, {item["media_uuid"] for item in inventory["created"]},
+        )
     else:
         epoch, _ = await _drive_to(receipt, epoch, "verified")
         retained_version = get_document_version(media_db, retained_id)
