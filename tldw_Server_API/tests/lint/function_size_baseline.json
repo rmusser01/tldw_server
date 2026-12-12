@@ -694,11 +694,6 @@
     "params": 15,
     "reason": null
   },
-  "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline:unified_batch_pipeline": {
-    "lines": 336,
-    "params": 7,
-    "reason": null
-  },
   "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline:unified_rag_pipeline": {
     "lines": 341,
     "params": 234,
