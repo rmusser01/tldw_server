@@ -12,9 +12,11 @@ def _normalize_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     normalized: list[str] = []
+    seen: set[str] = set()
     for item in value:
         candidate = str(item or "").strip()
-        if candidate and candidate not in normalized:
+        if candidate and candidate not in seen:
+            seen.add(candidate)
             normalized.append(candidate)
     return normalized
 
@@ -106,7 +108,7 @@ class _SourcesReviewPatch(BaseModel):
 
     @model_validator(mode="after")
     def _validate_disjoint_sets(self) -> "_SourcesReviewPatch":
-        overlap = set(self.pinned_source_ids) & set(self.dropped_source_ids)
+        overlap = set(self.pinned_source_ids).intersection(self.dropped_source_ids)
         if overlap:
             raise ValueError(
                 "pinned_source_ids and dropped_source_ids must be disjoint: "
@@ -199,22 +201,15 @@ def apply_checkpoint_patch(
                 for item in source_inventory
                 if isinstance(item, dict)
             }
-        candidate_ids = (
-            set(validated.pinned_source_ids)
-            | set(validated.dropped_source_ids)
-            | set(validated.prioritized_source_ids)
-        )
+        dropped_ids = set(validated.dropped_source_ids)
+        candidate_ids = set(validated.pinned_source_ids) | dropped_ids | set(validated.prioritized_source_ids)
         missing_ids = sorted(source_id for source_id in candidate_ids if source_id not in inventory_ids)
         if missing_ids:
             raise ValueError(
                 "invalid_checkpoint_patch:sources_review:unknown source_ids: "
                 + ", ".join(missing_ids)
             )
-        invalid_prioritized = sorted(
-            source_id
-            for source_id in validated.prioritized_source_ids
-            if source_id in set(validated.dropped_source_ids)
-        )
+        invalid_prioritized = sorted(dropped_ids.intersection(validated.prioritized_source_ids))
         if invalid_prioritized:
             raise ValueError(
                 "invalid_checkpoint_patch:sources_review:prioritized_source_ids must exclude dropped ids: "

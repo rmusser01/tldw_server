@@ -1265,3 +1265,123 @@ def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events
     assert all(event["data"]["replayed"] is True for event in replay_payload_events)
     assert reconnect_events[1]["event"] == "snapshot"
     assert replay_payload_events[-1]["event"] == "terminal"
+
+
+@pytest.mark.parametrize("flow", ["reviewed", "locked_outline", "unmodified_approval", "autonomous"])
+def test_packaged_source_inventory_respects_review(tmp_path, monkeypatch, research_queue, flow):
+    """Check the published bundle against the approved evidence, retaining the original collection."""
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
+    from tldw_Server_API.app.core.Research.models import (
+        ResearchCollectionResult,
+        ResearchEvidenceNote,
+        ResearchSourceRecord,
+    )
+    from tldw_Server_API.app.core.Research.service import ResearchService
+    from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
+
+    collection_ids = ["src_b", "src_a", "src_c"]
+    synthesis_inputs = []
+
+    class OfflineBroker:
+        async def collect_focus_area(self, *, focus_area, **kwargs):
+            sources = [
+                ResearchSourceRecord(
+                    source_id=source_id,
+                    focus_area=focus_area,
+                    source_type="local_doc",
+                    provider="local",
+                    title=source_id,
+                    url=None,
+                    snippet="Source note",
+                    published_at=None,
+                    retrieved_at="2026-01-01",
+                    fingerprint=source_id,
+                    trust_tier="high",
+                    metadata={},
+                )
+                for source_id in collection_ids
+            ]
+            notes = [
+                ResearchEvidenceNote(
+                    note_id=f"note_{s.source_id}",
+                    source_id=s.source_id,
+                    focus_area=focus_area,
+                    kind="summary",
+                    text="Observed fact",
+                    citation_locator=None,
+                    confidence=0.8,
+                    metadata={},
+                )
+                for s in sources
+            ]
+            return ResearchCollectionResult(sources, notes, {"lane_counts": {"local": len(sources)}}, [])
+
+    class CapturingSynthesizer(ResearchSynthesizer):
+        async def synthesize(self, **params):
+            synthesis_inputs.append([s.source_id for s in params["source_registry"]])
+            # Run the real deterministic synthesizer without a provider dependency.
+            return await super().synthesize(**{**params, "provider_config": {}})
+
+    db_path = tmp_path / "research.db"
+    outputs = tmp_path / "outputs"
+    service = ResearchService(research_db_path=db_path, outputs_dir=outputs, job_manager=research_queue)
+    session = service.create_session(
+        owner_user_id="1",
+        query="Review package inventory",
+        source_policy="local_only",
+        autonomy_mode="autonomous" if flow == "autonomous" else "checkpointed",
+    )
+    db = ResearchSessionsDB(db_path)
+    store = ResearchArtifactStore(base_dir=outputs, db=db)
+
+    def run_phase(phase, **boundaries):
+        asyncio.run(
+            _drain_research_phase(
+                research_queue,
+                monkeypatch,
+                expected_phase=phase,
+                research_db_path=db_path,
+                outputs_dir=outputs,
+                **boundaries,
+            )
+        )
+
+    def approve(patch):
+        current = db.get_session(session.id)
+        return service.approve_checkpoint(
+            owner_user_id="1",
+            session_id=session.id,
+            checkpoint_id=current.latest_checkpoint_id,
+            patch_payload=patch,
+        ).phase
+
+    run_phase("drafting_plan")
+    if flow != "autonomous":
+        assert approve({"focus_areas": ["history"]}) == "collecting"
+    run_phase("collecting", broker=OfflineBroker())
+    registry = store.read_json(session_id=session.id, artifact_name="source_registry.json")
+    assert [s["source_id"] for s in registry["sources"]] == collection_ids
+
+    reviewed = flow in {"reviewed", "locked_outline"}
+    if flow != "autonomous":
+        patch = {"dropped_source_ids": ["src_a"], "prioritized_source_ids": ["src_c"]} if reviewed else {}
+        assert approve(patch) == "synthesizing"
+    run_phase("synthesizing", synthesizer=CapturingSynthesizer())
+    if flow == "locked_outline":
+        assert approve({"sections": [{"title": "Edited outline", "focus_area": "history"}]}) == "synthesizing"
+        run_phase("synthesizing", synthesizer=CapturingSynthesizer())
+    elif flow != "autonomous":
+        assert approve({}) == "packaging"
+    run_phase("packaging")
+
+    assert db.get_session(session.id).status == "completed"
+    assert store.read_json(session_id=session.id, artifact_name="source_registry.json") == registry
+    package = service.get_bundle(owner_user_id="1", session_id=session.id)
+    if reviewed:
+        expected = [registry["sources"][2], registry["sources"][0]]
+        passes = 2 if flow == "locked_outline" else 1
+        assert synthesis_inputs == [["src_c", "src_b"]] * passes
+        assert package["source_inventory"] == expected
+    else:
+        assert package["source_inventory"] == registry["sources"]
