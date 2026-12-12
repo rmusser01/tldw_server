@@ -7,6 +7,8 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from loguru import logger
+
+from .evaluations_creation import keyed_create
 from pydantic import BaseModel, ConfigDict, Field
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import rbac_rate_limit, TokenScopeGuard, User
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota_on_own_key
@@ -88,36 +90,19 @@ async def create_evaluation(
 ):
     try:
         identity, svc = _get_crud_identity_and_service(current_user)
+        payload = {
+            'name': eval_request.name,
+            'description': eval_request.description,
+            'eval_type': eval_request.eval_type,
+            'eval_spec': model_dump_compat(eval_request.eval_spec),
+            'dataset_id': eval_request.dataset_id,
+            'dataset': [model_dump_compat(s) for s in eval_request.dataset] if eval_request.dataset else None,
+            'metadata': model_dump_compat(eval_request.metadata) if eval_request.metadata else None,
+        }
         if idempotency_key:
-            try:
-                existing_id = svc.db.lookup_idempotency("evaluation", idempotency_key, identity.created_by)
-                if existing_id:
-                    existing = await svc.get_evaluation(existing_id, created_by=identity.created_by)
-                    if existing:
-                        try:
-                            if response is not None:
-                                response.headers["X-Idempotent-Replay"] = "true"
-                                response.headers["Idempotency-Key"] = idempotency_key
-                        except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS:
-                            logger.debug("evaluations_crud: failed to set evaluation idempotency replay headers")
-                        return EvaluationResponse(**existing)
-            except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS:
-                logger.debug("evaluations_crud: evaluation idempotency lookup failed")
-        evaluation = await svc.create_evaluation(
-            name=eval_request.name,
-            description=eval_request.description,
-            eval_type=eval_request.eval_type,
-            eval_spec=model_dump_compat(eval_request.eval_spec),
-            dataset_id=eval_request.dataset_id,
-            dataset=[model_dump_compat(s) for s in eval_request.dataset] if eval_request.dataset else None,
-            metadata=model_dump_compat(eval_request.metadata) if eval_request.metadata else None,
-            created_by=identity.created_by,
-        )
-        try:
-            if idempotency_key and evaluation.get("id"):
-                svc.db.record_idempotency("evaluation", idempotency_key, evaluation["id"], identity.created_by)
-        except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS:
-            logger.debug("evaluations_crud: failed to record evaluation idempotency")
+            row = await keyed_create(svc, "evaluation", idempotency_key, identity.created_by, payload, response)
+            return EvaluationResponse(**row)
+        evaluation = await svc.create_evaluation(**payload, created_by=identity.created_by)
         return EvaluationResponse(**evaluation)
     except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Failed to create evaluation")
@@ -319,31 +304,37 @@ async def create_run(
 ):
     try:
         identity, svc = _get_crud_identity_and_service(current_user)
-        if idempotency_key:
-            try:
-                existing_id = svc.db.lookup_idempotency("run", idempotency_key, identity.created_by)
-                if existing_id:
-                    existing = await svc.get_run(existing_id, created_by=identity.created_by)
-                    if existing:
-                        try:
-                            if response is not None:
-                                response.headers["X-Idempotent-Replay"] = "true"
-                                response.headers["Idempotency-Key"] = idempotency_key
-                        except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS:
-                            logger.debug("evaluations_crud: failed to set run idempotency replay headers")
-                        return RunResponse(**existing)
-            except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS:
-                logger.debug("evaluations_crud: run idempotency lookup failed")
         target_model = request.target_model
         # Allow free-form config; convert Pydantic models if provided in future
         config = model_dump_compat(request.config) if hasattr(request.config, 'model_dump') else (request.config or {})
         # Usage quotas (LLM usage accounting spec §4a): a run's samples are LLM calls, made in a task
         # started from this request, so the run is checked here, naming its judge, and then runs to completion
         # on the user's own key when they stored one (TASK-15426).
-        provider, model = run_llm_provider(await svc.get_evaluation(eval_id, created_by=identity.created_by), config)
-        own_key = await enforce_llm_quota_on_own_key(getattr(current_user, "id", None), provider, model=model)
+        async def admit(evaluation):
+            provider, model = run_llm_provider(evaluation, config)
+            return await enforce_llm_quota_on_own_key(getattr(current_user, "id", None), provider, model=model)
+
         dataset_override = model_dump_compat(request.dataset_override) if request.dataset_override else None
         webhook_url = request.webhook_url
+        if idempotency_key:
+            run = await keyed_create(
+                svc,
+                "run",
+                idempotency_key,
+                identity.created_by,
+                {
+                    "eval_id": eval_id,
+                    "target_model": target_model,
+                    "config": config,
+                    "dataset_override": dataset_override,
+                    "webhook_url": webhook_url,
+                },
+                response,
+                admit_run=admit,
+                webhook_user_id=identity.webhook_user_id,
+            )
+            return RunResponse(**run)
+        own_key = await admit(await svc.get_evaluation(eval_id, created_by=identity.created_by))
         run = await svc.create_run(
             eval_id=eval_id,
             target_model=target_model,
@@ -354,11 +345,6 @@ async def create_run(
             webhook_user_id=identity.webhook_user_id,
             provider_credentials=own_key,
         )
-        try:
-            if idempotency_key and run.get("id"):
-                svc.db.record_idempotency("run", idempotency_key, run["id"], identity.created_by)
-        except _EVALS_CRUD_NONCRITICAL_EXCEPTIONS:
-            logger.debug("evaluations_crud: failed to record run idempotency")
         return RunResponse(**run)
     except HTTPException:
         raise

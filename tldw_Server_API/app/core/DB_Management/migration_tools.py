@@ -66,7 +66,7 @@ _EVALUATION_TABLES = {
     'synthetic_eval_review_actions', 'synthetic_eval_promotions', 'pipeline_presets',
     'ephemeral_collections', 'webhook_registrations', 'webhook_deliveries', 'user_rate_limits',
     'idempotency_keys', 'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
-    'embedding_abtest_results',
+    'embedding_abtest_results', 'embedding_abtest_score_runs', 'evaluation_create_receipts',
 }
 
 
@@ -294,6 +294,9 @@ def _evaluation_source_tables(
 ) -> dict[str, TableMeta]:
     """Recognize evaluation-owned state before opening a shared PostgreSQL target."""
     skipped = {name.lower() for name in (skip_tables or ())}
+    # The fingerprint and dispatch acknowledgement share the parent key's lifetime.
+    if skipped.intersection({"idempotency_keys", "evaluation_create_receipts"}):
+        skipped.update({"idempotency_keys", "evaluation_create_receipts"})
     names = {row[0].lower() for row in source.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
     unexpected = {name for name in names if not name.startswith('sqlite_')}
     unexpected -= _EVALUATION_TABLES | skipped | {'schema_version'}
@@ -365,7 +368,16 @@ def _migrate_evaluations(
                     backend.execute('SET CONSTRAINTS unified_parent_fk DEFERRED', connection=pg_conn)
                 _truncate_tables(backend, pg_conn, order, tables)
                 for name in order:
-                    _copy_table(source, backend, pg_conn, tables[name], batch_size, ignore_conflicts=False)
+                    if name == 'evaluation_create_receipts':
+                        # The restricted table owner must satisfy the same forced policy as the API.
+                        for (owner,) in source.execute('SELECT DISTINCT user_id FROM evaluation_create_receipts'):
+                            if not owner:
+                                raise ValueError("An evaluation create receipt requires an owner")
+                            backend.execute("SELECT set_config('app.current_user_id', %s, true)", (owner,), connection=pg_conn)
+                            _copy_table(source, backend, pg_conn, tables[name], batch_size, user_id=owner, ignore_conflicts=False)
+                        backend.execute("SELECT set_config('app.current_user_id', '', true)", connection=pg_conn)
+                    else:
+                        _copy_table(source, backend, pg_conn, tables[name], batch_size, ignore_conflicts=False)
                 # Validate delayed parent references before advancing any PostgreSQL sequences.
                 backend.execute('SET CONSTRAINTS ALL IMMEDIATE', connection=pg_conn)
                 _restart_evaluation_sequences(backend, pg_conn, tables)

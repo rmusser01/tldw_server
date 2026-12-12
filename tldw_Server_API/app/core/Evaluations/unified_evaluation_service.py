@@ -276,6 +276,23 @@ class UnifiedEvaluationService:
 
     # ============= Evaluation Management =============
 
+    @staticmethod
+    def normalize_definition(eval_type: str, eval_spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Normalize stored core types and their OpenAI-compatible aliases."""
+        eval_type_value = getattr(eval_type, "value", eval_type)
+        eval_type_value = str(eval_type_value)
+        eval_spec_payload = dict(eval_spec or {})
+        if eval_type_value in {"geval", "rag", "response_quality"}:
+            sub_type_map = {
+                "geval": "summarization",
+                "rag": "rag",
+                "response_quality": "response_quality",
+            }
+            if eval_spec_payload.get("sub_type") is None:
+                eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
+            eval_type_value = "model_graded"
+        return eval_type_value, eval_spec_payload
+
     async def create_evaluation(
         self,
         name: str,
@@ -306,19 +323,7 @@ class UnifiedEvaluationService:
             Created evaluation object
         """
         try:
-            # Normalize eval type for CRUD-created evals
-            eval_type_value = getattr(eval_type, "value", eval_type)
-            eval_type_value = str(eval_type_value)
-            eval_spec_payload = dict(eval_spec or {})
-            if eval_type_value in {"geval", "rag", "response_quality"}:
-                sub_type_map = {
-                    "geval": "summarization",
-                    "rag": "rag",
-                    "response_quality": "response_quality",
-                }
-                if eval_spec_payload.get("sub_type") is None:
-                    eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
-                eval_type_value = "model_graded"
+            eval_type_value, eval_spec_payload = self.normalize_definition(eval_type, eval_spec)
 
             # If inline dataset provided, create it first
             if dataset and not dataset_id:
@@ -451,6 +456,24 @@ class UnifiedEvaluationService:
 
     # ============= Run Management =============
 
+    async def notify_run_started(
+        self, run_id: str, eval_id: str, evaluation: dict[str, Any], target_model: str | None,
+        webhook_url: str | None, webhook_user_id: str | None, created_by: str,
+    ) -> None:
+        """Publish the configured start notification for a committed core run."""
+        if webhook_url and self.enable_webhooks and self.webhook_manager:
+            effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
+            await self.webhook_manager.send_webhook(
+                user_id=effective_webhook_user,
+                event=WebhookEvent.EVALUATION_STARTED,
+                evaluation_id=run_id,
+                data={
+                    "eval_id": eval_id,
+                    "target_model": target_model,
+                    "eval_type": evaluation["eval_type"]
+                }
+            )
+
     async def create_run(
         self,
         eval_id: str,
@@ -504,19 +527,7 @@ class UnifiedEvaluationService:
                 run_id=run_id,
             )
 
-            # Send webhook for run started after the durable run row exists
-            if webhook_url and self.enable_webhooks and self.webhook_manager:
-                effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
-                await self.webhook_manager.send_webhook(
-                    user_id=effective_webhook_user,
-                    event=WebhookEvent.EVALUATION_STARTED,
-                    evaluation_id=run_id,
-                    data={
-                        "eval_id": eval_id,
-                        "target_model": target_model,
-                        "eval_type": evaluation["eval_type"]
-                    }
-                )
+            await self.notify_run_started(run_id, eval_id, evaluation, target_model, webhook_url, webhook_user_id, created_by)
 
             # Prepare evaluation config
             eval_config = {
