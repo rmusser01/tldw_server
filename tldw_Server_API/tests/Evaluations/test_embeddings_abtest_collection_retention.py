@@ -47,6 +47,7 @@ class Vectors:
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("TESTING", "true")
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     return EvaluationsDatabase(str(tmp_path / "evaluations.db"))
 
@@ -71,18 +72,32 @@ def config(**opts):
     )
 
 
-def ready(db, vectors, name, *, shared=False, owner="17"):
-    cfg = config()
+def _ready_identity(cfg, owner, *, media=None, shared=False):
+    snapshot = service.load_snapshot(cfg, media, owner)
+    revision = service._get_model_revision(cfg.arms[0].provider, cfg.arms[0].model)
+    key = service._compute_collection_hash(cfg, 0, corpus_hash=snapshot.digest, revision=revision)
+    return {
+        "collection_hash": key,
+        "dimensions": 2,
+        "stats_json": {"embedding_dim": 2},
+        "metadata_json": dict(
+            revision, corpus_hash=snapshot.digest, collection_hash=key, requested_dimensions=None,
+            embedding_dim=2, shared_collection=shared,
+        ),
+    }
+
+
+def ready(db, vectors, name, *, shared=False, owner="17", cfg=None):
+    cfg = cfg or config()
     test_id = db.create_abtest(name="sample", config=cfg.model_dump(), created_by=owner)
     arm_id = db.upsert_abtest_arm(
         test_id=test_id,
         arm_index=0,
         provider=cfg.arms[0].provider,
         model_id=cfg.arms[0].model,
-        collection_hash=service._compute_collection_hash(cfg, 0),
         collection_name=name,
         status="ready",
-        metadata_json={"shared_collection": shared},
+        **_ready_identity(cfg, owner, shared=shared),
     )
     (query_id,) = db.insert_abtest_queries(test_id, [{"text": "ordinary text", "expected_ids": [1]}])
     db.insert_abtest_result(test_id, arm_id, query_id, ["1"], metrics={"ndcg": 1.0})
@@ -101,7 +116,12 @@ def cleanup(db, test, *, owner="17", explicit=False):
 @pytest.mark.parametrize("policy", ["on_complete", "ttl_hours"])
 def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vectors, tmp_path, monkeypatch, policy):
     name = "owned_collection"
-    test, arm = ready(db, vectors, name)
+    policy_options = {"on_complete": True} if policy == "on_complete" else {"ttl_hours": 2}
+    cfg = config(
+        cleanup_policy=policy_options,
+        arms=[{"provider": "openai", "model": f"text-embedding-3-{size}"} for size in ("small", "large")],
+    )
+    test, arm = ready(db, vectors, name, cfg=cfg)
     second_arm = db.upsert_abtest_arm(
         test_id=test,
         arm_index=1,
@@ -119,15 +139,14 @@ def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vector
     async def built(*args):
         return [{"arm_id": arm, "collection_name": name}]
 
-    async def scored(*args):
+    async def scored(*args, execution_id):
         return {arm: {"ndcg": 1.0}, second_arm: {"ndcg": 0.5}}
 
     jobs = JobManager(db_path=tmp_path / "jobs.db", backend="sqlite")
     monkeypatch.setattr(service, "abtest_jobs_manager", lambda: jobs)
     monkeypatch.setattr(service, "build_collections_vector_only", built)
     monkeypatch.setattr(service, "run_vector_search_and_score", scored)
-    policy_options = {"on_complete": True} if policy == "on_complete" else {"ttl_hours": 2}
-    asyncio.run(service.run_abtest_full(db, config(cleanup_policy=policy_options), test, "17", None))
+    asyncio.run(service.run_abtest_full(db, cfg, test, "17", None))
     if policy == "ttl_hours":
         (job,) = jobs.list_jobs(domain="evaluations", job_type=worker.ABTEST_JOBS_CLEANUP_TYPE, owner_user_id="17")
         assert job["available_at"] > job["created_at"]  # nosec B101
@@ -156,7 +175,7 @@ def test_automatic_cleanup_preserves_status_results_export_and_replay(db, vector
         assert {r["arm_id"]: r["ranked_ids"] for r in exported.json()["results"]} == {arm: ["1"], second_arm: ["2"]}  # nosec B101
         assert db.lookup_idempotency("emb_abtest_run", test, "17") == test  # nosec B101
         replay = client.post(
-            address + "/run", json={"config": config().model_dump()}, headers={"Idempotency-Key": test}
+            address + "/run", json={"config": cfg.model_dump()}, headers={"Idempotency-Key": test}
         )
         assert replay.status_code == 200, replay.text  # nosec B101
         assert replay.headers["X-Idempotent-Replay"] == "true"  # nosec B101
@@ -236,11 +255,12 @@ def test_failed_physical_release_can_retry_after_reopen(db, vectors, monkeypatch
 def test_refused_reference_write_preserves_searchable_vectors(db, vectors, monkeypatch, operation, ignore):
     source, arm = ready(db, vectors, "previous")
     cfg = config(reuse_existing=False)
+    media = SimpleNamespace(get_media_by_id=lambda _: {"content": "ordinary attached evidence"})
     if operation == "claim":
         cfg = config(reuse_existing=True, media_ids=[1])
         donor = db.create_abtest("donor", cfg.model_dump(), "17")
         db.upsert_abtest_arm(test_id=donor, arm_index=0, provider="openai", model_id=cfg.arms[0].model,
-                             collection_hash=service._compute_collection_hash(cfg, 0), collection_name="live_donor", status="ready")
+                             collection_name="live_donor", status="ready", **_ready_identity(cfg, "17", media=media))
         vectors.collections["live_donor"] = ("other document",)
     with db.get_connection() as conn:
         conn.execute("CREATE TABLE rejected_arm (arm_id TEXT)")
@@ -264,7 +284,6 @@ def test_refused_reference_write_preserves_searchable_vectors(db, vectors, monke
         if operation == "cleanup":
             cleanup(db, source, explicit=True)
         else:
-            media = SimpleNamespace(get_media_by_id=lambda _: {"content": "ordinary attached evidence"})
             asyncio.run(service.build_collections_vector_only(db, cfg, source, "17", media))
     assert vectors.collections["previous"] == ("ordinary text",)  # nosec B101
     assert db.get_abtest_arms(source)[0]["collection_name"] == "previous"  # nosec B101
@@ -437,7 +456,7 @@ def test_immediate_failure_queues_only_cleanup_and_replays_after_reopen(db, vect
     async def built(*args):
         return [{"arm_id": arm, "collection_name": "retry_collection"}]
 
-    async def scored(*args):
+    async def scored(*args, execution_id):
         return {arm: {"ndcg": 1.0}}
 
     monkeypatch.setattr(vectors, "delete_collection", offline)
@@ -494,7 +513,7 @@ def test_cleanup_enqueue_db_error_preserves_completed_status(db, vectors, monkey
     async def built(*args):
         return [{"arm_id": arm, "collection_name": "enqueue_error_collection"}]
 
-    async def scored(*args):
+    async def scored(*args, execution_id):
         return {arm: {"ndcg": 1.0}}
 
     def fail_create_job(**_kwargs):
@@ -527,7 +546,7 @@ def test_run_abtest_full_blank_user_id_normalizes_created_by_to_none(db, vectors
     async def built(*args):
         return [{"arm_id": arm, "collection_name": "blank_owner_collection"}]
 
-    async def scored(*args):
+    async def scored(*args, execution_id):
         return {arm: {"ndcg": 1.0}}
 
     enqueued = []

@@ -305,6 +305,10 @@ Cleanup ephemeral vector store collections. Response `{ "expired_count": 0, "del
 `POST /api/v1/evaluations/embeddings/abtest`
 Create an embeddings A/B test. Request `{ "name": "string", "config": { "arms": [...], "media_ids": [], "chunking": {...}, "retrieval": {...}, "queries": [...] }, "run_immediately": false }`. Response `{ "test_id": "...", "status": "created" }`.
 
+For vector retrieval, an arm can specify a positive integer `dimensions`. The service requests that width for documents and queries and checks both responses. Omit it or use `null` for the provider default. Hybrid retrieval currently rejects explicit dimensions.
+
+With `reuse_existing` enabled, each arm can reuse a collection from the same owner when the selected media content, available source revisions, chunking and embedding settings match. Selection order does not matter. Unverified legacy collections rebuild. If inputs change during a partial run or its saved scores lack input evidence, start a fresh execution with a new idempotency key. A retry cannot combine measurements from different snapshots.
+
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
 
