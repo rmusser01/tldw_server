@@ -1584,17 +1584,16 @@ describe("Playground cockpit controls", () => {
     expect(messageOptionState.value.setHistoryId).not.toHaveBeenCalled()
   })
 
-  // CO-01: phones open /chat in Focus, which hides the header and sidebar.
-  // A slim bar keeps the chat list, the title, New chat and Exit focus.
+  // CO-01: the phone Focus layout provides navigation in its top bar.
   it("gives phone Focus a top bar with the chat list, title, New chat and Exit focus (CO-01)", async () => {
     mediaState.mobile = true;
+    storageState.values.set("playgroundChatLayoutMode", "focus");
     messageOptionState.value.temporaryChat = false;
     focusBarState.title = "Trip plans";
     renderPlayground();
-    // Focus stays the phone default.
     expect(await screen.findByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "focus");
     const bar = screen.getByTestId("playground-focus-bar");
-    expect(within(bar).getByRole("heading", { name: "Trip plans" })).toBeInTheDocument();
+    expect(within(bar).getByRole("heading", { name: "Trip plans" })).toHaveClass("text-body");
 
     fireEvent.click(within(bar).getByRole("button", { name: "New saved chat" }));
     expect(focusBarState.startSavedChat).toHaveBeenCalledTimes(1);
@@ -1602,17 +1601,24 @@ describe("Playground cockpit controls", () => {
     // CO-N1: Exit focus sits in the bar, not floating over the messages.
     const exitFocus = within(bar).getByRole("button", { name: "Exit focus" });
     expect(exitFocus).toHaveAttribute("data-testid", "playground-chat-layout-mode-trigger");
+    expect(exitFocus).toHaveClass("text-caption", "min-h-11", "min-w-11");
     expect(screen.getAllByTestId("playground-chat-layout-mode-trigger")).toHaveLength(1);
     expect(exitFocus.className).not.toMatch(/\bfixed\b/);
     // Like the other layout triggers, it reports Focus as pressed; the
     // character-chat journey reads aria-pressed to decide whether to exit.
     expect(exitFocus).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(exitFocus);
+    await waitFor(() =>
+      expect(screen.getByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "cockpit")
+    );
   });
 
   // CO-01 review: ☰ opens the chat list over Focus without leaving it, so
   // picking a chat (or closing the list) keeps the phone in Focus.
   it("opens the chat list from the phone Focus bar without leaving Focus (CO-01)", async () => {
     mediaState.mobile = true;
+    storageState.values.set("playgroundChatLayoutMode", "focus");
     messageOptionState.value.temporaryChat = false;
     const shellOpen = vi.fn();
     window.addEventListener("tldw:open-chat-sidebar", shellOpen);
@@ -1627,12 +1633,12 @@ describe("Playground cockpit controls", () => {
       expect(menu).toHaveAttribute("aria-expanded", "true");
       expect(shellOpen).not.toHaveBeenCalled();
       expect(screen.getByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "focus");
-      expect(storageState.values.has("playgroundChatLayoutMode")).toBe(false);
+      expect(storageState.values.get("playgroundChatLayoutMode")).toBe("focus");
 
       fireEvent.click(within(list).getByRole("button", { name: "Pick a chat" }));
       await waitFor(() => expect(menu).toHaveAttribute("aria-expanded", "false"));
       expect(screen.getByTestId("playground-cockpit-shell")).toHaveAttribute("data-mode", "focus");
-      expect(storageState.values.has("playgroundChatLayoutMode")).toBe(false);
+      expect(storageState.values.get("playgroundChatLayoutMode")).toBe("focus");
       expect(layoutShellOverrideState.overrides.at(-1)).toEqual({ hideHeader: true, hideSidebar: true });
     } finally {
       window.removeEventListener("tldw:open-chat-sidebar", shellOpen);
@@ -1644,6 +1650,7 @@ describe("Playground cockpit controls", () => {
     [true, "Temporary chat (on this device)"],
   ])("names an untitled chat in the phone Focus bar (temporary: %s) (CO-01)", async (temporary, name) => {
     mediaState.mobile = true;
+    storageState.values.set("playgroundChatLayoutMode", "focus");
     messageOptionState.value.temporaryChat = temporary;
     renderPlayground();
     const bar = await screen.findByTestId("playground-focus-bar");
