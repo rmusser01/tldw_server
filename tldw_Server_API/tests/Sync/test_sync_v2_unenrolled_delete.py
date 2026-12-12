@@ -857,6 +857,107 @@ def test_a_direct_chat_delete_whose_tombstones_sync_could_not_record_is_publishe
     assert _outbox(chacha_db) == []
 
 
+def _outbox_seq(db: CharactersRAGDB) -> dict[tuple[str, str], int]:
+    """Each outbox row's sequence, keyed by domain and id."""
+    rows = db.execute_query(
+        "SELECT object_domain, object_id, seq FROM sync_outbox WHERE owner_id = ? ORDER BY seq", (USER,)
+    ).fetchall()
+    return {(row["object_domain"], row["object_id"]): int(row["seq"]) for row in rows}
+
+
+def _fail_the_chat_step_once(monkeypatch: pytest.MonkeyPatch, db: CharactersRAGDB, failure: str) -> None:
+    """Make the chat step of a direct chat delete fail once, after its messages step committed."""
+    if failure == "sync":
+        # The chat step's own fence call is the second one; Sync is unavailable by then.
+        target = "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions.delete_unenrolled_server_origin_objects"
+        real = server_origin.delete_unenrolled_server_origin_objects
+        calls: list[int] = []
+
+        def fence_lost(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                monkeypatch.setattr(target, real)
+                raise SyncStoreError("Sync projection fence is unavailable")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(target, fence_lost)
+        return
+    real_delete = db.soft_delete_conversation
+    # Not "database is locked": the Sync fence reads that message as its own lock timeout (503).
+    error = ConflictError("the chat changed since it was read") if failure == "conflict" else CharactersRAGDBError(
+        "disk I/O error"
+    )
+
+    def fails_once(*args, **kwargs):
+        monkeypatch.setattr(db, "soft_delete_conversation", real_delete)
+        raise error
+
+    monkeypatch.setattr(db, "soft_delete_conversation", fails_once)
+
+
+@pytest.mark.parametrize("blocked", [False, True], ids=["unblocked", "blocked"])
+@pytest.mark.parametrize(("failure", "status_code"), [("conflict", 409), ("database", 500), ("sync", 503)])
+def test_a_chat_step_that_fails_after_the_messages_step_leaves_the_messages_deleted_and_a_retry_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    blocked: bool,
+    failure: str,
+    status_code: int,
+) -> None:
+    """Pins Wave 12 review c3, which predates Wave 12: a direct chat delete is two owner transactions.
+
+    The messages, with their outbox records, commit first; the chat, with its
+    record, second. When the chat step fails, the messages stay deleted, with
+    their tombstones published (or queued while the dataset is blocked), the
+    chat stays live, and the client gets the chat step's error. Nothing is
+    lost: retrying the delete deletes the chat, and its record gets a later
+    sequence than its messages', so the drain publishes it after them.
+    """
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION, LEGACY_ANSWER))
+    if blocked:
+        _block_dataset(sync_service)
+    before = _log(sync_service)
+    message_tombstones = [
+        ("chat.message", "tombstone", LEGACY_QUESTION, "applied"),
+        ("chat.message", "tombstone", LEGACY_ANSWER, "applied"),
+    ]
+    _fail_the_chat_step_once(monkeypatch, chacha_db, failure)
+
+    refused = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert refused.status_code == status_code, refused.text
+    assert _is_deleted(chacha_db, LEGACY_QUESTION) and _is_deleted(chacha_db, LEGACY_ANSWER)
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is not None
+    assert _log(sync_service) == (before if blocked else [*before, *message_tombstones])
+    assert _outbox(chacha_db) == [
+        ("chat.message", LEGACY_QUESTION, "tombstone", "pending"),
+        ("chat.message", LEGACY_ANSWER, "tombstone", "pending"),
+    ]
+
+    retried = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert retried.status_code == 204, retried.text
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is None
+    seq = _outbox_seq(chacha_db)
+    assert list(seq) == [
+        ("chat.message", LEGACY_QUESTION),
+        ("chat.message", LEGACY_ANSWER),
+        ("chat.conversation", LEGACY_CHAT),
+    ]
+    assert seq["chat.conversation", LEGACY_CHAT] > max(seq["chat.message", LEGACY_QUESTION], seq["chat.message", LEGACY_ANSWER])
+    chat_tombstone = ("chat.conversation", "tombstone", LEGACY_CHAT, "applied")
+    if blocked:
+        assert _log(sync_service) == before
+        _resolve_blocker(sync_service)
+        assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=3)
+    else:
+        assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(dropped=3)
+    assert _log(sync_service)[-3:] == [*message_tombstones, chat_tombstone]
+    assert _outbox(chacha_db) == []
+
+
 @pytest.mark.parametrize("error", _OUTBOX_WRITE_ERRORS)
 def test_a_direct_chat_delete_whose_message_records_cannot_be_written_deletes_nothing(
     monkeypatch: pytest.MonkeyPatch,
