@@ -57,6 +57,7 @@ from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -562,11 +563,8 @@ def _checkpoint_admin_authorized(principal: AuthPrincipal) -> bool:
     )
 
 
-def _checkpoint_access(principal: AuthPrincipal, current_user: User) -> BatchAccess:
+def _checkpoint_access(principal: AuthPrincipal, current_user: User, settings: Settings) -> BatchAccess:
     """Allow unscoped legacy files only for the configured single-user identity."""
-    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
-
-    settings = get_settings()
     admin = _checkpoint_admin_authorized(principal)
     actor = principal.user_id
     single = settings.AUTH_MODE == "single_user"
@@ -1018,7 +1016,6 @@ async def get_capabilities(request: Request):
     This endpoint is informational and does not require database access. It reflects
     the capabilities compiled into the service and basic configuration toggles.
     """
-    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
     from tldw_Server_API.app.core.config import RAG_SERVICE_CONFIG
 
     settings = get_settings()
@@ -1713,6 +1710,7 @@ async def unified_batch_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
+    settings: Settings = Depends(get_settings),
 ):
     """
     Batch processing endpoint for multiple queries.
@@ -1735,7 +1733,7 @@ async def unified_batch_endpoint(
     admission_complete = False
     try:
         if request.enable_checkpoint:
-            access = _checkpoint_access(principal, current_user)
+            access = _checkpoint_access(principal, current_user, settings)
             checkpoint_owner = access.user_id
             if not checkpoint_owner or (
                 credential_scope[0] != checkpoint_owner and not (access.single_user and credential_scope[0] is None)
@@ -1995,6 +1993,7 @@ async def resume_batch_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
+    settings: Settings = Depends(get_settings),
 ):
     """Resume a batch RAG operation from a previously saved checkpoint."""
     credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
@@ -2004,7 +2003,7 @@ async def resume_batch_endpoint(
         from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
 
         manager = CheckpointManager()
-        access = _checkpoint_access(principal, current_user)
+        access = _checkpoint_access(principal, current_user, settings)
         checkpoint = await await_owned_worker(asyncio.to_thread(
             _claim_checkpoint, manager, checkpoint_id, access, owner_resource_stack,
         ))
