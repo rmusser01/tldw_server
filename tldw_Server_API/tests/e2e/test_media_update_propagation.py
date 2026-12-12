@@ -5,6 +5,7 @@ E2E tests covering media update propagation behaviors:
 - Re-embed-on-write toggle: verify behavior when auto re-embed is disabled/enabled after content updates
 - Safe metadata patch + metadata search normalization (e.g., DOI)
 - Delete version edge case: deleting the last active version returns 400 and leaves item searchable
+- Creating and rolling back after a deletion preserves historical version numbers
 
 Notes:
 - For the re-embed-on-write scenario, we use the embedding-search endpoint to isolate vector behavior.
@@ -227,6 +228,7 @@ class TestMediaUpdatePropagation:
                 title="E2E Delete Last Version",
                 media_type="document",
                 generate_embeddings=False,
+                perform_analysis=False,
             )
             media_id = AssertionHelpers.assert_successful_upload(resp)
             data_tracker.add_media(media_id)
@@ -241,5 +243,41 @@ class TestMediaUpdatePropagation:
             found_ids = [(x.get("id") or x.get("media_id")) for x in results]
             assert media_id in found_ids, "Media should remain searchable after failed delete of last version"
 
+        finally:
+            cleanup_test_file(path)
+
+    def test_delete_then_rollback_preserves_version_numbers(self, api_client, data_tracker):  # noqa: F811
+        first_content = f"Initial document content {uuid.uuid4().hex}"
+        path = create_test_file(first_content)
+        data_tracker.add_file(path)
+        try:
+            uploaded = api_client.upload_media(
+                file_path=path,
+                title="E2E Version Rollback",
+                media_type="document",
+                generate_embeddings=False,
+                perform_analysis=False,
+            )
+            media_id = AssertionHelpers.assert_successful_upload(uploaded)
+            data_tracker.add_media(media_id)
+            http = api_client.client
+            versions_url = f"{api_client.base_url}/api/v1/media/{media_id}/versions"
+            fields = {"prompt": "Fixture prompt", "analysis_content": "Fixture analysis"}
+
+            for content in ("Second version", "Third version"):
+                created = http.post(versions_url, json={**fields, "content": content})
+                assert created.status_code == 201, created.text
+            deleted = http.delete(f"{versions_url}/3")
+            assert deleted.status_code == 204, deleted.text
+            created = http.post(versions_url, json={**fields, "content": "Fourth version"})
+            assert created.status_code == 201, created.text
+
+            restored = http.post(f"{versions_url}/rollback", json={"version_number": 1})
+            assert restored.status_code == 200, restored.text
+            history = http.get(versions_url, params={"include_content": True})
+            history.raise_for_status()
+            contents = {item["version_number"]: item["content"] for item in history.json()}
+            assert sorted(contents) == [1, 2, 4, 5]
+            assert contents[5] == contents[1]
         finally:
             cleanup_test_file(path)

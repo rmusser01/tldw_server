@@ -424,15 +424,17 @@ class DocumentVersionsRepository:
         logger.debug("Attempting soft delete DocVersion UUID: {}", version_uuid)
         try:
             with db.transaction() as conn:
-                version_info = db._fetchone_with_connection(
-                    conn,
+                lookup = (
                     "SELECT dv.id, dv.media_id, dv.version, m.uuid as media_uuid "
                     "FROM DocumentVersions dv "
                     "JOIN Media m ON dv.media_id = m.id "
                     "WHERE dv.uuid = ? AND dv.deleted = 0 "
-                    "AND m.system_operation_id IS NULL",
-                    (version_uuid,),
+                    "AND m.system_operation_id IS NULL"
                 )
+                # Creation takes the same parent lock. SQLite already holds its writer slot.
+                if db.backend_type == BackendType.POSTGRESQL:
+                    lookup += " FOR UPDATE OF m"
+                version_info = db._fetchone_with_connection(conn, lookup, (version_uuid,))
                 if not version_info:
                     logger.warning("DocVersion UUID {} not found/deleted.", version_uuid)
                     return False
