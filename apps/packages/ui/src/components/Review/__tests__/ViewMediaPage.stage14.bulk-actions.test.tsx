@@ -755,6 +755,19 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     })
   })
 
+  it('keeps the Inspector bulk selection after opening it in Compare and returning', async () => {
+    mocks.setSetting.mockResolvedValue(undefined)
+    renderMediaPage()
+    await enableBulkMode()
+    await selectBulkItems(1, 2)
+
+    fireEvent.click(screen.getByTestId('media-bulk-open-multi'))
+    await screen.findByTestId('media-compare-view')
+    fireEvent.click(screen.getByTestId('media-view-mode-inspector'))
+
+    await waitFor(() => expect(screen.getByTestId('media-bulk-toolbar')).toHaveTextContent('2 selected'))
+  })
+
   it('merges selection into an existing collection and filters by combined members', async () => {
     renderMediaPage()
 
