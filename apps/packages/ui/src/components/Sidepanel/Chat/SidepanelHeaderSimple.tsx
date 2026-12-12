@@ -82,6 +82,7 @@ export const SidepanelHeaderSimple = ({
 }: SidepanelHeaderSimpleProps = {}) => {
   const { temporaryChat } = useMessage()
   const { t } = useTranslation(["sidepanel", "common", "option"])
+  const audioClipsLabel = t("playground:ttsClips.title", "Audio clips")
   const fullPageTarget = sidepanelFullPageTarget()
   const { capabilities } = useServerCapabilities()
   const [localSidebarOpen, setLocalSidebarOpen] = React.useState(false)
@@ -300,13 +301,13 @@ export const SidepanelHeaderSimple = ({
 
       {/* Right: Full-screen + Settings */}
       <div className="flex shrink-0 items-center sm:gap-1">
-        <Tooltip title={t("playground:ttsClips.title", "TTS clips")}>
+        <Tooltip title={audioClipsLabel}>
           <button
             type="button"
             onClick={() => setTtsClipsOpen(true)}
-            aria-label={t("playground:ttsClips.title", "TTS clips")}
+            aria-label={audioClipsLabel}
             className={HEADER_ICON_CONTROL_CLASS}
-            title={t("playground:ttsClips.title", "TTS clips")}
+            title={audioClipsLabel}
             data-testid="chat-open-tts-clips"
           >
             <Volume2 className="size-4" aria-hidden="true" />

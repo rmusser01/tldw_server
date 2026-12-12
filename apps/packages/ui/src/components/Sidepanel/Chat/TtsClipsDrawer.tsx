@@ -212,7 +212,10 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
   const handleClearAll = React.useCallback(() => {
     Modal.confirm({
       title: t("common:confirmTitle", "Please confirm"),
-      content: t("playground:ttsClips.clearConfirm", "Clear all saved TTS clips?"),
+      content: t(
+        "playground:ttsClips.clearConfirm",
+        "Clear all saved chat audio clips?"
+      ),
       okText: t("common:delete", "Delete"),
       cancelText: t("common:cancel", "Cancel"),
       okButtonProps: { danger: true },
@@ -231,7 +234,7 @@ export const TtsClipsDrawer: React.FC<TtsClipsDrawerProps> = ({ open, onClose })
         stopPlayback()
         onClose()
       }}
-      title={t("playground:ttsClips.title", "TTS clips")}
+      title={t("playground:ttsClips.title", "Audio clips")}
       styles={{ wrapper: { width: 360 } }}
       className="tldw-tts-clips-drawer"
       extra={

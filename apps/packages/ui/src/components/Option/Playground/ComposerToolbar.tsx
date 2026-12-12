@@ -703,7 +703,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
             <span>
               {t(
                 "playground:composer.interactiveResponseActive",
-                "Interactive response on",
+                "Interactive answer on",
               )}
             </span>
           )}

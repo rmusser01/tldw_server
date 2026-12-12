@@ -1,5 +1,6 @@
 import React from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
+import { Modal } from "antd"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { TtsClipsDrawer } from "@/components/Sidepanel/Chat/TtsClipsDrawer"
@@ -74,6 +75,24 @@ describe("TtsClipsDrawer overlapping playback", () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     h.clips = []
+  })
+
+  it("names saved chat audio in the drawer and clear confirmation", () => {
+    h.clips = [makeClip("A", 2)]
+    const confirm = vi.spyOn(Modal, "confirm").mockReturnValue({
+      destroy: vi.fn(),
+      update: vi.fn()
+    })
+
+    render(<TtsClipsDrawer open onClose={() => {}} />)
+
+    expect(
+      screen.getByRole("dialog", { name: "Audio clips" })
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }))
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "Clear all saved chat audio clips?" })
+    )
   })
 
   it("stops/aborts the currently-playing clip before starting a different one", async () => {
