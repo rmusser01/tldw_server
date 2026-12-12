@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   setRagMediaIds: vi.fn(),
   downloadBlob: vi.fn(),
   owner: 'alice',
+  // Overrides only the home-milestone scope, which resolves after mount in the app.
+  milestoneScope: undefined as string | null | undefined,
   storageFailure: false,
   mobile: false,
   transferStudyPack: vi.fn()
@@ -30,7 +32,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => mocks.owner, quickIngestAuthority: { capture: () => ({ authorityKey: mocks.owner, requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: mocks.owner }, isCurrent: () => true }) } }))
 vi.mock('@/hooks/useMediaQuery', () => ({ useMobile: () => mocks.mobile }))
-vi.mock('@/hooks/useHomeMilestoneScope', () => ({ useHomeMilestoneScope: () => mocks.owner }))
+vi.mock('@/hooks/useHomeMilestoneScope', () => ({
+  useHomeMilestoneScope: () => (mocks.milestoneScope === undefined ? mocks.owner : mocks.milestoneScope)
+}))
 vi.mock('@/hooks/useFlashcardsGenerateTransfer', () => ({
   useStudyPackTransfer: () => mocks.transferStudyPack,
   useFlashcardsGenerateTransfer: () => vi.fn()
@@ -275,9 +279,9 @@ vi.mock('@/components/Media/ContentViewer', () => ({
   )
 }))
 
-const renderMediaPage = () => {
+const renderMediaPage = (initialEntry = '/media') => {
   return render(
-    <MemoryRouter initialEntries={['/media']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/media" element={<ViewMediaPage />} />
       </Routes>
@@ -311,6 +315,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
 
   beforeEach(() => {
     mocks.owner = 'alice'
+    mocks.milestoneScope = undefined
     mocks.mobile = false
     mocks.storageFailure = false
     mocks.transferStudyPack.mockReset()
@@ -534,6 +539,42 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     expect(screen.getByText('Review a batch')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText('Review a batch')).not.toBeInTheDocument()
+  })
+
+  it('opens a mobile permalink on the Content tab once the account scope resolves', async () => {
+    mocks.mobile = true
+    mocks.milestoneScope = null
+    const tree = () => (
+      <MemoryRouter initialEntries={['/media?id=2']}>
+        <Routes>
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const view = render(tree())
+    await screen.findByTestId('inspector-content-view')
+    mocks.milestoneScope = 'alice'
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-content-view')).toBeVisible())
+    expect(screen.getByTestId('inspector-results-view')).not.toBeVisible()
+    expect(screen.getByRole('button', { name: 'Content' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('returns a phone to Results when another account replaces the current one', async () => {
+    mocks.mobile = true
+    mocks.milestoneScope = 'alice'
+    const tree = () => (
+      <MemoryRouter initialEntries={['/media?id=2']}>
+        <Routes>
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const view = render(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-content-view')).toBeVisible())
+    mocks.milestoneScope = 'bob'
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-results-view')).toBeVisible())
   })
 
   it('offers Open Trash after a confirmed partial move and retains the failed selection', async () => {
