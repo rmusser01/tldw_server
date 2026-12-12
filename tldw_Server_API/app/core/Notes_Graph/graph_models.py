@@ -10,6 +10,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_validator,
     model_serializer,
     model_validator,
@@ -60,11 +61,18 @@ class TimeRange(BaseModel):
 
 
 def as_utc(value: datetime) -> datetime:
-    """Return ``value`` as an aware UTC datetime; a value without an offset is UTC."""
+    """Return ``value`` as an aware UTC datetime; a value without an offset is UTC.
+
+    Raises:
+        ValueError: The value's UTC instant is outside the years 1 to 9999.
+    """
 
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError("is outside the supported date range in UTC") from exc
 
 
 class GraphTimeFilter(BaseModel):
@@ -544,6 +552,18 @@ class NoteGraphRequest(BaseModel):
             return None
         return TimeRange(start=self.time_start, end=self.time_end)
 
+    @field_validator("time_start", "time_end")
+    @classmethod
+    def _bound_as_utc_instant(cls, value: datetime | None, info: ValidationInfo) -> datetime | None:
+        # Every reader compares instants, so keep the bound in UTC. One whose
+        # UTC instant is outside datetime's range is a 422, not an OverflowError.
+        if value is None:
+            return None
+        try:
+            return as_utc(value)
+        except ValueError as exc:
+            raise ValueError(f"{info.field_name} {exc}") from exc
+
     @model_validator(mode="before")
     @classmethod
     def _refuse_nested_time_range(cls, data: Any) -> Any:
@@ -555,11 +575,7 @@ class NoteGraphRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_time_window(self) -> NoteGraphRequest:
-        if (
-            self.time_start is not None
-            and self.time_end is not None
-            and as_utc(self.time_start) > as_utc(self.time_end)
-        ):
+        if self.time_start is not None and self.time_end is not None and self.time_start > self.time_end:
             raise ValueError("time_start must not be after time_end")
         return self
 

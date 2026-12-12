@@ -678,3 +678,24 @@ def test_graph_rejects_a_window_that_ends_before_it_starts(client_and_db, route)
     )
 
     assert response.status_code == 422, response.text
+
+
+# Bounds whose UTC instant falls outside datetime's range (#3558 review).
+_OUT_OF_RANGE_BOUNDS = [
+    {"time_start": "0001-01-01T00:00:00+01:00", "time_end": "2026-01-01T00:00:00Z"},
+    {"time_end": "9999-12-31T23:59:59-01:00"},
+]
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+@pytest.mark.parametrize("bounds", _OUT_OF_RANGE_BOUNDS, ids=["start-before-year-1", "end-after-year-9999"])
+def test_graph_rejects_a_bound_outside_the_utc_range(client_and_db, route, bounds):
+    client, _db = client_and_db
+    center = _create_note(client, "Center")
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"center_note_id": center, **bounds} if route == "graph" else bounds
+
+    response = client.get(path, params=params, headers=_headers())
+
+    assert response.status_code == 422, response.text
+    assert "supported" in response.text

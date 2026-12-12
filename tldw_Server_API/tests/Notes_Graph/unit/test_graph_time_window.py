@@ -93,6 +93,26 @@ class TestFlatTimeBounds:
         with pytest.raises(ValidationError, match="time_start"):
             NoteGraphRequest(time_start=start, time_end=end)
 
+    @pytest.mark.parametrize(
+        "bounds",
+        [
+            {"time_start": "0001-01-01T00:00:00+01:00", "time_end": "2026-01-01T00:00:00Z"},
+            {"time_start": "0001-01-01T00:00:00+01:00"},
+            {"time_end": "9999-12-31T23:59:59-01:00"},
+        ],
+    )
+    def test_a_bound_outside_the_utc_range_is_rejected(self, bounds):
+        # Its UTC instant is outside datetime's range: a 422, not an OverflowError.
+        with pytest.raises(ValidationError, match="supported"):
+            NoteGraphRequest(**bounds)
+
+    def test_bounds_are_kept_as_utc_instants(self):
+        req = NoteGraphRequest(time_start="2026-01-01T09:00:00+09:00", time_end="2026-02-01T00:00:00")
+
+        assert req.time_start == datetime(2026, 1, 1, tzinfo=timezone.utc)
+        assert req.time_start.tzinfo is timezone.utc
+        assert req.time_end == datetime(2026, 2, 1, tzinfo=timezone.utc)
+
     def test_a_nested_time_range_is_refused_not_ignored(self):
         # time_range is derived now; dropping it silently would hand back an
         # unfiltered graph to a caller that asked for a window.
