@@ -99,4 +99,11 @@ async def test_overlapping_items_share_completed_assisted_plan(monkeypatch):
     one, two = await asyncio.gather(first, second)
     assert calls == ["one.pdf"]
     assert one == two and one["method"] != "initial"
-    assert rows[0]["metadata"]["chunking_plan"] == rows[1]["metadata"]["chunking_plan"]
+    # The batch shares the decision. Each source can carry its own profile and explanation.
+    for row in rows:
+        plan = row["metadata"]["chunking_plan"]
+        assert plan["method"] == one["method"]
+        assert plan["max_size"] == one["max_size"]
+        assert plan["overlap"] == one["overlap"]
+        assert plan["used_llm"] is False
+        assert "ai_assist_unavailable" in plan["fallback_reason"]
