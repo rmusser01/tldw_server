@@ -11,7 +11,7 @@ See Docs/Design/2026-12-11-player-persona-pins.md.
 **Goal**: Freeze player identity for native creation and explicit settings changes.
 **Success Criteria**: Prompt and history survive switch, fork and reopen.
 **Tests**: Regression tests for validation, prompts, creation, mutation and fork.
-**Status**: In Progress
+**Status**: Complete
 
 ## Stage 3 · Player controls
 **Goal**: Connect the role-play drawer, greeting and first send to the accepted identity.
