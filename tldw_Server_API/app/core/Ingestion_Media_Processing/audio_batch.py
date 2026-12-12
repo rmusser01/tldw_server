@@ -41,6 +41,7 @@ async def run_audio_batch(
     temp_path_to_original_name: dict[str, str],
     saved_files: list[dict[str, Any]],
     file_errors_raw: list[dict[str, Any]],
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """
     Execute the audio processing library and merge results with file errors.
@@ -49,7 +50,7 @@ async def run_audio_batch(
     the endpoint-local audio batch handler:
 
     - starts from any file-handling errors (upload/save failures),
-    - calls `process_audio_files` in a thread executor,
+    - passes the authenticated owner to the worker for staged URL size checks,
     - adapts the library's per-item results into the public media item shape,
     - maps temp-path identifiers back to original filenames/URLs,
     - computes processed/error counts and top-level `errors`.
@@ -125,6 +126,7 @@ async def run_audio_batch(
     # -------------------------------
     audio_args = {
         "inputs": all_inputs,
+        "user_id": user_id,
         "transcription_model": form_data.transcription_model,
         "transcription_language": form_data.transcription_language,
         "hotwords": getattr(form_data, "hotwords", None),
