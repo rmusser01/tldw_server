@@ -1,6 +1,6 @@
 ---
 id: TASK-16195
-title: Calm the Inspector: remember its state and hide empty sections
+title: 'Calm the Inspector: remember its state and hide empty sections'
 status: Done
 labels:
 - ui

@@ -1,6 +1,6 @@
 ---
 id: TASK-16208
-title: Owner decision: Escape in the editor
+title: 'Owner decision: Escape in the editor'
 status: Done
 labels:
 - ui

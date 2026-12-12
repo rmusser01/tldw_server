@@ -355,4 +355,3 @@ Two tests outside the Notes gate were already failing on `origin/dev`, and this 
 - **Backend environment.** On the merged tree, two runs of `test_notes_graph_edges.py` each lost one test, a different one, to the same sandbox EPERM on an unrelated source file. All 11 tests pass. The audit backend logged 232 "unable to open database file" errors (sandbox EPERM on file opens). One dock run hit a 500 from this; reruns passed.
 - **Bandit.** Only R2-LNK-04 changed Python; Bandit finds nothing in the touched files.
 - **Unit-tested only.** R2-SAF-05 (attachment Undo), because the audit server has no Sync file storage, and the R2-TSK-05 copy.
-

@@ -1,6 +1,6 @@
 ---
 id: TASK-16196
-title: Give the canvas room at 1024 px: drop the standalone shortcuts row
+title: 'Give the canvas room at 1024 px: drop the standalone shortcuts row'
 status: Done
 labels:
 - ui
