@@ -86,6 +86,11 @@ from .backends.pg_rls_policies import (
 )
 from .backends.query_utils import prepare_backend_statement
 from .db_path_utils import DatabasePaths, normalize_output_storage_filename
+from .watchlist_output_versions import (
+    allocate_output_version,
+    ensure_output_versions,
+    output_versions_ready,
+)
 
 
 class FileExportChanged(DatabaseError):
@@ -826,6 +831,7 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "watchlist_output_versions": ("user_id run_id last_version", "user_id run_id"),
     "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
@@ -1477,7 +1483,10 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
+                verify=lambda: (
+                    self._collections_schema_present() and render_removals_ready(self._backend)
+                    and output_versions_ready(self._backend)
+                ),
             )
             self._initialize_owner_data()
 
@@ -1537,8 +1546,8 @@ class CollectionsDatabase:
         return self._backend
 
     def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
-        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
-        if not render_removals_ready(backend):
+        """An in-place restore can predate output tracking while retaining its cached target identity."""
+        if not render_removals_ready(backend) or not output_versions_ready(backend):
             type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
         self._ensure_bootstrap_for_backend(backend)
 
@@ -1572,6 +1581,14 @@ class CollectionsDatabase:
         _validate_postgres_plan_policies(backend)
         if not render_removals_ready(backend):
             raise DatabaseError("Collections presentation render removal tracking requires owner migration")
+        if not output_versions_ready(backend):
+            raise DatabaseError("Collections Watchlist output versions require owner migration")
+        access = backend.execute(
+            "SELECT has_table_privilege(current_user, 'public.watchlist_output_versions', 'INSERT') AND "
+            "has_table_privilege(current_user, 'public.watchlist_output_versions', 'UPDATE') AS ready"
+        ).first
+        if not access or not access["ready"]:
+            raise DatabaseError("Collections Watchlist output version grants require owner migration")
         _validate_file_export_access(backend)
         columns = backend.execute(
             "SELECT table_name,column_name, "
@@ -3019,6 +3036,7 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: outputs.idempotency_key already exists or skipped")
                 else:
                     raise
+        ensure_output_versions(self.backend)
         self._ensure_output_idempotency_index()
         ensure_render_removals(self.backend)
         try:
@@ -5928,6 +5946,10 @@ class CollectionsDatabase:
         media_item_id: int | None
         chatbook_path: str | None
         idempotency_key: str | None = None
+
+    def allocate_watchlist_output_version(self, run_id: int) -> int:
+        """Reserve a version shared by all outputs generated in one Watchlist request."""
+        return allocate_output_version(self.backend, self.user_id, run_id)
 
     def create_output_artifact(
         self,

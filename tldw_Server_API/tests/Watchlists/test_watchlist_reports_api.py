@@ -276,6 +276,43 @@ def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, m
         assert client.get(f"/api/v1/watchlists/outputs/{output_id}/evidence").json() == snapshot
 
 
+def test_overlapping_output_requests_for_one_run_get_distinct_versions(client_with_user, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+
+    seed = _seed_report_case(client_with_user)
+    # Initialize the dependency databases and verify rejected input consumes no number.
+    invalid = client_with_user.post(
+        "/api/v1/watchlists/outputs", json={"run_id": seed["run_id"], "template_version": 1}
+    )
+    assert invalid.status_code == 400
+    render = watchlists._render_default_markdown
+    both_rendering = Barrier(2)
+
+    def overlapping_render(*args, **kwargs):
+        both_rendering.wait(timeout=10)
+        return render(*args, **kwargs)
+
+    def publish(_):
+        # Each connection owns an event loop; the fixture runs the single app lifespan.
+        client = TestClient(client_with_user.app)
+        try:
+            result = client.post("/api/v1/watchlists/outputs", json={"run_id": seed["run_id"], "format": "md"})
+            assert result.status_code == 200, result.text
+            return result.json()
+        finally:
+            client.close()
+
+    monkeypatch.setattr(watchlists, "_render_default_markdown", overlapping_render)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outputs = list(pool.map(publish, range(2)))
+    assert sorted(o["metadata"]["version"] for o in outputs) == [1, 2]
+    assert all(o["title"].endswith(f"-Output-{o['metadata']['version']}") for o in outputs)
+    assert len({o["id"] for o in outputs}) == 2
+
+
 def test_create_output_persists_immutable_report_evidence_and_readiness_endpoints(client_with_user):
     client = client_with_user
     seeded = _seed_report_case(client)
