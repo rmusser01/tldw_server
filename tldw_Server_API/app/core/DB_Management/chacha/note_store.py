@@ -119,6 +119,23 @@ def postgres_note_search_tsquery(term: str) -> str:
     return " & ".join("(" + " <-> ".join(words) + ")" for words in lexemes)
 
 
+def note_search_substring_filter(term: str, alias: str, like: str) -> tuple[str, list[str]]:
+    """Return SQL and params matching every phrase of ``term`` as a substring of a note's title or body.
+
+    Searches use it when the index matches no note for the text (``NoteStore.note_text_indexed``):
+    a half-typed word longer than its stem ('runni' for 'running', indexed as 'run'), or a
+    PostgreSQL query of stopwords alone. ``like`` is ``LIKE`` (SQLite) or ``ILIKE`` (PostgreSQL).
+    """
+    # ponytail: substrings only when the index matches nothing at all; a companion unstemmed index if that falls short.
+    clauses: list[str] = []
+    params: list[str] = []
+    for words in note_search_phrases(term)[0]:
+        pattern = "%" + " ".join(words).replace("_", "\\_") + "%"
+        clauses.append(f"({alias}.title {like} ? ESCAPE '\\' OR {alias}.content {like} ? ESCAPE '\\')")
+        params += [pattern, pattern]
+    return " AND ".join(clauses) or "1 = 0", params
+
+
 def note_search_snippet_segments(marked: str | None) -> list[dict[str, Any]] | None:
     """Split a marked FTS excerpt into ``{"text", "match"}`` segments.
 
@@ -3501,6 +3518,29 @@ class NoteStore:
     # Note search
     # ------------------------------------------------------------------
 
+    def note_text_indexed(self, search_term: str) -> bool:
+        """Whether the notes index matches any live note for search box text.
+
+        When it matches none, text searches and their totals match every word as a
+        substring instead (``note_search_substring_filter``). Deciding once per query,
+        not per page, keeps every page and the total on the same rule.
+        """
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            tsquery = postgres_note_search_tsquery(search_term)
+            if not tsquery:
+                return False
+            owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
+            query = (
+                f"SELECT 1 AS hit FROM notes n WHERE n.deleted = FALSE{owner_clause} "  # nosec B608 - owner clause is fixed SQL
+                "AND n.notes_fts_tsv @@ to_tsquery('english', ?) LIMIT 1"
+            )
+            return self._ctx.execute_query(query, (*owner_params, tsquery)).fetchone() is not None
+        query = (
+            "SELECT 1 AS hit FROM notes_fts JOIN notes AS main ON notes_fts.rowid = main.rowid "
+            "WHERE notes_fts MATCH ? AND main.deleted = 0 LIMIT 1"
+        )
+        return self._ctx.execute_query(query, (sqlite_note_search_match(search_term),)).fetchone() is not None
+
     def search_notes(
         self,
         search_term: str,
@@ -3552,16 +3592,15 @@ class NoteStore:
             fallback_select, fallback_order = self._note_search_order(
                 sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC", pinned_first=pinned_first
             )
-            tsquery = (
-                " | ".join(f"'{term}'" for term in terms)
-                if match_any
-                else postgres_note_search_tsquery(search_term)
-            )
-            fallback_match = "n.title ILIKE ? OR n.content ILIKE ?"
-            fallback_values = (f"%{search_term}%", f"%{search_term}%")
             if match_any:
-                fallback_match = " OR ".join([fallback_match] * len(terms))
+                tsquery = " | ".join(f"'{term}'" for term in terms)
+                fallback_match = " OR ".join(["n.title ILIKE ? OR n.content ILIKE ?"] * len(terms))
                 fallback_values = tuple(value for term in terms for value in ["%" + term.replace("_", "\\_") + "%"] * 2)
+            else:
+                # An empty tsquery sends the search box straight to the substring match below.
+                tsquery = postgres_note_search_tsquery(search_term) if self.note_text_indexed(search_term) else ""
+                fallback_match, substring_params = note_search_substring_filter(search_term, "n", "ILIKE")
+                fallback_values = tuple(substring_params)
             fallback_query = """
                 SELECT n.*{fallback_select}
                 FROM notes n
@@ -3591,7 +3630,7 @@ class NoteStore:
             try:
                 cursor = self._ctx.execute_query(query, (tsquery, *owner_params, tsquery, limit, offset))
                 rows = cursor.fetchall()
-                if rows:
+                if rows or not match_any:  # the search box chose its rule up front (note_text_indexed)
                     return [dict(row) for row in rows]
                 # Fallback: if FTS vectors are missing/stale, use ILIKE search.
                 cursor = self._ctx.execute_query(fallback_query, fallback_params)
@@ -3599,6 +3638,26 @@ class NoteStore:
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for notes term '{}': {}", search_term, exc)
                 raise
+
+        if not match_any and not self.note_text_indexed(search_term):
+            substring_match, substring_params = note_search_substring_filter(search_term, "main", "LIKE")
+            _, substring_order = self._note_search_order(
+                sort_by,
+                sort_order,
+                "main",
+                "ORDER BY main.last_modified DESC, main.id ASC",
+                pinned_first=pinned_first,
+            )
+            query = """
+                SELECT main.*
+                FROM notes AS main
+                WHERE main.deleted = 0
+                  AND ({substring_match})
+                {substring_order}
+                LIMIT ? OFFSET ?
+                """.format_map(locals())  # nosec B608 - fixed SQL; values stay bound.
+            cursor = self._ctx.execute_query(query, (*substring_params, limit, offset))
+            return [dict(row) for row in cursor.fetchall()]
 
         safe_search_term = (
             " OR ".join(f'"{term}"' for term in terms) if match_any else sqlite_note_search_match(search_term)
@@ -3839,6 +3898,13 @@ class NoteStore:
             params.extend(ids)
         return clause, params
 
+    def _note_substring_filter(self, search_term: str | None) -> tuple[str, list[str]]:
+        """``note_search_substring_filter`` for alias ``n`` on this backend; a no-op filter without text."""
+        if search_term is None:
+            return "1 = 1", []
+        like = "ILIKE" if self._ctx.backend_type == BackendType.POSTGRESQL else "LIKE"
+        return note_search_substring_filter(str(search_term), "n", like)
+
     def search_notes_with_keywords(
         self,
         search_term: str | None,
@@ -3880,7 +3946,10 @@ class NoteStore:
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
         has_query = bool(search_term and str(search_term).strip())
-        if not has_query and (sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT):
+        # Text the index cannot match falls back to substrings, which carry no rank (note_text_indexed).
+        ranked = has_query and self.note_text_indexed(str(search_term))
+        substring_match, substring_params = self._note_substring_filter(search_term if has_query and not ranked else None)
+        if not ranked and (sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT):
             sort_by, sort_order = "last_modified", "desc"
         # ``n.id`` breaks ties, so pages never overlap or skip notes.
         if self._ctx.backend_type == BackendType.POSTGRESQL:
@@ -3894,7 +3963,7 @@ class NoteStore:
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
-            if has_query:
+            if ranked:
                 tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
@@ -3922,17 +3991,18 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = FALSE{note_scope}{keyword_scope}
                       AND k.deleted = FALSE
+                      AND ({substring_match})
                       AND ({like_clause})
                     {order_clause}
                     LIMIT ? OFFSET ?
                 """.format_map(
                     locals()
                 )  # nosec B608
-                params = (*note_owner_params, *keyword_owner_params, *like_params, limit, offset)
+                params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params, limit, offset)
             cursor = self._ctx.execute_query(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
-        if has_query:
+        if ranked:
             safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT DISTINCT n.*
@@ -3956,11 +4026,12 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = 0
                       AND k.deleted = 0
+                      AND ({substring_match})
                       AND ({like_clause})
                     {order_clause}
                     LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
-            params = (*like_params, limit, offset)
+            params = (*substring_params, *like_params, limit, offset)
 
         cursor = self._ctx.execute_query(query, params)
         return [dict(row) for row in cursor.fetchall()]
@@ -3987,11 +4058,14 @@ class NoteStore:
 
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
+        has_query = bool(search_term and str(search_term).strip())
+        ranked = has_query and self.note_text_indexed(str(search_term))  # as search_notes_with_keywords decides
+        substring_match, substring_params = self._note_substring_filter(search_term if has_query and not ranked else None)
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
-            if search_term and str(search_term).strip():
+            if ranked:
                 tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
@@ -4017,16 +4091,17 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = FALSE{note_scope}{keyword_scope}
                       AND k.deleted = FALSE
+                      AND ({substring_match})
                       AND ({like_clause})
                 """.format_map(
                     locals()
                 )  # nosec B608
-                params = (*note_owner_params, *keyword_owner_params, *like_params)
+                params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params)
             cursor = self._ctx.execute_query(query, params)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
 
-        if search_term and str(search_term).strip():
+        if ranked:
             safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT COUNT(DISTINCT n.id) AS cnt
@@ -4048,9 +4123,10 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = 0
                       AND k.deleted = 0
+                      AND ({substring_match})
                       AND ({like_clause})
                     """.format_map(locals())  # nosec B608
-            params = tuple(like_params)
+            params = (*substring_params, *like_params)
 
         cursor = self._ctx.execute_query(query, params)
         row = cursor.fetchone()

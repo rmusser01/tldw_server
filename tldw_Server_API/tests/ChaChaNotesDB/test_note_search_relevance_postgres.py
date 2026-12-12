@@ -111,7 +111,9 @@ def test_postgres_search_box_words_prefix_and_count(pg_database_config: Database
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     db = CharactersRAGDB(db_path=":memory:", client_id="930201", backend=backend)
     try:
-        hit = _add(db, "videogame notes", "Level design tips for the platform games.", "2026-01-01T00:00:00+00:00")
+        hit = _add(
+            db, "videogame notes", "Level design tips for the platform games, while running.", "2026-01-01T00:00:00+00:00"
+        )
         _add(db, "Unrelated", "Nothing to see.", "2026-01-02T00:00:00+00:00")
         _tag(db, hit, "games")
 
@@ -124,8 +126,12 @@ def test_postgres_search_box_words_prefix_and_count(pg_database_config: Database
         # Punctuation never reaches to_tsquery as syntax.
         assert db.search_notes("c++ it's") == []
         assert db.count_notes_matching("c++ it's") == 0
-        # A stopword-only query falls back to substring search; the total counts the same way.
-        assert [n["id"] for n in db.search_notes("the")] == [hit]
-        assert db.count_notes_matching("the") == 1
+        # When the index matches nothing (stopwords alone, a half-typed word longer than its stem),
+        # every word matches as a substring, for the page and the total alike.
+        for query in ("the", "runni", "videogame runni"):
+            assert [n["id"] for n in db.search_notes(query)] == [hit], query
+            assert db.count_notes_matching(query) == 1, query
+            assert [n["id"] for n in db.search_notes_with_keywords(query, ["games"])] == [hit], query
+            assert db.count_notes_matching_keywords(search_term=query, keyword_tokens=["games"]) == 1, query
     finally:
         db.close_all_connections()

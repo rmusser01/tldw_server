@@ -5018,25 +5018,34 @@ class CharactersRAGDB:
     def count_notes_matching(self, search_term: str) -> int:
         """Returns the total number of active notes ``search_notes`` finds for ``search_term``."""
         from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
+            note_search_substring_filter,
             postgres_note_search_tsquery,
             sqlite_note_search_match,
         )
 
-        if self.backend_type == BackendType.POSTGRESQL:
+        is_postgres = self.backend_type == BackendType.POSTGRESQL
+        if not self.note_store.note_text_indexed(search_term):
+            # search_notes matches every word as a substring when the index matches nothing; so does its total.
+            substring_match, substring_params = note_search_substring_filter(
+                search_term, "n", "ILIKE" if is_postgres else "LIKE"
+            )
+            owner_sql, owner_params = (" AND n.client_id = ?", [self.client_id]) if is_postgres else ("", [])
+            deleted = "FALSE" if is_postgres else "0"
+            query = f"SELECT COUNT(*) AS cnt FROM notes n WHERE n.deleted = {deleted}{owner_sql} AND ({substring_match})"  # nosec B608
+            row = self.execute_query(query, (*owner_params, *substring_params)).fetchone()
+            return int(row["cnt"]) if row else 0
+
+        if is_postgres:
             tsquery = postgres_note_search_tsquery(search_term)
-            count_sql = "SELECT COUNT(*) AS cnt FROM notes n WHERE n.deleted = FALSE AND n.client_id = ? AND "
+            query = """
+                SELECT COUNT(*) AS cnt
+                FROM notes n
+                WHERE n.deleted = FALSE AND n.client_id = ?
+                  AND n.notes_fts_tsv @@ to_tsquery('english', ?)
+            """
             try:
-                if tsquery:
-                    row = self.execute_query(
-                        count_sql + "n.notes_fts_tsv @@ to_tsquery('english', ?)", (self.client_id, tsquery)
-                    ).fetchone()
-                    if row and int(row["cnt"]):
-                        return int(row["cnt"])
-                # search_notes falls back to a substring match when the tsquery finds nothing; so does its total.
-                row = self.execute_query(
-                    count_sql + "(n.title ILIKE ? OR n.content ILIKE ?)",
-                    (self.client_id, f"%{search_term}%", f"%{search_term}%"),
-                ).fetchone()
+                cursor = self.execute_query(query, (self.client_id, tsquery))
+                row = cursor.fetchone()
                 return int(row["cnt"]) if row else 0
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS count failed for notes term '{}': {}", search_term, exc)

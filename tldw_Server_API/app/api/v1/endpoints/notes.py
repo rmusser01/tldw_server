@@ -3209,7 +3209,8 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
             description=(
                 "Search text for notes. A note matches when it holds every word, in any order and any word form "
                 "(design, designs); \"quoted words\" must appear together. The last word also matches as the "
-                "start of a word, so 'videogame n' finds 'videogame notes' while it is being typed."
+                "start of a word, so 'videogame n' finds 'videogame notes' while it is being typed. When no note "
+                "matches that way, every word matches as any part of the title or body."
             ),
         ),
         tokens: Optional[list[str]] = Query(

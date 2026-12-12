@@ -334,3 +334,18 @@ def test_an_unstemmed_index_is_rebuilt_from_live_notes_on_open(tmp_path) -> None
     CharactersRAGDB(path, client_id="legacy-fts").close_all_connections()
     logger.remove(sink)
     assert len(rebuilds) == 1  # once for the legacy index, never again
+
+
+def test_a_half_typed_word_the_index_cannot_match_falls_back_to_substrings(db: CharactersRAGDB) -> None:
+    """'runni' is no prefix of the stem of 'running' ('run'), so the index matches nothing; every word matches as a substring."""
+    hit = _add(db, "Running log", "Morning runs by the river.", modified="2026-01-01T00:00:00+00:00")
+    _add(db, "Unrelated", "Nothing to see.", modified="2026-01-02T00:00:00+00:00")
+    _tag(db, hit, "fitness")
+
+    for query in ("runni", "morning runni", "log runni"):
+        assert [n["id"] for n in db.search_notes(query)] == [hit], query
+        assert db.count_notes_matching(query) == 1, query
+        assert [n["id"] for n in db.search_notes_with_keywords(query, ["fitness"])] == [hit], query
+        assert db.count_notes_matching_keywords(search_term=query, keyword_tokens=["fitness"]) == 1, query
+    assert db.search_notes("runni zzz") == []
+    assert db.count_notes_matching("runni zzz") == 0
