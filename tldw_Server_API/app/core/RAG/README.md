@@ -57,6 +57,12 @@ Inside `rag_service/`, start with `unified_pipeline.py` for orchestration, `data
 - Adjust guardrails/citations/claims: `guardrails.py`, `citations.py`, `claims.py`, `faithfulness.py`, and related tests.
 - Adjust route behavior in `rag_unified.py` or `rag_health.py`; keep transport, dependency, and response conversion at the endpoint boundary.
 
+## RAG query accounting
+
+For metered searches, billing uses the verified organization selected by the query parameter, the organization header, the active organization or an eligible membership, in that order. Plan checks can be disabled while the daily ledger still records usage.
+
+Checkpointed batches retain the billing selection, including an explicit absence of organization. Resumes check the remaining query count against the execution owner's allowance and the selected organization's plan before running. Each completed original index has a stable daily ledger operation ID. The ledger retries a failed insert once and remains best effort during persistent outages.
+
 ## Current Endpoints
 
 Search and generation routes:
