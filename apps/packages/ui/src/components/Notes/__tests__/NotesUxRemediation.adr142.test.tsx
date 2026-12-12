@@ -130,6 +130,46 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it("lines up the versions after an inserted line instead of flagging every later line (R2-SAF-03)", async () => {
+    mockBgRequest.mockResolvedValue({ id: "n-409", title: "Same", content: "New first line\nA\nB\nC", version: 5 })
+    render(
+      <NotesConflictDiffModal
+        open
+        noteId="n-409"
+        localTitle="Same"
+        localContent={"A\nB\nC"}
+        onClose={vi.fn()}
+        onKeepMine={vi.fn()}
+        onTakeTheirs={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText("1 differing line(s) between your draft and the server copy.")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["while the server copy loads", () => new Promise(() => {})],
+    ["when the server copy fails to load", () => Promise.reject(new Error("offline"))],
+  ])("keeps both choices disabled %s (R2-SAF-03)", async (_label, response) => {
+    mockBgRequest.mockImplementation(response)
+    render(
+      <NotesConflictDiffModal
+        open
+        noteId="n-409"
+        localTitle="Local"
+        localContent="Local body"
+        onClose={vi.fn()}
+        onKeepMine={vi.fn()}
+        onTakeTheirs={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.getByTestId("notes-conflict-diff-keep-mine")).toBeDisabled()
+    expect(screen.getByTestId("notes-conflict-diff-take-theirs")).toBeDisabled()
+  })
+
   it("switches sections and collapses in NotesInspectorRail", () => {
     const onTabChange = vi.fn()
     const onClose = vi.fn()

@@ -38,6 +38,14 @@ ADR check: per item.
   - 15 search and keyboard files: 89/89. Typecheck: no new diagnostics.
   - Live (`out/p15.json`): typing "design" then ArrowDown focuses the first result row, and Enter opens it with focus in the note body.
 - R2-WRI-06 (Escape leaves the editor): not changed. It conflicts with AX-03 (`ca3f27f75f`), an accepted a11y contract covered by `NotesManagerPage.ax03` ("returns to the row with Escape"), and the round-2 guardrails keep existing a11y contracts. Moved to the owner-decision list: keep AX-03 or let Escape only close popups.
+- R2-SAF-03 (positional conflict diff; live choices):
+  - `NotesConflictDiffModal` builds rows from the existing bounded line diff (`computeDiffSync`, `components/Media/line-diff.ts`, the `diff` package already in use). Removed and added runs are paired, and each side has its own line numbers.
+  - Both choices stay disabled until the server copy is on screen, including when it fails to load; the conflict banner keeps both choices.
+  - The previous server copy is cleared when the modal reopens.
+  - adr142 tests (an insertion yields 1 differing line; disabled while loading and on failure): red, now green. Conflict tests: 34/34. Typecheck: no new diagnostics. Import cycles: 0.
+  - Live:
+    - `out/p16.json`: a server-side first-line insert plus a local appended line shows "2 differing line(s)", with rows aligned.
+    - `out/p16b.json`: with the GET delayed by 2.5 s, Keep mine is disabled at open and enabled after the load.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done

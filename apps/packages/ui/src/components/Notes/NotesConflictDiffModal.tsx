@@ -2,6 +2,7 @@ import React from 'react'
 import { Button, Modal, Spin, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { fetchNoteDetailSummary } from '@/services/notes-workspace'
+import { computeDiffSync } from '@/components/Media/line-diff'
 
 export interface NotesConflictDiffModalProps {
   open: boolean
@@ -15,30 +16,45 @@ export interface NotesConflictDiffModalProps {
 }
 
 type DiffLine = {
-  lineNumber: number
+  localNumber: number | null
+  remoteNumber: number | null
   local: string | null
   remote: string | null
   kind: 'same' | 'changed' | 'local-only' | 'remote-only'
 }
 
+// Rows follow a real line diff, so one inserted line does not flag every line after it (R2-SAF-03).
+// Each run of removed lines is paired with the added run beside it.
 const buildSideBySideLines = (localText: string, remoteText: string): DiffLine[] => {
-  const localLines = localText.split('\n')
-  const remoteLines = remoteText.split('\n')
-  const maxLen = Math.max(localLines.length, remoteLines.length)
   const rows: DiffLine[] = []
-  for (let i = 0; i < maxLen; i += 1) {
-    const local = i < localLines.length ? localLines[i] : null
-    const remote = i < remoteLines.length ? remoteLines[i] : null
-    const kind: DiffLine['kind'] =
-      local === remote
-        ? 'same'
-        : local != null && remote != null
-          ? 'changed'
-          : local != null
-            ? 'local-only'
-            : 'remote-only'
-    rows.push({ lineNumber: i + 1, local, remote, kind })
+  let localNumber = 0
+  let remoteNumber = 0
+  let removed: string[] = []
+  let added: string[] = []
+  const flush = () => {
+    for (let i = 0; i < Math.max(removed.length, added.length); i += 1) {
+      const local = i < removed.length ? removed[i] : null
+      const remote = i < added.length ? added[i] : null
+      rows.push({
+        localNumber: local != null ? ++localNumber : null,
+        remoteNumber: remote != null ? ++remoteNumber : null,
+        local,
+        remote,
+        kind: local != null && remote != null ? 'changed' : local != null ? 'local-only' : 'remote-only'
+      })
+    }
+    removed = []
+    added = []
   }
+  for (const line of computeDiffSync(localText, remoteText)) {
+    if (line.type === 'del') removed.push(line.text)
+    else if (line.type === 'add') added.push(line.text)
+    else {
+      flush()
+      rows.push({ localNumber: ++localNumber, remoteNumber: ++remoteNumber, local: line.text, remote: line.text, kind: 'same' })
+    }
+  }
+  flush()
   return rows
 }
 
@@ -69,6 +85,7 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
     let active = true
     setLoading(true)
     setError(null)
+    setRemoteNote(null)
     void Promise.resolve(fetchNoteDetailSummary(noteId))
       .then((res) => {
         if (!active) return
@@ -125,7 +142,8 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
             onClose()
             onTakeTheirs()
           }}
-          disabled={busy}
+          // Choose only after the comparison is on screen; the conflict banner keeps both choices (R2-SAF-03).
+          disabled={busy || remoteNote == null}
           data-testid="notes-conflict-diff-take-theirs"
         >
           {t('option:notesSearch.useTheirVersion', { defaultValue: 'Use their version' })}
@@ -139,6 +157,7 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
             onKeepMine()
           }}
           loading={busy}
+          disabled={remoteNote == null}
           data-testid="notes-conflict-diff-keep-mine"
         >
           {t('option:notesSearch.keepMyVersion', { defaultValue: 'Keep my version' })}
@@ -205,9 +224,9 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
                 </div>
               </div>
               <div className="divide-y divide-border/50 font-mono text-xs">
-                {diffLines.map((row) => (
+                {diffLines.map((row, index) => (
                   <div
-                    key={row.lineNumber}
+                    key={index}
                     className={`grid grid-cols-2 ${
                       row.kind === 'same'
                         ? 'bg-surface text-text-muted'
@@ -220,13 +239,13 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
                   >
                     <div className="whitespace-pre-wrap break-words border-r border-border/60 px-2 py-1">
                       <span className="mr-2 select-none text-[10px] text-text-subtle">
-                        {row.lineNumber}
+                        {row.localNumber ?? ''}
                       </span>
                       {row.local ?? ''}
                     </div>
                     <div className="whitespace-pre-wrap break-words px-2 py-1">
                       <span className="mr-2 select-none text-[10px] text-text-subtle">
-                        {row.lineNumber}
+                        {row.remoteNumber ?? ''}
                       </span>
                       {row.remote ?? ''}
                     </div>
