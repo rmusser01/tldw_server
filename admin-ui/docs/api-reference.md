@@ -1126,7 +1126,7 @@ MFA and key rotation are measured independently. An unavailable source has null 
 ### GET /admin/compliance/report-schedules
 List compliance report schedules. Enabled schedules have a UTC `next_run_at`. The AuthNZ scheduler checks each minute. Daily, weekly and calendar-month schedules keep their original time. An overdue schedule runs once when the worker resumes. `DISABLE_AUTHNZ_SCHEDULER` pauses automatic dispatch.
 
-`last_sent_at` identifies the last confirmed transport success. `last_delivery` includes the attempt time, trigger, and delivery outcome for each recipient. SMTP acceptance of the message counts as sent even if the later QUIT exchange fails. A disconnect while awaiting acceptance leaves the recipient unconfirmed. The worker resumes pending recipients after its ten-minute claim expires. The mock mail provider records simulated recipients separately and leaves the last successful send unchanged.
+`last_sent_at` identifies the last confirmed transport success. `last_delivery` includes the attempt time, trigger, and delivery outcome for each recipient. SMTP acceptance of the message counts as sent even if the later QUIT exchange fails. A disconnect while awaiting acceptance leaves the recipient unconfirmed. The worker resumes pending recipients after its ten-minute claim expires. The mock mail provider records simulated recipients separately and leaves the last successful send unchanged. A failed mock mailbox write counts as a failed attempt. Its delivery log entry omits local paths and message content.
 
 **Response:** `{ items: ComplianceReportSchedule[], total: number }`
 
