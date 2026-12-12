@@ -75,7 +75,7 @@ export function useImageBackend({ imageModels }: UseImageBackendParams) {
 
   const imageBackendMenuItems = React.useMemo(
     () =>
-      imageBackendOptions.map((option: any) => {
+      imageBackendOptions.map((option) => {
         const providerLabel = option.provider
           ? getProviderDisplayName(option.provider)
           : null
@@ -84,6 +84,7 @@ export function useImageBackend({ imageModels }: UseImageBackendParams) {
           : option.label
         return {
           key: option.value || "none",
+          "aria-current": option.value === imageBackendDefaultTrimmed || undefined,
           label: (
             <div className="flex items-center gap-2 text-sm">
               <span className="truncate">{labelText}</span>
@@ -92,7 +93,7 @@ export function useImageBackend({ imageModels }: UseImageBackendParams) {
           onClick: () => setImageBackendDefault(option.value)
         }
       }),
-    [imageBackendOptions, setImageBackendDefault]
+    [imageBackendDefaultTrimmed, imageBackendOptions, setImageBackendDefault]
   )
 
   const imageBackendBadgeLabel = imageBackendDefaultTrimmed
