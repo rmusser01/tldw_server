@@ -397,6 +397,19 @@ def _require_supported_backup_storage(dataset: str) -> None:
                 "configure a demonstrably separate AuthNZ database before using an AuthNZ-only backup or restore"
             )
 
+
+def _resolve_per_user_backup_target(user_id: int | None) -> int:
+    """Only a single-user configuration supplies a default backup destination."""
+    if user_id is None:
+        settings = get_settings()
+        if settings.AUTH_MODE != "single_user":
+            raise InvalidBackupUserIdError("user_id_required")
+        user_id = settings.SINGLE_USER_FIXED_ID
+    if type(user_id) is not int or user_id <= 0:
+        raise InvalidBackupUserIdError("invalid_user_id")
+    return user_id
+
+
 def _resolve_dataset_db_path(dataset: str, user_id: int | None) -> tuple[str, int | None]:
     dataset_name = _validate_backup_dataset(dataset)
     if dataset_name == "postgresql":
@@ -426,7 +439,7 @@ def _resolve_dataset_db_path(dataset: str, user_id: int | None) -> tuple[str, in
         return url, None
 
     resolver = DATASET_DB_RESOLVERS.get(dataset_name)
-    effective_user_id = user_id if user_id is not None else DatabasePaths.get_single_user_id()
+    effective_user_id = _resolve_per_user_backup_target(user_id)
     return str(resolver(effective_user_id)), effective_user_id
 
 
