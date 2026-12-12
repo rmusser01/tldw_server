@@ -1,7 +1,10 @@
 import { createWithEqualityFn } from "zustand/traditional"
 import type { WatchlistTab } from "@/types/watchlists"
 
+type AlertSeed = { title: string; sourceId: number }
+
 interface WatchlistsViewState {
+  alertSeed: AlertSeed | null
   activeTab: WatchlistTab
   selectedWatchlistId: number | null
   selectedGroupId: number | null
@@ -37,6 +40,7 @@ interface WatchlistsViewState {
 }
 
 interface WatchlistsViewActions {
+  setAlertSeed: (seed: AlertSeed | null) => void
   setActiveTab: (tab: WatchlistTab) => void
   setSelectedWatchlistId: (id: number | null) => void
   setSelectedGroupId: (id: number | null) => void
@@ -77,6 +81,7 @@ interface WatchlistsViewActions {
 const initialPages = { sourcesPage: 1, jobsPage: 1, runsPage: 1, outputsPage: 1 }
 const initialState: WatchlistsViewState = {
   ...initialPages,
+  alertSeed: null,
   activeTab: "overview",
   selectedWatchlistId: null,
   selectedGroupId: null,
@@ -109,13 +114,15 @@ const initialState: WatchlistsViewState = {
 
 export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & WatchlistsViewActions>()((set) => ({
   ...initialState,
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setAlertSeed: (alertSeed) => set({ alertSeed }),
+  setActiveTab: (activeTab) => set(activeTab === "alerts" ? { activeTab } : { activeTab, alertSeed: null }),
   setSelectedWatchlistId: (selectedWatchlistId) => set((state) =>
     state.selectedWatchlistId === selectedWatchlistId
       ? state
       : {
           ...initialPages,
           selectedWatchlistId,
+          alertSeed: null,
           runsJobFilter: state.selectedWatchlistId == null ? state.runsJobFilter : null
         }
   ),

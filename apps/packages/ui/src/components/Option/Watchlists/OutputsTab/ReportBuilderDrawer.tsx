@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react"
 import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag, message } from "antd"
 import { useTranslation } from "react-i18next"
-import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
+import { useAssertCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
   createWatchlistOutput,
-  fetchScrapedItems,
   fetchWatchlistJobs,
   fetchWatchlistRuns,
   fetchWatchlistTemplates
@@ -18,13 +17,17 @@ import type {
 } from "@/types/watchlists"
 import { Alert } from "@/components/ui"
 import { Badge } from "@/components/ui/primitives/Badge"
-import { READY_STATE_LABEL } from "@/design-system/states"
+import { loadReportInputs, reportFailure, ReportInputsChanged, reportsOnly } from "./reportInputs"
+import { safeExternalUrl } from "@/utils/safe-external-url"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import { getTemplateDisplay } from "../TemplatesTab/template-display"
 
 interface ReportBuilderDrawerProps {
   open: boolean
   selectedWatchlist: WatchlistContainer | null | undefined
+  fixedItemIds?: number[]
+  scopeId?: number
   defaultRunId?: number | null
   onClose: () => void
   onCreated: (output: WatchlistOutput) => void
@@ -38,7 +41,6 @@ interface PreflightWarning {
   severity: "warning" | "blocking"
 }
 
-const DEFAULT_PAGE_SIZE = 200
 const EMPTY_ITEMS: ScrapedItem[] = []
 
 const presetForWatchlist = (
@@ -73,6 +75,29 @@ const buildPreflightWarnings = (
     })
   }
 
+  if (queuedItems.some(item => !safeExternalUrl(item.url) || !item.source_id)) {
+    warnings.push({
+      code: "missing_source_provenance",
+      label: "One or more updates are missing source provenance.",
+      severity: "warning"
+    })
+  }
+
+  if (preset === "news_briefing") {
+    const newest = queuedItems.reduce((latest, item) => {
+      const published = Date.parse(item.published_at ?? "")
+      return Number.isFinite(published) ? Math.max(latest, published) : latest
+    }, -Infinity)
+    // Match NEWS_STALE_AFTER_DAYS in Watchlists/report_evidence.py.
+    if (Number.isFinite(newest) && Date.now() - newest >= 7 * 86400000) {
+      warnings.push({
+        code: "stale_updates",
+        label: "The newest dated update is at least seven days old.",
+        severity: "warning"
+      })
+    }
+  }
+
   if (preset === "cti_osint" && queuedItems.every((item) => !item.alert_summary?.total)) {
     warnings.push({
       code: "no_alert_evidence",
@@ -84,7 +109,7 @@ const buildPreflightWarnings = (
   if (queuedItems.some((item) => !item.reviewed)) {
     warnings.push({
       code: "unreviewed_updates",
-      label: "One or more queued updates are unread.",
+      label: "One or more included updates are unread.",
       severity: "warning"
     })
   }
@@ -95,6 +120,8 @@ const buildPreflightWarnings = (
 export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   open,
   selectedWatchlist,
+  fixedItemIds,
+  scopeId,
   defaultRunId,
   onClose,
   onCreated,
@@ -109,21 +136,30 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   } | null>(null)
   const [templateName, setTemplateName] = useState<string | null>(null)
   const [title, setTitle] = useState("")
+  useWatchlistDraftGuard(open && !!title.trim())
   const [format, setFormat] = useState<"md" | "html">("md")
   const [includeEvidenceTable, setIncludeEvidenceTable] = useState(true)
   const [includeExcludedItems, setIncludeExcludedItems] = useState(true)
+  const assertCurrent = useAssertCurrentWatchlistsAccount()
+  const [failure, setFailure] = useState<ReturnType<typeof reportFailure> | null>(null)
+  const [expanded, setExpanded] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [isConstrained, setIsConstrained] = useState(false)
 
   useEffect(() => {
     if (!open) return
     setPreset(presetForWatchlist(selectedWatchlist))
+  }, [open, selectedWatchlist])
+
+  const watchlistId = scopeId ?? selectedWatchlist?.id
+  useEffect(() => {
+    if (!open) return
     setTitle("")
     setFormat("md")
     setIncludeEvidenceTable(true)
     setIncludeExcludedItems(true)
     setTemplateName(null)
-  }, [open, selectedWatchlist])
+  }, [open, watchlistId])
 
   useEffect(() => {
     if (!open) return
@@ -135,7 +171,6 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     return () => window.removeEventListener("resize", updateViewport)
   }, [open])
 
-  const watchlistId = selectedWatchlist?.id
   const runsParams = { watchlist_id: watchlistId, page: 1, size: 100 }
   const runsQuery = useWatchlistsQuery("runs", runsParams, ({ signal }) => fetchWatchlistRuns(runsParams, signal), {
     enabled: open
@@ -162,7 +197,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   const choiceMatchesScope = runSelection &&
     runSelection.watchlistId === watchlistId &&
     runSelection.defaultRunId === defaultRunId
-  const fallbackRunId = runsQuery.data ? defaultRunId ?? runs[0]?.id ?? null : null
+  const fallbackRunId = defaultRunId ?? runs[0]?.id ?? null
   const selectedRunId = choiceMatchesScope ? runSelection.runId : fallbackRunId
 
   useEffect(() => {
@@ -173,22 +208,20 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     }
   }, [choiceMatchesScope, defaultRunId, fallbackRunId, open, watchlistId])
 
-  const itemsParams = {
-    watchlist_id: watchlistId,
-    run_id: selectedRunId ?? undefined,
-    include_alert_summary: true,
-    page: 1,
-    size: DEFAULT_PAGE_SIZE
-  }
-  const queuedParams = { ...itemsParams, queued_for_briefing: true }
   const enabled = open && selectedRunId != null
-  const queuedItemsQuery = useWatchlistsQuery("items", queuedParams, ({ signal }) => fetchScrapedItems(queuedParams, signal), { enabled })
-  const allItemsQuery = useWatchlistsQuery("items", itemsParams, ({ signal }) => fetchScrapedItems(itemsParams, signal), { enabled })
-  const loadingQueue = queuedItemsQuery.isLoading || allItemsQuery.isLoading
-  const queueLoaded = enabled && !loadingQueue
-  const queueFailed = queuedItemsQuery.isError || allItemsQuery.isError
-  const queuedItems = (!queueFailed && queuedItemsQuery.data?.items) || EMPTY_ITEMS
-  const allRunItems = (!queueFailed && allItemsQuery.data?.items) || EMPTY_ITEMS
+  const inputs = useWatchlistsQuery("items", { reportRun: selectedRunId, watchlistId, fixedItemIds },
+    ({ signal }) => loadReportInputs(selectedRunId!, watchlistId, fixedItemIds, signal), { enabled, gcTime: 0 })
+  const loadingQueue = inputs.isFetching
+  const queueLoaded = enabled && inputs.isSuccess && !loadingQueue
+  const queuedItems = queueLoaded ? inputs.data.included : EMPTY_ITEMS
+  const excludedCount = inputs.data?.excluded ?? 0
+  const textCount = queuedItems.filter(item => item.content?.trim()).length
+  const summaries = queuedItems.filter(item => !item.content?.trim() && item.summary?.trim()).length
+  const missingOrigin = queuedItems.filter(item => !safeExternalUrl(item.url)).length
+  useEffect(() => {
+    setFailure(null)
+    setExpanded(false)
+  }, [open, selectedRunId, watchlistId])
 
   const preflightWarnings = useMemo(
     () => (!queueLoaded || loadingQueue ? [] : buildPreflightWarnings(preset, queuedItems)),
@@ -196,10 +229,6 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   )
   const hasBlockingWarning = preflightWarnings.some((warning) => warning.severity === "blocking")
   const hasNonBlockingWarnings = preflightWarnings.some((warning) => warning.severity === "warning")
-  const excludedItems = useMemo(
-    () => allRunItems.filter((item) => !queuedItems.some((queued) => queued.id === item.id)),
-    [allRunItems, queuedItems]
-  )
   const sourceCount = useMemo(
     () => new Set(queuedItems.map((item) => item.source_id).filter(Boolean)).size,
     [queuedItems]
@@ -210,10 +239,18 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
       message.error(t("watchlists:reports.builder.runRequired", "Select a run to generate a report."))
       return
     }
-    if (queuedItems.length === 0) return
+    if (generating || queuedItems.length === 0) return
     setGenerating(true)
+    setFailure(null)
     try {
+      const fresh = await loadReportInputs(selectedRunId, watchlistId, fixedItemIds)
+      assertCurrent()
+      const reviewed = new Set(queuedItems.map(item => item.id))
+      if (fresh.included.length !== reviewed.size || fresh.included.some(item => !reviewed.has(item.id))) {
+        throw new ReportInputsChanged()
+      }
       const created = await createWatchlistOutput({
+        ...reportsOnly,
         run_id: selectedRunId,
         item_ids: queuedItems.map((item) => item.id),
         title: title.trim() || undefined,
@@ -225,15 +262,19 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
         require_reviewed_items: false,
         template_name: templateName || undefined
       })
+      assertCurrent()
       message.success(t("watchlists:reports.builder.created", "Report generated."))
       onCreated(created)
     } catch (err) {
-      console.error("Failed to create Watchlist report:", err)
-      message.error(t("watchlists:reports.builder.createError", "Failed to generate report."))
+      setFailure(reportFailure(err))
     } finally {
       setGenerating(false)
     }
   }, [
+    assertCurrent,
+    generating,
+    fixedItemIds,
+    watchlistId,
     format,
     includeEvidenceTable,
     includeExcludedItems,
@@ -255,14 +296,15 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
       title={t("watchlists:reports.builder.title", "Create report")}
       placement="right"
       open={open}
-      onClose={onClose}
+      onClose={generating ? undefined : onClose}
+      closable={!generating}
       styles={{ wrapper: { width: 720 } }}
       extra={(
         <Button
           type="primary"
           onClick={handleGenerate}
           loading={generating}
-          disabled={selectedRunId == null || hasBlockingWarning || loadingQueue}
+          disabled={!queueLoaded || hasBlockingWarning || failure === "inputs"}
         >
           {generateLabel}
         </Button>
@@ -274,6 +316,17 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
         data-layout={isConstrained ? "stacked" : "wide"}
       >
         <div className="space-y-4">
+          <p role="status">{t("watchlists:reports.only", "Save to Reports only. Email, Chatbook and audio are off.")}</p>
+          {failure === "template" && <p role="alert">{t("watchlists:reports.templateMissing", "Template unavailable. Choose another template or restore the selected version.")}</p>}
+          {failure === "unknown" && <p role="alert">{t("watchlists:reports.uncertain", "Generation could not be confirmed. Check Reports before retrying.")}</p>}
+          {(inputs.isError || failure === "inputs") && (
+            <div role="alert">
+              {t("watchlists:reports.changed", "Report inputs changed or could not be loaded. Review the full selection before generating.")}
+              <Button onClick={() => { setFailure(null); void inputs.refetch() }}>
+                {t("watchlists:reports.refreshInputs", "Reload updates")}
+              </Button>
+            </div>
+          )}
           <div className="grid gap-3">
             <label className="block min-w-0 space-y-1">
               <span className="text-xs font-medium text-text-muted">
@@ -296,6 +349,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 {t("watchlists:reports.builder.run", "Run")}
               </span>
               <Select
+                disabled={!!fixedItemIds || generating}
                 data-testid="report-builder-run"
                 value={selectedRunId ?? undefined}
                 onChange={(value) => {
@@ -373,24 +427,36 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             </Checkbox>
           </div>
 
-          {loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded) ? (
+          {inputs.isError ? null : loadingRuns || loadingQueue ? (
             <div className="py-6 text-center"><Spin /></div>
           ) : queuedItems.length > 0 ? (
             <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
               <div className="font-medium text-text">
                 {t("watchlists:reports.builder.includedUpdates", "Included updates")}
               </div>
-              <div className="space-y-2">
-                {queuedItems.slice(0, 8).map((item) => (
-                  <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                    <span>{item.title || `Update #${item.id}`}</span>
-                    <div className="flex flex-wrap gap-1">
-                      {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
-                      {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <p role="status">{t("watchlists:reports.sample", "Showing {{shown}} of {{total}}", {
+                shown: expanded ? queuedItems.length : Math.min(8, queuedItems.length), total: queuedItems.length
+              })}</p>
+              {queuedItems.length > 8 && (
+                <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                  {expanded ? t("watchlists:reports.less", "Show first eight") : t("watchlists:reports.all", "Show all updates")}
+                </Button>
+              )}
+              <ul className="space-y-2">
+                {(expanded ? queuedItems : queuedItems.slice(0, 8)).map(item => {
+                  const url = safeExternalUrl(item.url)
+                  const label = item.title || `Update #${item.id}`
+                  return (
+                    <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                      {url ? <a className="underline" href={url} target="_blank" rel="noreferrer">{label}</a> : label}
+                      <div className="flex flex-wrap gap-1">
+                        {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
+                        {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
             </div>
           ) : (
             <Empty
@@ -417,43 +483,53 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 title={t("watchlists:reports.builder.runRequired", "Select a run to generate a report.")}
               />
             )}
-            <div className="text-sm text-text-muted">
-              {loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded)
-                ? t("watchlists:reports.builder.loadingQueue", "Loading queued updates")
-                : t("watchlists:reports.builder.queuedCount", "{{count}} queued updates", { count: queuedItems.length })}
-            </div>
-            <div className="text-sm text-text-muted">
-              {t("watchlists:reports.builder.sourceCount", "{{count}} sources", { count: sourceCount })}
-            </div>
-            {preflightWarnings.length > 0 ? (
-              <div className="space-y-2">
-                {preflightWarnings.map((warning) => (
-                  <Alert
-                    key={warning.code}
-                    variant={warning.severity === "blocking" ? "error" : "warning"}
-                    title={warning.label}
-                  />
-                ))}
-              </div>
-            ) : (
-              <Badge variant="success">{t("watchlists:reports.builder.ready", READY_STATE_LABEL)}</Badge>
+            {queueLoaded && (
+              <>
+                <div className="text-sm text-text-muted">
+                  {fixedItemIds
+                    ? t("watchlists:reports.fixedCount", "{{count}} selected updates", { count: queuedItems.length })
+                    : t("watchlists:reports.builder.queuedCount", "{{count}} queued updates", { count: queuedItems.length })}
+                </div>
+                <div className="text-sm text-text-muted">
+                  {t("watchlists:reports.builder.sourceCount", "{{count}} sources", { count: sourceCount })}
+                </div>
+                <p className="text-sm">{t("watchlists:reports.coverage", "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}", {
+                  text: textCount, summaries, missing: queuedItems.length - textCount - summaries, origin: missingOrigin
+                })}</p>
+                <p className="text-xs">{t("watchlists:reports.unverified", "Check the evidence snapshot after generation. Claims have not been verified.")}</p>
+                {preflightWarnings.length > 0 ? (
+                  <div className="space-y-2">
+                    {preflightWarnings.map((warning) => (
+                      <Alert
+                        key={warning.code}
+                        variant={warning.severity === "blocking" ? "error" : "warning"}
+                        title={warning.label}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <Badge variant="success">{t("watchlists:reports.basicChecks", "Basic checks passed")}</Badge>
+                )}
+              </>
             )}
           </div>
 
-          <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
-            <div className="font-medium text-text">
-              {t("watchlists:reports.builder.excludedTrail", "Excluded trail")}
+          {queueLoaded && (
+            <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
+              <div className="font-medium text-text">
+                {t("watchlists:reports.builder.excludedTrail", "Excluded trail")}
+              </div>
+              {excludedCount > 0 ? (
+                <div className="text-sm text-text-muted">
+                  {fixedItemIds ? t("watchlists:reports.otherUpdates", "{{count}} outside selection", { count: excludedCount }) : t("watchlists:reports.builder.excludedCount", "{{count}} updates not queued", { count: excludedCount })}
+                </div>
+              ) : (
+                <div className="text-sm text-text-muted">
+                  {t("watchlists:reports.builder.noExcluded", "No excluded updates in this run.")}
+                </div>
+              )}
             </div>
-            {excludedItems.length > 0 ? (
-              <div className="text-sm text-text-muted">
-                {t("watchlists:reports.builder.excludedCount", "{{count}} updates not queued", { count: excludedItems.length })}
-              </div>
-            ) : (
-              <div className="text-sm text-text-muted">
-                {t("watchlists:reports.builder.noExcluded", "No excluded updates in this run.")}
-              </div>
-            )}
-          </div>
+          )}
         </aside>
       </div>
     </Drawer>

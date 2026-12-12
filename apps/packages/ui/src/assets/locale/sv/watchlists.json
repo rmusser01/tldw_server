@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Aviseringar om innehållsträffar kommer senare. Den här konfigurationen definierar bevakningslistan och dess första insamlingsomfång."
-    }
+    },
+    "dailyName": "Daglig översikt",
+    "startDaily": "Skapa en daglig översikt"
   },
   "orientation": {
     "showTabGuidance": "Visa vägledning för flikar",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "Vad skapar du?",
         "help": "Välj redaktionell form. Alla alternativ bygger på dina valda flöden.",
-        "advanced": "Avancerade briefinginställningar"
+        "advanced": "Avancerade briefinginställningar",
+        "relevance": "Valen ändrar texten. Begränsa ämnen under Bevakningar → Filter i avancerat läge."
       },
       "formats": {
         "concise_briefing": "Kort briefing",
@@ -644,11 +647,14 @@
           "skipped": "Överhoppat",
           "cancelled": "Avbrutet"
         },
-        "turnOffAudio": "Stäng av ljud"
+        "turnOffAudio": "Stäng av ljud",
+        "manualReady": "Test klart. Spara för manuell användning och välj Kör nu under Bevakningar.",
+        "manualReview": "Inga automatiska kontroller vid sparande. Kör nu under Bevakningar skapar rapporten med vald leverans."
       },
       "activate": {
         "ready": "Schemat aktiverades.",
-        "failed": "Schemat kunde inte aktiveras. Utkastet har sparats. {{message}}"
+        "failed": "Schemat kunde inte aktiveras. Utkastet har sparats. {{message}}",
+        "saveFailed": "Kunde inte spara bevakningen. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Välj minst ett flöde innan du fortsätter.",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "Ange en längd från 1 till 60 minuter.",
         "emailInvalid": "Ange minst en giltig e-postadress."
       },
-      "validationError": "Granska de markerade fälten innan du fortsätter."
+      "validationError": "Granska de markerade fälten innan du fortsätter.",
+      "manualSaved": "Sparat för manuell användning. Välj Kör nu under Bevakningar.",
+      "feedSearch": "Sök flöden efter namn eller URL",
+      "feedCount": "{{visible}} / {{total}} visas · {{count}} valda",
+      "processing": {
+        "text": "Mallen {{template}} hämtas efter namn. Ändringar kan påverka framtida rapporter. En språkmodell kanske inte behövs.",
+        "audio": "Taltjänst {{provider}} · Modell {{model}} · Prov upp till 60 s. Stäng av ljudet för enbart text.",
+        "default": "Serverns standard",
+        "noSpeech": "Texttester använder inte talsyntes.",
+        "unknown": "Kostnad och minnesåtgång okända. Tillgänglighet och lokal bearbetning är obekräftade. Externa tjänster kan få källinnehåll."
+      },
+      "manualSave": "Spara för manuell användning"
     },
     "setupComplete": {
       "title": "Konfigurationen är klar",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{active}} av {{total}} aktiva",
       "unread": "{{count}} olästa",
       "running": "{{count}} körs"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "Guidad visning av Bevakningslistor",
@@ -1129,7 +1152,30 @@
     },
     "emptyInboxNoRules": "Aviseringar visas här när en uppdatering matchar någon av dina regler.",
     "totalItems_one": "{{total}} avisering",
-    "totalItems_other": "{{total}} aviseringar"
+    "totalItems_other": "{{total}} aviseringar",
+    "trial": {
+      "action": "Testa på senaste poster",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "Återuppta aviseringar",
+    "snooze": "Tysta i 24 timmar",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "Regel sparad · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Visa/dölj statusfältet",
@@ -1773,7 +1819,8 @@
         "legacy": "Äldre mall för bevakningslistor",
         "outputs": "Rapportmall"
       },
-      "updateOutputPreset": "Uppdatera valt"
+      "updateOutputPreset": "Uppdatera valt",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "Inga flöden valda",
     "scope": {
@@ -1793,7 +1840,8 @@
         "groupCount_other": "{{count}} grupper",
         "tagCount_one": "{{count}} tagg",
         "tagCount_other": "{{count}} taggar"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "Förhandsgranska",
@@ -1843,7 +1891,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Tabell över bevakare"
+    "tableAria": "Tabell över bevakare",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "Inga filter konfigurerade. Alla objekt tas med.",
@@ -1901,7 +1950,15 @@
     "moveUp": "Flytta upp",
     "presets": "Förval",
     "priority": "Prioritet",
-    "selectPreset": "Välj ett förval"
+    "selectPreset": "Välj ett förval",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "Förvalda scheman",
@@ -2321,7 +2378,10 @@
       },
       "confirmDescriptionScoped_one": "Omfattning: {{scope}}. {{count}} uppdatering markeras som läst.",
       "chatSelected": "Chatta om valda ({{count}})",
-      "watchlistRequired": "Välj en bevakningslista först."
+      "watchlistRequired": "Välj en bevakningslista först.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "Sparade vyer",
@@ -2409,7 +2469,15 @@
     "feedFiltersRegionAria": "Flödesfilter",
     "feedListAria": "Lista över flöden",
     "readerRegionAria": "Läsvy för uppdateringar",
-    "sourceCapHint": "Visar de första {{limit}} flödena. Använd filtren i Flöden för att begränsa listan."
+    "sourceCapHint": "Visar de första {{limit}} flödena. Använd filtren i Flöden för att begränsa listan.",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "Beskrivningsrader"
   },
   "reports": {
     "builder": {
@@ -2444,7 +2512,10 @@
       "sourceCount_one": "{{count}} källa",
       "sourceCount_other": "{{count}} källor",
       "excludedCount_one": "{{count}} uppdatering inte köad",
-      "excludedCount_other": "{{count}} uppdateringar inte köade"
+      "excludedCount_other": "{{count}} uppdateringar inte köade",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2493,7 +2564,20 @@
         "state": "Läst och köad",
         "link": "Länk"
       }
-    }
+    },
+    "only": "Spara bara i Rapporter. E-post, Chatbook och ljud är avstängda.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "Rapporter",
@@ -2612,7 +2696,14 @@
     "totalItems_other": "{{total}} rapporter",
     "deliveryIssuesBannerTitle_one": "Leveransproblem upptäcktes i {{count}} rapport.",
     "deliveryIssuesBannerTitle_other": "Leveransproblem upptäcktes i {{count}} rapporter.",
-    "chatAbout": "Chatta om detta"
+    "chatAbout": "Chatta om detta",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "Mallar",
@@ -3003,5 +3094,9 @@
     "appliedSummaryWithExisting_one": "Lade till {{count}} nytt flöde ({{existing}} bevakas redan) i {{name}}.",
     "appliedSummaryWithExisting_other": "Lade till {{count}} nya flöden ({{existing}} bevakas redan) i {{name}}.",
     "discoverMoreWithAi": "Upptäck mer med AI"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

@@ -1,0 +1,50 @@
+# Watchlists creation changes · TASK-16346
+
+[Original review and acceptance criteria](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md) · [API behavior](../API-related/Watchlists_API.md)
+
+## What users can do
+
+- In **Updates**, check articles from one run and create a report directly. To collect items across pages, add them to the report queue. The checked set and queue stay separate. Review the count, expand the list and check the origin links before generating.
+- In **Alerts**, start from an article or a phrase, adjust the pattern and test recent items before saving. A trial has no side effects. Snoozing silences new notifications for 24 hours while matches still enter the inbox.
+- In **Overview**, choose a manual monitor to control when collection starts. Use **Run now** in Monitors to start a run. For automatic checks, choose a schedule and review delivery. Editing the writing instructions changes how content is presented. Use monitor filters to restrict what is collected.
+
+## Coverage of the review
+
+The last column records the limits of this implementation and the next checks required before closing the broader design goals.
+
+| ID | Change in this release | Boundary or remaining work |
+|---|---|---|
+| F01 | Drawer, checked selection, queue and regeneration send explicit overrides disabling email, Chatbook, audio and TTS. | Private creation only. No one-off destination picker. Other API clients can still inherit defaults. |
+| F02 | A shared loader reads every page of the selected run, rejects inconsistent totals or duplicate rows, and checks membership again before submitting. The API rejects missing or empty explicit selections. | Rechecking is not an atomic queue lock. The API still caps the run rows examined for the exclusion snapshot. |
+| F03 | Regeneration requires a complete immutable input snapshot, reuses the original IDs, format and preset, and displays template resolution. Missing snapshots lead back to selection. | This preserves membership. Text, provider output and unpinned templates can change. |
+| F04 | Same-run checked articles go straight to review, independently of previously queued items. Mixed runs get guidance. | Checks are page-local. Queue before paging to keep a longer selection. |
+| F05 | Rule help explains text matching, regular expressions and severity. Try patterns against actual examples. | Entity and classification remain text matchers. |
+| F06 | Include policy has explicit options. The local preview marks inherited uncertainty. Both server paths preserve inheritance when the policy is null. | Exact organization policy is resolved by the server. |
+| F07 | Manual completion uses a save action and points to Run now. Clearing a schedule removes its projected next check and disables the linked schedule even after reactivation. | Execution still requires the separate Run now action. |
+| F08 | Daily briefing shortcut, searchable feeds, topic guidance and completion links lead back to monitor settings. | Guided setup does not embed the full monitor filter editor. |
+| F09 | Review names the requested speech service, model or server default, sample limit and text-only option. It flags possible external processing. | No verified price, capacity or processing-location estimate. |
+| F10 | Monitor and Activity shortcuts, match history and copy distinguish inbox matches from delivery. | A complete ledger of evaluations and notification attempts still needs backend events. |
+| F11 | Untouched constraints survive editing. Fixed scope is visible. The trial uses the actual matcher on up to 50 recently collected items and returns counts and up to three examples. | A sample can miss rare matches. No grouped condition builder. |
+| F12 | Snooze or resume notifications independently of matching. The editor displays the local end time. | Snooze applies when new alerts are evaluated. No recall of queued notifications, rule expiry or digest schedule. |
+| F13 | Report errors distinguish unavailable inputs, missing templates and uncertain outcomes. Audio-only recovery links to Activity. | Check Reports before retrying uncertain results. No durable operation tracker or automatic retry. |
+| F14 | Switching navigation at narrow widths keeps the editor mounted. Dirty briefing and rule editors and titled reports request browser leave confirmation. Alert save focuses a receipt. Reports opens the newly created output. | Browsers control leave prompts. Internal navigation, forced reload and offline restoration are not fully protected. No browser persistence of private drafts. |
+| F15 | Basic checks explain evidence limits, text coverage and missing origins. Expand beyond eight items and follow safe links. | The server snapshot remains the fuller assessment. Claims are unverified. |
+| F16 | An article seeds an editable, feed-scoped rule. Checked items seed a report. Changing Watchlists clears the pending rule. | Conversion of reports into recurring briefings, Notes export and cross-run selection remain separate design work. |
+| F17 | Monitor copies start paused, clear configured recipients and disable delivery. Review explains named template lookup. | No revision comparison or restore interface. |
+| F18 | Setup fetches additional feed pages. Deletion checks include groups and all required tags across Watchlists. Incomplete monitor lookup is visible in confirmation. | Dependency checks stop at 2,000 monitors. Report selection still works within one run. |
+| F19 | Select popups opt out of positional transitions for reduced motion. The schedule menu stayed on screen in Chromium at 1440 and 390 pixels. | Test touch and additional browser engines before claiming full accessibility coverage. |
+| F20 | Header actions wrap. The active step, filter control and rule validation use clearer states. Required fields reference the error. | Recheck contrast across custom themes and assistive technology. |
+| F21 | Editable starter phrases and article titles can be tried before saving. | Deterministic suggestions only. No model calls or automatic activation. |
+
+## Engineering and verification
+
+No new ADR is required. [ADR index](../ADR/README.md) entries 003 and 069 cover existing execution ownership and API type generation. Proposed 109 and 116 concern separate run and feed policies. The change uses existing scheduler links, metadata and the shared React editors. It adds a read-only trial endpoint. No schema migration is needed.
+
+The regression checks cover report scope and overrides, scheduler changes, filter inheritance, alert evaluation and snooze, server-side snapshot validation, responsive editor identity, keyboard focus, feed dependencies and locale placeholders. Browser checks use synthetic data and do not send external messages. The setup strings and selected safety actions have localized copy. Some additional help and report strings use English fallbacks. Translations need native review.
+
+### Recorded checks
+
+- All eight Chromium workflows in `watchlists-demo-readiness.spec.ts` and `watchlists-items.spec.ts` passed together. The reader fixtures covered the unavailable API. Separate Chromium checks confirmed that a typed report title survived a desktop to mobile round trip.
+- The report and policy suites passed 12 cases, the scheduler suite passed four and the alert API and pipeline suites passed 15. Bandit reported no findings in production code or tests with the test assertion check excluded.
+- Targeted Vitest runs covered editors, selection, regeneration, scope, keyboard focus, shell navigation and locale contracts. TypeScript passed for the Watchlists page and its production imports. Production ESLint reported six warnings and no errors. Ruff reported 28 existing diagnostics and no new ones against the original files.
+- The generated API contract includes the trial route and four existing routes previously missing from the committed path list. The export used an isolated copy of the branch with only the Watchlists changes and an in-process Python compatibility shim for `itertools.batched`.

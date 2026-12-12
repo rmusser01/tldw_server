@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef } from "react"
 import { Button, Drawer, Input, Modal, Select, Switch, Tabs, Tag, Tooltip } from "antd"
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
+import ConfigProvider from "antd/es/config-provider"
 import type { TabsProps } from "antd"
 import {
   BellRing,
@@ -56,6 +57,7 @@ import type {
   WatchlistContainer,
   WatchlistDomain,
   WatchlistJobCreate,
+  WatchlistJobUpdate,
   WatchlistPriority,
   WatchlistRun,
   WatchlistSourceCreate,
@@ -682,7 +684,7 @@ const WatchlistsPage: React.FC = () => {
 
   const updateSetupJob = useCallback(async (
     jobId: number,
-    job: WatchlistJobCreate | { active: true }
+    job: WatchlistJobUpdate
   ) => updateWatchlistJob(jobId, job), [])
 
   const completeSetupWizard = useCallback((result: WatchlistSetupCompleteResult) => {
@@ -693,7 +695,11 @@ const WatchlistsPage: React.FC = () => {
     setSetupWizardOpen(false)
     if (!result.suppressCreatedNotification) {
       notification.success({
-        message: t("watchlists:containers.created", "Watchlist created"),
+        message: result.job
+          ? result.job.active && result.job.schedule_expr
+            ? t("watchlists:setup.scheduledSuccess", "Briefing scheduled. Edit feeds, filters or delivery in Monitors.")
+            : t("watchlists:setup.savedSuccess", "Monitor saved. Run or edit it in Monitors.")
+          : t("watchlists:containers.created", "Watchlist created"),
         placement: "bottomRight",
         duration: 5
       })
@@ -1630,7 +1636,7 @@ const WatchlistsPage: React.FC = () => {
     views: Array<{ key: WatchlistsTabKey; label: string; badge?: React.ReactNode }>
   ): React.ReactNode => (
     <>
-      <WatchlistSubViews label={label} active={activeTab} views={views} onSelect={navigateToTab} />
+      {!isConstrained && <WatchlistSubViews label={label} active={activeTab} views={views} onSelect={navigateToTab} />}
       {renderWatchlistsTab(views.some((view) => view.key === activeTab) ? (activeTab as WatchlistsTabKey) : views[0].key)}
     </>
   )
@@ -1725,10 +1731,6 @@ const WatchlistsPage: React.FC = () => {
           return [...primaryItems, activeSecondaryItem]
         })()
       : allTabItems
-
-  const constrainedActiveTabItem =
-    allTabItems.find((item) => String(item?.key) === activeTab) ||
-    renderedTabItems?.find((item) => String(item?.key) === activeTab)
 
   // Resolve active tab for the tab bar (in progressive mode, secondary tabs map to their parent)
   const resolvedActiveTab = useProgressiveLayout && SECONDARY_IN_PRIMARY[activeTab]
@@ -1980,6 +1982,8 @@ const WatchlistsPage: React.FC = () => {
   }, [activeTab, iaExperimentVariant])
 
   return (
+    // Even a 0.01ms inset transition makes the popup measure its offscreen staging position.
+    <ConfigProvider select={{ classNames: { popup: { root: "motion-reduce:transition-none" } } }}>
     <WorkspaceConnectionGate
       featureName={t("watchlists:title", "Watchlists")}
       setupDescription={t(
@@ -1993,7 +1997,7 @@ const WatchlistsPage: React.FC = () => {
         <h1 className="text-2xl font-semibold text-text">
           {t("watchlists:title", "Watchlists")}
         </h1>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
           {selectedWatchlist && (
             <>
               <Button
@@ -2063,38 +2067,31 @@ const WatchlistsPage: React.FC = () => {
           <WatchlistsHealthBar onNavigate={navigateToTab} />
         )}
 
+      {watchlistViewsAvailable && isConstrained && !watchlistsBasicsTutorialActive && (
+        <WatchlistsMobileNavigation
+          activeKey={activeTab}
+          fallbackLabel={t("watchlists:mobileNav.fallbackLabel", "Manage Watchlist")}
+          groups={constrainedNavigationGroups}
+          navigationLabel={t("watchlists:mobileNav.navigationLabel", "Watchlist management destinations")}
+          onNavigate={navigateToTab}
+          title={t("watchlists:mobileNav.title", "Manage Watchlist")}
+        />
+      )}
+
       {watchlistViewsAvailable && (
-        isConstrained && !watchlistsBasicsTutorialActive ? (
-          <>
-            <WatchlistsMobileNavigation
-              activeKey={activeTab}
-              fallbackLabel={t("watchlists:mobileNav.fallbackLabel", "Manage Watchlist")}
-              groups={constrainedNavigationGroups}
-              navigationLabel={t("watchlists:mobileNav.navigationLabel", "Watchlist management destinations")}
-              onNavigate={navigateToTab}
-              title={t("watchlists:mobileNav.title", "Manage Watchlist")}
-            />
-            <div
-              className="min-w-0 max-w-full overflow-x-auto"
-              data-testid="watchlists-tab-content-shell"
-            >
-              {constrainedActiveTabItem?.children}
-            </div>
-          </>
-        ) : (
-          <div
-            className="min-w-0 max-w-full overflow-x-auto"
-            data-testid="watchlists-tab-content-shell"
-          >
-            <Tabs
-              activeKey={resolvedActiveTab}
-              onChange={navigateToTab}
-              items={renderedTabItems}
-              className="watchlists-tabs"
-              destroyOnHidden
-            />
-          </div>
-        )
+        <div
+          className="min-w-0 max-w-full overflow-x-auto"
+          data-testid="watchlists-tab-content-shell"
+        >
+          <Tabs
+            renderTabBar={isConstrained && !watchlistsBasicsTutorialActive ? () => null : undefined}
+            activeKey={resolvedActiveTab}
+            onChange={navigateToTab}
+            items={renderedTabItems}
+            className="watchlists-tabs"
+            destroyOnHidden
+          />
+        </div>
       )}
 
       </div>
@@ -2523,5 +2520,6 @@ const WatchlistsPage: React.FC = () => {
       </Modal>
       </PageShell>
     </WorkspaceConnectionGate>
+    </ConfigProvider>
   )
 }

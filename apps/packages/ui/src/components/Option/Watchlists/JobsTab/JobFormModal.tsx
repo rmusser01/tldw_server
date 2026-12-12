@@ -298,6 +298,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const [scope, setScope] = useState<JobScope>({})
   const [authoringMode, setAuthoringMode] = useState<AuthoringMode>("basic")
   const [basicStep, setBasicStep] = useState<BasicStepId>("scope")
+  const [requireInclude, setRequireInclude] = useState<boolean | undefined>()
   const [filters, setFilters] = useState<WatchlistFilter[]>([])
   const [schedule, setSchedule] = useState<string | null>(null)
   const [timezone, setTimezone] = useState("UTC")
@@ -1038,6 +1039,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           context: "edit"
         })
         setScope(initialValues.scope || {})
+        setRequireInclude(initialValues.job_filters?.require_include ?? undefined)
         setFilters(initialValues.job_filters?.filters || [])
         setSchedule(initialValues.schedule_expr || null)
         setTimezone(initialValues.timezone || "UTC")
@@ -1064,6 +1066,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           context: "create"
         })
         setScope({})
+        setRequireInclude(undefined)
         setFilters([])
         setSchedule(null)
         setTimezone("UTC")
@@ -1180,7 +1183,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         chatbookEnabled: deliveryChatbookEnabled,
         chatbookTitle: deliveryChatbookTitle,
         preservedOutputPrefs: outputPrefs,
-        jobFilters: filters.length > 0 ? { filters } : undefined,
+        jobFilters: filters.length || initialValues?.job_filters || requireInclude !== undefined
+          ? { filters, ...(requireInclude === undefined ? {} : { require_include: requireInclude }) }
+          : undefined,
         watchlistId
       })
 
@@ -1252,7 +1257,10 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       setSubmitting(true)
 
       if (isEditing && initialValues) {
-        await updateWatchlistJob(initialValues.id, jobData)
+        await updateWatchlistJob(initialValues.id, {
+          ...jobData,
+          schedule_expr: jobData.schedule_expr ?? null
+        })
         message.success(t("watchlists:jobs.updated", "Monitor updated"))
       } else {
         await createWatchlistJob(jobData)
@@ -1563,8 +1571,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }, [previewCandidates, scope.sources])
 
   const filterPreviewOutcome = useMemo(
-    () => evaluatePreviewItems(scopedPreviewCandidates, filters),
-    [filters, scopedPreviewCandidates]
+    () => evaluatePreviewItems(scopedPreviewCandidates, filters, requireInclude),
+    [filters, scopedPreviewCandidates, requireInclude]
   )
 
   const filterPreviewUnavailableReason = useMemo(() => {
@@ -1586,6 +1594,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     if (filterPreviewUnavailableReason) {
       return filterPreviewUnavailableReason
     }
+    if (filterPreviewOutcome.dependent) {
+      return t("watchlists:filters.dependent", "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.", { count: filterPreviewOutcome.dependent })
+    }
     return t(
       "watchlists:jobs.form.previewSummary",
       "{{ingestable}} ingestable, {{filtered}} filtered from {{total}} sample items.",
@@ -1596,6 +1607,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       }
     )
   }, [
+    filterPreviewOutcome.dependent,
     filterPreviewOutcome.filtered,
     filterPreviewOutcome.ingestable,
     filterPreviewOutcome.total,
@@ -1644,15 +1656,32 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           </span>
         ),
         children: (
-          <FilterBuilder
-            value={filters}
-            onChange={setFilters}
-            preview={{
-              loading: previewLoading,
-              unavailableReason: filterPreviewUnavailableReason,
-              outcome: filterPreviewOutcome
-            }}
-          />
+          <div className="space-y-3">
+            <label className="block">
+              {t("watchlists:filters.includePolicy", "When include rules exist")}
+              <select
+                className="block min-h-11 w-full rounded border border-border bg-surface px-2"
+                value={requireInclude === undefined ? "inherit" : String(requireInclude)}
+                onChange={(event) => setRequireInclude(event.target.value === "inherit" ? undefined : event.target.value === "true")}
+              >
+                <option value="inherit">{t("watchlists:filters.inherit", "Inherit organization or server policy")}</option>
+                <option value="true">{t("watchlists:filters.require", "Require an include match")}</option>
+                <option value="false">{t("watchlists:filters.optional", "Allow unmatched items")}</option>
+              </select>
+            </label>
+            <p className="text-sm text-text-muted">
+              {t("watchlists:filters.policyHelp", "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ.")}
+            </p>
+            <FilterBuilder
+              value={filters}
+              onChange={setFilters}
+              preview={{
+                loading: previewLoading,
+                unavailableReason: filterPreviewUnavailableReason,
+                outcome: filterPreviewOutcome
+              }}
+            />
+          </div>
         )
       }]
       : []),
@@ -1825,30 +1854,13 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   placeholder={t("watchlists:jobs.form.defaultTemplatePlaceholder", "Select a template")}
                   onChange={(value) => {
                     setOutputTemplateName(value)
-                    if (!value) {
-                      setOutputTemplateVersion(null)
-                    }
+                    if (value !== outputTemplateName) setOutputTemplateVersion(null)
                   }}
                 />
               </div>
-              <div>
-                <div className="mb-1 text-xs text-text-muted">
-                  {t("watchlists:jobs.form.defaultTemplateVersion", "Template version")}
-                </div>
-                <InputNumber
-                  min={1}
-                  precision={0}
-                  value={outputTemplateVersion}
-                  disabled={!outputTemplateName}
-                  onChange={(value) =>
-                    setOutputTemplateVersion(
-                      typeof value === "number" && value > 0 ? Math.floor(value) : null
-                    )
-                  }
-                  className="w-full"
-                  placeholder={t("watchlists:jobs.form.defaultTemplateVersionAuto", "Latest")}
-                />
-              </div>
+              <p className="text-sm text-text-muted">
+                {t("watchlists:jobs.form.templateResolution", "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved.")}
+              </p>
               <div>
                 <div className="mb-1 text-xs text-text-muted">
                   {t("watchlists:jobs.form.defaultTemplateFormat", "Default output format")}

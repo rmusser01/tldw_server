@@ -2,10 +2,10 @@ import type { Page, Route } from "@playwright/test"
 import {
   test,
   expect,
-  skipIfServerUnavailable,
   assertNoCriticalErrors
 } from "../utils/fixtures"
-import { seedAuth, waitForConnection } from "../utils/helpers"
+import { stubWatchlistsShell } from "./watchlists-shell"
+import { seedAuth, stubNotificationsApi, waitForConnection } from "../utils/helpers"
 
 type MockScrapedItem = {
   id: number
@@ -383,17 +383,25 @@ const setupWatchlistsItemsRoutes = async (page: Page) => {
 }
 
 test.describe("Watchlists Items Reader", () => {
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, serverInfo }) => {
     await seedAuth(page)
+    if (serverInfo.available) return
+    await stubWatchlistsShell(page)
+    await stubNotificationsApi(page)
+    const watchlist = { id: 42, name: "Reader demo", status: "active", domain: "news", tags: [] }
+    await page.route(/\/api\/v1\/watchlists(?:\?.*)?$/, route =>
+      jsonResponse(route, { items: [watchlist], total: 1, page: 1, size: 100 }))
+    await page.route(/\/api\/v1\/watchlists\/(?:42\/(?:item-views|alerts|content-alert-rules)|templates|groups|tags)(?:\?.*)?$/, route =>
+      jsonResponse(route, { items: [], total: 0, page: 1, size: 100 }))
+    await page.route(/\/api\/v1\/watchlists\/items\/stories(?:\?.*)?$/, route => jsonResponse(route, { stories: [] }))
+    await page.route("**/api/v1/watchlists/settings", route => jsonResponse(route, {}))
+    await page.route(/\/api\/v1\/watchlists\/briefings\/latest(?:\?.*)?$/, route => jsonResponse(route, null))
   })
 
   test("uses most of the available horizontal space on large viewports", async ({
     authedPage,
-    serverInfo,
     diagnostics
   }) => {
-    skipIfServerUnavailable(serverInfo)
-
     await authedPage.setViewportSize({ width: 1800, height: 1100 })
     await setupWatchlistsItemsRoutes(authedPage)
 
@@ -418,11 +426,8 @@ test.describe("Watchlists Items Reader", () => {
 
   test("renders selected feed item content and supports reviewed toggle", async ({
     authedPage,
-    serverInfo,
     diagnostics
   }) => {
-    skipIfServerUnavailable(serverInfo)
-
     const counters = await setupWatchlistsItemsRoutes(authedPage)
 
     await authedPage.goto("/watchlists")
@@ -452,11 +457,8 @@ test.describe("Watchlists Items Reader", () => {
 
   test("queues an item and generates a run-specific report from queue", async ({
     authedPage,
-    serverInfo,
     diagnostics
   }) => {
-    skipIfServerUnavailable(serverInfo)
-
     const counters = await setupWatchlistsItemsRoutes(authedPage)
 
     await authedPage.goto("/watchlists")
@@ -469,17 +471,20 @@ test.describe("Watchlists Items Reader", () => {
     await row1.click()
 
     const queueButton = authedPage.getByTestId("watchlists-item-include-briefing")
-    await expect(queueButton).toContainText("Include in next briefing")
+    await expect(queueButton).toContainText("Add to report queue")
     await queueButton.click()
-    await expect(queueButton).toContainText("Remove from briefing queue")
+    await expect(queueButton).toContainText("Remove from report queue")
 
-    await authedPage.getByRole("button", { name: /Queued for briefing/i }).click()
+    await authedPage.getByRole("button", { name: /^Report queue/i }).click()
     await expect(authedPage.getByTestId("watchlists-item-row-9001")).toBeVisible()
     await expect(authedPage.getByTestId("watchlists-item-row-9002")).toHaveCount(0)
 
     const runFilter = authedPage.getByTestId("watchlists-items-queue-run-filter")
     await expect(runFilter).toContainText("500")
     await authedPage.getByTestId("watchlists-items-queue-generate-report").click()
+    const builder = authedPage.getByRole("dialog", { name: "Create report" })
+    await expect(builder.getByText("Showing 1 of 1")).toBeVisible()
+    await builder.getByRole("button", { name: "Proceed with warnings" }).click()
 
     await expect(authedPage.getByRole("tab", { name: /Reports/ })).toHaveAttribute(
       "aria-selected",
@@ -487,7 +492,10 @@ test.describe("Watchlists Items Reader", () => {
     )
 
     expect(counters.outputCreates).toHaveLength(1)
-    expect(counters.outputCreates[0]).toEqual({
+    expect(counters.outputCreates[0]).toMatchObject({
+      generate_audio: false,
+      generate_tts: false,
+      deliveries: { email: { enabled: false }, chatbook: { enabled: false } },
       run_id: 500,
       item_ids: [9001]
     })

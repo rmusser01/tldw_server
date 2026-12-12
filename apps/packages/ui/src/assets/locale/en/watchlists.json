@@ -181,7 +181,9 @@
     },
     "boundaries": {
       "alerts": "Content-match alerts come later. This setup defines the Watchlist and its initial collection scope."
-    }
+    },
+    "dailyName": "Daily briefing",
+    "startDaily": "Start a daily briefing"
   },
   "orientation": {
     "showTabGuidance": "Show tab guidance",
@@ -521,7 +523,8 @@
       "briefing": {
         "question": "What are you making?",
         "help": "Choose the editorial shape. Every option stays grounded in your selected feeds.",
-        "advanced": "Advanced briefing settings"
+        "advanced": "Advanced briefing settings",
+        "relevance": "These settings shape the writing. To limit topics, edit the monitor under Monitors → Filters in advanced mode."
       },
       "formats": {
         "concise_briefing": "Concise briefing",
@@ -649,11 +652,14 @@
           "skipped": "Skipped",
           "cancelled": "Cancelled"
         },
-        "turnOffAudio": "Turn off audio"
+        "turnOffAudio": "Turn off audio",
+        "manualReady": "Test completed. Save for manual use, then choose Run now in Monitors.",
+        "manualReview": "No automatic checks. Saving does not start a run. Choose Run now in Monitors to create a briefing in Reports and use the selected delivery settings."
       },
       "activate": {
         "ready": "Schedule activated.",
-        "failed": "Schedule could not be activated. Your draft is saved. {{message}}"
+        "failed": "Schedule could not be activated. Your draft is saved. {{message}}",
+        "saveFailed": "Could not finish saving the monitor. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Choose at least one feed before continuing.",
@@ -673,7 +679,18 @@
         "audioMinutesInvalid": "Enter a duration from 1 through 60 minutes.",
         "emailInvalid": "Enter at least one valid email address."
       },
-      "validationError": "Review the highlighted fields before continuing."
+      "validationError": "Review the highlighted fields before continuing.",
+      "manualSaved": "Saved for manual use. Choose Run now in Monitors.",
+      "feedSearch": "Search feeds by name or URL",
+      "feedCount": "{{visible}} of {{total}} feeds shown · {{count}} selected",
+      "processing": {
+        "text": "Template rendering uses {{template}} by name. Changes to the template can affect future reports. A language model may not be needed.",
+        "audio": "Speech provider requested · {{provider}}. Model · {{model}}. Samples run up to 60 seconds. Turn off audio in Briefing for text only.",
+        "default": "Server default",
+        "noSpeech": "Text-only tests do not use text-to-speech.",
+        "unknown": "Cost and memory use are unknown. Provider availability and local processing are unverified. Hosted providers may receive source content."
+      },
+      "manualSave": "Save for manual use"
     },
     "setupComplete": {
       "title": "Setup complete",
@@ -885,7 +902,13 @@
       "monitorsActive": "{{active}} of {{total}} active",
       "unread": "{{count}} unread",
       "running": "{{count}} running"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "Watchlists guided tour",
@@ -1134,7 +1157,30 @@
     },
     "emptyInboxNoRules": "Alerts appear here when an update matches one of your rules.",
     "totalItems_one": "{{total}} alert",
-    "totalItems_other": "{{total}} alerts"
+    "totalItems_other": "{{total}} alerts",
+    "trial": {
+      "action": "Test on recent items",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "Resume notifications",
+    "snooze": "Snooze for 24 hours",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "Rule saved · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Toggle health bar",
@@ -1778,7 +1824,8 @@
         "legacy": "Legacy watchlists template",
         "outputs": "Outputs template"
       },
-      "updateOutputPreset": "Update selected"
+      "updateOutputPreset": "Update selected",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "No feeds selected",
     "scope": {
@@ -1798,7 +1845,8 @@
         "groupCount_other": "{{count}} groups",
         "tagCount_one": "{{count}} tag",
         "tagCount_other": "{{count}} tags"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "Preview",
@@ -1848,7 +1896,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Monitors table"
+    "tableAria": "Monitors table",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "No filters configured. All items will be included.",
@@ -1906,7 +1955,15 @@
     "moveUp": "Move up",
     "presets": "Presets",
     "priority": "Priority",
-    "selectPreset": "Select a preset"
+    "selectPreset": "Select a preset",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "Schedule presets",
@@ -2327,7 +2384,10 @@
       },
       "confirmDescriptionScoped_one": "Scope: {{scope}}. This will mark {{count}} update as read.",
       "chatSelected": "Chat about selected ({{count}})",
-      "watchlistRequired": "Select a Watchlist first."
+      "watchlistRequired": "Select a Watchlist first.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "Saved views",
@@ -2415,7 +2475,14 @@
     "feedFiltersRegionAria": "Feed filters",
     "feedListAria": "Feeds list",
     "readerRegionAria": "Update reader",
-    "sourceCapHint": "Showing first {{limit}} feeds. Use Feeds tab filters to narrow your source list."
+    "sourceCapHint": "Showing first {{limit}} feeds. Use Feeds tab filters to narrow your source list.",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article"
   },
   "reports": {
     "builder": {
@@ -2450,7 +2517,10 @@
       "sourceCount_one": "{{count}} source",
       "sourceCount_other": "{{count}} sources",
       "excludedCount_one": "{{count}} update not queued",
-      "excludedCount_other": "{{count}} updates not queued"
+      "excludedCount_other": "{{count}} updates not queued",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2499,7 +2569,20 @@
         "state": "Read and queued",
         "link": "Link"
       }
-    }
+    },
+    "only": "Save to Reports only. Email, Chatbook and audio are off.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "Reports",
@@ -2618,7 +2701,14 @@
     "totalItems_other": "{{total}} reports",
     "deliveryIssuesBannerTitle_one": "Delivery issues detected in {{count}} report.",
     "deliveryIssuesBannerTitle_other": "Delivery issues detected in {{count}} reports.",
-    "chatAbout": "Chat about this"
+    "chatAbout": "Chat about this",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "Templates",
@@ -3004,5 +3094,9 @@
     "appliedSummaryWithExisting_one": "Added {{count}} new feed ({{existing}} already tracked) to {{name}}.",
     "appliedSummaryWithExisting_other": "Added {{count}} new feeds ({{existing}} already tracked) to {{name}}.",
     "discoverMoreWithAi": "Discover more with AI"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

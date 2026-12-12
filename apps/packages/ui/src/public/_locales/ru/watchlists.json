@@ -7438,5 +7438,272 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "Начать со стартового набора"
+  },
+  "setupWizard_dailyName": {
+    "message": "Ежедневная сводка"
+  },
+  "setupWizard_startDaily": {
+    "message": "Создать ежедневную сводку"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "Настройки меняют стиль текста. Темы можно ограничить в расширенном режиме через Мониторы → Фильтры."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "Тест завершён. Сохраните для ручного запуска и выберите «Запустить» в Мониторах."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "При сохранении проверка не запускается. Команда «Запустить» в Мониторах создаст отчёт с выбранным способом доставки."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "Не удалось сохранить монитор. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "Сохранено для ручного запуска. Выберите «Запустить» в Мониторах."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "Поиск лент по имени или URL"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "Показано {{visible}} / {{total}} · Выбрано {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "Шаблон {{template}} загружается по имени. Изменения могут повлиять на будущие отчёты. Языковая модель может не понадобиться."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "Сервис речи {{provider}} · Модель {{model}} · Пример до 60 с. Для текста отключите звук в сводке."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "По умолчанию на сервере"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "Текстовые тесты не используют синтез речи."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "Стоимость и расход памяти неизвестны. Доступность и локальная обработка не проверены. Внешние сервисы могут получить исходный текст."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "Сохранить для ручного запуска"
+  },
+  "overview_manualSaved": {
+    "message": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report."
+  },
+  "overview_scheduledNext": {
+    "message": "Briefing scheduled. Next local check {{date}}. Find editions in Reports."
+  },
+  "overview_scheduledSaved": {
+    "message": "Briefing scheduled. Check Monitors for the next run and Reports for editions."
+  },
+  "overview_editFuture": {
+    "message": "Edit future briefings"
+  },
+  "overview_openMonitors": {
+    "message": "Open Monitors"
+  },
+  "overview_dismissReceipt": {
+    "message": "Dismiss"
+  },
+  "alerts_trial_action": {
+    "message": "Проверить на недавних записях"
+  },
+  "alerts_trial_limit": {
+    "message": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created."
+  },
+  "alerts_trial_error": {
+    "message": "Could not run the test. Check the pattern, simplify any regex and retry."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched"
+  },
+  "alerts_trial_empty": {
+    "message": "No recent input. Check monitor runs in Activity."
+  },
+  "alerts_trial_scope": {
+    "message": "No sampled feeds meet these restrictions. Check tags and feed IDs."
+  },
+  "alerts_trial_quiet": {
+    "message": "No matches in this sample. Try a shorter phrase or Contains."
+  },
+  "alerts_feedIds": {
+    "message": "Feed IDs"
+  },
+  "alerts_feedTypes": {
+    "message": "Feed types"
+  },
+  "alerts_urlContains": {
+    "message": "Feed URL contains"
+  },
+  "alerts_fixedScope": {
+    "message": "Feed restrictions (read-only)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again."
+  },
+  "alerts_checkMonitors": {
+    "message": "Check monitor schedules"
+  },
+  "alerts_checkActivity": {
+    "message": "Review Activity"
+  },
+  "alerts_matchHelp": {
+    "message": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them."
+  },
+  "alerts_resume": {
+    "message": "Возобновить уведомления"
+  },
+  "alerts_snooze": {
+    "message": "Отключить на 24 часа"
+  },
+  "alerts_until": {
+    "message": "Notifications muted until {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Save to apply. Matches still appear in the inbox during snooze."
+  },
+  "alerts_history": {
+    "message": "Match history"
+  },
+  "jobs_form_templateResolution": {
+    "message": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Some feeds could not be loaded. The list may be incomplete."
+  },
+  "jobs_cloneReview": {
+    "message": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy."
+  },
+  "filters_noMatch": {
+    "message": "No matching rule"
+  },
+  "filters_dependent": {
+    "message": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them."
+  },
+  "filters_includePolicy": {
+    "message": "When include rules exist"
+  },
+  "filters_inherit": {
+    "message": "Inherit organization or server policy"
+  },
+  "filters_require": {
+    "message": "Require an include match"
+  },
+  "filters_optional": {
+    "message": "Allow unmatched items"
+  },
+  "filters_policyHelp": {
+    "message": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+  },
+  "items_batch_report": {
+    "message": "Report from {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "Changing page or filters clears checks. Your report queue stays saved."
+  },
+  "items_batch_singleRun": {
+    "message": "Select updates from a single run to create a report."
+  },
+  "items_reportIncluded": {
+    "message": "Added to the report queue."
+  },
+  "items_reportRemoved": {
+    "message": "Removed from the report queue."
+  },
+  "items_reportQueueError": {
+    "message": "Failed to update report queue."
+  },
+  "items_reportQueue": {
+    "message": "Report queue"
+  },
+  "items_removeFromReportQueue": {
+    "message": "Remove from report queue"
+  },
+  "items_addToReportQueue": {
+    "message": "Add to report queue"
+  },
+  "items_seedAlert": {
+    "message": "Create alert from article"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} queued updates"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} sources"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} updates not queued"
+  },
+  "reports_only": {
+    "message": "Сохранить только в отчётах. Почта, Chatbook и аудио отключены."
+  },
+  "reports_templateMissing": {
+    "message": "Template unavailable. Choose another template or restore the selected version."
+  },
+  "reports_uncertain": {
+    "message": "Generation could not be confirmed. Check Reports before retrying."
+  },
+  "reports_changed": {
+    "message": "Report inputs changed or could not be loaded. Review the full selection before generating."
+  },
+  "reports_refreshInputs": {
+    "message": "Reload updates"
+  },
+  "reports_sample": {
+    "message": "Showing {{shown}} of {{total}}"
+  },
+  "reports_less": {
+    "message": "Show first eight"
+  },
+  "reports_all": {
+    "message": "Show all updates"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} selected updates"
+  },
+  "reports_coverage": {
+    "message": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Check the evidence snapshot after generation. Claims have not been verified."
+  },
+  "reports_basicChecks": {
+    "message": "Basic checks passed"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} outside selection"
+  },
+  "outputs_audioRetry": {
+    "message": "Open Activity to inspect the original audio stage and retry it when available."
+  },
+  "outputs_openActivity": {
+    "message": "Open Activity"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Checking original inputs…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Original inputs unavailable. Select updates again to create a new report."
+  },
+  "outputs_reselect": {
+    "message": "Select updates"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}"
+  },
+  "outputs_latest": {
+    "message": "latest/default"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Briefing scheduled. Edit feeds, filters or delivery in Monitors."
+  },
+  "setup_savedSuccess": {
+    "message": "Monitor saved. Run or edit it in Monitors."
+  },
+  "items_descriptionRows": {
+    "message": "Строки описания"
+  },
+  "alerts_ruleSaved": {
+    "message": "Правило сохранено · {{name}}"
   }
 }

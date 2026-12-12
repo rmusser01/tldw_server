@@ -42,6 +42,7 @@ import {
   type PipelineWizardSourceMode,
   validatePipelineWizardDraft
 } from "./pipeline-wizard-state"
+import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import type { PipelineWizardSourceTest } from "./pipeline-wizard-sources"
 
 export type PipelineWizardStep = "sources" | "cadence" | "briefing" | "delivery" | "test"
@@ -240,6 +241,15 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
     }
   }, [initialDraft, t])
   const [currentStep, setCurrentStep] = useState(() => stepIndex(initialStep))
+  const [dirty, setDirty] = useState(false)
+  useWatchlistDraftGuard(open && dirty)
+  const [feedSearch, setFeedSearch] = useState("")
+  const visibleSources = useMemo(() => {
+    const query = feedSearch.trim().toLowerCase()
+    return query ? sources.filter((source) =>
+      [source.name, source.url].some((field) => field?.toLowerCase().includes(query))
+    ) : sources
+  }, [feedSearch, sources])
   const [draft, setDraft] = useState<PipelineWizardDraft>(initial)
   const draftRef = useRef(draft)
   const wasOpenRef = useRef(false)
@@ -280,6 +290,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       const next = initial
       draftRef.current = next
       setDraft(next)
+      setDirty(false)
+      setFeedSearch("")
       setCurrentStep(stepIndex(initialStep))
       setStepErrors([])
       setActionError(null)
@@ -405,6 +417,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   }, [currentStep, stepErrors])
 
   const updateDraft = (patch: Partial<PipelineWizardDraft>) => {
+    setDirty(true)
     if (actionControllerRef.current) {
       requestGenerationRef.current += 1
       actionControllerRef.current.abort()
@@ -649,7 +662,9 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             stage: briefingStageLabel(observedOutcome?.stage)
           }))
       } else {
-        setActionMessage(t("watchlists:overview.pipelineSetup.test.ready", "Test completed. Your briefing is ready. This draft stays inactive until you activate its schedule."))
+        setActionMessage(draft.scheduleMode === "manual"
+          ? t("watchlists:overview.pipelineSetup.test.manualReady", "Test completed. Save for manual use, then choose Run now in Monitors.")
+          : t("watchlists:overview.pipelineSetup.test.ready", "Test completed. Your briefing is ready. This draft stays inactive until you activate its schedule."))
       }
     } catch (error) {
       if (generation === requestGenerationRef.current) {
@@ -683,13 +698,15 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
       const result = await onActivate?.(draftRef.current, { jobId: inactiveJobId })
       if (generation !== requestGenerationRef.current) return
       if (result && result.jobId) setInactiveJobId(result.jobId)
-      setActionMessage(t("watchlists:overview.pipelineSetup.activate.ready", "Schedule activated."))
+      setActionMessage(draft.scheduleMode === "manual"
+        ? t("watchlists:overview.pipelineSetup.manualSaved", "Saved for manual use. Choose Run now in Monitors.")
+        : t("watchlists:overview.pipelineSetup.activate.ready", "Schedule activated."))
     } catch (error) {
       if (generation === requestGenerationRef.current) {
         setActionError(
           t(
-            "watchlists:overview.pipelineSetup.activate.failed",
-            "Schedule could not be activated. Your draft is saved. {{message}}",
+            "watchlists:overview.pipelineSetup.activate.saveFailed",
+            "Could not finish saving the monitor. {{message}}",
             { message: getErrorMessage(error) }
           )
         )
@@ -855,8 +872,8 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
   const receiptSentence = receipt
     ? receipt.scheduleMode === "manual"
       ? t(
-          "watchlists:overview.pipelineSetup.test.manualReceipt",
-          "This briefing runs manually, saves selected artifacts in Reports, and contacts no external destination unless you choose Send test."
+          "watchlists:overview.pipelineSetup.test.manualReview",
+          "No automatic checks. Saving does not start a run. Choose Run now in Monitors to create a briefing in Reports and use the selected delivery settings."
         )
       : receipt.nextRunLabel
         ? t(
@@ -1024,9 +1041,10 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 <button
                   type="button"
                   className={`min-h-11 w-full rounded-md px-3 py-2 text-start text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
-                    index === currentStep ? "bg-primary/10 font-semibold text-primary" : "text-text-muted"
+                    index === currentStep ? "bg-primary/10 font-semibold text-text underline underline-offset-4" : "text-text-muted"
                   }`}
                   aria-current={index === currentStep ? "step" : undefined}
+                  disabled={index > currentStep}
                   onClick={() => {
                     if (index <= currentStep) setCurrentStep(index)
                   }}
@@ -1079,20 +1097,40 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                   validateStatus={stepErrors.includes("sourceIds") ? "error" : undefined}
                   help={fieldError("sourceIds")}
                 >
-                  <Checkbox.Group
+                  <Input
+                    type="search"
+                    className="mb-2 min-h-11"
+                    aria-label={t("watchlists:overview.pipelineSetup.feedSearch", "Search feeds by name or URL")}
+                    placeholder={t("watchlists:overview.pipelineSetup.feedSearch", "Search feeds by name or URL")}
+                    value={feedSearch}
+                    onChange={(event) => setFeedSearch(event.target.value)}
+                  />
+                  <p role="status" className="text-sm text-text-muted">
+                    {t("watchlists:overview.pipelineSetup.feedCount", "{{visible}} of {{total}} feeds shown · {{count}} selected", {
+                      visible: visibleSources.length, total: sources.length, count: draft.sourceIds.length
+                    })}
+                  </p>
+                  <div
                     className="grid max-h-64 gap-2 overflow-y-auto"
                     data-pipeline-field="sourceIds"
                     aria-invalid={stepErrors.includes("sourceIds")}
                     aria-describedby={stepErrors.includes("sourceIds") ? "pipeline-sourceIds-error" : undefined}
-                    value={draft.sourceIds}
-                    onChange={(values) => updateDraft({ sourceIds: values.map(Number) })}
                   >
-                    {sources.map((source) => (
-                      <Checkbox key={source.id} value={source.id} className="min-h-11 py-2">
+                    {visibleSources.map((source) => (
+                      <Checkbox
+                        key={source.id}
+                        checked={draft.sourceIds.includes(source.id)}
+                        onChange={(event) => updateDraft({
+                          sourceIds: event.target.checked
+                            ? [...draft.sourceIds, source.id]
+                            : draft.sourceIds.filter((id) => id !== source.id)
+                        })}
+                        className="min-h-11 py-2"
+                      >
                         {source.name || t("watchlists:overview.pipelineSetup.source.fallback", "Source {{id}}", { id: source.id })}
                       </Checkbox>
                     ))}
-                  </Checkbox.Group>
+                  </div>
                 </Form.Item>
                 {sourcesLoading && <p className="text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.sourcesLoading", "Loading sources...")}</p>}
               </Form>
@@ -1264,7 +1302,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
               <h2 id="pipeline-briefing-heading" className="text-lg font-semibold">
                 {t("watchlists:overview.pipelineSetup.briefing.question", "What are you making?")}
               </h2>
-              <p className="mt-1 text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.briefing.help", "Choose the editorial shape. Every option stays grounded in your selected sources.")}</p>
+              <p className="mt-1 text-sm text-text-muted">{t("watchlists:overview.pipelineSetup.briefing.relevance", "These settings shape the writing. To limit topics, edit the monitor under Monitors → Filters in advanced mode.")}</p>
             </div>
             <Radio.Group
               className="grid gap-2 sm:grid-cols-2"
@@ -1449,9 +1487,18 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             <div>
               <h2 id="pipeline-test-heading" className="text-base font-semibold">{t("watchlists:overview.pipelineSetup.steps.test", "Test")}</h2>
               <p className="mt-1 text-sm text-text-muted">
+                {t("watchlists:overview.pipelineSetup.processing.text", "Template rendering uses {{template}} by name. Changes to the template can affect future reports. A language model may not be needed.", { template: draft.templateName })}
+              </p>
+              <p className="mt-1 text-sm text-text-muted">
                 {draft.audioEnabled
-                  ? t("watchlists:overview.pipelineSetup.test.providerDisclosure", "Tests use your configured LLM and text-to-speech providers. A sample is limited to 60 seconds; a full test uses the target duration.")
-                  : t("watchlists:overview.pipelineSetup.test.textProviderDisclosure", "Tests use your configured LLM provider. Text-only tests do not use text-to-speech.")}
+                  ? t("watchlists:overview.pipelineSetup.processing.audio", "Speech provider requested · {{provider}}. Model · {{model}}. Samples run up to 60 seconds. Turn off audio in Briefing for text only.", {
+                      provider: draft.audioProvider.trim() || t("watchlists:overview.pipelineSetup.processing.default", "Server default"),
+                      model: draft.audioModel.trim() || t("watchlists:overview.pipelineSetup.processing.default", "Server default")
+                    })
+                  : t("watchlists:overview.pipelineSetup.processing.noSpeech", "Text-only tests do not use text-to-speech.")}
+              </p>
+              <p className="mt-1 text-sm text-text-muted">
+                {t("watchlists:overview.pipelineSetup.processing.unknown", "Cost and memory use are unknown. Provider availability and local processing are unverified. Hosted providers may receive source content.")}
               </p>
             </div>
             <div className="border-y border-border py-4" data-testid="watchlists-pipeline-receipt">
@@ -1537,7 +1584,9 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
                 {t("watchlists:overview.pipelineSetup.test.send", "Send test")}
               </Button>
               <Button type="primary" className="min-h-11 w-full whitespace-normal" onClick={() => void activate()} loading={actionBusy} disabled={draft.audioEnabled && !audioTestPassed}>
-                {t("watchlists:overview.pipelineSetup.test.activate", "Activate schedule")}
+                {draft.scheduleMode === "manual"
+                  ? t("watchlists:overview.pipelineSetup.manualSave", "Save for manual use")
+                  : t("watchlists:overview.pipelineSetup.test.activate", "Activate schedule")}
               </Button>
             </div>
             {draft.audioEnabled && !audioTestPassed && (

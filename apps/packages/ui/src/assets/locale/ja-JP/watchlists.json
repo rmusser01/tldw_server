@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "コンテンツ一致アラートは後で設定します。この設定ではウォッチリストと初期収集範囲を定義します。"
-    }
+    },
+    "dailyName": "毎日のまとめ",
+    "startDaily": "毎日のまとめを作成"
   },
   "orientation": {
     "showTabGuidance": "タブのガイドを表示",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "何を作成しますか？",
         "help": "編集形式を選択してください。どの選択肢も、選択したフィードに基づきます。",
-        "advanced": "ブリーフィングの詳細設定"
+        "advanced": "ブリーフィングの詳細設定",
+        "relevance": "文章の設定です。トピックは詳細モードの「モニター」→「フィルター」で絞り込めます。"
       },
       "formats": {
         "concise_briefing": "簡潔なブリーフィング",
@@ -644,11 +647,14 @@
           "skipped": "スキップ",
           "cancelled": "キャンセル"
         },
-        "turnOffAudio": "音声をオフにする"
+        "turnOffAudio": "音声をオフにする",
+        "manualReady": "テスト完了。手動用に保存し、モニターで「今すぐ実行」を選択してください。",
+        "manualReview": "保存しても自動実行されません。モニターで「今すぐ実行」を選ぶと、指定した配信設定でレポートを作成します。"
       },
       "activate": {
         "ready": "スケジュールを有効化しました。",
-        "failed": "スケジュールを有効化できませんでした。下書きは保存されています。{{message}}"
+        "failed": "スケジュールを有効化できませんでした。下書きは保存されています。{{message}}",
+        "saveFailed": "モニターを保存できませんでした。{{message}}"
       },
       "validation": {
         "sourcesRequired": "続行する前にフィードを 1 つ以上選択してください。",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "1 分から 60 分の時間を入力してください。",
         "emailInvalid": "有効なメールアドレスを 1 件以上入力してください。"
       },
-      "validationError": "続行する前に、強調表示された項目を確認してください。"
+      "validationError": "続行する前に、強調表示された項目を確認してください。",
+      "manualSaved": "手動用に保存しました。モニターで「今すぐ実行」を選択してください。",
+      "feedSearch": "名前またはURLでフィードを検索",
+      "feedCount": "表示 {{visible}} / {{total}} · 選択 {{count}}",
+      "processing": {
+        "text": "テンプレート {{template}} を名前で読み込みます。変更は今後のレポートに影響します。言語モデルが不要な場合があります。",
+        "audio": "音声サービス {{provider}} · モデル {{model}} · 試聴は最大60秒。テキストのみの場合は音声をオフにしてください。",
+        "default": "サーバーの既定値",
+        "noSpeech": "テキストのみのテストでは音声合成を使いません。",
+        "unknown": "費用とメモリ使用量は不明です。利用可否とローカル処理は未確認です。外部サービスにソース内容が送信される場合があります。"
+      },
+      "manualSave": "手動用に保存"
     },
     "setupComplete": {
       "title": "設定完了",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{total}} 件中 {{active}} 件が有効",
       "unread": "未読 {{count}} 件",
       "running": "実行中 {{count}} 件"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "ウォッチリストのガイドツアー",
@@ -1129,7 +1152,30 @@
     },
     "emptyInboxNoRules": "更新がルールに一致すると、ここにアラートが表示されます。",
     "totalItems_one": "アラート {{total}} 件",
-    "totalItems_other": "アラート {{total}} 件"
+    "totalItems_other": "アラート {{total}} 件",
+    "trial": {
+      "action": "最近の項目でテスト",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "通知を再開",
+    "snooze": "24時間ミュート",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "ルールを保存しました · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -1773,7 +1819,8 @@
         "legacy": "旧ウォッチリストのテンプレート",
         "outputs": "レポートのテンプレート"
       },
-      "updateOutputPreset": "選択したものを更新"
+      "updateOutputPreset": "選択したものを更新",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "フィードが選択されていません",
     "scope": {
@@ -1793,7 +1840,8 @@
         "groupCount_other": "グループ {{count}} 件",
         "tagCount_one": "タグ {{count}} 件",
         "tagCount_other": "タグ {{count}} 件"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "プレビュー",
@@ -1843,7 +1891,8 @@
         "regex": "正規表現"
       }
     },
-    "tableAria": "モニターの表"
+    "tableAria": "モニターの表",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "フィルターは設定されていません。すべての項目が含まれます。",
@@ -1901,7 +1950,15 @@
     "moveUp": "上へ移動",
     "presets": "プリセット",
     "priority": "優先度",
-    "selectPreset": "プリセットを選択"
+    "selectPreset": "プリセットを選択",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "スケジュールのプリセット",
@@ -2321,7 +2378,10 @@
       },
       "confirmDescriptionScoped_one": "範囲: {{scope}}。{{count}} 件の更新を既読にします。",
       "chatSelected": "選択した項目についてチャット（{{count}}）",
-      "watchlistRequired": "先にウォッチリストを選択してください。"
+      "watchlistRequired": "先にウォッチリストを選択してください。",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "保存済みビュー",
@@ -2409,7 +2469,15 @@
     "feedFiltersRegionAria": "フィードのフィルター",
     "feedListAria": "フィードの一覧",
     "readerRegionAria": "更新リーダー",
-    "sourceCapHint": "最初の {{limit}} 件のフィードを表示しています。フィードタブのフィルターで一覧を絞り込めます。"
+    "sourceCapHint": "最初の {{limit}} 件のフィードを表示しています。フィードタブのフィルターで一覧を絞り込めます。",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "説明の行数"
   },
   "reports": {
     "builder": {
@@ -2444,7 +2512,10 @@
       "sourceCount_one": "ソース {{count}} 件",
       "sourceCount_other": "ソース {{count}} 件",
       "excludedCount_one": "キューにない更新 {{count}} 件",
-      "excludedCount_other": "キューにない更新 {{count}} 件"
+      "excludedCount_other": "キューにない更新 {{count}} 件",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "CTI / OSINT（脅威情報）",
@@ -2493,7 +2564,20 @@
         "state": "既読とキューの状態",
         "link": "リンク"
       }
-    }
+    },
+    "only": "レポートにのみ保存します。メール、Chatbook、音声はオフです。",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "レポート",
@@ -2612,7 +2696,14 @@
     "totalItems_other": "レポート {{total}} 件",
     "deliveryIssuesBannerTitle_one": "レポート {{count}} 件で配信の問題が見つかりました。",
     "deliveryIssuesBannerTitle_other": "レポート {{count}} 件で配信の問題が見つかりました。",
-    "chatAbout": "これについてチャット"
+    "chatAbout": "これについてチャット",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "テンプレート",
@@ -3003,5 +3094,9 @@
     "appliedSummaryWithExisting_one": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "appliedSummaryWithExisting_other": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "discoverMoreWithAi": "AI でさらに探す"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

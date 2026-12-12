@@ -713,7 +713,10 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           ) : preview.outcome ? (
             <div className="mt-2 space-y-2">
               <div className="text-xs text-text-muted">
-                {t(
+                {preview.outcome.dependent ? t("watchlists:filters.conditionalSummary",
+                  "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+                  { ingestable: preview.outcome.ingestable, filtered: preview.outcome.filtered, count: preview.outcome.dependent }
+                ) : t(
                   "watchlists:filters.preview.summary",
                   "Found {{ingestable}} articles ({{filtered}} skipped) out of {{total}} sample items.",
                   {
@@ -724,9 +727,11 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 )}
               </div>
               {preview.outcome.total > 0 ? (
-                <div className="space-y-1">
-                  {preview.outcome.items.slice(0, 4).map((item) => {
-                    const reason = item.preview_filter_key || item.preview_filter_type || "-"
+                <div className="max-h-64 space-y-1 overflow-auto">
+                  {preview.outcome.items.map((item) => {
+                    const reason = item.preview_filter_key
+                      ? [item.preview_action, item.preview_filter_key].join(" ")
+                      : t("watchlists:filters.noMatch", "No matching rule")
                     return (
                       <div
                         key={`${item.source_id}-${item.url || item.title || ""}`}
@@ -736,7 +741,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                           {item.title || item.url || t("watchlists:runs.detail.itemsUntitled", "Untitled")}
                         </div>
                         <div className="shrink-0 flex items-center gap-1">
-                          <Tag color={item.preview_decision === "ingest" ? "green" : "red"} className="m-0">
+                          <Tag color={item.preview_decision === "depends" ? "gold" : item.preview_decision === "ingest" ? "green" : "red"} className="m-0">
                             {item.preview_decision}
                           </Tag>
                           <span className="text-text-subtle">{reason}</span>

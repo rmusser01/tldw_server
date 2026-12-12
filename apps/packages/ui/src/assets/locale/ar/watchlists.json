@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "تأتي تنبيهات مطابقة المحتوى لاحقاً. يحدد هذا الإعداد قائمة المراقبة ونطاق الجمع الأولي لها."
-    }
+    },
+    "dailyName": "موجز يومي",
+    "startDaily": "إنشاء موجز يومي"
   },
   "orientation": {
     "showTabGuidance": "إظهار إرشادات علامة التبويب",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "ماذا تريد أن تنشئ؟",
         "help": "اختر الصيغة التحريرية. تبقى كل الخيارات مستندة إلى الخلاصات التي حددتها.",
-        "advanced": "إعدادات الموجز المتقدمة"
+        "advanced": "إعدادات الموجز المتقدمة",
+        "relevance": "تؤثر الإعدادات في أسلوب الكتابة. حدّد الموضوعات من المراقبات ← عوامل التصفية في الوضع المتقدم."
       },
       "formats": {
         "concise_briefing": "موجز مختصر",
@@ -656,11 +659,14 @@
           "skipped": "تم التخطي",
           "cancelled": "أُلغي"
         },
-        "turnOffAudio": "إيقاف الصوت"
+        "turnOffAudio": "إيقاف الصوت",
+        "manualReady": "اكتمل الاختبار. احفظ للتشغيل اليدوي ثم اختر التشغيل الآن من المراقبات.",
+        "manualReview": "لا يبدأ الحفظ فحصًا تلقائيًا. اختر التشغيل الآن من المراقبات لإنشاء تقرير بإعدادات التسليم المحددة."
       },
       "activate": {
         "ready": "فُعّل الجدول.",
-        "failed": "تعذر تفعيل الجدول. حُفظت مسودتك. {{message}}"
+        "failed": "تعذر تفعيل الجدول. حُفظت مسودتك. {{message}}",
+        "saveFailed": "تعذر حفظ المراقبة. {{message}}"
       },
       "validation": {
         "sourcesRequired": "اختر خلاصة واحدة على الأقل قبل المتابعة.",
@@ -680,7 +686,18 @@
         "audioMinutesInvalid": "أدخل مدة من دقيقة إلى 60 دقيقة.",
         "emailInvalid": "أدخل عنوان بريد إلكتروني صالحاً واحداً على الأقل."
       },
-      "validationError": "راجع الحقول المميزة قبل المتابعة."
+      "validationError": "راجع الحقول المميزة قبل المتابعة.",
+      "manualSaved": "تم الحفظ للتشغيل اليدوي. اختر التشغيل الآن من المراقبات.",
+      "feedSearch": "البحث عن موجز بالاسم أو الرابط",
+      "feedCount": "المعروض {{visible}} / {{total}} · المحدد {{count}}",
+      "processing": {
+        "text": "يُحمّل القالب {{template}} بالاسم. قد تؤثر التعديلات في التقارير القادمة. قد لا يلزم نموذج لغوي.",
+        "audio": "خدمة الصوت {{provider}} · النموذج {{model}} · عينة حتى 60 ثانية. أوقف الصوت للحصول على نص فقط.",
+        "default": "إعداد الخادم الافتراضي",
+        "noSpeech": "الاختبار النصي لا يستخدم تحويل النص إلى كلام.",
+        "unknown": "التكلفة والذاكرة غير معروفتين. لم يتم التحقق من التوفر والمعالجة المحلية. قد تتلقى خدمات خارجية محتوى المصادر."
+      },
+      "manualSave": "حفظ للتشغيل اليدوي"
     },
     "setupComplete": {
       "title": "اكتمل الإعداد",
@@ -892,7 +909,13 @@
       "monitorsActive": "النشط: {{active}} من {{total}}",
       "unread": "غير مقروء: {{count}}",
       "running": "قيد التشغيل: {{count}}"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "جولة إرشادية في قوائم المراقبة",
@@ -1161,7 +1184,30 @@
     "totalItems_few": "التنبيهات: {{total}}",
     "totalItems_many": "التنبيهات: {{total}}",
     "totalItems_one": "التنبيهات: {{total}}",
-    "totalItems_other": "التنبيهات: {{total}}"
+    "totalItems_other": "التنبيهات: {{total}}",
+    "trial": {
+      "action": "اختبار على عناصر حديثة",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "استئناف الإشعارات",
+    "snooze": "كتم لمدة ٢٤ ساعة",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "تم حفظ القاعدة · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "تبديل شريط الحالة",
@@ -1933,7 +1979,8 @@
         "legacy": "قالب قوائم المراقبة القديم",
         "outputs": "قالب التقارير"
       },
-      "updateOutputPreset": "تحديث المحدد"
+      "updateOutputPreset": "تحديث المحدد",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "لم تُحدَّد أي خلاصات",
     "scope": {
@@ -1965,7 +2012,8 @@
         "tagCount_few": "{{count}} وسوم",
         "tagCount_many": "{{count}} وسماً",
         "tagCount_other": "{{count}} وسم"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "معاينة",
@@ -2023,7 +2071,8 @@
         "regex": "تعبير نمطي"
       }
     },
-    "tableAria": "جدول المراقبين"
+    "tableAria": "جدول المراقبين",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "لا توجد مرشحات مضبوطة. ستُضمَّن كل العناصر.",
@@ -2081,7 +2130,15 @@
     "moveUp": "نقل لأعلى",
     "presets": "الإعدادات المسبقة",
     "priority": "الأولوية",
-    "selectPreset": "اختر إعداداً مسبقاً"
+    "selectPreset": "اختر إعداداً مسبقاً",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "جداول معدّة مسبقاً",
@@ -2529,7 +2586,10 @@
       "confirmDescriptionScoped_many": "النطاق: {{scope}}. سيُميَّز {{count}} تحديثاً كمقروء.",
       "confirmDescriptionScoped_one": "النطاق: {{scope}}. سيُميَّز تحديث واحد كمقروء.",
       "chatSelected": "الدردشة حول المحدد ({{count}})",
-      "watchlistRequired": "اختر قائمة مراقبة أولاً."
+      "watchlistRequired": "اختر قائمة مراقبة أولاً.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "العروض المحفوظة",
@@ -2633,7 +2693,15 @@
     "feedFiltersRegionAria": "مرشحات الخلاصات",
     "feedListAria": "قائمة الخلاصات",
     "readerRegionAria": "قارئ التحديثات",
-    "sourceCapHint": "تُعرض أول {{limit}} من الخلاصات فقط. استخدم مرشحات علامة التبويب «الخلاصات» لتضييق القائمة."
+    "sourceCapHint": "تُعرض أول {{limit}} من الخلاصات فقط. استخدم مرشحات علامة التبويب «الخلاصات» لتضييق القائمة.",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "صفوف الوصف"
   },
   "reports": {
     "builder": {
@@ -2680,7 +2748,10 @@
       "excludedCount_two": "تحديثان خارج قائمة الانتظار",
       "excludedCount_few": "{{count}} تحديثات خارج قائمة الانتظار",
       "excludedCount_many": "{{count}} تحديثاً خارج قائمة الانتظار",
-      "excludedCount_other": "{{count}} تحديث خارج قائمة الانتظار"
+      "excludedCount_other": "{{count}} تحديث خارج قائمة الانتظار",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "استخبارات التهديدات / OSINT",
@@ -2737,7 +2808,20 @@
         "state": "القراءة وقائمة الانتظار",
         "link": "الرابط"
       }
-    }
+    },
+    "only": "الحفظ في التقارير فقط. البريد وChatbook والصوت معطّلة.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "التقارير",
@@ -2864,7 +2948,14 @@
     "deliveryIssuesBannerTitle_few": "اكتُشفت مشكلات تسليم في {{count}} تقارير.",
     "deliveryIssuesBannerTitle_many": "اكتُشفت مشكلات تسليم في {{count}} تقريراً.",
     "deliveryIssuesBannerTitle_other": "اكتُشفت مشكلات تسليم في {{count}} تقرير.",
-    "chatAbout": "الدردشة حول هذا"
+    "chatAbout": "الدردشة حول هذا",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "القوالب",
@@ -3287,5 +3378,9 @@
     "appliedSummaryWithExisting_many": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
     "appliedSummaryWithExisting_other": "تمت إضافة {{count}} خلاصة جديدة ({{existing}} متتبَّعة بالفعل) إلى {{name}}.",
     "discoverMoreWithAi": "اكتشف المزيد بالذكاء الاصطناعي"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

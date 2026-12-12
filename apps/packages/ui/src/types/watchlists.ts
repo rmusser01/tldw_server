@@ -142,6 +142,7 @@ export interface WatchlistFilter {
 }
 
 export interface WatchlistFiltersPayload {
+  require_include?: boolean | null
   filters: WatchlistFilter[]
 }
 
@@ -978,6 +979,7 @@ export interface WatchlistOutputCreate {
   allow_weak_evidence?: boolean
   template_name?: string
   template_version?: number
+  generate_tts?: boolean
   generate_audio?: boolean
   target_audio_minutes?: number
   audio_model?: string
@@ -1000,6 +1002,7 @@ export interface WatchlistOutputCreate {
   temporary?: boolean
   deliveries?: {
     email?: {
+      enabled?: boolean
       recipients?: string[]
       format?: "auto" | "text" | "html"
       subject?: string

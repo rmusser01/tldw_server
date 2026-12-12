@@ -6,6 +6,9 @@ import { render } from "@/components/Option/Watchlists/shared/__tests__/render-w
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
+  alertSeed: null as { title: string; sourceId: number } | null,
+  setAlertSeed: vi.fn(),
+  preview: vi.fn(),
   createRule: vi.fn(),
   deleteRule: vi.fn(),
   fetchAlerts: vi.fn(),
@@ -69,8 +72,10 @@ vi.mock("antd", async () => {
 
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({ selectedWatchlistId: mocks.selectedWatchlistId })
+    selector(mocks)
 }))
+
+vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.preview }))
 
 vi.mock("@/services/watchlists", () => ({
   createWatchlistContentAlertRule: (...args: unknown[]) => mocks.createRule(...args),
@@ -126,6 +131,7 @@ const alert = {
 describe("AlertsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.alertSeed = null
     mocks.selectedWatchlistId = 42
     mocks.fetchSources.mockResolvedValue({ items: [], total: 0 })
     mocks.fetchRules.mockResolvedValue({ items: [rule], total: 1 })
@@ -262,6 +268,53 @@ describe("AlertsTab", () => {
     expect(screen.queryByText("Failed to save content alert rule")).not.toBeInTheDocument()
   })
 
+  it("trials the actual scope and preserves all other constraints when changing tags", async () => {
+    const scope = { source_ids: [101], source_types: ["rss"], url_contains: ["blog"], other: ["abc"] }
+    mocks.fetchRules.mockResolvedValue({ items: [{ ...rule, source_constraints: { ...scope, source_tags: ["news"] } }], total: 1 })
+    mocks.preview.mockResolvedValue({ checked: 5, eligible: 3, matched: 1, examples: [{ item_id: 1, title: "Article", snippet: "Trial evidence" }] })
+    render(<AlertsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }))
+    fireEvent.click(screen.getByRole("button", { name: "Test on recent items" }))
+    expect(await screen.findByText("Trial evidence")).toBeInTheDocument()
+    expect(mocks.preview).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/watchlists/42/content-alert-rules/preview",
+      body: expect.objectContaining({ source_constraints: { ...scope, source_tags: ["news"] } })
+    }))
+    expect(mocks.updateRule).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("Source tags"), { target: { value: "blog" } })
+    expect(screen.queryByText("Trial evidence")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.updateRule).toHaveBeenCalledWith(42, 7, expect.objectContaining({
+      source_constraints: { ...scope, source_tags: ["blog"] }
+    }))
+  })
+
+  it("omits untouched constraints when renaming and snoozing", async () => {
+    render(<AlertsTab />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }))
+    fireEvent.change(screen.getByLabelText("Rule name"), { target: { value: "Changed" } })
+    fireEvent.click(screen.getByRole("button", { name: "Snooze for 24 hours" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    const patch = mocks.updateRule.mock.calls[0][2]
+    expect(patch).not.toHaveProperty("source_constraints")
+    expect(patch.metadata.notification_snooze_until).toBeTruthy()
+  })
+
+  it("opens an editable draft for an article and keeps its feed when saved", async () => {
+    mocks.alertSeed = { sourceId: 101, title: "Cedar release notes" }
+    render(<AlertsTab />)
+    expect(await screen.findByLabelText("Pattern")).toHaveValue("Cedar release notes")
+    expect(screen.getByLabelText("Rule name")).toHaveFocus()
+    expect(mocks.setAlertSeed).toHaveBeenCalledWith(null)
+    expect(mocks.createRule).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("Pattern"), { target: { value: "Cedar" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
+    expect(mocks.createRule).toHaveBeenCalledWith(42, expect.objectContaining({
+      pattern: "Cedar", source_constraints: { source_ids: [101] }
+    }))
+    expect(await screen.findByText("Rule saved · Cedar release notes")).toHaveFocus()
+  })
+
   it("filters by feed name", async () => {
     mocks.fetchSources.mockResolvedValue({ items: [{ id: 11, name: "Advisory feed" }], total: 1 })
     render(<AlertsTab />)
@@ -309,7 +362,8 @@ describe("AlertsTab", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Create rule" }))
     fireEvent.click(screen.getByRole("button", { name: "Save rule" }))
 
-    expect(screen.getByText("Name and pattern are required")).toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent("Name and pattern are required")
+    expect(screen.getByLabelText("Pattern")).toHaveAttribute("aria-invalid", "true")
     expect(mocks.createRule).not.toHaveBeenCalled()
   })
 

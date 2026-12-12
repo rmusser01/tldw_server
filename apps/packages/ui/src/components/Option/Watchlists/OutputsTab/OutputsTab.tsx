@@ -30,6 +30,7 @@ import { useInvalidateWatchlists, useWatchlistsAccountGeneration, useWatchlistsQ
 import { useWatchlistsStore } from "@/store/watchlists"
 import {
   createWatchlistOutput,
+  getWatchlistOutputEvidence,
   fetchWatchlistJobs,
   fetchWatchlistOutputs,
   fetchWatchlistTemplates,
@@ -64,6 +65,7 @@ import {
   getWeakEvidenceWarningCount,
   isAudioOutput
 } from "./outputMetadata"
+import { originalReportInputs, reportFailure, reportsOnly } from "./reportInputs"
 import { ReportBuilderDrawer } from "./ReportBuilderDrawer"
 import { getTemplateDisplay } from "../TemplatesTab/template-display"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
@@ -196,6 +198,13 @@ export const OutputsTab: React.FC = () => {
   const { data: watchlistsPage } = useWatchlistsQuery("containers", { page: 1, size: 100 }, ({ signal }) =>
     fetchWatchlists({ page: 1, size: 100 }, signal)
   )
+  const [regenFailure, setRegenFailure] = useState<ReturnType<typeof reportFailure> | null>(null)
+  const evidence = useWatchlistsQuery("output-evidence", regenOutput?.id,
+    ({ signal }) => getWatchlistOutputEvidence(regenOutput!.id, signal),
+    { enabled: regenOpen && !!regenOutput && !regenOutputIsAudio })
+  const originals = evidence.isSuccess && !regenOutputIsAudio
+    ? originalReportInputs(regenOutput, evidence.data)
+    : null
   const templatesQuery = useWatchlistsQuery("templates", null, ({ signal }) => fetchWatchlistTemplates(signal), {
     enabled: regenOpen
   })
@@ -260,6 +269,9 @@ export const OutputsTab: React.FC = () => {
 
   useEffect(() => {
     previousDeliverySnapshotRef.current = new Map()
+    setRegenOpen(false)
+    setRegenOutput(null)
+    setReportBuilderOpen(false)
     setOutputsLiveAnnouncement("")
   }, [accountGeneration, selectedWatchlistId])
 
@@ -373,17 +385,6 @@ export const OutputsTab: React.FC = () => {
     [t]
   )
 
-  const handleJumpToMonitor = useCallback((jobId: number) => {
-    setActiveTab("jobs")
-    openJobForm(jobId)
-  }, [openJobForm, setActiveTab])
-
-  const handleJumpToRun = useCallback((runId: number, jobId: number) => {
-    setRunsJobFilter(jobId)
-    setActiveTab("runs")
-    openRunDetail(runId)
-  }, [openRunDetail, setActiveTab, setRunsJobFilter])
-
   // Handle download
   const handleDownload = async (output: WatchlistOutput) => {
     try {
@@ -419,6 +420,7 @@ export const OutputsTab: React.FC = () => {
   const openRegenerate = (output: WatchlistOutput) => {
     regenTriggerRef.current = getFocusableActiveElement()
     const outputIsAudio = isAudioOutput(output)
+    setRegenFailure(null)
     setRegenOutput(output)
     setSelectedTemplate(outputIsAudio ? null : (getOutputTemplateName(output.metadata) || null))
     setSelectedTemplateVersion(outputIsAudio ? null : (getOutputTemplateVersion(output.metadata) || null))
@@ -427,7 +429,8 @@ export const OutputsTab: React.FC = () => {
   }
 
   const handleRegenerate = async () => {
-    if (!regenOutput) return
+    if (!regenOutput || !originals || regenFailure === "inputs" || regenLoading) return
+    setRegenFailure(null)
     setRegenLoading(true)
     try {
       const regeneratePayload = buildRegenerateOutputRequest(regenOutput, {
@@ -436,7 +439,7 @@ export const OutputsTab: React.FC = () => {
         templateVersion: selectedTemplateVersion,
         allowTemplateOverrides: !regenOutputIsAudio
       })
-      await createWatchlistOutput(regeneratePayload)
+      await createWatchlistOutput({ ...regeneratePayload, ...originals, ...reportsOnly })
       message.success(t("watchlists:outputs.regenerated", "Output regenerated"))
       setOutputsLiveAnnouncement(
         t("watchlists:outputs.live.regenerated", "Regenerated {{title}}.", {
@@ -446,7 +449,7 @@ export const OutputsTab: React.FC = () => {
       setRegenOpen(false)
       void invalidateWatchlists("outputs", "overview")
     } catch (err) {
-      console.error("Failed to regenerate output:", getSafeLogErrorMessage(err))
+      setRegenFailure(reportFailure(err))
       message.error(t("watchlists:outputs.regenerateError", "Failed to regenerate output"))
       setOutputsLiveAnnouncement(
         t("watchlists:outputs.live.regenerateError", "Failed to regenerate {{title}}.", {
@@ -940,7 +943,7 @@ export const OutputsTab: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <Button
-            type={showAdvancedFilters ? "default" : "dashed"}
+            aria-expanded={showAdvancedFilters}
             size="small"
             data-testid="watchlists-outputs-advanced-toggle"
             onClick={() => setShowAdvancedFilters((prev) => !prev)}
@@ -1119,14 +1122,16 @@ export const OutputsTab: React.FC = () => {
         <ReportBuilderDrawer
           open={reportBuilderOpen}
           selectedWatchlist={selectedWatchlist}
+          scopeId={selectedWatchlistId ?? undefined}
           defaultRunId={outputsRunFilter}
           onClose={() => setReportBuilderOpen(false)}
           onOpenUpdates={() => {
             setReportBuilderOpen(false)
             setActiveTab("items")
           }}
-          onCreated={() => {
+          onCreated={(created) => {
             setReportBuilderOpen(false)
+            openOutputPreview(created.id)
             void invalidateWatchlists("outputs", "overview")
           }}
         />
@@ -1135,14 +1140,43 @@ export const OutputsTab: React.FC = () => {
       <Modal
         title={t("watchlists:outputs.regenerateTitle", "Regenerate Output")}
         open={regenOpen}
-        onCancel={() => setRegenOpen(false)}
+        onCancel={() => !regenLoading && setRegenOpen(false)}
+        okButtonProps={{ disabled: !originals || regenFailure === "inputs" }}
         onOk={handleRegenerate}
         okText={t("watchlists:outputs.regenerate", "Regenerate")}
         cancelText={t("common:cancel", "Cancel")}
         confirmLoading={regenLoading}
       >
         <div className="space-y-3">
-          {!regenOutputIsAudio ? (
+          {regenOutputIsAudio ? (
+            <div role="status">
+              <p>{t("watchlists:outputs.audioRetry", "Open Activity to inspect the original audio stage and retry it when available.")}</p>
+              <Button onClick={() => {
+                setRegenOpen(false)
+                if (regenOutput) openOutputRun(regenOutput)
+              }}>{t("watchlists:outputs.openActivity", "Open Activity")}</Button>
+            </div>
+          ) : evidence.isLoading ? (
+            <p role="status">{t("watchlists:outputs.loadingOriginals", "Checking original inputs…")}</p>
+          ) : !originals || regenFailure === "inputs" ? (
+            <div role="alert">
+              <p>{t("watchlists:outputs.missingOriginals", "Original inputs unavailable. Select updates again to create a new report.")}</p>
+              <Button onClick={() => {
+                setRegenOpen(false)
+                setActiveTab("items")
+              }}>{t("watchlists:outputs.reselect", "Select updates")}</Button>
+            </div>
+          ) : (
+            <div role="status">
+              <p>{t("watchlists:outputs.sameInputs", "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}", {
+                count: originals.item_ids.length, format: originals.format, version: selectedTemplateVersion ?? t("watchlists:outputs.latest", "latest/default")
+              })}</p>
+              <p>{t("watchlists:reports.only", "Save to Reports only. Email, Chatbook and audio are off.")}</p>
+            </div>
+          )}
+          {regenFailure === "template" && <p role="alert">{t("watchlists:reports.templateMissing", "Template unavailable. Choose another template or restore the selected version.")}</p>}
+          {regenFailure === "unknown" && <p role="alert">{t("watchlists:reports.uncertain", "Generation could not be confirmed. Check Reports before retrying.")}</p>}
+          {!regenOutputIsAudio && (
             <>
               <div>
                 <label className="text-xs font-medium text-text-muted mb-1 block" htmlFor={regenTemplateFieldId}>
@@ -1206,13 +1240,6 @@ export const OutputsTab: React.FC = () => {
                 )}
               </div>
             </>
-          ) : (
-            <div className="rounded-lg border border-border bg-surface p-3 text-xs text-text-muted">
-              {t(
-                "watchlists:outputs.regenerateAudioTemplateHint",
-                "Audio outputs regenerate using run audio settings. Template overrides are unavailable."
-              )}
-            </div>
           )}
           <div>
             <label className="text-xs font-medium text-text-muted mb-1 block" htmlFor={regenTitleFieldId}>

@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Les alertes de correspondance de contenu viennent plus tard. Cette configuration définit la liste de veille et son périmètre de collecte initial."
-    }
+    },
+    "dailyName": "Synthèse quotidienne",
+    "startDaily": "Créer une synthèse quotidienne"
   },
   "orientation": {
     "showTabGuidance": "Afficher l’aide des onglets",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "Que créez-vous ?",
         "help": "Choisissez la forme éditoriale. Chaque option reste fondée sur les flux sélectionnés.",
-        "advanced": "Paramètres avancés du briefing"
+        "advanced": "Paramètres avancés du briefing",
+        "relevance": "Ces réglages modifient la rédaction. Pour limiter les sujets, utilisez Moniteurs → Filtres en mode avancé."
       },
       "formats": {
         "concise_briefing": "Briefing concis",
@@ -647,11 +650,14 @@
           "skipped": "Ignoré",
           "cancelled": "Annulé"
         },
-        "turnOffAudio": "Désactiver l'audio"
+        "turnOffAudio": "Désactiver l'audio",
+        "manualReady": "Test terminé. Enregistrez pour un usage manuel puis choisissez Exécuter maintenant dans Moniteurs.",
+        "manualReview": "Aucune vérification automatique à l’enregistrement. Exécuter maintenant dans Moniteurs crée le rapport avec la diffusion choisie."
       },
       "activate": {
         "ready": "Planification activée.",
-        "failed": "Impossible d’activer la planification. Votre brouillon est enregistré. {{message}}"
+        "failed": "Impossible d’activer la planification. Votre brouillon est enregistré. {{message}}",
+        "saveFailed": "Impossible d’enregistrer le moniteur. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Choisissez au moins un flux avant de continuer.",
@@ -671,7 +677,18 @@
         "audioMinutesInvalid": "Saisissez une durée de 1 à 60 minutes.",
         "emailInvalid": "Saisissez au moins une adresse e-mail valide."
       },
-      "validationError": "Vérifiez les champs en surbrillance avant de continuer."
+      "validationError": "Vérifiez les champs en surbrillance avant de continuer.",
+      "manualSaved": "Enregistré pour un usage manuel. Choisissez Exécuter maintenant dans Moniteurs.",
+      "feedSearch": "Rechercher un flux par nom ou URL",
+      "feedCount": "{{visible}} / {{total}} affichés · {{count}} sélectionnés",
+      "processing": {
+        "text": "Le modèle {{template}} est chargé par nom. Les modifications peuvent affecter les prochains rapports. Un modèle de langue peut être inutile.",
+        "audio": "Fournisseur vocal {{provider}} · Modèle {{model}} · Extrait de 60 s maximum. Désactivez l’audio dans Synthèse pour le texte seul.",
+        "default": "Valeur par défaut du serveur",
+        "noSpeech": "Les tests de texte seul n’utilisent pas la synthèse vocale.",
+        "unknown": "Coût et mémoire inconnus. Disponibilité et traitement local non vérifiés. Les prestataires externes peuvent recevoir le contenu des sources."
+      },
+      "manualSave": "Enregistrer pour un usage manuel"
     },
     "setupComplete": {
       "title": "Configuration terminée",
@@ -883,7 +900,13 @@
       "monitorsActive": "{{active}} actifs sur {{total}}",
       "unread": "Non lus : {{count}}",
       "running": "{{count}} en cours"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "Visite guidée des listes de veille",
@@ -1132,7 +1155,30 @@
     },
     "emptyInboxNoRules": "Les alertes apparaissent ici lorsqu’une mise à jour correspond à l’une de vos règles.",
     "totalItems_one": "{{total}} alerte",
-    "totalItems_other": "{{total}} alertes"
+    "totalItems_other": "{{total}} alertes",
+    "trial": {
+      "action": "Tester sur les éléments récents",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "Réactiver les notifications",
+    "snooze": "Suspendre pendant 24 heures",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "Règle enregistrée · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Afficher ou masquer la barre d’état",
@@ -1776,7 +1822,8 @@
         "legacy": "Ancien modèle de listes de veille",
         "outputs": "Modèle de rapports"
       },
-      "updateOutputPreset": "Mettre à jour la sélection"
+      "updateOutputPreset": "Mettre à jour la sélection",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "Aucun flux sélectionné",
     "scope": {
@@ -1796,7 +1843,8 @@
         "groupCount_other": "{{count}} groupes",
         "tagCount_one": "{{count}} étiquette",
         "tagCount_other": "{{count}} étiquettes"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "Aperçu",
@@ -1846,7 +1894,8 @@
         "regex": "regex"
       }
     },
-    "tableAria": "Tableau des moniteurs"
+    "tableAria": "Tableau des moniteurs",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "Aucun filtre configuré. Tous les éléments seront inclus.",
@@ -1904,7 +1953,15 @@
     "moveUp": "Monter",
     "presets": "Préréglages",
     "priority": "Priorité",
-    "selectPreset": "Sélectionnez un préréglage"
+    "selectPreset": "Sélectionnez un préréglage",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "Préréglages de planification",
@@ -2324,7 +2381,10 @@
       },
       "confirmDescriptionScoped_one": "Portée : {{scope}}. Cette action marquera {{count}} mise à jour comme lue.",
       "chatSelected": "Discuter de la sélection ({{count}})",
-      "watchlistRequired": "Sélectionnez d’abord une liste de veille."
+      "watchlistRequired": "Sélectionnez d’abord une liste de veille.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "Vues enregistrées",
@@ -2412,7 +2472,15 @@
     "feedFiltersRegionAria": "Filtres des flux",
     "feedListAria": "Liste des flux",
     "readerRegionAria": "Lecteur de mises à jour",
-    "sourceCapHint": "Affichage des {{limit}} premiers flux. Utilisez les filtres de l’onglet Flux pour réduire la liste."
+    "sourceCapHint": "Affichage des {{limit}} premiers flux. Utilisez les filtres de l’onglet Flux pour réduire la liste.",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "Lignes de description"
   },
   "reports": {
     "builder": {
@@ -2447,7 +2515,10 @@
       "sourceCount_one": "{{count}} flux",
       "sourceCount_other": "{{count}} flux",
       "excludedCount_one": "{{count}} mise à jour hors file",
-      "excludedCount_other": "{{count}} mises à jour hors file"
+      "excludedCount_other": "{{count}} mises à jour hors file",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2496,7 +2567,20 @@
         "state": "Lu et en file",
         "link": "Lien"
       }
-    }
+    },
+    "only": "Enregistrer dans Rapports uniquement. E-mail, Chatbook et audio désactivés.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "Rapports",
@@ -2615,7 +2699,14 @@
     "totalItems_other": "{{total}} rapports",
     "deliveryIssuesBannerTitle_one": "Problèmes de livraison détectés dans {{count}} rapport.",
     "deliveryIssuesBannerTitle_other": "Problèmes de livraison détectés dans {{count}} rapports.",
-    "chatAbout": "Discuter de ceci"
+    "chatAbout": "Discuter de ceci",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "Modèles",
@@ -3006,5 +3097,9 @@
     "appliedSummaryWithExisting_one": "{{count}} nouveau flux ajouté ({{existing}} déjà suivis) à {{name}}.",
     "appliedSummaryWithExisting_other": "{{count}} nouveaux flux ajoutés ({{existing}} déjà suivis) à {{name}}.",
     "discoverMoreWithAi": "Découvrir plus avec l'IA"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

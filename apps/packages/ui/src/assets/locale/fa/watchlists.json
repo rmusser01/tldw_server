@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "هشدارهای تطبیق محتوا بعداً تنظیم می‌شوند. این راه‌اندازی فهرست پایش و دامنهٔ اولیهٔ گردآوری آن را مشخص می‌کند."
-    }
+    },
+    "dailyName": "خلاصه روزانه",
+    "startDaily": "ساخت خلاصه روزانه"
   },
   "orientation": {
     "showTabGuidance": "نمایش راهنمای زبانه",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "چه چیزی می‌سازید؟",
         "help": "قالب ویرایشی را انتخاب کنید. همهٔ گزینه‌ها بر خوراک‌های منتخب شما استوار می‌مانند.",
-        "advanced": "تنظیمات پیشرفتهٔ گزارش"
+        "advanced": "تنظیمات پیشرفتهٔ گزارش",
+        "relevance": "این تنظیمات سبک نوشتار را تغییر می‌دهند. موضوع‌ها را در حالت پیشرفته از پایشگرها ← فیلترها محدود کنید."
       },
       "formats": {
         "concise_briefing": "گزارش کوتاه",
@@ -644,11 +647,14 @@
           "skipped": "رد شده",
           "cancelled": "لغوشده"
         },
-        "turnOffAudio": "خاموش کردن صدا"
+        "turnOffAudio": "خاموش کردن صدا",
+        "manualReady": "آزمون تمام شد. برای اجرای دستی ذخیره کنید و در پایشگرها اجرای فوری را بزنید.",
+        "manualReview": "ذخیره بررسی خودکار را آغاز نمی‌کند. اجرای فوری در پایشگرها گزارش را با روش تحویل انتخابی می‌سازد."
       },
       "activate": {
         "ready": "زمان‌بندی فعال شد.",
-        "failed": "زمان‌بندی فعال نشد. پیش‌نویس شما ذخیره شد. {{message}}"
+        "failed": "زمان‌بندی فعال نشد. پیش‌نویس شما ذخیره شد. {{message}}",
+        "saveFailed": "ذخیره پایشگر ناموفق بود. {{message}}"
       },
       "validation": {
         "sourcesRequired": "پیش از ادامه دست‌کم یک خوراک انتخاب کنید.",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "مدتی بین ۱ تا ۶۰ دقیقه وارد کنید.",
         "emailInvalid": "دست‌کم یک نشانی ایمیل معتبر وارد کنید."
       },
-      "validationError": "پیش از ادامه فیلدهای برجسته را بررسی کنید."
+      "validationError": "پیش از ادامه فیلدهای برجسته را بررسی کنید.",
+      "manualSaved": "برای اجرای دستی ذخیره شد. در پایشگرها اجرای فوری را بزنید.",
+      "feedSearch": "جستجوی خوراک با نام یا نشانی",
+      "feedCount": "نمایش {{visible}} / {{total}} · انتخاب {{count}}",
+      "processing": {
+        "text": "قالب {{template}} با نام بارگذاری می‌شود. تغییرات می‌تواند بر گزارش‌های بعدی اثر بگذارد. شاید مدل زبانی لازم نباشد.",
+        "audio": "خدمات گفتار {{provider}} · مدل {{model}} · نمونه تا ۶۰ ثانیه. برای متن تنها صدا را خاموش کنید.",
+        "default": "پیش‌فرض سرور",
+        "noSpeech": "آزمون متنی از تبدیل متن به گفتار استفاده نمی‌کند.",
+        "unknown": "هزینه و حافظه نامشخص است. دسترسی و پردازش محلی تأیید نشده است. خدمات خارجی ممکن است محتوای منابع را دریافت کنند."
+      },
+      "manualSave": "ذخیره برای اجرای دستی"
     },
     "setupComplete": {
       "title": "راه‌اندازی کامل شد",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{active}} از {{total}} فعال",
       "unread": "{{count}} خوانده‌نشده",
       "running": "{{count}} در حال اجرا"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "تور راهنمای فهرست‌های پایش",
@@ -1129,7 +1152,30 @@
     },
     "emptyInboxNoRules": "وقتی به‌روزرسانی‌ای با یکی از قواعد شما مطابقت داشته باشد، هشدارها اینجا نمایش داده می‌شوند.",
     "totalItems_one": "{{total}} هشدار",
-    "totalItems_other": "{{total}} هشدار"
+    "totalItems_other": "{{total}} هشدار",
+    "trial": {
+      "action": "آزمون روی موارد اخیر",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "ادامه اعلان‌ها",
+    "snooze": "بی‌صدا برای ۲۴ ساعت",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "قانون ذخیره شد · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "نمایش/پنهان کردن نوار وضعیت",
@@ -1773,7 +1819,8 @@
         "legacy": "الگوی قدیمی فهرست‌های پایش",
         "outputs": "الگوی گزارش‌ها"
       },
-      "updateOutputPreset": "به‌روزرسانی انتخاب‌شده"
+      "updateOutputPreset": "به‌روزرسانی انتخاب‌شده",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "خوراکی انتخاب نشده",
     "scope": {
@@ -1793,7 +1840,8 @@
         "groupCount_other": "{{count}} گروه",
         "tagCount_one": "{{count}} برچسب",
         "tagCount_other": "{{count}} برچسب"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "پیش‌نمایش",
@@ -1843,7 +1891,8 @@
         "regex": "عبارت باقاعده"
       }
     },
-    "tableAria": "جدول پایشگرها"
+    "tableAria": "جدول پایشگرها",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "هیچ پالایه‌ای تنظیم نشده است. همهٔ موارد گنجانده می‌شوند.",
@@ -1901,7 +1950,15 @@
     "moveUp": "انتقال به بالا",
     "presets": "پیش‌تنظیم‌ها",
     "priority": "اولویت",
-    "selectPreset": "یک پیش‌تنظیم انتخاب کنید"
+    "selectPreset": "یک پیش‌تنظیم انتخاب کنید",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "پیش‌تنظیم‌های زمان‌بندی",
@@ -2321,7 +2378,10 @@
       },
       "confirmDescriptionScoped_one": "دامنه: {{scope}}. {{count}} به‌روزرسانی خوانده‌شده علامت می‌خورد.",
       "chatSelected": "گفت‌وگو دربارهٔ موارد انتخاب‌شده ({{count}})",
-      "watchlistRequired": "ابتدا یک فهرست پایش انتخاب کنید."
+      "watchlistRequired": "ابتدا یک فهرست پایش انتخاب کنید.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "نماهای ذخیره‌شده",
@@ -2409,7 +2469,15 @@
     "feedFiltersRegionAria": "پالایه‌های خوراک",
     "feedListAria": "فهرست خوراک‌ها",
     "readerRegionAria": "خوانندهٔ به‌روزرسانی",
-    "sourceCapHint": "فقط {{limit}} خوراک نخست نمایش داده می‌شود. برای محدود کردن فهرست، از پالایه‌های زبانهٔ خوراک‌ها استفاده کنید."
+    "sourceCapHint": "فقط {{limit}} خوراک نخست نمایش داده می‌شود. برای محدود کردن فهرست، از پالایه‌های زبانهٔ خوراک‌ها استفاده کنید.",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "ردیف‌های توضیح"
   },
   "reports": {
     "builder": {
@@ -2444,7 +2512,10 @@
       "sourceCount_one": "{{count}} منبع",
       "sourceCount_other": "{{count}} منبع",
       "excludedCount_one": "{{count}} به‌روزرسانی خارج از صف",
-      "excludedCount_other": "{{count}} به‌روزرسانی خارج از صف"
+      "excludedCount_other": "{{count}} به‌روزرسانی خارج از صف",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "گزارش CTI / OSINT",
@@ -2493,7 +2564,20 @@
         "state": "وضعیت خواندن و صف",
         "link": "پیوند"
       }
-    }
+    },
+    "only": "فقط در گزارش‌ها ذخیره شود. ایمیل، Chatbook و صدا خاموش‌اند.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "گزارش‌ها",
@@ -2612,7 +2696,14 @@
     "totalItems_other": "{{total}} گزارش",
     "deliveryIssuesBannerTitle_one": "در {{count}} گزارش مشکل تحویل یافت شد.",
     "deliveryIssuesBannerTitle_other": "در {{count}} گزارش مشکل تحویل یافت شد.",
-    "chatAbout": "گفت‌وگو دربارهٔ این"
+    "chatAbout": "گفت‌وگو دربارهٔ این",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "الگوها",
@@ -3003,5 +3094,9 @@
     "appliedSummaryWithExisting_one": "{{count}} خوراک جدید ({{existing}} مورد از پیش دنبال‌شده) به {{name}} افزوده شد.",
     "appliedSummaryWithExisting_other": "{{count}} خوراک جدید ({{existing}} مورد از پیش دنبال‌شده) به {{name}} افزوده شد.",
     "discoverMoreWithAi": "کشف موارد بیشتر با هوش مصنوعی"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

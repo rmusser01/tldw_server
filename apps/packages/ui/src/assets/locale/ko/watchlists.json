@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "콘텐츠 일치 알림은 나중에 설정합니다. 이 설정에서는 관심 목록과 초기 수집 범위를 정의합니다."
-    }
+    },
+    "dailyName": "일일 브리핑",
+    "startDaily": "일일 브리핑 만들기"
   },
   "orientation": {
     "showTabGuidance": "탭 안내 표시",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "무엇을 만들고 있나요?",
         "help": "편집 형식을 선택하세요. 모든 옵션은 선택한 피드를 근거로 합니다.",
-        "advanced": "고급 브리핑 설정"
+        "advanced": "고급 브리핑 설정",
+        "relevance": "문체 설정입니다. 주제는 고급 모드의 모니터 → 필터에서 제한하세요."
       },
       "formats": {
         "concise_briefing": "간결한 브리핑",
@@ -644,11 +647,14 @@
           "skipped": "건너뜀",
           "cancelled": "취소됨"
         },
-        "turnOffAudio": "오디오 끄기"
+        "turnOffAudio": "오디오 끄기",
+        "manualReady": "테스트 완료. 수동으로 저장한 후 모니터에서 지금 실행을 선택하세요.",
+        "manualReview": "저장해도 자동으로 실행되지 않습니다. 모니터에서 지금 실행을 선택하면 지정한 전송 설정으로 보고서를 만듭니다."
       },
       "activate": {
         "ready": "일정이 활성화되었습니다.",
-        "failed": "일정을 활성화할 수 없습니다. 초안이 저장되었습니다. {{message}}"
+        "failed": "일정을 활성화할 수 없습니다. 초안이 저장되었습니다. {{message}}",
+        "saveFailed": "모니터를 저장하지 못했습니다. {{message}}"
       },
       "validation": {
         "sourcesRequired": "계속하기 전에 피드를 하나 이상 선택하세요.",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "1분에서 60분 사이의 길이를 입력하세요.",
         "emailInvalid": "유효한 이메일 주소를 하나 이상 입력하세요."
       },
-      "validationError": "계속하기 전에 강조 표시된 필드를 확인하세요."
+      "validationError": "계속하기 전에 강조 표시된 필드를 확인하세요.",
+      "manualSaved": "수동으로 저장했습니다. 모니터에서 지금 실행을 선택하세요.",
+      "feedSearch": "이름 또는 URL로 피드 검색",
+      "feedCount": "표시 {{visible}} / {{total}} · 선택 {{count}}",
+      "processing": {
+        "text": "이름으로 템플릿 {{template}} 불러오기. 변경 사항은 이후 보고서에 영향을 줄 수 있습니다. 언어 모델이 필요하지 않을 수 있습니다.",
+        "audio": "음성 제공자 {{provider}} · 모델 {{model}} · 샘플 최대 60초. 텍스트만 보려면 오디오를 끄세요.",
+        "default": "서버 기본값",
+        "noSpeech": "텍스트 테스트에는 음성 합성을 사용하지 않습니다.",
+        "unknown": "비용과 메모리 사용량은 알 수 없습니다. 가용성과 로컬 처리 여부는 미확인입니다. 외부 서비스로 원문이 전송될 수 있습니다."
+      },
+      "manualSave": "수동으로 저장"
     },
     "setupComplete": {
       "title": "설정 완료",
@@ -880,7 +897,13 @@
       "monitorsActive": "{{total}}개 중 {{active}}개 활성",
       "unread": "읽지 않음 {{count}}개",
       "running": "실행 중 {{count}}개"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "관심 목록 둘러보기",
@@ -1129,7 +1152,30 @@
     },
     "emptyInboxNoRules": "업데이트가 규칙과 일치하면 여기에 알림이 표시됩니다.",
     "totalItems_one": "알림 {{total}}개",
-    "totalItems_other": "알림 {{total}}개"
+    "totalItems_other": "알림 {{total}}개",
+    "trial": {
+      "action": "최근 항목으로 테스트",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "알림 재개",
+    "snooze": "24시간 무음",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "규칙 저장됨 · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "상태 표시줄 전환",
@@ -1773,7 +1819,8 @@
         "legacy": "레거시 관심 목록 템플릿",
         "outputs": "보고서 템플릿"
       },
-      "updateOutputPreset": "선택 항목 업데이트"
+      "updateOutputPreset": "선택 항목 업데이트",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "선택한 피드 없음",
     "scope": {
@@ -1793,7 +1840,8 @@
         "groupCount_other": "그룹 {{count}}개",
         "tagCount_one": "태그 {{count}}개",
         "tagCount_other": "태그 {{count}}개"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "미리 보기",
@@ -1843,7 +1891,8 @@
         "regex": "정규식"
       }
     },
-    "tableAria": "모니터 표"
+    "tableAria": "모니터 표",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "구성된 필터가 없습니다. 모든 항목이 포함됩니다.",
@@ -1901,7 +1950,15 @@
     "moveUp": "위로 이동",
     "presets": "사전 설정",
     "priority": "우선순위",
-    "selectPreset": "사전 설정 선택"
+    "selectPreset": "사전 설정 선택",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "일정 사전 설정",
@@ -2321,7 +2378,10 @@
       },
       "confirmDescriptionScoped_one": "범위: {{scope}}. 업데이트 {{count}}개를 읽음으로 표시합니다.",
       "chatSelected": "선택 항목으로 채팅 ({{count}})",
-      "watchlistRequired": "먼저 관심 목록을 선택하세요."
+      "watchlistRequired": "먼저 관심 목록을 선택하세요.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "저장된 보기",
@@ -2409,7 +2469,15 @@
     "feedFiltersRegionAria": "피드 필터",
     "feedListAria": "피드 목록",
     "readerRegionAria": "업데이트 리더",
-    "sourceCapHint": "처음 {{limit}}개 피드를 표시합니다. 피드 탭의 필터로 피드 목록을 좁히세요."
+    "sourceCapHint": "처음 {{limit}}개 피드를 표시합니다. 피드 탭의 필터로 피드 목록을 좁히세요.",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "설명 행"
   },
   "reports": {
     "builder": {
@@ -2444,7 +2512,10 @@
       "sourceCount_one": "소스 {{count}}개",
       "sourceCount_other": "소스 {{count}}개",
       "excludedCount_one": "대기열에 없는 업데이트 {{count}}개",
-      "excludedCount_other": "대기열에 없는 업데이트 {{count}}개"
+      "excludedCount_other": "대기열에 없는 업데이트 {{count}}개",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "CTI / OSINT(위협 정보)",
@@ -2493,7 +2564,20 @@
         "state": "읽음 및 대기열",
         "link": "링크"
       }
-    }
+    },
+    "only": "보고서에만 저장합니다. 이메일, Chatbook, 오디오는 꺼져 있습니다.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "보고서",
@@ -2612,7 +2696,14 @@
     "totalItems_other": "보고서 {{total}}개",
     "deliveryIssuesBannerTitle_one": "보고서 {{count}}개에서 전송 문제가 발견되었습니다.",
     "deliveryIssuesBannerTitle_other": "보고서 {{count}}개에서 전송 문제가 발견되었습니다.",
-    "chatAbout": "이 항목에 대해 채팅"
+    "chatAbout": "이 항목에 대해 채팅",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "템플릿",
@@ -3003,5 +3094,9 @@
     "appliedSummaryWithExisting_one": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
     "appliedSummaryWithExisting_other": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
     "discoverMoreWithAi": "AI로 더 찾기"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "內容比對提醒將於之後設定。此設定定義監視清單及其初始收集範圍。"
-    }
+    },
+    "dailyName": "每日簡報",
+    "startDaily": "建立每日簡報"
   },
   "orientation": {
     "showTabGuidance": "顯示分頁導引",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "您要製作什麼？",
         "help": "請選擇編輯形式。每個選項都以您選擇的訂閱來源為依據。",
-        "advanced": "進階簡報設定"
+        "advanced": "進階簡報設定",
+        "relevance": "這些設定影響寫作風格。若要限制主題，請在進階模式開啟監控器 → 篩選器。"
       },
       "formats": {
         "concise_briefing": "精簡簡報",
@@ -644,11 +647,14 @@
           "skipped": "已略過",
           "cancelled": "已取消"
         },
-        "turnOffAudio": "關閉音訊"
+        "turnOffAudio": "關閉音訊",
+        "manualReady": "測試完成。儲存為手動模式，然後在監控器選擇立即執行。",
+        "manualReview": "儲存不會自動執行。在監控器選擇立即執行，即可依所選傳送設定產生報告。"
       },
       "activate": {
         "ready": "排程已啟用。",
-        "failed": "無法啟用排程。草稿已儲存。{{message}}"
+        "failed": "無法啟用排程。草稿已儲存。{{message}}",
+        "saveFailed": "無法儲存監控器。{{message}}"
       },
       "validation": {
         "sourcesRequired": "請至少選擇一個訂閱來源再繼續。",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "請輸入 1 到 60 分鐘的時間。",
         "emailInvalid": "請輸入至少一個有效的電子郵件地址。"
       },
-      "validationError": "請檢查醒目顯示的欄位再繼續。"
+      "validationError": "請檢查醒目顯示的欄位再繼續。",
+      "manualSaved": "已儲存為手動模式。請在監控器選擇立即執行。",
+      "feedSearch": "依名稱或網址搜尋訂閱來源",
+      "feedCount": "已顯示 {{visible}} / {{total}} · 已選 {{count}}",
+      "processing": {
+        "text": "依名稱載入範本 {{template}}。變更可能影響未來的報告。可能無須語言模型。",
+        "audio": "語音服務 {{provider}} · 模型 {{model}} · 試聽最長 60 秒。只需文字時請關閉音訊。",
+        "default": "伺服器預設值",
+        "noSpeech": "純文字測試不使用語音合成。",
+        "unknown": "費用與記憶體用量未知。服務可用性和本機處理尚未驗證。外部服務可能收到來源內容。"
+      },
+      "manualSave": "儲存為手動模式"
     },
     "setupComplete": {
       "title": "設定完成",
@@ -880,7 +897,13 @@
       "monitorsActive": "已啟用 {{active}} 個，共 {{total}} 個",
       "unread": "{{count}} 則未讀",
       "running": "{{count}} 個執行中"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "監視清單導覽",
@@ -1129,7 +1152,30 @@
     },
     "emptyInboxNoRules": "當有更新符合您的某項規則時，提醒會顯示在這裡。",
     "totalItems_one": "{{total}} 則提醒",
-    "totalItems_other": "{{total}} 則提醒"
+    "totalItems_other": "{{total}} 則提醒",
+    "trial": {
+      "action": "使用最近的項目測試",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "恢復通知",
+    "snooze": "靜音 24 小時",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "規則已儲存 · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1773,7 +1819,8 @@
         "legacy": "舊版監視清單範本",
         "outputs": "報告範本"
       },
-      "updateOutputPreset": "更新所選"
+      "updateOutputPreset": "更新所選",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "未選取訂閱來源",
     "scope": {
@@ -1793,7 +1840,8 @@
         "groupCount_other": "{{count}} 個群組",
         "tagCount_one": "{{count}} 個標籤",
         "tagCount_other": "{{count}} 個標籤"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "預覽",
@@ -1843,7 +1891,8 @@
         "regex": "規則運算式"
       }
     },
-    "tableAria": "監視器表格"
+    "tableAria": "監視器表格",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "未設定篩選器。將包含所有項目。",
@@ -1901,7 +1950,15 @@
     "moveUp": "上移",
     "presets": "預設",
     "priority": "優先順序",
-    "selectPreset": "選擇預設"
+    "selectPreset": "選擇預設",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "排程預設值",
@@ -2321,7 +2378,10 @@
       },
       "confirmDescriptionScoped_one": "範圍：{{scope}}。這會將 {{count}} 則更新標為已讀。",
       "chatSelected": "就所選內容聊天（{{count}}）",
-      "watchlistRequired": "請先選擇一個監視清單。"
+      "watchlistRequired": "請先選擇一個監視清單。",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "已儲存的檢視",
@@ -2409,7 +2469,15 @@
     "feedFiltersRegionAria": "訂閱來源篩選器",
     "feedListAria": "訂閱來源清單",
     "readerRegionAria": "更新閱讀器",
-    "sourceCapHint": "僅顯示前 {{limit}} 個訂閱來源。請使用「訂閱來源」分頁的篩選器縮小訂閱來源清單。"
+    "sourceCapHint": "僅顯示前 {{limit}} 個訂閱來源。請使用「訂閱來源」分頁的篩選器縮小訂閱來源清單。",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "說明列數"
   },
   "reports": {
     "builder": {
@@ -2444,7 +2512,10 @@
       "sourceCount_one": "{{count}} 個來源",
       "sourceCount_other": "{{count}} 個來源",
       "excludedCount_one": "{{count}} 則未排入佇列的更新",
-      "excludedCount_other": "{{count}} 則未排入佇列的更新"
+      "excludedCount_other": "{{count}} 則未排入佇列的更新",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "威脅情資 / 開源情資",
@@ -2493,7 +2564,20 @@
         "state": "閱讀和佇列狀態",
         "link": "連結"
       }
-    }
+    },
+    "only": "僅儲存到報告。郵件、Chatbook 和音訊已關閉。",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "報告",
@@ -2612,7 +2696,14 @@
     "totalItems_other": "{{total}} 份報告",
     "deliveryIssuesBannerTitle_one": "在 {{count}} 份報告中偵測到傳送問題。",
     "deliveryIssuesBannerTitle_other": "在 {{count}} 份報告中偵測到傳送問題。",
-    "chatAbout": "就此聊天"
+    "chatAbout": "就此聊天",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "範本",
@@ -3003,5 +3094,9 @@
     "appliedSummaryWithExisting_one": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "appliedSummaryWithExisting_other": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "discoverMoreWithAi": "使用 AI 探索更多"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

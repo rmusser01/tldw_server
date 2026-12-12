@@ -979,6 +979,31 @@ describe("JobFormModal live summary", () => {
     })
   }, 15_000)
 
+  it("reviews template lookup and changes the saved include policy without dropping rules", async () => {
+    const filters = [{ type: "keyword" as const, action: "include" as const, value: { keywords: ["ai"] } }]
+    render(<JobFormModal open onClose={vi.fn()} onSuccess={vi.fn()} initialValues={{
+      id: 78,
+      name: "Policy test",
+      scope: { sources: [1] },
+      schedule_expr: "0 9 * * *",
+      timezone: "UTC",
+      active: true,
+      job_filters: { filters, require_include: false },
+      created_at: "2026-01-15T00:00:00Z"
+    }} />)
+    fireEvent.click(screen.getByTestId("job-form-mode-advanced"))
+    fireEvent.click(screen.getByRole("button", { name: /Filters/ }))
+    const policy = screen.getByLabelText("When include rules exist")
+    expect(policy).toHaveValue("false")
+    fireEvent.change(policy, { target: { value: "true" } })
+    fireEvent.click(screen.getByText("Output & Delivery"))
+    expect(screen.getByText(/Scheduled reports load the template by name/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(servicesMock.updateWatchlistJob).toHaveBeenCalledWith(
+      78, expect.objectContaining({ job_filters: { filters, require_include: true } })
+    ))
+  })
+
   it("normalizes legacy scheduled reports to required canonical text", async () => {
     servicesMock.updateWatchlistJob.mockResolvedValueOnce({ id: 78 })
 

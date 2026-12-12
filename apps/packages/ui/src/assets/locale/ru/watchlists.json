@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "Оповещения о совпадениях содержимого настраиваются позже. Здесь определяется список наблюдения и начальный охват сбора."
-    }
+    },
+    "dailyName": "Ежедневная сводка",
+    "startDaily": "Создать ежедневную сводку"
   },
   "orientation": {
     "showTabGuidance": "Показать подсказки по вкладке",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "Что вы создаёте?",
         "help": "Выберите редакционный формат. Все варианты основаны на выбранных лентах.",
-        "advanced": "Расширенные настройки сводки"
+        "advanced": "Расширенные настройки сводки",
+        "relevance": "Настройки меняют стиль текста. Темы можно ограничить в расширенном режиме через Мониторы → Фильтры."
       },
       "formats": {
         "concise_briefing": "Краткая сводка",
@@ -650,11 +653,14 @@
           "skipped": "Пропущено",
           "cancelled": "Отменено"
         },
-        "turnOffAudio": "Выключить аудио"
+        "turnOffAudio": "Выключить аудио",
+        "manualReady": "Тест завершён. Сохраните для ручного запуска и выберите «Запустить» в Мониторах.",
+        "manualReview": "При сохранении проверка не запускается. Команда «Запустить» в Мониторах создаст отчёт с выбранным способом доставки."
       },
       "activate": {
         "ready": "Расписание активировано.",
-        "failed": "Не удалось активировать расписание. Черновик сохранён. {{message}}"
+        "failed": "Не удалось активировать расписание. Черновик сохранён. {{message}}",
+        "saveFailed": "Не удалось сохранить монитор. {{message}}"
       },
       "validation": {
         "sourcesRequired": "Выберите хотя бы одну ленту.",
@@ -674,7 +680,18 @@
         "audioMinutesInvalid": "Введите длительность от 1 до 60 минут.",
         "emailInvalid": "Введите хотя бы один допустимый адрес электронной почты."
       },
-      "validationError": "Проверьте выделенные поля перед продолжением."
+      "validationError": "Проверьте выделенные поля перед продолжением.",
+      "manualSaved": "Сохранено для ручного запуска. Выберите «Запустить» в Мониторах.",
+      "feedSearch": "Поиск лент по имени или URL",
+      "feedCount": "Показано {{visible}} / {{total}} · Выбрано {{count}}",
+      "processing": {
+        "text": "Шаблон {{template}} загружается по имени. Изменения могут повлиять на будущие отчёты. Языковая модель может не понадобиться.",
+        "audio": "Сервис речи {{provider}} · Модель {{model}} · Пример до 60 с. Для текста отключите звук в сводке.",
+        "default": "По умолчанию на сервере",
+        "noSpeech": "Текстовые тесты не используют синтез речи.",
+        "unknown": "Стоимость и расход памяти неизвестны. Доступность и локальная обработка не проверены. Внешние сервисы могут получить исходный текст."
+      },
+      "manualSave": "Сохранить для ручного запуска"
     },
     "setupComplete": {
       "title": "Настройка завершена",
@@ -886,7 +903,13 @@
       "monitorsActive": "Активно: {{active}} из {{total}}",
       "unread": "Непрочитанных: {{count}}",
       "running": "Выполняется: {{count}}"
-    }
+    },
+    "manualSaved": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.",
+    "scheduledNext": "Briefing scheduled. Next local check {{date}}. Find editions in Reports.",
+    "scheduledSaved": "Briefing scheduled. Check Monitors for the next run and Reports for editions.",
+    "editFuture": "Edit future briefings",
+    "openMonitors": "Open Monitors",
+    "dismissReceipt": "Dismiss"
   },
   "guide": {
     "title": "Обзорный тур по спискам наблюдения",
@@ -1145,7 +1168,30 @@
     "totalItems_few": "{{total}} оповещения",
     "totalItems_many": "{{total}} оповещений",
     "totalItems_one": "{{total}} оповещение",
-    "totalItems_other": "{{total}} оповещения"
+    "totalItems_other": "{{total}} оповещения",
+    "trial": {
+      "action": "Проверить на недавних записях",
+      "limit": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created.",
+      "error": "Could not run the test. Check the pattern, simplify any regex and retry.",
+      "counts": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched",
+      "empty": "No recent input. Check monitor runs in Activity.",
+      "scope": "No sampled feeds meet these restrictions. Check tags and feed IDs.",
+      "quiet": "No matches in this sample. Try a shorter phrase or Contains."
+    },
+    "feedIds": "Feed IDs",
+    "feedTypes": "Feed types",
+    "urlContains": "Feed URL contains",
+    "fixedScope": "Feed restrictions (read-only)",
+    "monitoringDescription": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again.",
+    "checkMonitors": "Check monitor schedules",
+    "checkActivity": "Review Activity",
+    "matchHelp": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.",
+    "resume": "Возобновить уведомления",
+    "snooze": "Отключить на 24 часа",
+    "until": "Notifications muted until {{time}}",
+    "muteHint": "Save to apply. Matches still appear in the inbox during snooze.",
+    "history": "Match history",
+    "ruleSaved": "Правило сохранено · {{name}}"
   },
   "healthBar": {
     "toggleLabel": "Показать или скрыть панель состояния",
@@ -1853,7 +1899,8 @@
         "legacy": "Устаревший шаблон списков наблюдения",
         "outputs": "Шаблон отчётов"
       },
-      "updateOutputPreset": "Обновить выбранный"
+      "updateOutputPreset": "Обновить выбранный",
+      "templateResolution": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
     },
     "noFeeds": "Ленты не выбраны",
     "scope": {
@@ -1879,7 +1926,8 @@
         "tagCount_few": "{{count}} тега",
         "tagCount_many": "{{count}} тегов",
         "tagCount_other": "{{count}} тега"
-      }
+      },
+      "incomplete": "Some feeds could not be loaded. The list may be incomplete."
     },
     "preview": {
       "button": "Предпросмотр",
@@ -1933,7 +1981,8 @@
         "regex": "регулярное выражение"
       }
     },
-    "tableAria": "Таблица мониторов"
+    "tableAria": "Таблица мониторов",
+    "cloneReview": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
   },
   "filters": {
     "noFilters": "Фильтры не настроены. Будут включены все материалы.",
@@ -1991,7 +2040,15 @@
     "moveUp": "Переместить вверх",
     "presets": "Готовые фильтры",
     "priority": "Приоритет",
-    "selectPreset": "Выберите готовый фильтр"
+    "selectPreset": "Выберите готовый фильтр",
+    "conditionalSummary": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy.",
+    "noMatch": "No matching rule",
+    "dependent": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them.",
+    "includePolicy": "When include rules exist",
+    "inherit": "Inherit organization or server policy",
+    "require": "Require an include match",
+    "optional": "Allow unmatched items",
+    "policyHelp": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
   },
   "schedule": {
     "presets": "Готовые расписания",
@@ -2425,7 +2482,10 @@
       "confirmDescriptionScoped_many": "Область: {{scope}}. {{count}} обновлений будут отмечены как прочитанные.",
       "confirmDescriptionScoped_one": "Область: {{scope}}. {{count}} обновление будет отмечено как прочитанное.",
       "chatSelected": "Обсудить выбранные в чате ({{count}})",
-      "watchlistRequired": "Сначала выберите список наблюдения."
+      "watchlistRequired": "Сначала выберите список наблюдения.",
+      "report": "Report from {{count}}",
+      "pageOnly": "Changing page or filters clears checks. Your report queue stays saved.",
+      "singleRun": "Select updates from a single run to create a report."
     },
     "savedViews": {
       "label": "Сохранённые виды",
@@ -2521,7 +2581,15 @@
     "feedFiltersRegionAria": "Фильтры лент",
     "feedListAria": "Список лент",
     "readerRegionAria": "Просмотр обновления",
-    "sourceCapHint": "Показаны первые ленты (не более {{limit}}). Чтобы сузить список, используйте фильтры на вкладке «Ленты»."
+    "sourceCapHint": "Показаны первые ленты (не более {{limit}}). Чтобы сузить список, используйте фильтры на вкладке «Ленты».",
+    "reportIncluded": "Added to the report queue.",
+    "reportRemoved": "Removed from the report queue.",
+    "reportQueueError": "Failed to update report queue.",
+    "reportQueue": "Report queue",
+    "removeFromReportQueue": "Remove from report queue",
+    "addToReportQueue": "Add to report queue",
+    "seedAlert": "Create alert from article",
+    "descriptionRows": "Строки описания"
   },
   "reports": {
     "builder": {
@@ -2562,7 +2630,10 @@
       "excludedCount_one": "{{count}} обновление не в очереди",
       "excludedCount_few": "{{count}} обновления не в очереди",
       "excludedCount_many": "{{count}} обновлений не в очереди",
-      "excludedCount_other": "{{count}} обновления не в очереди"
+      "excludedCount_other": "{{count}} обновления не в очереди",
+      "queuedCount": "{{count}} queued updates",
+      "sourceCount": "{{count}} sources",
+      "excludedCount": "{{count}} updates not queued"
     },
     "presets": {
       "cti": "Киберразведка (CTI / OSINT)",
@@ -2615,7 +2686,20 @@
         "state": "Прочтение и очередь",
         "link": "Ссылка"
       }
-    }
+    },
+    "only": "Сохранить только в отчётах. Почта, Chatbook и аудио отключены.",
+    "templateMissing": "Template unavailable. Choose another template or restore the selected version.",
+    "uncertain": "Generation could not be confirmed. Check Reports before retrying.",
+    "changed": "Report inputs changed or could not be loaded. Review the full selection before generating.",
+    "refreshInputs": "Reload updates",
+    "sample": "Showing {{shown}} of {{total}}",
+    "less": "Show first eight",
+    "all": "Show all updates",
+    "fixedCount": "{{count}} selected updates",
+    "coverage": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}",
+    "unverified": "Check the evidence snapshot after generation. Claims have not been verified.",
+    "basicChecks": "Basic checks passed",
+    "otherUpdates": "{{count}} outside selection"
   },
   "outputs": {
     "title": "Отчёты",
@@ -2738,7 +2822,14 @@
     "deliveryIssuesBannerTitle_few": "Обнаружены проблемы с доставкой в {{count}} отчётах.",
     "deliveryIssuesBannerTitle_many": "Обнаружены проблемы с доставкой в {{count}} отчётах.",
     "deliveryIssuesBannerTitle_other": "Обнаружены проблемы с доставкой в {{count}} отчёта.",
-    "chatAbout": "Обсудить в чате"
+    "chatAbout": "Обсудить в чате",
+    "audioRetry": "Open Activity to inspect the original audio stage and retry it when available.",
+    "openActivity": "Open Activity",
+    "loadingOriginals": "Checking original inputs…",
+    "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
+    "reselect": "Select updates",
+    "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
+    "latest": "latest/default"
   },
   "templates": {
     "title": "Шаблоны",
@@ -3145,5 +3236,9 @@
     "appliedSummaryWithExisting_many": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
     "appliedSummaryWithExisting_other": "В список «{{name}}» добавлено {{count}} новых лент (уже отслеживается: {{existing}}).",
     "discoverMoreWithAi": "Найти больше с ИИ"
+  },
+  "setup": {
+    "scheduledSuccess": "Briefing scheduled. Edit feeds, filters or delivery in Monitors.",
+    "savedSuccess": "Monitor saved. Run or edit it in Monitors."
   }
 }

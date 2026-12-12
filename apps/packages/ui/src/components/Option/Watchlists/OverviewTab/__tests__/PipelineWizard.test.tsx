@@ -117,6 +117,18 @@ describe("PipelineWizard", () => {
     i18nMocks.translations = {}
   })
 
+  it("saves manual briefings without promising a scheduled check or an LLM call", async () => {
+    const props = renderWizard({
+      initialStep: "test",
+      initialDraft: { ...sportscastDraft, audioEnabled: false, scheduleMode: "manual", nextRunAt: undefined }
+    })
+    expect(dialog()).toHaveTextContent("No automatic checks")
+    expect(dialog()).toHaveTextContent("Template rendering")
+    expect(dialog()).toHaveTextContent("Cost and memory use are unknown")
+    fireEvent.click(await readyActionButton("Save for manual use"))
+    await waitFor(() => expect(props.onActivate).toHaveBeenCalledTimes(1))
+  })
+
   it("uses the single outcome-first step sequence", () => {
     renderWizard()
 
@@ -134,7 +146,12 @@ describe("PipelineWizard", () => {
     const props = renderWizard({ initialDraft: { sourceIds: [] } })
 
     fireEvent.click(inDialog().getByLabelText("Lakers source 1"))
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false)
+    const search = inDialog().getByLabelText("Search feeds by name or URL")
+    fireEvent.change(search, { target: { value: "lakers-2.xml" } })
+    expect(inDialog().queryByLabelText("Lakers source 1")).toBeNull()
     fireEvent.click(inDialog().getByLabelText("Lakers source 2"))
+    fireEvent.change(search, { target: { value: "" } })
     fireEvent.click(inDialog().getByLabelText("Lakers source 3"))
 
     await waitFor(() => {

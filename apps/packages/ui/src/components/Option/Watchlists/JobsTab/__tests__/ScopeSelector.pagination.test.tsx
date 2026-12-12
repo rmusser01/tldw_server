@@ -27,7 +27,7 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("antd", () => ({
-  Select: () => <div data-testid="select" />,
+  Select: ({ options }: { options: unknown[] }) => <div data-testid="select">{options.length}</div>,
   Tabs: ({ items }: { items?: Array<{ key: string; children?: unknown }> }) => (
     <div>{items?.find((item) => item.key === "sources")?.children as any}</div>
   ),
@@ -62,6 +62,18 @@ describe("ScopeSelector source pagination", () => {
     vi.clearAllMocks()
     servicesMock.fetchWatchlistGroups.mockResolvedValue({ items: [], total: 0 })
     servicesMock.fetchWatchlistTags.mockResolvedValue({ items: [], total: 0 })
+  })
+
+  it("includes feed 501 in the same scoped catalog", async () => {
+    servicesMock.fetchWatchlistSources
+      .mockResolvedValueOnce({ items: makeSources(200), total: 501 })
+      .mockResolvedValueOnce({ items: makeSources(200, 201), total: 501 })
+      .mockResolvedValueOnce({ items: makeSources(101, 401), total: 501 })
+    const view = render(<ScopeSelector watchlistId={9} value={{}} onChange={vi.fn()} />)
+    await waitFor(() => expect(view.getByTestId("select")).toHaveTextContent("501"))
+    expect(servicesMock.fetchWatchlistSources).toHaveBeenLastCalledWith(
+      { page: 3, size: 200, watchlist_id: 9 }, expect.any(AbortSignal)
+    )
   })
 
   it("loads sources with backend-safe page size", async () => {

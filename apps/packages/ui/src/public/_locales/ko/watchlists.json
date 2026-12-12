@@ -7036,5 +7036,272 @@
   },
   "setupWizard_startModes_starterPack": {
     "message": "스타터 팩에서 시작"
+  },
+  "setupWizard_dailyName": {
+    "message": "일일 브리핑"
+  },
+  "setupWizard_startDaily": {
+    "message": "일일 브리핑 만들기"
+  },
+  "overview_pipelineSetup_briefing_relevance": {
+    "message": "문체 설정입니다. 주제는 고급 모드의 모니터 → 필터에서 제한하세요."
+  },
+  "overview_pipelineSetup_test_manualReady": {
+    "message": "테스트 완료. 수동으로 저장한 후 모니터에서 지금 실행을 선택하세요."
+  },
+  "overview_pipelineSetup_test_manualReview": {
+    "message": "저장해도 자동으로 실행되지 않습니다. 모니터에서 지금 실행을 선택하면 지정한 전송 설정으로 보고서를 만듭니다."
+  },
+  "overview_pipelineSetup_activate_saveFailed": {
+    "message": "모니터를 저장하지 못했습니다. {{message}}"
+  },
+  "overview_pipelineSetup_manualSaved": {
+    "message": "수동으로 저장했습니다. 모니터에서 지금 실행을 선택하세요."
+  },
+  "overview_pipelineSetup_feedSearch": {
+    "message": "이름 또는 URL로 피드 검색"
+  },
+  "overview_pipelineSetup_feedCount": {
+    "message": "표시 {{visible}} / {{total}} · 선택 {{count}}"
+  },
+  "overview_pipelineSetup_processing_text": {
+    "message": "이름으로 템플릿 {{template}} 불러오기. 변경 사항은 이후 보고서에 영향을 줄 수 있습니다. 언어 모델이 필요하지 않을 수 있습니다."
+  },
+  "overview_pipelineSetup_processing_audio": {
+    "message": "음성 제공자 {{provider}} · 모델 {{model}} · 샘플 최대 60초. 텍스트만 보려면 오디오를 끄세요."
+  },
+  "overview_pipelineSetup_processing_default": {
+    "message": "서버 기본값"
+  },
+  "overview_pipelineSetup_processing_noSpeech": {
+    "message": "텍스트 테스트에는 음성 합성을 사용하지 않습니다."
+  },
+  "overview_pipelineSetup_processing_unknown": {
+    "message": "비용과 메모리 사용량은 알 수 없습니다. 가용성과 로컬 처리 여부는 미확인입니다. 외부 서비스로 원문이 전송될 수 있습니다."
+  },
+  "overview_pipelineSetup_manualSave": {
+    "message": "수동으로 저장"
+  },
+  "overview_manualSaved": {
+    "message": "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report."
+  },
+  "overview_scheduledNext": {
+    "message": "Briefing scheduled. Next local check {{date}}. Find editions in Reports."
+  },
+  "overview_scheduledSaved": {
+    "message": "Briefing scheduled. Check Monitors for the next run and Reports for editions."
+  },
+  "overview_editFuture": {
+    "message": "Edit future briefings"
+  },
+  "overview_openMonitors": {
+    "message": "Open Monitors"
+  },
+  "overview_dismissReceipt": {
+    "message": "Dismiss"
+  },
+  "alerts_trial_action": {
+    "message": "최근 항목으로 테스트"
+  },
+  "alerts_trial_limit": {
+    "message": "Tests up to 50 recently collected items. No rule, inbox entry or notification is created."
+  },
+  "alerts_trial_error": {
+    "message": "Could not run the test. Check the pattern, simplify any regex and retry."
+  },
+  "alerts_trial_counts": {
+    "message": "{{checked}} checked · {{eligible}} in scope · {{matched}} matched"
+  },
+  "alerts_trial_empty": {
+    "message": "No recent input. Check monitor runs in Activity."
+  },
+  "alerts_trial_scope": {
+    "message": "No sampled feeds meet these restrictions. Check tags and feed IDs."
+  },
+  "alerts_trial_quiet": {
+    "message": "No matches in this sample. Try a shorter phrase or Contains."
+  },
+  "alerts_feedIds": {
+    "message": "Feed IDs"
+  },
+  "alerts_feedTypes": {
+    "message": "Feed types"
+  },
+  "alerts_urlContains": {
+    "message": "Feed URL contains"
+  },
+  "alerts_fixedScope": {
+    "message": "Feed restrictions (read-only)"
+  },
+  "alerts_monitoringDescription": {
+    "message": "Rules check new items as they are collected. Severity indicates importance and does not change the schedule. An inbox match does not confirm delivery. Pausing stops new matches until you enable the rule again."
+  },
+  "alerts_checkMonitors": {
+    "message": "Check monitor schedules"
+  },
+  "alerts_checkActivity": {
+    "message": "Review Activity"
+  },
+  "alerts_matchHelp": {
+    "message": "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them."
+  },
+  "alerts_resume": {
+    "message": "알림 재개"
+  },
+  "alerts_snooze": {
+    "message": "24시간 무음"
+  },
+  "alerts_until": {
+    "message": "Notifications muted until {{time}}"
+  },
+  "alerts_muteHint": {
+    "message": "Save to apply. Matches still appear in the inbox during snooze."
+  },
+  "alerts_history": {
+    "message": "Match history"
+  },
+  "jobs_form_templateResolution": {
+    "message": "Scheduled reports load the template by name. Changes to that template affect future reports, even if a version was previously saved."
+  },
+  "jobs_scope_incomplete": {
+    "message": "Some feeds could not be loaded. The list may be incomplete."
+  },
+  "jobs_cloneReview": {
+    "message": "Paused copy created with the same scope, filters, schedule and output. Email recipients were cleared and email and Chatbook delivery are off. Review before enabling."
+  },
+  "filters_conditionalSummary": {
+    "message": "{{ingestable}} to collect, {{filtered}} filtered, {{count}} depend on the inherited include policy."
+  },
+  "filters_noMatch": {
+    "message": "No matching rule"
+  },
+  "filters_dependent": {
+    "message": "{{count}} samples depend on the inherited include policy. Choose a policy in Filters to resolve them."
+  },
+  "filters_includePolicy": {
+    "message": "When include rules exist"
+  },
+  "filters_inherit": {
+    "message": "Inherit organization or server policy"
+  },
+  "filters_require": {
+    "message": "Require an include match"
+  },
+  "filters_optional": {
+    "message": "Allow unmatched items"
+  },
+  "filters_policyHelp": {
+    "message": "First match wins in priority order. A flag does not count as an include. Disabled include rules still trigger the policy. This local estimate uses sample fields only. Server regex and date matching may differ."
+  },
+  "items_batch_report": {
+    "message": "Report from {{count}}"
+  },
+  "items_batch_pageOnly": {
+    "message": "Changing page or filters clears checks. Your report queue stays saved."
+  },
+  "items_batch_singleRun": {
+    "message": "Select updates from a single run to create a report."
+  },
+  "items_reportIncluded": {
+    "message": "Added to the report queue."
+  },
+  "items_reportRemoved": {
+    "message": "Removed from the report queue."
+  },
+  "items_reportQueueError": {
+    "message": "Failed to update report queue."
+  },
+  "items_reportQueue": {
+    "message": "Report queue"
+  },
+  "items_removeFromReportQueue": {
+    "message": "Remove from report queue"
+  },
+  "items_addToReportQueue": {
+    "message": "Add to report queue"
+  },
+  "items_seedAlert": {
+    "message": "Create alert from article"
+  },
+  "reports_builder_queuedCount": {
+    "message": "{{count}} queued updates"
+  },
+  "reports_builder_sourceCount": {
+    "message": "{{count}} sources"
+  },
+  "reports_builder_excludedCount": {
+    "message": "{{count}} updates not queued"
+  },
+  "reports_only": {
+    "message": "보고서에만 저장합니다. 이메일, Chatbook, 오디오는 꺼져 있습니다."
+  },
+  "reports_templateMissing": {
+    "message": "Template unavailable. Choose another template or restore the selected version."
+  },
+  "reports_uncertain": {
+    "message": "Generation could not be confirmed. Check Reports before retrying."
+  },
+  "reports_changed": {
+    "message": "Report inputs changed or could not be loaded. Review the full selection before generating."
+  },
+  "reports_refreshInputs": {
+    "message": "Reload updates"
+  },
+  "reports_sample": {
+    "message": "Showing {{shown}} of {{total}}"
+  },
+  "reports_less": {
+    "message": "Show first eight"
+  },
+  "reports_all": {
+    "message": "Show all updates"
+  },
+  "reports_fixedCount": {
+    "message": "{{count}} selected updates"
+  },
+  "reports_coverage": {
+    "message": "Article text available {{text}} · Summary only {{summaries}} · No text {{missing}} · Missing URL {{origin}}"
+  },
+  "reports_unverified": {
+    "message": "Check the evidence snapshot after generation. Claims have not been verified."
+  },
+  "reports_basicChecks": {
+    "message": "Basic checks passed"
+  },
+  "reports_otherUpdates": {
+    "message": "{{count}} outside selection"
+  },
+  "outputs_audioRetry": {
+    "message": "Open Activity to inspect the original audio stage and retry it when available."
+  },
+  "outputs_openActivity": {
+    "message": "Open Activity"
+  },
+  "outputs_loadingOriginals": {
+    "message": "Checking original inputs…"
+  },
+  "outputs_missingOriginals": {
+    "message": "Original inputs unavailable. Select updates again to create a new report."
+  },
+  "outputs_reselect": {
+    "message": "Select updates"
+  },
+  "outputs_sameInputs": {
+    "message": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}"
+  },
+  "outputs_latest": {
+    "message": "latest/default"
+  },
+  "setup_scheduledSuccess": {
+    "message": "Briefing scheduled. Edit feeds, filters or delivery in Monitors."
+  },
+  "setup_savedSuccess": {
+    "message": "Monitor saved. Run or edit it in Monitors."
+  },
+  "items_descriptionRows": {
+    "message": "설명 행"
+  },
+  "alerts_ruleSaved": {
+    "message": "규칙 저장됨 · {{name}}"
   }
 }
