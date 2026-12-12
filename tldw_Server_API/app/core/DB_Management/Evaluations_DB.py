@@ -36,7 +36,6 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeRunRecord,
     ReviewState,
 )
-from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.config import load_comprehensive_config
 
@@ -3687,7 +3686,9 @@ class EvaluationsDatabase:
         """Resolve numeric JWT aliases only. An omitted owner selects only unowned presets."""
         if user_id is None:
             return ""
-        owner = canonical_evaluations_user_scope(user_id)
+        owner = str(user_id).strip()
+        if not owner:
+            raise ValueError("Evaluations user scope is required")
         suffix = owner.removeprefix("user_")
         return suffix if suffix.isascii() and suffix.isdecimal() else owner
 
