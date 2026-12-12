@@ -50,12 +50,14 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
+_CONNECTOR_PROVIDER_ERRORS = (httpx.HTTPError, NetworkError, RetryExhaustedError, EgressPolicyError)
+
 _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
+    *_CONNECTOR_PROVIDER_ERRORS,
     ArithmeticError,
     AssertionError,
     AttributeError,
     ConnectionError,
-    httpx.HTTPError,
     ImportError,
     LookupError,
     OSError,
@@ -69,9 +71,7 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
 _CONNECTOR_STATE_ERRORS = _CONNECTOR_NONCRITICAL_EXCEPTIONS + (
     DatabaseError, MediaDatabaseError, BackendDatabaseError, sqlite3.Error, *_PG_ERRORS,
 )
-_GMAIL_OPERATION_ERRORS = _CONNECTOR_STATE_ERRORS + (
-    httpx.HTTPError, EgressPolicyError, NetworkError, RetryExhaustedError,
-)
+_GMAIL_OPERATION_ERRORS = _CONNECTOR_STATE_ERRORS
 
 
 @dataclass(frozen=True)
@@ -536,8 +536,10 @@ def _create_connector_media_db(user_id: int):
 
 
 def _close_connector_media_db(media_db: Any) -> None:
-    with contextlib.suppress(_CONNECTOR_NONCRITICAL_EXCEPTIONS):
+    try:
         media_db.close_connection()
+    except _CONNECTOR_STATE_ERRORS as exc:
+        logger.warning("Connector media handle cleanup failed ({})", type(exc).__name__)
 
 
 def _parse_iso_utc(value: Any) -> datetime | None:
@@ -941,7 +943,7 @@ async def _mark_file_binding_degraded(
         event_type="ingest_failed",
         job_id=str(jid),
         payload={
-            "error": str(error),
+            "error": _describe_provider_error(error) if isinstance(error, _CONNECTOR_PROVIDER_ERRORS) else str(error),
             "change_event_type": change.event_type,
             "remote_revision": change.remote_revision,
             "remote_hash": change.remote_hash,
@@ -1158,13 +1160,15 @@ async def _process_file_sync_changes(
             except (asyncio.CancelledError, _FileSyncLeaseLost):
                 raise
             except Exception as exc:
+                if isinstance(exc, _CONNECTOR_PROVIDER_ERRORS) and not _retryable_provider_error(exc):
+                    raise
                 counts["failed"] += 1
                 logger.warning(
-                    "File sync item reconcile failed for provider={} source_id={} remote_id={}: {}",
+                    "File sync item reconcile failed for provider={} source_id={} remote_id={} ({})",
                     provider,
                     source_id,
                     change.remote_id,
-                    exc,
+                    type(exc).__name__,
                 )
                 require_file_lease()
                 async with pool.transaction() as db:
@@ -1203,7 +1207,7 @@ async def _process_file_sync_changes(
                 last_sync_succeeded_at=_utc_now_db_text(),
                 last_error=None,
             )
-    except (asyncio.CancelledError, _FileSyncLeaseLost):
+    except (asyncio.CancelledError, _FileSyncLeaseLost, *_CONNECTOR_PROVIDER_ERRORS):
         raise
     except Exception as exc:
         logger.warning("File delta page failed for provider={} source_id={}: {}", provider, source_id, type(exc).__name__)
@@ -1358,6 +1362,71 @@ async def _reconcile_bootstrap_file_item(
         return 0, 1, degraded_delta, 1
 
 
+def _describe_provider_error(error: Exception) -> str:
+    status = _extract_error_status_code(error)
+    if status is not None:
+        return f"Connector provider returned HTTP {status}"
+    return f"Connector provider request failed ({type(error).__name__})"
+
+
+def _retryable_provider_error(error: Exception) -> bool:
+    status = _extract_error_status_code(error)
+    if status is not None:
+        return status in {408, 429} or 500 <= status < 600
+    return isinstance(error, (
+        httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, NetworkError, RetryExhaustedError,
+    ))
+
+
+async def _settle_provider_attempt(
+    jm: Any,
+    pool: Any,
+    *,
+    jid: int,
+    lease_id: str | None,
+    worker_id: str,
+    source_id: int,
+    previous_source: dict[str, Any] | None,
+    failure: Exception | None,
+) -> None:
+    """Settle a provider failure or shutdown while this Jobs attempt owns the source."""
+    from tldw_Server_API.app.core.External_Sources.connectors_service import (
+        SourceSyncReservationLost,
+        finish_source_sync_job,
+        release_source_sync_reservation,
+    )
+
+    try:
+        if not lease_id or not jm.owns_live_lease(jid, lease_id):
+            return
+        async with pool.transaction() as db:
+            if failure is None:
+                await release_source_sync_reservation(db, source_id=source_id, job_id=str(jid), previous=previous_source)
+            else:
+                error = _describe_provider_error(failure)
+                await finish_source_sync_job(
+                    db, source_id=source_id, job_id=str(jid), outcome="failure",
+                    error=error, reserved_transaction=True,
+                )
+            # Roll back the source write if Jobs refuses this attempt's acknowledgement.
+            if not jm.owns_live_lease(jid, lease_id):
+                raise SourceSyncReservationLost()
+            if failure is None:
+                acknowledged = jm.release_job(jid, worker_id=worker_id, lease_id=lease_id, enforce=True)
+            else:
+                retryable = _retryable_provider_error(failure)
+                acknowledged = jm.fail_job(
+                    jid, error=error, retryable=retryable, backoff_seconds=30 if retryable else None,
+                    worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
+                )
+            if not acknowledged:
+                raise SourceSyncReservationLost()
+    except SourceSyncReservationLost:
+        logger.debug("Connector attempt no longer owns source {} job {}", source_id, jid)
+    except _CONNECTOR_STATE_ERRORS as exc:
+        logger.warning("Connector source {} job {} settlement failed ({})", source_id, jid, type(exc).__name__)
+
+
 async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None:
     """Minimal worker that acknowledges and completes connector jobs.
 
@@ -1382,6 +1451,9 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 continue
             jid = int(job["id"]) if job.get("id") is not None else None
             lease_id = str(job.get("lease_id")) if job.get("lease_id") else None
+            pool = None
+            source_id = None
+            previous_source = None
             try:
                 # Process import job
                 payload: dict[str, Any] = job.get("payload") or {}
@@ -1503,6 +1575,19 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                 except Exception as settle_error:
                     # A fresh attempt can reclaim the same job and its source reservation.
                     logger.warning("File sync {} retry settlement failed: {}", jid, type(settle_error).__name__)
+            except asyncio.CancelledError:
+                if pool is not None and source_id is not None:
+                    await _settle_provider_attempt(
+                        jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id,
+                        source_id=source_id, previous_source=previous_source, failure=None,
+                    )
+                raise
+            except _CONNECTOR_PROVIDER_ERRORS as failure:
+                if pool is not None and source_id is not None:
+                    await _settle_provider_attempt(
+                        jm, pool, jid=jid, lease_id=lease_id, worker_id=worker_id,
+                        source_id=source_id, previous_source=previous_source, failure=failure,
+                    )
             except _CONNECTOR_NONCRITICAL_EXCEPTIONS as _e:
                 with contextlib.suppress(*_CONNECTOR_STATE_ERRORS):
                     if source_id:
@@ -1536,24 +1621,13 @@ async def start_connectors_worker(stop_event: asyncio.Event | None = None) -> as
 
 
 def _is_unauthorized(err: Exception) -> bool:
-    """Detect 401-like unauthorized errors from provider responses."""
-    status = None
-    try:
-        resp = getattr(err, "response", None)
-        if resp is not None:
-            status = getattr(resp, "status_code", None)
-            if status is None:
-                status = getattr(resp, "status", None)
-        if status is None:
-            status = getattr(err, "status_code", None)
-        if status is None:
-            status = getattr(err, "status", None)
-        if status is not None and int(status) == 401:
-            return True
-    except (AttributeError, TypeError, ValueError):
-        pass
-    msg = str(err).lower()
-    return "401" in msg or "unauthorized" in msg
+    """Use a structured provider status when available."""
+    status = _extract_error_status_code(err)
+    if status is not None:
+        return status == 401
+    # Older provider adapters report the status in their error message.
+    message = str(err).lower()
+    return "401" in message or "unauthorized" in message
 
 
 async def _unbound_change_in_source(
@@ -1594,7 +1668,7 @@ async def _unbound_change_in_source(
 
 
 async def _process_import_job(
-    jm,
+    jm: Any,
     jid: int,
     lease_id: str | None,
     worker_id: str,
@@ -1602,6 +1676,24 @@ async def _process_import_job(
     user_id: int,
     *,
     job_type: str = "import",
+) -> bool | None:
+    """Own the media handle for the complete attempt, including cancellation and acknowledgement."""
+    with contextlib.ExitStack() as resources:
+        return await _import_connector_source(
+            jm, jid, lease_id, worker_id, source_id, user_id, job_type=job_type, resources=resources,
+        )
+
+
+async def _import_connector_source(
+    jm,
+    jid: int,
+    lease_id: str | None,
+    worker_id: str,
+    source_id: int,
+    user_id: int,
+    *,
+    job_type: str,
+    resources: contextlib.ExitStack,
 ) -> bool | None:
     """Ingest a source and report whether Gmail acknowledged its own source reservation."""
     managed_gmail_ctx = _GMAIL_MANAGED_RUN_CONTEXT.get()
@@ -1661,30 +1753,22 @@ async def _process_import_job(
     conn = get_connector_by_name(provider)
 
     async def _attempt_with_refresh(call_coro, *args, **kwargs):
-        nonlocal acct
         try:
             return await call_coro(*args, **kwargs)
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as e:
-            if not _is_unauthorized(e):
+        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as err:
+            refresh = getattr(conn, "refresh_access_token", None)
+            refresh_token = acct["tokens"].get("refresh_token")
+            if not _is_unauthorized(err) or not refresh_token or not callable(refresh):
                 raise
-            # Try refresh if possible
-            rtok = (acct.get('tokens') or {}).get('refresh_token')
-            if not rtok:
+            new_tokens = await refresh(refresh_token)
+            if not new_tokens or not new_tokens.get("access_token"):
                 raise
-            try:
-                new_toks = None
-                if provider in {"drive", "onedrive", "notion", "gmail"} and hasattr(conn, "refresh_access_token"):
-                    new_toks = await conn.refresh_access_token(rtok)
-                if not new_toks or not new_toks.get('access_token'):
-                    raise
-                # Persist and update local token cache
-                async with pool.transaction() as db:
-                    await update_account_tokens(db, user_id, account_id, new_toks)
-                acct['tokens'].update(new_toks)
-                # Retry once
-                return await call_coro(*args, **kwargs)
-            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+            async with pool.transaction() as db:
+                saved = await update_account_tokens(db, user_id, account_id, new_tokens)
+            if not saved:
                 raise
+            acct["tokens"].update(new_tokens)
+            return await call_coro(*args, **kwargs)
 
     async def _renew_reference_manager_lease_until_stopped(stop_event: asyncio.Event) -> None:
         if not lease_id:
@@ -1711,6 +1795,7 @@ async def _process_import_job(
 
     # Prepare DB instance
     mdb = _create_connector_media_db(user_id)
+    resources.callback(_close_connector_media_db, mdb)
 
     gmail_sync_state_supported = bool(
         provider == "gmail"
@@ -1815,7 +1900,6 @@ async def _process_import_job(
                         "email_sync_runs_total",
                         labels=_email_sync_metric_labels(provider="gmail", status="skipped"),
                     )
-                    _close_connector_media_db(mdb)
                     return manage_gmail_source
 
             gmail_previous_cursor = _normalize_gmail_history_cursor((state or {}).get("cursor"))
@@ -1827,11 +1911,9 @@ async def _process_import_job(
                 cursor=gmail_previous_cursor,
             )
         except (_GmailSyncFailure, _GmailLeaseLost):
-            _close_connector_media_db(mdb)
             raise
         except _GMAIL_OPERATION_ERRORS:
             _mark_gmail_sync_failed(gmail_ctx, "checkpoint_start_failed")
-            _close_connector_media_db(mdb)
             raise _GmailSyncFailure("checkpoint_start_failed", {"processed": 0, "total": 0, "failed": 0},
                                     mailbox_error="checkpoint_start_failed") from None
     # Determine listing function
@@ -2082,7 +2164,6 @@ async def _process_import_job(
 
     try:
         if await _process_subscription_renewal():
-            _close_connector_media_db(mdb)
             return
         file_sync_counts, file_sync_state = await _process_file_sync_changes(
             pool=pool,
@@ -2141,15 +2222,6 @@ async def _process_import_job(
                         allowed_file_types=allowed_file_types,
                         max_bytes=max_bytes,
                     )
-                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-                    async with pool.transaction() as db:
-                        await upsert_source_sync_state(
-                            db,
-                            source_id=source_id,
-                            last_sync_failed_at=_utc_now_db_text(),
-                            last_error=str(exc),
-                        )
-                    raise
                 finally:
                     heartbeat_stop.set()
                     await heartbeat_task
@@ -2186,7 +2258,6 @@ async def _process_import_job(
                     lease_id=lease_id,
                     completion_token=lease_id,
                 )
-                _close_connector_media_db(mdb)
                 return
             bootstrap_file_sync_scan = provider in FILE_SYNC_PROVIDERS
             if bootstrap_file_sync_scan:
@@ -2221,7 +2292,7 @@ async def _process_import_job(
                         )
                     if provider == "drive":
                         items = await _enumerate_items()
-                except (asyncio.CancelledError, _FileSyncLeaseLost, _FileBootstrapIncomplete):
+                except (asyncio.CancelledError, _FileSyncLeaseLost, _FileBootstrapIncomplete, *_CONNECTOR_PROVIDER_ERRORS):
                     raise
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     raise _FileBootstrapIncomplete("Connector catalog enumeration failed") from exc
@@ -2528,8 +2599,12 @@ async def _process_import_job(
                 except (asyncio.CancelledError, _FileSyncLeaseLost):
                     raise
                 except Exception as e:
-                    if provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled:
-                        logger.warning(f"download failed for {provider}:{fid}: {e}")
+                    provider_error = isinstance(e, _CONNECTOR_PROVIDER_ERRORS)
+                    bootstrap = provider in FILE_SYNC_PROVIDERS and bootstrap_sync_storage_enabled
+                    if provider_error and (not bootstrap or not _retryable_provider_error(e)):
+                        raise
+                    if bootstrap:
+                        logger.warning("Connector download failed for {}:{} ({})", provider, fid, type(e).__name__)
                         failed += 1
                         retryable_files += 1
                         degraded += await _degrade_bootstrap_file_download_failure(
@@ -2675,26 +2750,24 @@ async def _process_import_job(
                 jid, result=counts, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id, enforce=True,
             ) is False:
                 raise _FileSyncLeaseLost
-            _close_connector_media_db(mdb)
             return
     except (asyncio.CancelledError, _FileSyncLeaseLost, _FileSyncIncomplete, _GmailSyncFailure, _GmailLeaseLost):
-        _close_connector_media_db(mdb)
         raise
     except Exception as e:
-        if provider in FILE_SYNC_PROVIDERS and job_type != "subscription_renewal":
-            _close_connector_media_db(mdb)
+        if (
+            provider in FILE_SYNC_PROVIDERS and job_type != "subscription_renewal"
+            and not isinstance(e, _CONNECTOR_PROVIDER_ERRORS)
+        ):
             raise _FileSyncIncomplete({
                 "processed": processed, "total": total, "failed": failed + 1,
                 "degraded": degraded, "deferred": deferred,
             }) from e
         if not isinstance(e, _GMAIL_OPERATION_ERRORS):
-            _close_connector_media_db(mdb)
             raise
         if provider == "gmail":
             _mark_gmail_sync_failed(gmail_ctx, "run_exception")
             if not manage_gmail_source:
                 _record_gmail_run_failure("run_exception")
-        _close_connector_media_db(mdb)
         if provider == "gmail":
             raise _GmailSyncFailure(
                 "run_exception", {"processed": processed, "total": total, "failed": failed, "degraded": degraded},
@@ -2732,7 +2805,6 @@ async def _process_import_job(
                     result_payload,
                 )
             except _GmailLeaseLost:
-                _close_connector_media_db(mdb)
                 raise
             except _GmailSyncFailure as exc:
                 gmail_failure_reason = str(exc)
@@ -2785,13 +2857,11 @@ async def _process_import_job(
         result_payload["reason"] = gmail_failure_reason
         if gmail_sync_errors:
             result_payload["item_errors"] = sorted(gmail_sync_errors)
-        _close_connector_media_db(mdb)
         raise _GmailSyncFailure(gmail_failure_detail or gmail_failure_reason, result_payload,
                                 mailbox_error=None if gmail_failure_reason == "source_reservation_lost" else gmail_failure_detail)
     # Complete job
     if provider != "gmail" or not manage_gmail_source:
         jm.complete_job(jid, result=result_payload, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
-    _close_connector_media_db(mdb)
     return provider == "gmail" and manage_gmail_source
 
 

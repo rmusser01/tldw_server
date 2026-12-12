@@ -874,10 +874,10 @@
     "params": 3,
     "reason": null
   },
-  "tldw_Server_API.app.services.connectors_worker:_process_import_job": {
-    "lines": 1444,
-    "params": 7,
-    "reason": null
+  "tldw_Server_API.app.services.connectors_worker:_import_connector_source": {
+    "lines": 1179,
+    "params": 8,
+    "reason": "Moved from tldw_Server_API.app.services.connectors_worker:_process_import_job (TASK-15721.1260). The new argument is the owned resource scope for cancellation and failure cleanup."
   },
   "tldw_Server_API.app.services.core_jobs_worker:run_chatbooks_core_jobs_worker": {
     "lines": 447,
