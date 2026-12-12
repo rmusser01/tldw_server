@@ -70,9 +70,9 @@ import {
 } from './notes-manager-utils'
 import { NOTES_TITLE_SUGGEST_STRATEGY_SETTING } from '@/services/settings/ui-settings'
 import { setSetting } from '@/services/settings/registry'
-import NotesServerUnavailableBanner from './NotesServerUnavailableBanner'
 import { flushSync } from 'react-dom'
 import { resolveKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
+import { RecoveryCallout } from '@/components/ui/state'
 
 // Headings and lists need the typography styles to be visible: Tailwind's
 // preflight resets <h2> to body text and removes list bullets. Matches the
@@ -933,6 +933,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     content.trim().length === 0 &&
     editorKeywords.length === 0
   const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
+  const notesUnavailableTitle = t('option:notesSearch.serverUnavailableTitle', {
+    defaultValue: 'Notes server unavailable'
+  })
+  const notesUnavailableMessage = t('option:notesSearch.serverUnavailableDescription', {
+    defaultValue:
+      'You can keep writing. Your edits are kept on this device and saved when the server is back.'
+  })
 
   return (
     <section
@@ -1050,10 +1057,35 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       />
       <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
         <div className="flex min-w-0 flex-1 flex-col">
-        <NotesServerUnavailableBanner
-          unavailable={notesServerUnavailable}
-          onRetry={onRetryServerUnavailable}
-        />
+        {/* Keep the live region mounted so updates are announced after an outage starts. */}
+        <span
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="notes-server-unavailable-announcement"
+        >
+          {notesServerUnavailable ? `${notesUnavailableTitle}. ${notesUnavailableMessage}` : ''}
+        </span>
+        {notesServerUnavailable && (
+          <RecoveryCallout
+            state="degraded"
+            className="mb-3 border-border p-3"
+            data-testid="notes-server-unavailable-banner"
+            title={notesUnavailableTitle}
+            message={notesUnavailableMessage}
+            primaryAction={
+              onRetryServerUnavailable
+                ? {
+                    label: t('option:notesSearch.retryConnection', {
+                      defaultValue: 'Retry connection'
+                    }),
+                    onClick: onRetryServerUnavailable
+                  }
+                : undefined
+            }
+          />
+        )}
         {saveUnavailableReason ? (
           <div
             className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-warn/50 bg-warn/10 px-3 py-2 text-xs text-warn"

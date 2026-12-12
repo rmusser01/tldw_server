@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter } from "react-router-dom"
@@ -26,6 +26,19 @@ function mount() {
 describe("recipient Chatbook library", () => {
   beforeEach(() => { transport.fetch.mockReset() })
 
+  it("uses the shared alert when the linked Chatbook list fails to load", async () => {
+    transport.fetch.mockImplementation(async (url: string) =>
+      url.endsWith("/linked-chatbooks")
+        ? reply({ detail: "Could not load shared Chatbooks" }, 503)
+        : reply({ items: [], total: 0 })
+    )
+    mount()
+
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
+    expect(alert).toHaveTextContent("Could not load shared Chatbooks")
+  })
+
   it("activates the authenticated owner preview and rechecks it after closing", async () => {
     let revoked = false
     transport.fetch.mockImplementation(async (url: string) => {
@@ -44,7 +57,10 @@ describe("recipient Chatbook library", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close preview" }))
     revoked = true
     fireEvent.click(open)
-    expect(await screen.findByText("Shared Chatbook unavailable")).toBeInTheDocument()
+    const dialog = await screen.findByRole("dialog", { name: link.name })
+    const alert = await within(dialog).findByRole("alert")
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
+    expect(alert).toHaveTextContent("Shared Chatbook unavailable")
     expect(screen.queryByText("Current owner description")).not.toBeInTheDocument()
   })
 

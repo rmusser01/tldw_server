@@ -13,6 +13,11 @@ import type { PdfDocumentProxy } from "@/hooks/document-workspace/usePdfSearch"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import { PdfSearch } from "../PdfSearch"
 
+vi.mock("@/design-system", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/design-system")>()),
+  UNAVAILABLE_STATE_LABEL: "Registry unavailable"
+}))
+
 const originalStore = useDocumentWorkspaceStore.getState()
 const originalScroll = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -83,6 +88,21 @@ afterAll(() => {
 })
 
 describe("PDF Find occurrences", () => {
+  it("uses the shared Unavailable label when indexing fails", async () => {
+    const documentProxy = {
+      numPages: 1,
+      getPage: vi.fn().mockRejectedValue(new Error("Unreadable test PDF"))
+    } as unknown as PdfDocumentProxy
+    render(<PdfSearch pdfDocumentRef={{ current: documentProxy }} />)
+
+    const label = await screen.findByText("Registry unavailable")
+    expect(label).toBeVisible()
+    expect(label).toHaveAttribute(
+      "title",
+      "Could not index this PDF. Close and reopen search to retry."
+    )
+  })
+
   it("moves the active match and scroll destination across items, characters and pages by keyboard", async () => {
     const user = userEvent.setup()
     textLayers.innerHTML = `<div data-page-number="1"><div class="react-pdf__Page__textContent">
