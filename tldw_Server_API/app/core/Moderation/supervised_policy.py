@@ -54,6 +54,7 @@ from tldw_Server_API.app.core.Moderation.governance_utils import (
 from tldw_Server_API.app.core.Moderation.moderation_service import (
     ModerationPolicy,
     PatternRule,
+    copy_overlay_rules,
 )
 
 _SUPERVISED_NONCRITICAL_EXCEPTIONS = (
@@ -368,7 +369,8 @@ class SupervisedPolicyEngine:
                     [entry[0].id for entry in entries],
                 )
 
-        merged_patterns = list(base_policy.block_patterns or []) + extra_rules
+        merged_patterns = copy_overlay_rules(base_policy.block_patterns or [])
+        merged_patterns.extend(extra_rules)
         return ModerationPolicy(
             enabled=True,  # force enabled for supervised accounts
             input_enabled=base_policy.input_enabled,
@@ -378,7 +380,9 @@ class SupervisedPolicyEngine:
             redact_replacement=base_policy.redact_replacement,
             per_user_overrides=base_policy.per_user_overrides,
             block_patterns=merged_patterns,
-            categories_enabled=base_policy.categories_enabled,
+            categories_enabled=(
+                base_policy.categories_enabled.copy() if base_policy.categories_enabled is not None else None
+            ),
         )
 
 
