@@ -208,6 +208,32 @@ def test_acp_session_new_success(client_user_only, stub_runner_client, tmp_path,
     assert isinstance(stub_runner_client.create_session_calls[0]["user_id"], int)
 
 
+def test_acp_session_new_returns_quota_shape_for_pending_creation(client_user_only, stub_runner_client, tmp_path):
+    """A pending allocation competes with a mounted request across personas."""
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp
+
+    store = asyncio.run(acp.get_acp_session_store())
+    store.configure_quotas(max_concurrent_per_user=1)
+
+    async def submit():
+        async with store.reserve_slots(1):
+            return await asyncio.to_thread(
+                client_user_only.post,
+                "/api/v1/acp/sessions/new",
+                json={"cwd": str(tmp_path), "persona_id": "persona-other"},
+            )
+
+    response = asyncio.run(submit())
+    assert response.status_code == 429
+    assert response.json()["detail"] == {
+        "code": "quota_exceeded",
+        "message": "Max concurrent sessions (1) exceeded",
+        "current": 1,
+        "limit": 1,
+    }
+    assert not stub_runner_client.create_session_calls
+
+
 def test_acp_session_new_forwards_tenancy_fields(client_user_only, stub_runner_client, tmp_path):
     resp = client_user_only.post(
         "/api/v1/acp/sessions/new",

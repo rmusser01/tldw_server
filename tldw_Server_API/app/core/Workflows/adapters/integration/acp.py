@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.exceptions import AdapterError
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content, resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.integration._config import ACPStageConfig
-from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
+from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore, get_acp_session_store
 
 _ACP_STAGE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -232,6 +232,8 @@ async def _verify_session_access(
 
 async def _register_workflow_session(
     *,
+    store: ACPSessionStore,
+    reservation_id: str,
     session_id: str,
     user_id: int,
     stage: str,
@@ -242,8 +244,8 @@ async def _register_workflow_session(
     workspace_group_id: str | None,
     scope_snapshot_id: str | None,
 ) -> None:
-    store = await get_acp_session_store()
     await store.register_session(
+        reservation_id=reservation_id,
         session_id=session_id,
         user_id=int(user_id),
         agent_type=agent_type or "custom",
@@ -370,16 +372,40 @@ async def run_acp_stage_adapter(config: dict[str, Any], context: dict[str, Any])
         cwd = _resolve_str_field(config, context, "cwd") or "/workspace"
         agent_type = _resolve_str_field(config, context, "agent_type")
         try:
-            session_id = await create_runner_session(
-                runner,
-                cwd=cwd,
-                agent_type=agent_type,
-                user_id=workflow_user_id,
-                persona_id=persona_id,
-                workspace_id=workspace_id,
-                workspace_group_id=workspace_group_id,
-                scope_snapshot_id=scope_snapshot_id,
-            )
+            store = await get_acp_session_store()
+            async with store.reserve_slots(workflow_user_id) as token:
+                session_id = await create_runner_session(
+                    runner,
+                    cwd=cwd,
+                    agent_type=agent_type,
+                    user_id=workflow_user_id,
+                    persona_id=persona_id,
+                    workspace_id=workspace_id,
+                    workspace_group_id=workspace_group_id,
+                    scope_snapshot_id=scope_snapshot_id,
+                )
+                try:
+                    await _register_workflow_session(
+                        store=store,
+                        reservation_id=token,
+                        session_id=str(session_id),
+                        user_id=workflow_user_id,
+                        stage=stage,
+                        cwd=cwd,
+                        agent_type=agent_type,
+                        persona_id=persona_id,
+                        workspace_id=workspace_id,
+                        workspace_group_id=workspace_group_id,
+                        scope_snapshot_id=scope_snapshot_id,
+                    )
+                except (Exception, asyncio.CancelledError) as exc:
+                    try:
+                        await asyncio.shield(runner.close_session(session_id))
+                    except _ACP_STAGE_NONCRITICAL_EXCEPTIONS:
+                        logger.warning("Unable to close unregistered workflow ACP session")
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    raise RuntimeError("Workflow ACP registration failed") from None
         except _ACP_STAGE_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(
                 "ACP stage adapter: session creation failed. "
@@ -402,26 +428,6 @@ async def run_acp_stage_adapter(config: dict[str, Any], context: dict[str, Any])
             return _maybe_raise_if_configured(result, bool(config.get("fail_on_error")))
         session_created = True
         context[session_context_key] = session_id
-        try:
-            await _register_workflow_session(
-                session_id=str(session_id),
-                user_id=workflow_user_id,
-                stage=stage,
-                cwd=cwd,
-                agent_type=agent_type,
-                persona_id=persona_id,
-                workspace_id=workspace_id,
-                workspace_group_id=workspace_group_id,
-                scope_snapshot_id=scope_snapshot_id,
-            )
-        except _ACP_STAGE_NONCRITICAL_EXCEPTIONS:
-            logger.warning(
-                "ACP stage adapter: failed to register workflow-created ACP session in store. "
-                "stage={} session_id={} user_id={}",
-                stage,
-                session_id,
-                workflow_user_id,
-            )
 
     access_allowed = await _verify_session_access(
         runner,

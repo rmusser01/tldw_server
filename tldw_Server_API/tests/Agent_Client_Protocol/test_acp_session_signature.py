@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.Workflows.adapters.integration import acp as stage
         "kwargs_only",
     ],
 )
-async def test_adapter_selects_signature_once(monkeypatch, caller, signature):
+async def test_adapter_selects_signature_once(monkeypatch, caller, signature, isolated_session_capacity):
     calls = []
     scope = {
         "workspace_id": "workspace",
@@ -97,7 +97,9 @@ async def test_adapter_selects_signature_once(monkeypatch, caller, signature):
     monkeypatch.setattr(blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
     monkeypatch.setattr(stage, "_register_workflow_session", AsyncMock())
     monkeypatch.setattr(stage, "_verify_session_access", AsyncMock(return_value=True))
-    monkeypatch.setattr(stage, "get_acp_session_store", lambda: AsyncMock())
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    monkeypatch.setattr(stage, "get_acp_session_store", AsyncMock(return_value=ACPSessionStore()))
     options = (
         scope
         if signature in ("internal", "scoped", "partial", "sandbox", "positional_scope", "kwargs_only")

@@ -14,11 +14,6 @@
     "params": 72,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.agent_orchestration:dispatch_run": {
-    "lines": 454,
-    "params": 4,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.audio.audio_streaming:websocket_audio_chat_stream": {
     "lines": 1732,
     "params": 2,

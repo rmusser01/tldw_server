@@ -7,13 +7,13 @@ Location: tldw_Server_API/app/core/Scheduler/handlers/acp.py
 """
 from __future__ import annotations
 
-import contextlib
 import time
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPResponseError, ACPTransportError
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import scheduled_session_slot
 from tldw_Server_API.app.core.Agent_Client_Protocol.session_creation import create_runner_session
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Scheduler.base.exceptions import PermanentTaskError
@@ -93,14 +93,20 @@ async def _run(payload: dict[str, Any], *, scheduled: bool) -> dict[str, Any]:
         if not isinstance(prompt, list) or any(not isinstance(part, dict) for part in prompt):
             raise ValueError("Invalid ACP prompt")
         runner = await get_runner_client()
-        session_id = await create_runner_session(
-            runner, cwd=payload.get("cwd", "/workspace"), user_id=owner_id, agent_type=payload.get("agent_type"),
-            persona_id=payload.get("persona_id"), workspace_id=payload.get("workspace_id"),
-            workspace_group_id=payload.get("workspace_group_id"), scope_snapshot_id=payload.get("scope_snapshot_id"),
-        )
-
-        # Send the prompt
-        result = await runner.prompt(session_id, prompt)
+        # Ephemeral runner sessions consume capacity until close but have no history row.
+        async with scheduled_session_slot(owner_id):
+            session_id = await create_runner_session(
+                runner, cwd=payload.get("cwd", "/workspace"), user_id=owner_id, agent_type=payload.get("agent_type"),
+                persona_id=payload.get("persona_id"), workspace_id=payload.get("workspace_id"),
+                workspace_group_id=payload.get("workspace_group_id"), scope_snapshot_id=payload.get("scope_snapshot_id"),
+            )
+            try:
+                result = await runner.prompt(session_id, prompt)
+            finally:
+                try:
+                    await runner.close_session(session_id)
+                except Exception:
+                    logger.warning("Failed to close temporary ACP runner session")
 
         usage = result.get("usage", {}) if isinstance(result, dict) else {}
         duration_ms = int((time.monotonic() - start) * 1000)
@@ -131,8 +137,3 @@ async def _run(payload: dict[str, Any], *, scheduled: bool) -> dict[str, Any]:
             "duration_ms": duration_ms,
             "error": str(exc),
         }
-    finally:
-        # Always attempt to close the session so resources are freed.
-        if session_id is not None:
-            with contextlib.suppress(Exception):
-                await runner.close_session(session_id)  # type: ignore[possibly-undefined]
