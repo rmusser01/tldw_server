@@ -302,7 +302,7 @@ def test_postgres_note_purge_publishes_an_id_only_tombstone_and_never_blocks(
         reason="retention_purged", sync_service=sync_service,
     )
 
-    assert blocked == NotePurgeResult(purged=True, tombstone_published=False)
+    assert blocked == NotePurgeResult(purged=True, tombstone_published=False, tombstone_queued=True)
     assert chacha_db.get_note_by_id("blocked-note", include_deleted=True) is None
     assert _notes_log(sync_service) == [("tombstone", "legacy-note", "applied")]
     # The first purge's record was published at once and is dropped; the blocked one waits.

@@ -3126,8 +3126,10 @@ class NotePurgeResponse(BaseModel):
         False,
         description=(
             "True when the purge published a Sync v2 tombstone, so synced devices delete their copies. "
-            "False without Sync, when the note was already tombstoned when it went to Trash, and when "
-            "Sync could not take it (a blocked dataset, a note another dataset holds, or a Sync failure)."
+            "False without Sync, when the note was already tombstoned when it went to Trash, for a note "
+            "another dataset holds, and when Sync could not take the tombstone now (a blocked dataset or "
+            "a Sync failure). In that last case the tombstone is queued with the purge and published "
+            "later, once Sync can take it; message says so."
         ),
     )
     message: str
@@ -3153,7 +3155,10 @@ class NotesTrashEmptyResponse(BaseModel):
     )
     sync_tombstone_published: bool = Field(
         False,
-        description="True when the purge published a Sync v2 tombstone for at least one note.",
+        description=(
+            "True when the purge published a Sync v2 tombstone for at least one note. A tombstone Sync "
+            "could not take now is queued with its purge and published later; message counts them."
+        ),
     )
     message: str
 
@@ -3163,13 +3168,20 @@ def _purge_sync_service(current_user: User) -> SyncV2Service | None:
     return _purge_sync_service_for_user(current_user.id)
 
 
-def _empty_trash_message(purged_count: int, *, published: bool, skipped_count: int, failed_count: int) -> str:
-    """Say what Empty Trash did, including the notes it left in Trash."""
+def _empty_trash_message(
+    purged_count: int, *, published: bool, skipped_count: int, failed_count: int, queued_count: int = 0
+) -> str:
+    """Say what Empty Trash did, including the notes it left in Trash and the deletions Sync will publish later."""
     if purged_count == 0 and skipped_count == 0 and failed_count == 0:
         return "Trash is already empty."
     parts = [f"Permanently deleted {purged_count} note(s) from Trash." if purged_count else "No notes were deleted."]
     if published:
         parts.append("Synced devices will delete their copies.")
+    if queued_count:
+        parts.append(
+            f"The deletion of {queued_count} note(s) is queued for Sync: synced devices will delete their "
+            "copies once Sync can publish it."
+        )
     if skipped_count:
         parts.append(f"{skipped_count} note(s) changed while Trash was being emptied and were left in Trash.")
     if failed_count:
@@ -3193,8 +3205,9 @@ async def empty_notes_trash(
 
     With Sync v2 active, each note is purged under decision 28 of #3101: a note
     Sync never saw is published as an id-only tombstone, a note the log already
-    tombstoned publishes nothing, and Sync never makes the purge fail. Earlier
-    revisions stay in the Sync log (ADR-142 §5). A note that changed meanwhile
+    tombstoned publishes nothing, and Sync never makes the purge fail; a
+    tombstone Sync cannot take now is queued with its purge and published later
+    (decision 35). Earlier revisions stay in the Sync log (ADR-142 §5). A note that changed meanwhile
     is left in Trash (`skipped_count`), and so is one whose delete failed
     (`failed_count`); the others are still deleted.
     """
@@ -3220,6 +3233,7 @@ async def empty_notes_trash(
                 published=published,
                 skipped_count=len(result.skipped_ids),
                 failed_count=len(result.failed_ids),
+                queued_count=len(result.queued_ids),
             ),
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -8084,8 +8098,10 @@ async def purge_note(
     a stale `expected-version`, it answers 409. With Sync v2 active, the purge
     follows decision 28 of #3101: a note Sync never saw, or one the log still
     holds live, is published as a tombstone; a note the log already tombstoned
-    publishes nothing; Sync never makes the purge fail. Earlier revisions stay in
-    the Sync log (ADR-142 §5).
+    publishes nothing; Sync never makes the purge fail. A tombstone Sync cannot
+    take now (a blocked dataset, a Sync failure) is queued with the purge and
+    published later (decision 35 of #3101). Earlier revisions stay in the Sync
+    log (ADR-142 §5).
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -8110,6 +8126,10 @@ async def purge_note(
         msg = "Note permanently deleted."
         if result.tombstone_published:
             msg += " Synced devices will delete their copies."
+        elif result.tombstone_queued:
+            msg += (
+                " Its deletion is queued for Sync: synced devices will delete their copies once Sync can publish it."
+            )
         return NotePurgeResponse(
             purged=True,
             note_id=note_id,

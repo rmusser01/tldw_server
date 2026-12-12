@@ -81,11 +81,16 @@ class NotePurgeResult:
         tombstone_published: A Sync tombstone was published for the purge.
         deferred: The note needs a tombstone Sync cannot take now, and the
             caller asked to wait (``defer_unpublished``); it stays in Trash.
+        tombstone_queued: The purge went ahead unpublished and recorded its
+            tombstone in the Sync outbox. The drain publishes it once Sync can
+            take it (decision 35), or drops it when the dataset does not hold
+            the note (another dataset of the owner does).
     """
 
     purged: bool
     tombstone_published: bool
     deferred: bool = False
+    tombstone_queued: bool = False
 
 
 @dataclass(slots=True)
@@ -95,6 +100,7 @@ class NotesTrashPurgeResult:
     Attributes:
         purged_ids: Notes permanently deleted.
         published_ids: Purged notes whose Sync tombstone was published.
+        queued_ids: Purged notes whose Sync tombstone waits in the outbox.
         skipped_ids: Notes left alone: gone, restored, or changed since they
             were listed.
         failed_ids: Notes left in Trash because their purge raised. Each is
@@ -105,6 +111,7 @@ class NotesTrashPurgeResult:
 
     purged_ids: list[str] = field(default_factory=list)
     published_ids: list[str] = field(default_factory=list)
+    queued_ids: list[str] = field(default_factory=list)
     skipped_ids: list[str] = field(default_factory=list)
     failed_ids: list[str] = field(default_factory=list)
     deferred_ids: list[str] = field(default_factory=list)
@@ -113,6 +120,7 @@ class NotesTrashPurgeResult:
         """Add another run's note ids to this one."""
         self.purged_ids.extend(other.purged_ids)
         self.published_ids.extend(other.published_ids)
+        self.queued_ids.extend(other.queued_ids)
         self.skipped_ids.extend(other.skipped_ids)
         self.failed_ids.extend(other.failed_ids)
         self.deferred_ids.extend(other.deferred_ids)
@@ -293,6 +301,8 @@ def purge_trashed_notes(
         result.purged_ids.append(note_id)
         if outcome.tombstone_published:
             result.published_ids.append(note_id)
+        if outcome.tombstone_queued:
+            result.queued_ids.append(note_id)
     return result
 
 
@@ -399,7 +409,8 @@ def _purge_with_sync(
     else:
         if not enrolled:
             # Sync never saw the note: it is purged, and published by id unless that was not possible.
-            return NotePurgeResult(purged=True, tombstone_published=bool(published))
+            # Its outbox record was written with the purge; unpublished, it waits for the drain.
+            return NotePurgeResult(purged=True, tombstone_published=bool(published), tombstone_queued=not published)
 
     try:
         state = _server_origin.default_dataset_object_state(
@@ -637,7 +648,8 @@ def _purge_unpublished(
     waits = exc is not None and not isinstance(exc, SyncServerOriginMutationNotSupportedError)
     queued = outbox if waits else None
     _log_unpublished(note_id, exc, queued=queued is not None)
-    return NotePurgeResult(purged=_purge_row(db, note_id, expected_version, outbox=queued), tombstone_published=False)
+    purged = _purge_row(db, note_id, expected_version, outbox=queued)
+    return NotePurgeResult(purged=purged, tombstone_published=False, tombstone_queued=purged and queued is not None)
 
 
 def _changed_during_purge(note_id: str) -> ConflictError:

@@ -66,6 +66,11 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unenrolled_delete import _drain, _o
 pytestmark = pytest.mark.integration
 
 NOTE = "notes.note"
+PUBLISHED_MESSAGE = "Note permanently deleted. Synced devices will delete their copies."
+QUEUED_MESSAGE = (
+    "Note permanently deleted. Its deletion is queued for Sync: synced devices will delete their copies "
+    "once Sync can publish it."
+)
 
 
 class _NoopRateLimiter:
@@ -230,6 +235,7 @@ def test_purging_a_note_sync_never_saw_publishes_one_id_only_tombstone(
     assert purged.status_code == 200, purged.text
     body = purged.json()
     assert (body["purged"], body["sync_retention_active"], body["sync_tombstone_published"]) == (True, True, True)
+    assert body["message"] == PUBLISHED_MESSAGE
     assert chacha_db.get_note_by_id("legacy-note", include_deleted=True) is None
     assert _log(sync_service) == [(NOTE, "tombstone", "legacy-note", "applied")]
     (tombstone,) = _pull(sync_service, THIRD)
@@ -303,6 +309,7 @@ def test_purging_a_note_trashed_through_the_log_publishes_nothing(
 
     assert purged.status_code == 200, purged.text
     assert purged.json()["sync_tombstone_published"] is False
+    assert purged.json()["message"] == "Note permanently deleted."
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
     assert _log(sync_service) == before
     assert _note_entries(sync_service, note_id) == [
@@ -684,8 +691,10 @@ def test_a_blocked_dataset_still_takes_the_purge_and_publishes_its_tombstone_onc
     assert _log(sync_service) == before
     assert _blocker(sync_service).conflict_id == "conflict-unresolved"
     if case == "tombstoned_in_the_log":
+        assert purged.json()["message"] == "Note permanently deleted."
         assert _outbox(chacha_db) == []
         return
+    assert purged.json()["message"] == QUEUED_MESSAGE
     assert _outbox(chacha_db) == [(NOTE, note_id, "tombstone", "pending")]
     assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(pending=1)
     assert _log(sync_service) == before
@@ -705,6 +714,28 @@ def test_a_blocked_dataset_still_takes_the_purge_and_publishes_its_tombstone_onc
         "tombstone",
         note_id,
     )
+
+
+def test_empty_trash_under_a_blocked_dataset_says_which_deletions_wait_for_sync(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """Two notes wait in the outbox; the one the log already tombstoned needs nothing."""
+    for case in _TRASH_CASES:
+        _in_trash(notes_client, chacha_db, case)
+    _block_dataset(sync_service)
+
+    emptied = notes_client.post("/api/v1/notes/trash/empty")
+
+    assert emptied.status_code == 200, emptied.text
+    body = emptied.json()
+    assert (body["purged_count"], body["sync_tombstone_published"]) == (3, False)
+    assert body["message"] == (
+        "Permanently deleted 3 note(s) from Trash. The deletion of 2 note(s) is queued for Sync: "
+        "synced devices will delete their copies once Sync can publish it."
+    )
+    assert len(_outbox(chacha_db)) == 2
 
 
 @pytest.mark.parametrize("failure", ["append", "fence"])
@@ -732,6 +763,7 @@ def test_a_purge_whose_tombstone_sync_could_not_record_is_published_by_the_next_
 
     assert purged.status_code == 200, purged.text
     assert purged.json()["sync_tombstone_published"] is False
+    assert purged.json()["message"] == QUEUED_MESSAGE
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
     assert _note_entries(sync_service, note_id) == entries_before
     assert _outbox(chacha_db) == [(NOTE, note_id, "tombstone", "pending")]
