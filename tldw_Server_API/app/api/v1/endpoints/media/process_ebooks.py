@@ -17,6 +17,7 @@ from fastapi import (
 from loguru import logger
 from starlette.responses import JSONResponse
 
+from tldw_Server_API.app.api.v1.API_Deps import validations_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_headers, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -236,7 +237,7 @@ async def process_ebooks_endpoint(
         validator: FileValidator = getattr(
             media_mod,
             "file_validator_instance",
-            FileValidator(),
+            validations_deps.file_validator_instance,
         )
 
         # ---- Handle uploads via shared input_sourcing helper ----
