@@ -1669,9 +1669,17 @@ async def rag_implicit_feedback(
             message_id=request.message_id,
             dwell_ms=request.dwell_ms,
         )
-    except Exception as e:  # noqa: BLE001 - feedback should surface as 400
-        logger.warning(f"Failed to record implicit feedback: {e}")
-        raise HTTPException(status_code=400, detail="Could not record feedback") from e
+    except _analytics_system.PersonalizationPersistenceError:
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not save personalization feedback",
+                headers={"Retry-After": "1"},
+            )
+        )
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
+        logger.warning("Failed to record implicit feedback")
+        raise_detached_error(HTTPException(status_code=400, detail="Could not record feedback"))
     else:
         return {"ok": True}
 

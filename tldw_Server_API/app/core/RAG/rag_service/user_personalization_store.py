@@ -11,15 +11,23 @@ This avoids cross-tenant leakage by isolating data per user.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import tempfile
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
+    _acquire_platform_file_lock,
+    _release_platform_file_lock,
+)
 
 
 @dataclass
@@ -37,8 +45,107 @@ def _empty_store() -> dict[str, Any]:
     return {"priors": {}, "events": {}, "pairs": {}, "event_log": []}
 
 
+_PERSISTENCE_FAILURES = (OSError, ValueError, TypeError, RuntimeError, AttributeError, OverflowError)
+_LOCK_TIMEOUT = 2.0
+
+
+@contextlib.contextmanager
+def _event_lock(path: Path) -> Iterator[None]:
+    """Lock a stable sidecar, since each publication replaces the data inode."""
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path.with_suffix(".lock"), flags, 0o600)
+    try:
+        deadline = time.monotonic() + _LOCK_TIMEOUT
+        while True:
+            try:
+                _acquire_platform_file_lock(fd)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Personalization store busy") from None
+                time.sleep(min(remaining, 0.01))
+        try:
+            yield
+        finally:
+            # A cleanup error cannot undo os.replace. Returning failure now invites a duplicate retry.
+            try:
+                _release_platform_file_lock(fd)
+            except OSError:
+                logger.warning("Failed releasing personalization lock")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            logger.warning("Failed closing personalization lock")
+
+
+def _read(path: Path) -> dict[str, Any]:
+    """Fill in missing legacy fields, refusing to overwrite damaged history."""
+    try:
+        stream = path.open("r", encoding="utf-8")
+    except FileNotFoundError:
+        return _empty_store()
+    with stream:
+        data = json.load(stream)
+    if not isinstance(data, dict):
+        raise ValueError("Invalid personalization data")
+    for name, default in _empty_store().items():
+        if not isinstance(data.setdefault(name, default), type(default)):
+            raise ValueError("Invalid personalization field")
+    return data
+
+
+def _publish(path: Path, data: dict[str, Any]) -> None:
+    """Publish only complete, flushed JSON from the owner's directory."""
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=".rag_personalization-",
+        suffix=".tmp",
+        delete=False,
+    )
+    published = False
+    try:
+        with temporary:
+            json.dump(data, temporary, allow_nan=False)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.replace(temporary.name, path)
+        published = True
+    finally:
+        if not published:
+            Path(temporary.name).unlink(missing_ok=True)
+
+
+def _apply_event(data: dict[str, Any], event: dict[str, Any], impression: list[str]) -> None:
+    """Change a private candidate snapshot, preserving the original scoring and pair semantics."""
+    kind, doc_id = event["event_type"], event["doc_id"]
+    events = data["events"]
+    events[kind] = int(events.get(kind, 0)) + 1
+    if doc_id:
+        prior = data["priors"].setdefault(doc_id, {"corpus": event["corpus"]})
+        prior["score"] = min(5.0, float(prior.get("score", 0.0)) + (0.1 if kind == "expand" else 0.2))
+        prior["last_updated"] = event["ts"]
+        if event["corpus"]:
+            prior["corpus"] = event["corpus"]
+        if kind in {"click", "copy"}:
+            for other in impression:
+                if other == doc_id:
+                    break
+                key = f"{doc_id}|{other}"
+                data["pairs"][key] = int(data["pairs"].get(key, 0)) + 1
+    data["event_log"].append(event)
+    del data["event_log"][:-_MAX_EVENT_LOG]
+
+
 class UserPersonalizationStore:
-    def __init__(self, user_id: str | None) -> None:
+    """Read a scoring snapshot and merge each new event with the latest committed history."""
+
+    def __init__(self, user_id: str | None, *, load_snapshot: bool = True) -> None:
         base = DatabasePaths.get_user_base_directory(user_id).resolve(strict=False)
         self.path = (base / "rag_personalization.json").resolve(strict=False)
         try:
@@ -46,36 +153,13 @@ class UserPersonalizationStore:
         except ValueError as exc:
             raise ValueError("personalization path escapes user directory") from exc
         base.mkdir(parents=True, exist_ok=True)
-        # Use the sanitized directory name as the canonical user id for storage/logging.
         self.user_id = self.path.parent.name
-        self._data: dict[str, Any] = {}
-        self._load()
-
-    def _load(self) -> None:
-        try:
-            if self.path.exists():
-                with self.path.open("r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    self._data = data
-                else:
-                    self._data = _empty_store()
-            else:
-                self._data = _empty_store()
-            self._data.setdefault("priors", {})
-            self._data.setdefault("events", {})
-            self._data.setdefault("pairs", {})
-            self._data.setdefault("event_log", [])
-        except Exception:
-            logger.warning("Failed loading personalization data")
-            self._data = _empty_store()
-
-    def _save(self) -> None:
-        try:
-            with self.path.open("w", encoding="utf-8") as f:
-                json.dump(self._data, f)
-        except Exception:
-            logger.debug("Failed saving personalization")
+        self._data = _empty_store()
+        if load_snapshot:
+            try:
+                self._data = _read(self.path)
+            except _PERSISTENCE_FAILURES:
+                logger.warning("Failed loading personalization data")
 
     def record_event(
         self,
@@ -91,56 +175,32 @@ class UserPersonalizationStore:
         message_id: str | None = None,
         dwell_ms: int | None = None,
         query: str | None = None,
-    ) -> None:
-        now = time.time()
-        # Count events
-        evt = self._data.setdefault("events", {})
-        evt[event_type] = int(evt.get(event_type, 0)) + 1
-        # Update priors modestly
-        if doc_id:
-            priors: dict[str, dict[str, Any]] = self._data.setdefault("priors", {})
-            cur: dict[str, Any] = priors.get(doc_id) or {"score": 0.0, "last_updated": 0.0, "corpus": corpus}
-            cur["score"] = min(5.0, float(cur.get("score", 0.0)) + (0.1 if event_type == "expand" else 0.2))
-            cur["last_updated"] = now
-            if corpus:
-                cur["corpus"] = corpus
-            priors[doc_id] = cur
-        # Pairwise updates: clicked doc wins over docs ranked above but not clicked
-        if event_type in {"click", "copy"} and doc_id and impression:
-            pairs: dict[str, int] = self._data.setdefault("pairs", {})
-            for other in impression:
-                if other == doc_id:
-                    break  # only compare with items above in the list
-                key = f"{doc_id}|{other}"
-                pairs[key] = int(pairs.get(key, 0)) + 1
-
-        impression_list = list(impression or [])
-        if len(impression_list) > _MAX_LIST_ITEMS:
-            impression_list = impression_list[:_MAX_LIST_ITEMS]
-        chunk_list = list(chunk_ids or [])
-        if len(chunk_list) > _MAX_LIST_ITEMS:
-            chunk_list = chunk_list[:_MAX_LIST_ITEMS]
-
-        event_log = self._data.setdefault("event_log", [])
-        event_log.append(
-            {
-                "ts": now,
-                "event_type": event_type,
-                "doc_id": doc_id,
-                "chunk_ids": chunk_list,
-                "rank": rank,
-                "dwell_ms": dwell_ms,
-                "session_id": session_id,
-                "conversation_id": conversation_id,
-                "message_id": message_id,
-                "corpus": corpus,
-                "query": query,
-                "impression_list": impression_list,
-            }
-        )
-        if len(event_log) > _MAX_EVENT_LOG:
-            self._data["event_log"] = event_log[-_MAX_EVENT_LOG:]
-        self._save()
+    ) -> bool:
+        """Return True only when this event has been published."""
+        try:
+            with _event_lock(self.path):
+                data = _read(self.path)
+                event = {
+                    "ts": time.time(),
+                    "event_type": event_type,
+                    "doc_id": doc_id,
+                    "chunk_ids": (chunk_ids or [])[:_MAX_LIST_ITEMS],
+                    "rank": rank,
+                    "dwell_ms": dwell_ms,
+                    "session_id": session_id,
+                    "conversation_id": conversation_id,
+                    "message_id": message_id,
+                    "corpus": corpus,
+                    "query": query,
+                    "impression_list": (impression or [])[:_MAX_LIST_ITEMS],
+                }
+                _apply_event(data, event, impression or [])
+                _publish(self.path, data)
+                self._data = data
+        except _PERSISTENCE_FAILURES:
+            logger.warning("Failed saving personalization")
+            return False
+        return True
 
     def get_prior(self, doc_id: str) -> float:
         try:
@@ -192,5 +252,7 @@ class UserPersonalizationStore:
                 boosted.append(d)
         # Keep ordering by updated score
         with contextlib.suppress(Exception):
-            boosted.sort(key=lambda x: getattr(x, "score", x.get("score", 0.0) if isinstance(x, dict) else 0.0), reverse=True)
+            boosted.sort(
+                key=lambda x: getattr(x, "score", x.get("score", 0.0) if isinstance(x, dict) else 0.0), reverse=True
+            )
         return boosted
