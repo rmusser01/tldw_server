@@ -1,27 +1,23 @@
-"""Audio processing adapters.
-
-This module includes adapters for audio processing operations:
-- audio_normalize: Normalize audio levels
-- audio_concat: Concatenate audio files
-- audio_trim: Trim audio files
-- audio_convert: Convert audio format
-- audio_extract: Extract audio from video
-- audio_mix: Mix multiple audio tracks
-"""
+"""FFmpeg audio transforms for catalog and legacy workflow definitions."""
 
 from __future__ import annotations
 
+import mimetypes
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
+from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     resolve_artifacts_dir,
     resolve_workflow_file_path,
+    resolve_workflow_file_uri,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.audio._config import (
@@ -34,29 +30,215 @@ from tldw_Server_API.app.core.Workflows.adapters.audio._config import (
 )
 from tldw_Server_API.app.core.Workflows.subprocess_utils import run_checked_async
 
-_AUDIO_PROCESSING_PATH_EXCEPTIONS = (
-    AttributeError,
-    OSError,
-    RuntimeError,
-    TypeError,
-    ValueError,
-)
+# Both .opus and .ogg use Ogg Opus, including on FFmpeg builds without libvorbis.
+_CODECS = {
+    "mp3": "libmp3lame",
+    "wav": "pcm_s16le",
+    "opus": "libopus",
+    "ogg": "libopus",
+    "flac": "flac",
+    "aac": "aac",
+    "m4a": "aac",
+}
+_PATH_ERRORS = (AdapterError, AttributeError, OSError, RuntimeError, TypeError, ValueError)
 
-_AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS = (
-    AssertionError,
-    AttributeError,
-    ConnectionError,
-    ImportError,
-    KeyError,
-    LookupError,
-    OSError,
-    RuntimeError,
-    TimeoutError,
-    TypeError,
-    ValueError,
-    subprocess.CalledProcessError,
-    subprocess.TimeoutExpired,
-)
+
+def _inputs(step: str, config: dict[str, Any], context: dict[str, Any]) -> list[Path]:
+    """Resolve every selected input, preserving its position relative to mix gains."""
+    previous = context.get("prev") or context.get("last")
+    if not isinstance(previous, dict):
+        previous = {}
+    multi = step in {"concat", "mix"}
+    canonical = "files" if multi else "file_uri"
+    if multi:
+        raw = config.get("files") or config.get("input_paths") or previous.get("audio_paths") or previous.get("paths")
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            return []
+    else:
+        primary = "video_path" if step == "extract" else "audio_path"
+        value = (
+            config.get("file_uri")
+            or config.get("input_path")
+            or previous.get(primary)
+            or previous.get("output_path")
+            or previous.get("path")
+        )
+        if not value:
+            return []
+        raw = [value]
+
+    result = []
+    for value in raw:
+        if not isinstance(value, (str, Path)) or not value:
+            raise ValueError("Invalid input")
+        rendered = apply_template_to_string(str(value), context) or str(value)
+        if config.get(canonical) or rendered.startswith("file://"):
+            result.append(resolve_workflow_file_uri(unquote(rendered), context, config))
+        else:
+            result.append(resolve_workflow_file_path(rendered, context, config))
+    return result
+
+
+def _destination(step: str, source: Path, config: dict[str, Any], context: dict[str, Any]) -> Path:
+    """Keep legacy filenames and defaults, using the catalog extension for URI steps."""
+    explicit = config.get("output_path") if step in {"normalize", "concat"} else None
+    fmt = config.get("output_format") or config.get("format")
+    if explicit:
+        rendered = apply_template_to_string(str(explicit), context) or str(explicit)
+        output = resolve_workflow_file_path(rendered, context, config)
+        if fmt and output.suffix.lower() != f".{fmt}":
+            raise ValueError("Output extension conflicts with format")
+        return output
+
+    if not fmt and not config.get("file_uri") and step in {"normalize", "trim"}:
+        fmt = source.suffix.lstrip(".").lower()
+    fmt = fmt or "mp3"
+    if fmt not in _CODECS:
+        raise ValueError("Unsupported output format")
+    stem = {
+        "normalize": f"normalized_{source.stem}",
+        "trim": f"trimmed_{source.stem}",
+        "concat": "concatenated",
+        "mix": "mixed",
+    }.get(step, source.stem)
+    step_id = str(context.get("step_run_id") or f"audio_{step}_{uuid4().hex}")
+    return resolve_artifacts_dir(step_id) / f"{stem}.{fmt}"
+
+
+def _time(config: dict[str, Any], key: str, default: str | None = None) -> str | None:
+    """Convert validated catalog milliseconds exactly, retaining legacy FFmpeg timestamps."""
+    ms = config.get(f"{key}_ms")
+    if ms is None:
+        return config.get(key, default)
+    seconds, remainder = divmod(ms, 1000)
+    return f"{seconds}.{remainder:03d}".rstrip("0").rstrip(".")
+
+
+def _track_filter(step: str, count: int, config: dict[str, Any]) -> str:
+    """Use ordered audio streams instead of an unescaped temporary concat playlist."""
+    streams = [f"[{i}:a:0]" for i in range(count)]
+    if step == "mix":
+        gains = config.get("volumes")
+        if gains is None:
+            return "".join(streams) + f"amix=inputs={count}:duration=longest"
+        if len(gains) != count:
+            raise ValueError("Expected one volume per track")
+        labels = [f"[v{i}]" for i in range(count)]
+        stages = [f"{streams[i]}volume={gains[i]}{labels[i]}" for i in range(count)]
+        stages.append("".join(labels) + f"amix=inputs={count}:duration=longest")
+        return ";".join(stages)
+
+    if not config.get("crossfade_ms"):
+        return "".join(streams) + f"concat=n={count}:v=0:a=1"
+    fade = _time(config, "crossfade")
+    graph = f"{streams[0]}{streams[1]}acrossfade=d={fade}"
+    for i in range(2, count):
+        graph += f"[out{i}];[out{i}]{streams[i]}acrossfade=d={fade}"
+    return graph
+
+
+def _command_options(
+    step: str, inputs: list[Path], output: Path, config: dict[str, Any]
+) -> tuple[list[str], dict[str, Any]]:
+    """Validate the worker's raw dictionary before interpolating numeric filter arguments."""
+    fmt = output.suffix[1:].lower()
+    spec = registry.get_spec(f"audio_{step}")
+    raw = dict(config, output_format=fmt)
+    if len(inputs) > 1:
+        raw["files"] = [str(p) for p in inputs]
+    else:
+        raw["file_uri"] = str(inputs[0])
+    if step == "normalize" and "target_lufs" not in config:
+        raw["target_lufs"] = config.get("target_loudness", -16 if config.get("file_uri") else -23)
+    # Exclude unset defaults so a legacy start value wins over the catalog's default start_ms.
+    options = spec.config_model.model_validate(raw).model_dump(exclude_unset=True)
+    flags = ["-vn"]
+    result = {}
+    if step in {"mix", "concat"}:
+        graph = _track_filter(step, len(inputs), options)
+        flags.extend(["-filter_complex", graph + "[audio]", "-map", "[audio]"])
+        result["track_count" if step == "mix" else "file_count"] = len(inputs)
+    else:
+        flags.extend(["-map", "0:a:0"])
+
+    if step == "normalize":
+        target = options["target_lufs"]
+        peak = options.get("true_peak_dbfs", -1.5)
+        lra = options.get("lra", 11)
+        loudnorm = f"loudnorm=I={target}:TP={peak}:LRA={lra}"
+        if fmt == "mp3":
+            # Short silent clips can produce non-finite floats that abort libmp3lame.
+            loudnorm += ",aresample=48000,aformat=sample_fmts=s16"
+        flags.extend(["-af", loudnorm, "-ar", "48000"])
+        result["target_loudness"] = target
+    if step in {"trim", "extract"}:
+        start = _time(options, "start", "0")
+        end = _time(options, "end")
+        duration = _time(options, "duration") if step == "trim" else None
+        flags.extend(["-ss", str(start)])
+        if end is not None:
+            flags.extend(["-to", str(end)])
+        elif duration is not None:
+            flags.extend(["-t", str(duration)])
+        if step == "trim":
+            result.update(start=start, end=end or duration)
+    if step == "convert":
+        for field, flag in (("bitrate", "-b:a"), ("sample_rate", "-ar"), ("channels", "-ac")):
+            if options.get(field) is not None:
+                flags.extend([flag, str(options[field])])
+    if step in {"convert", "extract"}:
+        result["format"] = fmt
+    flags.extend(["-acodec", _CODECS[fmt]])
+    return flags, result
+
+
+async def _process(step: str, success_key: str, config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Own the command and its partial output until it completes or is reaped."""
+    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+        return {"__status__": "cancelled"}
+
+    multi = step in {"mix", "concat"}
+    try:
+        inputs = _inputs(step, config, context)
+    except _PATH_ERRORS:
+        return {"error": "insufficient_valid_paths" if multi else "input_path_error", success_key: False}
+    if not inputs:
+        return {"error": "need_at_least_2_files" if multi else "missing_input_path", success_key: False}
+
+    error = f"audio_{step}_error"
+    try:
+        output = _destination(step, inputs[0], config, context)
+        flags, details = _command_options(step, inputs, output, config)
+        timeout = 600 if multi else 300
+        requested_timeout = int(config.get("timeout_seconds") or 0)
+        if requested_timeout > 0:
+            timeout = min(timeout, requested_timeout)
+        cmd = ["ffmpeg", "-nostdin", "-y"]
+        for path in inputs:
+            cmd.extend(["-i", str(path)])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".encoding-") as staging:
+            partial = Path(staging) / output.name
+            await run_checked_async([*cmd, *flags, str(partial)], timeout=timeout, discard_output=True)
+            partial.replace(output)
+
+        if callable(context.get("add_artifact")) and (step in {"normalize", "concat"} or config.get("save_artifact")):
+            context["add_artifact"](
+                type="audio",
+                uri=output.absolute().as_uri(),
+                size_bytes=output.stat().st_size,
+                mime_type=mimetypes.guess_type(output.name)[0],
+            )
+        return {"output_path": str(output), success_key: True, **details}
+    except subprocess.TimeoutExpired:
+        if step == "normalize":
+            error = "ffmpeg_timeout"
+    except subprocess.CalledProcessError:
+        if step == "normalize":
+            error = "ffmpeg_error"
+    except (AdapterError, OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+        logger.warning("Workflow audio {} failed ({})", step, type(exc).__name__)
+    return {"error": error, success_key: False}
 
 
 @registry.register(
@@ -68,81 +250,8 @@ _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS = (
     tags=["audio"],
 )
 async def run_audio_normalize_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Normalize audio volume levels using ffmpeg.
-
-    Config:
-      - input_path: str (templated) - Input audio file path
-      - output_path: str (optional) - Output file path (auto-generated if not provided)
-      - target_loudness: float = -23 - Target loudness in LUFS
-    Output:
-      - {"output_path": str, "normalized": bool}
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-        return {"__status__": "cancelled"}
-
-    input_path = config.get("input_path") or ""
-    if isinstance(input_path, str):
-        input_path = _tmpl(input_path, context) or input_path
-
-    if not input_path:
-        prev = context.get("prev") or context.get("last") or {}
-        if isinstance(prev, dict):
-            input_path = prev.get("audio_path") or prev.get("output_path") or prev.get("path") or ""
-
-    if not input_path:
-        return {"error": "missing_input_path", "normalized": False}
-
-    try:
-        resolved_input = resolve_workflow_file_path(input_path, context, config)
-    except _AUDIO_PROCESSING_PATH_EXCEPTIONS:
-        return {"error": "input_path_error", "normalized": False}
-
-    target_loudness = float(config.get("target_loudness", -23))
-
-    # Generate output path
-    output_path = config.get("output_path")
-    if output_path:
-        output_path = _tmpl(output_path, context) if isinstance(output_path, str) else output_path
-    else:
-        step_run_id = str(context.get("step_run_id") or f"audio_norm_{int(time.time() * 1000)}")
-        art_dir = resolve_artifacts_dir(step_run_id)
-        art_dir.mkdir(parents=True, exist_ok=True)
-        output_path = str(art_dir / f"normalized_{resolved_input.name}")
-
-    try:
-        # Two-pass loudnorm filter
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(resolved_input),
-            "-af",
-            f"loudnorm=I={target_loudness}:TP=-1.5:LRA=11",
-            "-ar",
-            "48000",
-            str(output_path),
-        ]
-        await run_checked_async(cmd, timeout=300)
-
-        if callable(context.get("add_artifact")):
-            context["add_artifact"](
-                type="audio",
-                uri=f"file://{output_path}",
-                size_bytes=Path(output_path).stat().st_size if Path(output_path).exists() else None,
-                mime_type="audio/mpeg",
-            )
-
-        return {"output_path": output_path, "normalized": True, "target_loudness": target_loudness}
-
-    except subprocess.TimeoutExpired:
-        return {"error": "ffmpeg_timeout", "normalized": False}
-    except subprocess.CalledProcessError:
-        return {"error": "ffmpeg_error", "normalized": False}
-    except _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Audio normalize error")
-        return {"error": "audio_normalize_error", "normalized": False}
+    """Normalize audio volume levels using ffmpeg."""
+    return await _process("normalize", "normalized", config, context)
 
 
 @registry.register(
@@ -154,103 +263,8 @@ async def run_audio_normalize_adapter(config: dict[str, Any], context: dict[str,
     tags=["audio"],
 )
 async def run_audio_concat_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Concatenate multiple audio files into one.
-
-    Config:
-      - input_paths: list[str] (templated) - List of input audio file paths
-      - output_path: str (optional) - Output file path
-      - format: str = "mp3" - Output format
-    Output:
-      - {"output_path": str, "concatenated": bool, "file_count": int}
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-        return {"__status__": "cancelled"}
-
-    input_paths = config.get("input_paths") or []
-    if not input_paths:
-        prev = context.get("prev") or context.get("last") or {}
-        if isinstance(prev, dict):
-            input_paths = prev.get("audio_paths") or prev.get("paths") or []
-
-    if len(input_paths) < 2:
-        return {"error": "need_at_least_2_files", "concatenated": False}
-
-    output_format = config.get("format", "mp3")
-
-    # Resolve all input paths
-    resolved_inputs = []
-    for p in input_paths:
-        if isinstance(p, str):
-            p = _tmpl(p, context) or p
-        try:
-            resolved_inputs.append(str(resolve_workflow_file_path(p, context, config)))
-        except _AUDIO_PROCESSING_PATH_EXCEPTIONS:
-            continue
-
-    if len(resolved_inputs) < 2:
-        return {"error": "insufficient_valid_paths", "concatenated": False}
-
-    # Generate output path
-    output_path = config.get("output_path")
-    if output_path:
-        output_path = _tmpl(output_path, context) if isinstance(output_path, str) else output_path
-    else:
-        step_run_id = str(context.get("step_run_id") or f"audio_concat_{int(time.time() * 1000)}")
-        art_dir = resolve_artifacts_dir(step_run_id)
-        art_dir.mkdir(parents=True, exist_ok=True)
-        output_path = str(art_dir / f"concatenated.{output_format}")
-
-    try:
-        # Create concat file
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-            for p in resolved_inputs:
-                f.write(f"file '{p}'\n")
-            concat_file = f.name
-
-        # Map output format to appropriate codec - always re-encode for compatibility
-        # (copy fails when input files have different parameters)
-        codec_map = {
-            "mp3": "libmp3lame",
-            "aac": "aac",
-            "m4a": "aac",
-            "ogg": "libvorbis",
-            "wav": "pcm_s16le",
-            "flac": "flac",
-        }
-        codec = codec_map.get(output_format, "aac")
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            concat_file,
-            "-c:a",
-            codec,
-            str(output_path),
-        ]
-        await run_checked_async(cmd, timeout=600)
-
-        # Cleanup
-        Path(concat_file).unlink(missing_ok=True)
-
-        if callable(context.get("add_artifact")):
-            context["add_artifact"](
-                type="audio",
-                uri=f"file://{output_path}",
-                size_bytes=Path(output_path).stat().st_size if Path(output_path).exists() else None,
-            )
-
-        return {"output_path": output_path, "concatenated": True, "file_count": len(resolved_inputs)}
-
-    except _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Audio concat error")
-        return {"error": "audio_concat_error", "concatenated": False}
+    """Concatenate multiple audio files into one."""
+    return await _process("concat", "concatenated", config, context)
 
 
 @registry.register(
@@ -262,57 +276,8 @@ async def run_audio_concat_adapter(config: dict[str, Any], context: dict[str, An
     tags=["audio"],
 )
 async def run_audio_trim_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Trim an audio file to a specific time range.
-
-    Config:
-      - input_path: str (templated) - Input audio file path
-      - start: str - Start time (e.g., "00:01:30" or "90")
-      - end: str - End time (optional)
-      - duration: str - Duration instead of end (optional)
-    Output:
-      - {"output_path": str, "trimmed": bool}
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-        return {"__status__": "cancelled"}
-
-    input_path = config.get("input_path") or ""
-    if isinstance(input_path, str):
-        input_path = _tmpl(input_path, context) or input_path
-
-    if not input_path:
-        return {"error": "missing_input_path", "trimmed": False}
-
-    try:
-        resolved_input = resolve_workflow_file_path(input_path, context, config)
-    except _AUDIO_PROCESSING_PATH_EXCEPTIONS:
-        return {"error": "input_path_error", "trimmed": False}
-
-    start = config.get("start", "0")
-    end = config.get("end")
-    duration = config.get("duration")
-
-    step_run_id = str(context.get("step_run_id") or f"audio_trim_{int(time.time() * 1000)}")
-    art_dir = resolve_artifacts_dir(step_run_id)
-    art_dir.mkdir(parents=True, exist_ok=True)
-    output_path = str(art_dir / f"trimmed_{resolved_input.name}")
-
-    try:
-        cmd = ["ffmpeg", "-y", "-i", str(resolved_input), "-ss", str(start)]
-        if end:
-            cmd.extend(["-to", str(end)])
-        elif duration:
-            cmd.extend(["-t", str(duration)])
-        cmd.extend(["-c", "copy", str(output_path)])
-
-        await run_checked_async(cmd, timeout=300)
-
-        return {"output_path": output_path, "trimmed": True, "start": start, "end": end or duration}
-
-    except _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Audio trim error")
-        return {"error": "audio_trim_error", "trimmed": False}
+    """Trim an audio file to a specific time range."""
+    return await _process("trim", "trimmed", config, context)
 
 
 @registry.register(
@@ -324,62 +289,8 @@ async def run_audio_trim_adapter(config: dict[str, Any], context: dict[str, Any]
     tags=["audio"],
 )
 async def run_audio_convert_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Convert audio file to a different format.
-
-    Config:
-      - input_path: str (templated) - Input audio file path
-      - format: str = "mp3" - Target format (mp3, wav, flac, ogg, etc.)
-      - bitrate: str (optional) - Audio bitrate (e.g., "192k")
-      - sample_rate: int (optional) - Sample rate in Hz
-    Output:
-      - {"output_path": str, "converted": bool, "format": str}
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-        return {"__status__": "cancelled"}
-
-    input_path = config.get("input_path") or ""
-    if isinstance(input_path, str):
-        input_path = _tmpl(input_path, context) or input_path
-
-    if not input_path:
-        prev = context.get("prev") or context.get("last") or {}
-        if isinstance(prev, dict):
-            input_path = prev.get("audio_path") or prev.get("output_path") or ""
-
-    if not input_path:
-        return {"error": "missing_input_path", "converted": False}
-
-    try:
-        resolved_input = resolve_workflow_file_path(input_path, context, config)
-    except _AUDIO_PROCESSING_PATH_EXCEPTIONS:
-        return {"error": "input_path_error", "converted": False}
-
-    output_format = config.get("format", "mp3")
-    bitrate = config.get("bitrate")
-    sample_rate = config.get("sample_rate")
-
-    step_run_id = str(context.get("step_run_id") or f"audio_convert_{int(time.time() * 1000)}")
-    art_dir = resolve_artifacts_dir(step_run_id)
-    art_dir.mkdir(parents=True, exist_ok=True)
-    output_path = str(art_dir / f"{resolved_input.stem}.{output_format}")
-
-    try:
-        cmd = ["ffmpeg", "-y", "-i", str(resolved_input)]
-        if bitrate:
-            cmd.extend(["-b:a", str(bitrate)])
-        if sample_rate:
-            cmd.extend(["-ar", str(sample_rate)])
-        cmd.append(str(output_path))
-
-        await run_checked_async(cmd, timeout=300)
-
-        return {"output_path": output_path, "converted": True, "format": output_format}
-
-    except _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Audio convert error")
-        return {"error": "audio_convert_error", "converted": False}
+    """Convert audio file to a different format."""
+    return await _process("convert", "converted", config, context)
 
 
 @registry.register(
@@ -391,61 +302,8 @@ async def run_audio_convert_adapter(config: dict[str, Any], context: dict[str, A
     tags=["audio"],
 )
 async def run_audio_extract_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Extract audio track from a video file.
-
-    Config:
-      - input_path: str (templated) - Input video file path
-      - format: str = "mp3" - Output audio format
-    Output:
-      - {"output_path": str, "extracted": bool, "format": str}
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-        return {"__status__": "cancelled"}
-
-    input_path = config.get("input_path") or ""
-    if isinstance(input_path, str):
-        input_path = _tmpl(input_path, context) or input_path
-
-    if not input_path:
-        prev = context.get("prev") or context.get("last") or {}
-        if isinstance(prev, dict):
-            input_path = prev.get("video_path") or prev.get("output_path") or ""
-
-    if not input_path:
-        return {"error": "missing_input_path", "extracted": False}
-
-    try:
-        resolved_input = resolve_workflow_file_path(input_path, context, config)
-    except _AUDIO_PROCESSING_PATH_EXCEPTIONS:
-        return {"error": "input_path_error", "extracted": False}
-
-    output_format = config.get("format", "mp3")
-
-    step_run_id = str(context.get("step_run_id") or f"audio_extract_{int(time.time() * 1000)}")
-    art_dir = resolve_artifacts_dir(step_run_id)
-    art_dir.mkdir(parents=True, exist_ok=True)
-    output_path = str(art_dir / f"{resolved_input.stem}.{output_format}")
-
-    try:
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(resolved_input),
-            "-vn",
-            "-acodec",
-            "copy" if output_format == "aac" else "libmp3lame",
-            str(output_path),
-        ]
-        await run_checked_async(cmd, timeout=300)
-
-        return {"output_path": output_path, "extracted": True, "format": output_format}
-
-    except _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Audio extract error")
-        return {"error": "audio_extract_error", "extracted": False}
+    """Extract audio track from a video file."""
+    return await _process("extract", "extracted", config, context)
 
 
 @registry.register(
@@ -457,54 +315,5 @@ async def run_audio_extract_adapter(config: dict[str, Any], context: dict[str, A
     tags=["audio"],
 )
 async def run_audio_mix_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Mix multiple audio tracks together.
-
-    Config:
-      - input_paths: list[str] (templated) - List of input audio file paths
-      - volumes: list[float] (optional) - Volume levels for each track (0.0-1.0)
-    Output:
-      - {"output_path": str, "mixed": bool, "track_count": int}
-    """
-    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
-
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-        return {"__status__": "cancelled"}
-
-    input_paths = config.get("input_paths") or []
-    config.get("volumes") or []
-
-    if len(input_paths) < 2:
-        return {"error": "need_at_least_2_files", "mixed": False}
-
-    # Resolve paths
-    resolved_inputs = []
-    for p in input_paths:
-        if isinstance(p, str):
-            p = _tmpl(p, context) or p
-        try:
-            resolved_inputs.append(str(resolve_workflow_file_path(p, context, config)))
-        except _AUDIO_PROCESSING_PATH_EXCEPTIONS:
-            continue
-
-    if len(resolved_inputs) < 2:
-        return {"error": "insufficient_valid_paths", "mixed": False}
-
-    step_run_id = str(context.get("step_run_id") or f"audio_mix_{int(time.time() * 1000)}")
-    art_dir = resolve_artifacts_dir(step_run_id)
-    art_dir.mkdir(parents=True, exist_ok=True)
-    output_path = str(art_dir / "mixed.mp3")
-
-    try:
-        # Build amix filter
-        filter_complex = f"amix=inputs={len(resolved_inputs)}:duration=longest"
-
-        cmd = ["ffmpeg", "-y"] + [item for p in resolved_inputs for item in ["-i", p]]
-        cmd.extend(["-filter_complex", filter_complex, str(output_path)])
-
-        await run_checked_async(cmd, timeout=600)
-
-        return {"output_path": output_path, "mixed": True, "track_count": len(resolved_inputs)}
-
-    except _AUDIO_PROCESSING_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Audio mix error")
-        return {"error": "audio_mix_error", "mixed": False}
+    """Mix multiple audio tracks together."""
+    return await _process("mix", "mixed", config, context)
