@@ -569,6 +569,33 @@ def test_the_inline_drain_runs_once_after_the_last_save(
 
 
 @pytest.mark.parametrize("stream", [False, True])
+def test_the_inline_drain_still_starts_after_a_row_whose_outbox_write_failed(
+    client, chat_db, inline_drains, monkeypatch, stream: bool
+) -> None:
+    """A refused outbox row fails only its own save (decision 20); the save goes on to its end and its drain."""
+    enqueue = chat_db.sync_outbox.enqueue
+
+    def refuse_the_assistants(conn: Any, **kwargs: Any) -> bool:
+        if kwargs["domain"] == "chat.message":
+            row = conn.execute("SELECT sender FROM messages WHERE id = ?", (kwargs["object_id"],)).fetchone()
+            if row["sender"] == "assistant":
+                raise CharactersRAGDBError("disk I/O error")
+        return enqueue(conn, **kwargs)
+
+    monkeypatch.setattr(chat_db.sync_outbox, "enqueue", refuse_the_assistants)
+    response = _complete(client, stream=stream)
+
+    assert response.status_code == 200, response.text
+    if stream:
+        assert response.text.rstrip().endswith("data: [DONE]")
+    wait_for_inline_drain()
+    assert len(inline_drains) == 1
+    rows = _rows(chat_db, _conversation_id(response))
+    assert [row["sender"] for row in rows if row["sender"] == "assistant"] == []
+    assert inline_drains[0]["outbox"] == _outbox(chat_db)
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_the_inline_drain_follows_the_tool_rows_and_the_tool_loop_reply(
     client, chat_db, provider, inline_drains, monkeypatch, stream: bool
 ) -> None:
