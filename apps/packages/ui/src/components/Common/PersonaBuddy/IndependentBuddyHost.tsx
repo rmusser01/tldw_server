@@ -1,5 +1,6 @@
 import React from "react"
 import { GuideArtwork } from "./GuideArtwork"
+import { AvatarPat } from "./AvatarPat"
 import { useGuideSlot } from "./guide-slot"
 import { Button, Modal } from "antd"
 import { Settings, Move, RotateCcw, Unplug } from "lucide-react"
@@ -63,6 +64,7 @@ export const IndependentBuddySession = ({
   >([])
   const [selectedId, setSelectedId] = React.useState("")
   const [open, setOpen] = React.useState(false)
+  const openHelpAfterClose = React.useRef(false)
   const [loaded, setLoaded] = React.useState(false)
   const [hasLoaded, setHasLoaded] = React.useState(false)
   const [fetching, setFetching] = React.useState(false)
@@ -349,15 +351,25 @@ export const IndependentBuddySession = ({
             aria-label={`${label("open", "Open")} ${profile.name} — ${targetName}`}
             className="flex min-h-24 w-28 items-center justify-center rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
           >
-            <SpriteFrameRenderer
-              manifest={profile.manifest}
-              assets={assets}
-              state={visualState}
-              fitSize={112}
-              animate={profile.display_mode === "dynamic" && !reducedMotion}
-              fallbackLabel={profile.name}
-              className="max-h-28 max-w-28 object-contain"
-            />
+            <AvatarPat
+              key={bindingKey}
+              enabled={
+                !reducedMotion &&
+                profile.display_mode === "dynamic" &&
+                visualState === "idle" &&
+                !open
+              }
+            >
+              <SpriteFrameRenderer
+                manifest={profile.manifest}
+                assets={assets}
+                state={visualState}
+                fitSize={112}
+                animate={profile.display_mode === "dynamic" && !reducedMotion}
+                fallbackLabel={profile.name}
+                className="max-h-28 max-w-28 object-contain"
+              />
+            </AvatarPat>
           </button>
           <span
             className="max-w-full truncate rounded bg-surface px-2 text-xs text-text"
@@ -450,6 +462,11 @@ export const IndependentBuddySession = ({
       {binding && profile ? (
         <Modal
           open={open}
+          afterClose={() => {
+            if (!openHelpAfterClose.current) return
+            openHelpAfterClose.current = false
+            window.dispatchEvent(new Event("tldw:open-help-modal"))
+          }}
           onCancel={() => setOpen(false)}
           title={
             <span
@@ -520,6 +537,18 @@ export const IndependentBuddySession = ({
                 ) : null}
               </div>
             ) : null}
+            {root === "web" && (
+              <button
+                type="button"
+                className="min-h-10 text-sm text-primary"
+                onClick={() => {
+                  openHelpAfterClose.current = true
+                  setOpen(false)
+                }}
+              >
+                {t("tutorials:guide.pageHelp", "Help with this page")}
+              </button>
+            )}
             <BuddyInteraction
               key={bindingKey}
               draftState={draftState}

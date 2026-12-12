@@ -1,5 +1,15 @@
 {
   "guide": {
+    "pageHelp": "Help with this page",
+    "ask": "Ask about this page",
+    "question": "Question for the guide",
+    "submit": "Ask guide",
+    "cancel": "Cancel question",
+    "noModel": "Choose a model in Chat to ask the guide.",
+    "disclosure": "Your question and the help text for visible controls go to this Chat model.",
+    "failed": "The guide couldn't show a step. Try again or choose a tour below.",
+    "narrate": "Narrate tour",
+    "stop": "Stop narration",
     "chat": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first.",
     "knowledge": "Looking for something you saved? Open Knowledge to ask questions about your sources and check the citations.",
     "analysis": "Have two sources to compare? Open Analysis to read their transcripts or summaries side by side."

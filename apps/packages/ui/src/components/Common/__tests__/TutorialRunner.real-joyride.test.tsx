@@ -12,6 +12,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 
 import { TutorialRunner } from "../TutorialRunner"
 import { useTutorialStore } from "@/store/tutorials"
+import { useGuideSlot } from "../PersonaBuddy/guide-slot"
+
+const speech = vi.hoisted(() => ({ speak: vi.fn(), cancel: vi.fn() }))
+vi.mock("@/hooks/useTTS", () => ({ useTTS: () => speech }))
 
 const step = (id: string, extra: Record<string, unknown> = {}) => ({
   target: `[data-testid="${id}"]`,
@@ -136,6 +140,7 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
   })
 
   beforeEach(() => {
+    vi.clearAllMocks()
     expect(pendingTimeouts.size).toBe(0)
     ownRealTimeouts()
     localStorage.clear()
@@ -182,6 +187,62 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
     expect(screen.queryByTestId("tutorial-guide")).toBeNull()
   })
 
+  it("only narrates displayed authored steps on request and stops when dismissed", async () => {
+    defineTutorial("voice", [step("a"), step("missing", { optional: true }), step("b")])
+    renderTour(
+      <>
+        <div data-testid="a" />
+        <div data-testid="b" />
+      </>
+    )
+    startTour("voice")
+    fireEvent.click(await screen.findByRole("button", { name: "Narrate tour" }))
+    await waitFor(() =>
+      expect(speech.speak).toHaveBeenCalledWith({
+        utterance: "Content a",
+        saveClip: false
+      })
+    )
+    expect(useGuideSlot.getState().expression).toBe("greeting")
+    clickPrimary()
+    await waitFor(() =>
+      expect(speech.speak).toHaveBeenCalledWith({
+        utterance: "Content b",
+        saveClip: false
+      })
+    )
+    expect(speech.speak).toHaveBeenCalledTimes(2)
+    expect(useGuideSlot.getState().expression).toBe("success")
+    expect(speech.cancel).toHaveBeenCalled()
+    speech.cancel.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Stop narration" }))
+    await waitFor(() => expect(speech.cancel).toHaveBeenCalled())
+    expect(screen.getByText("Content b")).toBeVisible()
+    clickPrimary()
+    await waitFor(() => expect(useGuideSlot.getState().slot).toBeNull())
+  })
+
+  it("never narrates an AI pointer or saves its answer as progress", async () => {
+    defineTutorial("point", [step("a")])
+    renderTour(<div data-testid="a" />)
+    act(() =>
+      useTutorialStore.getState().startTutorial("point", undefined, {
+        element: screen.getByTestId("a"),
+        stepIndex: 0,
+        message: "Look here",
+        expression: "happy"
+      })
+    )
+    await screen.findByTestId("tutorial-guide")
+    expect(screen.getByText("Look here")).toBeVisible()
+    expect(useGuideSlot.getState().expression).toBe("happy")
+    expect(screen.queryByRole("button", { name: "Narrate tour" })).toBeNull()
+    expect(speech.speak).not.toHaveBeenCalled()
+    clickPrimary()
+    await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+    expect(useTutorialStore.getState().completedTutorials).toEqual([])
+  })
+
   it("keeps standard Joyride when the guide is disabled", async () => {
     useTutorialStore.setState({ guideEnabled: false })
     defineTutorial("plain", [step("a")])
@@ -189,6 +250,27 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
     startTour("plain")
     await screen.findByText("Content a")
     expect(screen.queryByTestId("tutorial-guide")).toBeNull()
+  })
+
+  it("ends a pointer when an ancestor hides the offered control", async () => {
+    defineTutorial("hidden", [step("a")])
+    renderTour(
+      <section data-testid="pane">
+        <div data-testid="a" />
+      </section>
+    )
+    act(() =>
+      useTutorialStore.getState().startTutorial("hidden", undefined, {
+        element: screen.getByTestId("a"),
+        stepIndex: 0,
+        message: "Over here",
+        expression: "thinking"
+      })
+    )
+    await screen.findByTestId("tutorial-guide")
+    screen.getByTestId("pane").hidden = true
+    await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+    expect(useTutorialStore.getState().completedTutorials).toEqual([])
   })
 
   it("uses authored guide dialogue only for guided tours", async () => {

@@ -162,6 +162,18 @@ export const BuddyShellPopover: React.FC<BuddyShellPopoverProps> = ({
       <div className="mt-2 text-sm font-semibold text-text">
         {buddySummary.persona_name}
       </div>
+      {ambientSurface !== "sidepanel" && (
+        <button
+          type="button"
+          className="mt-1 min-h-10 text-sm text-primary"
+          onClick={() => {
+            onClose?.()
+            window.dispatchEvent(new Event("tldw:open-help-modal"))
+          }}
+        >
+          {t("tutorials:guide.pageHelp", "Help with this page")}
+        </button>
+      )}
       {buddySummary.role_summary ? (
         <div className="mt-1 text-xs leading-5 text-text-muted">
           {buddySummary.role_summary}

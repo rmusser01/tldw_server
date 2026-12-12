@@ -28,9 +28,33 @@ original content.
 
 `TutorialGuide` places a pointer at a visible target edge or embeds the
 portrait in the heading. The active avatar host can supply a decorative
-`GuideArtwork` portal. Only the temporary DOM slot is shared. The bundled
-fallback is copied from `app/core/Persona/assets/starter_packs/pixel-migu/frames/wave-1.png`.
-There is no model call, saved position update or new avatar attachment.
+`GuideArtwork` portal. The slot carries the temporary DOM node and a
+reaction. The pack supplies the closest available pose. Bundled Pixel Migu
+frames cover tours without an active pack. Static and reduced-motion
+preferences take precedence. The idle avatar's `AvatarPat` detects mouse
+direction changes locally and leaves clicks and dragging alone.
+
+Authored tours require no language model, saved position update or new
+avatar attachment. **Narrate tour** opts the current run into `GuideSpeech`.
+It uses `useTTS` with clip saving disabled for the displayed step. Leaving
+the step cancels playback. Stopping, hiding the tab or changing accounts
+turns narration off. Generated answers never mount the speech component.
+
+## Contextual questions
+
+`GuideQuestion` in Page Help uses the selected Chat model only on submit.
+`guide-answer.ts` filters the route's eligible steps with the same target
+resolver as the runner. Only request-local IDs, translated titles and help
+text accompany the question. The request disables saving and tools.
+Closing the form, navigation and model or account changes cancel pending
+work. A null target displays a plain-text answer in the form.
+
+For a valid ID and expression, the launcher passes a transient `GuidePoint`
+through the existing focus handoff. It binds the answer to the original
+step and element. The runner drops stale targets, disables spotlight clicks
+and bypasses tour completion. Never treat model output as a selector,
+command or markup. To make a control available, give it a regular tutorial
+step with a stable target and descriptive localized help.
 
 ## Architecture
 

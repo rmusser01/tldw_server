@@ -61,7 +61,17 @@ export type TutorialFocusReturn = {
   lastFocusedControl?: () => HTMLElement | null
   dispose?: () => void
 }
-export type TutorialRun = { id: number; focusReturn?: TutorialFocusReturn }
+export type GuidePoint = {
+  stepIndex: number
+  element: HTMLElement
+  message: string
+  expression: "happy" | "thinking" | "explaining"
+}
+export type TutorialRun = {
+  id: number
+  focusReturn?: TutorialFocusReturn
+  point?: GuidePoint
+}
 let nextTutorialRunId = 0
 
 interface TutorialRuntimeState {
@@ -90,7 +100,7 @@ interface TutorialActions {
 
   // Active tutorial state (not persisted)
   /** Start a tutorial by its ID */
-  startTutorial: (tutorialId: string, focusReturn?: TutorialFocusReturn) => void
+  startTutorial: (tutorialId: string, focusReturn?: TutorialFocusReturn, point?: GuidePoint) => void
   /** End the current tutorial (completed or skipped) */
   endTutorial: (expectedRun?: TutorialRun) => void
   /** Set the current step index */
@@ -184,11 +194,11 @@ export const useTutorialStore = createWithEqualityFn<TutorialState>()(
       // Active Tutorial Actions
       // ─────────────────────────────────────────────────────────────────────
 
-      startTutorial: (tutorialId, focusReturn) => {
+      startTutorial: (tutorialId, focusReturn, point) => {
         get().activeRun?.focusReturn?.dispose?.()
         set({
           activeTutorialId: tutorialId,
-          activeRun: { id: ++nextTutorialRunId, focusReturn },
+          activeRun: { id: ++nextTutorialRunId, focusReturn, point },
           activeStepIndex: 0,
           isHelpModalOpen: false // Close help modal when starting a tutorial
         })

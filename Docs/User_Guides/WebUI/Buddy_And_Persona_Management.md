@@ -49,8 +49,28 @@ creating an attachment. On narrow screens, when space is tight, or with
 reduced motion enabled, look for the portrait in the tour bubble.
 
 Use **Back**, **Next**, **Skip tour** or **Finish** as usual. The avatar
-returns to its saved position when the tour closes. The guide uses written
-instructions and does not send chat messages or start speech playback.
+greets you, explains the steps and celebrates the last one, then returns
+to its saved position. For a small reaction outside tours, move your mouse
+back and forth over an idle avatar with **Dynamic** expressions enabled.
+The hearts are local and respect reduced motion.
+
+Choose **Narrate tour** inside a guided step to hear that step and the
+ones you visit next. This sends the written instructions to your configured
+speech service. **Stop narration** keeps the tour open. Skipping, finishing
+or hiding the tab also stops narration. Each tour starts silent.
+
+## Ask the guide to point something out
+
+Choose a model in Chat. On Home, open **? → Tutorials** or choose
+**Help with this page** from the avatar controls. With **Guide tours with
+an avatar** enabled, select **Ask about this page**, enter “Where can I
+find my knowledge library?” and choose **Ask guide**.
+
+The guide sends your question and the written help for available tutorial
+controls to the displayed model. It doesn't include your drafts or attached
+conversation. The answer can point to one control or appear as text in Help.
+You decide what to click. Answers aren't narrated and don't count toward
+tour completion. On pages without tours, the question form is unavailable.
 
 ## Optional Speech And Dictation
 

@@ -1,13 +1,17 @@
 import React from "react"
 import { createPortal } from "react-dom"
 import migu from "@/assets/tutorial-migu.png"
+import happy from "@/assets/tutorial-happy.png"
+import thinking from "@/assets/tutorial-thinking.png"
+import success from "@/assets/tutorial-success.png"
+import explaining from "@/assets/tutorial-explaining.png"
 import { prefersReducedMotion, REDUCED_MOTION_QUERY } from "@/utils/reduced-motion"
-import { useGuideSlot } from "./PersonaBuddy/guide-slot"
+import { useGuideSlot, type GuideExpression } from "./PersonaBuddy/guide-slot"
 
 const size = 72
 const margin = 8
 const reach = 28
-const portrait = typeof migu === "string" ? migu : (migu as { src: string }).src
+const portraits = { greeting: migu, happy, thinking, success, explaining }
 
 type Spot = { x: number; y: number; tipX: number; tipY: number }
 
@@ -65,11 +69,15 @@ export type GuideOrigin = React.MutableRefObject<Spot | null>
 /** A decorative companion to Joyride's own accessible speech bubble. */
 export function TutorialGuide({
   target,
+  expression,
   origin
 }: {
   target: HTMLElement
+  expression: GuideExpression
   origin: GuideOrigin
 }) {
+  const image = portraits[expression]
+  const portrait = typeof image === "string" ? image : (image as { src: string }).src
   const anchor = React.useRef<HTMLSpanElement>(null)
   const avatar = React.useRef<HTMLSpanElement>(null)
   const [spot, setSpot] = React.useState<Spot | null>(null)
@@ -116,11 +124,12 @@ export function TutorialGuide({
   React.useLayoutEffect(() => {
     const slot = avatar.current
     if (!slot) return
-    useGuideSlot.setState({ slot })
+    useGuideSlot.setState({ slot, expression })
     return () => {
-      if (useGuideSlot.getState().slot === slot) useGuideSlot.setState({ slot: null })
+      if (useGuideSlot.getState().slot === slot)
+        useGuideSlot.setState({ slot: null, expression: "explaining" })
     }
-  }, [floating])
+  }, [floating, expression])
 
   const arrived = React.useRef(false)
   React.useLayoutEffect(() => {

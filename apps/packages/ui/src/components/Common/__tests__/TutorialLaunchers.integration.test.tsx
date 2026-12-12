@@ -9,7 +9,7 @@ import {
   within
 } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
-import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { PageHelpModalHost } from "../PageHelpModalHost"
 import { TutorialRunner } from "../TutorialRunner"
 import { QuickChatHelperButton } from "../QuickChatHelper/QuickChatHelperButton"
@@ -17,6 +17,7 @@ import NotesManagerOverlays from "@/components/Notes/NotesManagerOverlays"
 import { useQuickChatStore } from "@/store/quick-chat"
 import { useTutorialStore } from "@/store/tutorials"
 import { useStoreMessageOption } from "@/store/option"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 
 // Real launchers, AntD Dialog lifecycle, source stores and Joyride. IO and jsdom
 // geometry are declared doubles; H1/account boundary matrices live in focused tests.
@@ -27,7 +28,7 @@ vi.mock("react-i18next", () => ({
   })
 }))
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: (_key: string, initial: unknown) => [initial, vi.fn()]
+  useStorage: (_key: string, initial: unknown) => [initial, vi.fn(), { isLoading: false }]
 }))
 vi.mock("@/hooks/useQuickChat", () => ({
   useQuickChat: () => ({
@@ -61,6 +62,14 @@ vi.mock("@/components/Notes/KeywordPickerModal", () => ({
 vi.mock("@/components/Notes/notes-manager-utils", () => ({
   toKeywordTestIdSegment: (value: string) => value
 }))
+// Warm demand-loaded modules before the first interaction deadline.
+beforeAll(async () => {
+  await Promise.all([
+    import("../PageHelpModal"),
+    import("../guide-answer"),
+    import("../QuickChatHelper/QuickChatHelperModal")
+  ])
+}, 60000)
 beforeEach(() => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
   useStoreMessageOption.getState().startNewChatDraft()
@@ -82,6 +91,138 @@ const retainedClick = (button: HTMLElement) => {
   return (button as unknown as Record<string, { onClick: () => void }>)[key]
     .onClick
 }
+
+async function askForKnowledge() {
+  useStoreMessageOption.setState({
+    selectedModel: "openai:gpt-4o",
+    selectedModelStorageHandled: true
+  })
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(12, 25, 130, 28)
+  )
+  render(
+    <MemoryRouter initialEntries={["/?note=private-key"]}>
+      <div>
+        <button data-testid="companion-home-action-knowledge">
+          Confidential document title
+        </button>
+      </div>
+      <button hidden data-testid="companion-home-action-chat">
+        hidden
+      </button>
+      <PageHelpModalHost />
+      <TutorialRunner />
+    </MemoryRouter>
+  )
+  act(() => useTutorialStore.getState().openHelpModal())
+  fireEvent.click(await screen.findByRole("button", { name: "Ask about this page" }))
+  const field = await screen.findByRole("textbox", { name: "Question for the guide" })
+  fireEvent.change(field, { target: { value: "Where do I check citations?" } })
+  fireEvent.click(screen.getByRole("button", { name: "Ask guide" }))
+}
+
+const answer = (target: string | null) =>
+  new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              target,
+              message: "Try Knowledge.",
+              expression: "happy"
+            })
+          }
+        }
+      ]
+    })
+  )
+
+it("lets the model point once using only visible authored context without consuming the tour", async () => {
+  const request = vi
+    .spyOn(tldwClient, "createChatCompletion")
+    .mockResolvedValue(answer("t1"))
+  await askForKnowledge()
+  expect(await screen.findByText("Try Knowledge.")).toBeVisible()
+  const body = request.mock.calls[0][0]
+  expect(body).toMatchObject({ save_to_db: false, stream: false, tool_choice: "none" })
+  const prompt = JSON.stringify(body.messages)
+  expect(prompt).toContain("Knowledge Base")
+  expect(prompt).not.toMatch(/Confidential|private-key|data-testid|Chat with AI/)
+  expect(await screen.findByTestId("tutorial-guide")).toBeInTheDocument()
+  fireEvent.click(document.querySelector('[data-action="primary"]')!)
+  await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+  expect(useTutorialStore.getState().completedTutorials).toEqual([])
+  expect(localStorage.getItem("tldw-tutorials")).not.toContain("Try Knowledge")
+})
+
+it("rejects a selector returned in place of an offered ID", async () => {
+  vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(answer("body"))
+  await askForKnowledge()
+  expect(await screen.findByRole("alert")).toBeVisible()
+  expect(useTutorialStore.getState().activeRun).toBeNull()
+  expect(screen.getByRole("textbox")).toHaveValue("Where do I check citations?")
+})
+
+it("leaves a text-only answer in Help when no target is appropriate", async () => {
+  vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(answer(null))
+  await askForKnowledge()
+  expect(await screen.findByText("Try Knowledge.")).toBeVisible()
+  expect(screen.getByRole("dialog")).toBeVisible()
+  expect(useTutorialStore.getState().activeRun).toBeNull()
+})
+
+it("removes a pending guide question on an account change", async () => {
+  let resolve!: (value: Response) => void
+  const request = vi.spyOn(tldwClient, "createChatCompletion").mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done
+      })
+  )
+  await askForKnowledge()
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  act(() => {
+    window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+  })
+  await act(async () => resolve(answer("t1")))
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  expect(screen.getByRole("textbox")).toHaveValue("")
+  expect(useTutorialStore.getState().activeRun).toBeNull()
+})
+
+it("retiring Help aborts the request and late replies cannot start a run", async () => {
+  let resolve!: (value: Response) => void
+  const request = vi.spyOn(tldwClient, "createChatCompletion").mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done
+      })
+  )
+  await askForKnowledge()
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  fireEvent.click(screen.getByRole("button", { name: "Close" }))
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  await act(async () => resolve(answer("t1")))
+  expect(useTutorialStore.getState().activeRun).toBeNull()
+})
+
+it("refuses to point at a replacement element after the question was sent", async () => {
+  let resolve!: (value: Response) => void
+  const request = vi.spyOn(tldwClient, "createChatCompletion").mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done
+      })
+  )
+  await askForKnowledge()
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  const target = screen.getByTestId("companion-home-action-knowledge")
+  target.replaceWith(target.cloneNode(true))
+  await act(async () => resolve(answer("t1")))
+  expect(await screen.findByRole("alert")).toBeVisible()
+  expect(useTutorialStore.getState().activeRun).toBeNull()
+})
 
 it("remembers the avatar choice across Help sessions and progress resets", async () => {
   render(<MemoryRouter initialEntries={["/chat"]}><PageHelpModalHost /></MemoryRouter>)
