@@ -36,7 +36,7 @@ import {
   NOTES_SEARCH_INPUT_ATTR,
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
-import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { focusActiveNotesListRow, isImeComposing } from './notes-list-keyboard'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -600,6 +600,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         setPage(1)
                       }}
                       onKeyDown={(event) => {
+                        // ArrowDown moves to the results, as the list hint says (R2-ORG-05). An IME keeps its arrows.
+                        if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                          if (focusActiveNotesListRow(offCanvas.asideRef.current)) event.preventDefault()
+                          return
+                        }
                         if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey) return
                         // First Escape clears the search; the next one moves to the results (AX-03).
                         if (queryInput.length > 0) {

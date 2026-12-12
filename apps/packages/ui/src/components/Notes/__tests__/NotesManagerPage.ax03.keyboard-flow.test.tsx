@@ -249,6 +249,22 @@ describe("NotesManagerPage AX-03 keyboard flow", { timeout: 60_000 }, () => {
     })
   })
 
+  it("moves from the search box to the results with ArrowDown, as the list hint says (R2-ORG-05)", async () => {
+    renderPage()
+    await openButton("n-alpha")
+
+    const search = screen.getByLabelText("Search notes") as HTMLInputElement
+    search.focus()
+    // An IME picking a candidate keeps its arrow keys.
+    fireEvent.keyDown(search, { key: "ArrowDown", isComposing: true })
+    expect(search).toHaveFocus()
+
+    fireEvent.keyDown(search, { key: "ArrowDown" })
+    await waitFor(() => {
+      expect(rowFor("n-alpha")).toHaveFocus()
+    })
+  })
+
   it("clears search on the first Escape and moves to the results on the second", async () => {
     renderPage()
     await openButton("n-alpha")

@@ -32,6 +32,12 @@ ADR check: per item.
   - `updateMoodboardRules` resolves true only once saved, and `NotesCollectionControls` closes the form only then.
   - New NotesSidebar.collection-view test: it was red (the form closed) and is now green. Collection tests: 11/11. Typecheck: no new diagnostics.
   - Live (`out/p14.json`): a stale-version save returns 409, the "Could not update collection rules" toast shows, and the form stays open with the query kept.
+- R2-ORG-05 (search arrow keys):
+  - ArrowDown in the search box focuses the active result row, the same target AX-03 uses for Escape. It has no modifiers, and IME composition keeps its arrows.
+  - ax03 test: it was red and is now green. It also checks that a composing ArrowDown keeps focus.
+  - 15 search and keyboard files: 89/89. Typecheck: no new diagnostics.
+  - Live (`out/p15.json`): typing "design" then ArrowDown focuses the first result row, and Enter opens it with focus in the note body.
+- R2-WRI-06 (Escape leaves the editor): not changed. It conflicts with AX-03 (`ca3f27f75f`), an accepted a11y contract covered by `NotesManagerPage.ax03` ("returns to the row with Escape"), and the round-2 guardrails keep existing a11y contracts. Moved to the owner-decision list: keep AX-03 or let Escape only close popups.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done
