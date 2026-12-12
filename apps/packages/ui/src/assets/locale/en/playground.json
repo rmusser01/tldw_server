@@ -757,6 +757,8 @@
     "sceneInactive": "No scene draft",
     "clearScene": "Clear scene",
     "resetScene": "Reset scene",
+    "sceneAlsoClears_one": "Also clears {{count}} Scene Director detail.",
+    "sceneAlsoClears_other": "Also clears {{count}} Scene Director details.",
     "rolePlayCompatibility": {
       "selected": "Selected",
       "selectedWithSources": "Selected with sources"

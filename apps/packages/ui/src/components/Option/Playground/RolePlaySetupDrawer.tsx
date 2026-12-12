@@ -34,6 +34,7 @@ import { useBuddyManagementStore } from "@/store/buddy-management"
 import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
+  countHiddenSceneDetails,
   resetRolePlayScene,
   summarizeRolePlayScene
 } from "./role-play-scene"
@@ -1056,6 +1057,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const draft = getDraft(sceneDraft)
   // The character and scene draft lock while loading, saving or after a failed scene read; Avatar, Behavior and the Scene Director don't edit it.
   const draftLocked = saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()
+  const hiddenSceneDetails = countHiddenSceneDetails(draft)
   const selectedIdentity: AssistantSelection | null = clearIdentity
     ? null
     : stagedIdentity ??
@@ -1268,6 +1270,17 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                     {t("playground:composer.resetScene", "Reset scene")}
                   </Button>
                 </div>
+                {hiddenSceneDetails > 0 ? (
+                  <p className="text-xs text-text-subtle">
+                    {t(
+                      "playground:composer.sceneAlsoClears",
+                      hiddenSceneDetails === 1
+                        ? "Also clears {{count}} Scene Director detail."
+                        : "Also clears {{count}} Scene Director details.",
+                      { count: hiddenSceneDetails }
+                    )}
+                  </p>
+                ) : null}
             </fieldset>
             <Button type="link" disabled={saving} onClick={() => requestClose(openActorSettings)}>
               {t("playground:composer.openSceneDirector", "Open Scene Director")}

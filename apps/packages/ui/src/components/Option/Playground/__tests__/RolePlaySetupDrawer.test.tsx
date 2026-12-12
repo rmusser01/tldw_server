@@ -935,6 +935,14 @@ describe("RolePlaySetupDrawer", () => {
     consoleError.mockRestore()
   })
 
+  it("says Clear scene also clears hidden Scene Director details", async () => {
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    expect(screen.getByText("Also clears 1 Scene Director detail.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Clear scene" }))
+    expect(screen.queryByText(/Also clears/)).toBeNull()
+  })
+
   it("hides Avatar while the avatar host isn't ready", async () => {
     renderDrawer()
     await screen.findByText(/\d+ tokens/)

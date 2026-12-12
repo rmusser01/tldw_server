@@ -1052,6 +1052,12 @@
   "composer_resetScene": {
     "message": "Reset scene"
   },
+  "composer_sceneAlsoClears_one": {
+    "message": "Also clears {{count}} Scene Director detail."
+  },
+  "composer_sceneAlsoClears_other": {
+    "message": "Also clears {{count}} Scene Director details."
+  },
   "composer_knowledgeSearch": {
     "message": "Search & Context"
   },
