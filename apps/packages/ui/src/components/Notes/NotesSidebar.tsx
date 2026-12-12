@@ -845,7 +845,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 <CollapsibleSection
                   headingLevel={3}
                   title={t('option:notesSearch.organizeSectionTitle', {
-                    defaultValue: 'Organize'
+                    defaultValue: 'Saved filters'
                   })}
                   titleAccessory={
                     <Tooltip
@@ -855,7 +855,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     >
                       {renderHelpButton(
                         t('option:notesSearch.organizeHelpLabel', {
-                          defaultValue: 'Organize help'
+                          defaultValue: 'Saved filters help'
                         })
                       )}
                     </Tooltip>
@@ -866,14 +866,6 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 >
                 {listMode === 'active' && (
                   <div className="space-y-1">
-                    <Typography.Text
-                      type="secondary"
-                      className="block text-[11px] text-text-muted"
-                    >
-                      {t('option:notesSearch.notebookLabel', {
-                        defaultValue: 'Saved filter'
-                      })}
-                    </Typography.Text>
                     <div className="flex items-center gap-2">
                       <Select
                         className="min-w-0 flex-1"

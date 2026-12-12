@@ -1,7 +1,7 @@
 ---
 id: TASK-16202
 title: Make Inbox a scope that persists across views
-status: In Progress
+status: Done
 labels:
 - ui
 - notes
@@ -37,14 +37,26 @@ ADR check: ADR-142 consequence 1 (Scopes/Views); no ADR change expected.
 - Live (`p21-before` → `p21-after`, 1440): Inbox then Timeline went from all 666 notes (filter dropped, Inbox unpressed) to 12 of 12 with Inbox still pressed; Notes clears it.
 - R2-ORG-02 remainder (cue): "More filters below" moved out of the scrolling controls into a 24 px strip under them. The strip stays while the controls overflow, so the list does not move when the cue goes. The NO-01 contract (pointer-only, `aria-hidden`, click scrolls, gone at the end) is unchanged.
 - Live (`p22-before` → `p22-after`): controls covered by the cue: 1024 Organize → none; 1280 Organize + Filters → none; 1440 none → none. List top moved 0 px when scrolling the controls to the end, at every width.
+- R2-ORG-02 remainder (saved filters): not moved into the tag menu. Measured first (`p23`, 1440): the saved-filter picker is already hidden by default inside a collapsed section, so the move would only save that section's toggle and help icon (19 → 17 default controls), at the cost of a tag dropdown mixing tags with saved filters and their Save/Remove actions. Instead the section is named for what it holds: "Organize" → "Saved filters"; the repeated "Saved filter" caption above the picker is gone, and the picker keeps its accessible name.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+- Inbox is now a scope beside Notes and Trash that survives a change of view (R2-ORG-01).
+- The "More filters below" cue has its own strip and no longer covers controls.
+- The Organize section is named "Saved filters".
+- The tag-menu move was declined on measurement; it can still be built if the owner wants it.
+- Vitest: sidebar, inbox and saved-filter files green. Typecheck: no new diagnostics. Live: `p21`, `p22`, `p23`.
+- Bandit: no Python touched.
+<!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
