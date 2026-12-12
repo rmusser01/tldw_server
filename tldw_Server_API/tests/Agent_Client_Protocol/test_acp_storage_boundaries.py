@@ -12,8 +12,10 @@ from fastapi import HTTPException
 from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as endpoints
 from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient
+from tldw_Server_API.app.core.DB_Management import ACP_Audit_DB
 from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.services import admin_acp_sessions_service
 from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -47,13 +49,9 @@ async def test_metadata_read_cost_and_runtime_fingerprint(tmp_path, monkeypatch)
     db.close()
     db.reads.clear()
 
-    async def current_store():
-        return store
-
     runner = ACPRunnerClient(ACPRunnerConfig(command="unused"))
-    monkeypatch.setattr(endpoints, "get_acp_session_store", current_store)
-    monkeypatch.setattr(runner, "_get_acp_session_store", current_store)
-    monkeypatch.setattr(endpoints, "_acp_record_audit_event", lambda **kwargs: None)
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
+    monkeypatch.setattr(ACP_Audit_DB, "_audit_db", ACPAuditDB(str(tmp_path / "audit.db")))
     snapshot = SimpleNamespace(policy_snapshot_fingerprint="current")
     runner._runtime_policy_snapshots["long"] = snapshot
     for _ in range(6):
@@ -182,10 +180,7 @@ async def test_budget_denial_uses_only_durable_counters(tmp_path, monkeypatch):
     await store.record_prompt("limited", [], {"content": "reply", "usage": {"total_tokens": 5}})
     assert await store.check_and_enforce_budget("limited")
 
-    async def current_store():
-        return store
-
-    monkeypatch.setattr(endpoints, "get_acp_session_store", current_store)
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
     db.reads.clear()
     with pytest.raises(HTTPException) as denied:
         await endpoints._enforce_acp_prompt_guards(session_id="limited", user_id=18)
