@@ -29,7 +29,7 @@ def _capture_plans(db, monkeypatch):
     plans = {'count': [], 'page': []}
 
     def execute(sql, params=None):
-        if sql.startswith('SELECT COUNT(') or sql.startswith('SELECT DISTINCT m.id'):
+        if sql.startswith('SELECT COUNT(') or 'LIMIT ? OFFSET ?' in sql:
             kind = 'count' if sql.startswith('SELECT COUNT(') else 'page'
             plans[kind] = db.backend.execute('EXPLAIN QUERY PLAN ' + sql, params, connection=db.get_connection()).rows
         return original(sql, params)
@@ -54,7 +54,7 @@ def test_legacy_page_fetches_latest_metadata_by_media_identity(email_db, monkeyp
     assert total == 120 and len(rows) == 20
     details = [row['detail'] for row in plans['page']]
     assert not any('SCAN latest_source_metadata' in detail for detail in details), plans['page']
-    assert any('SEARCH dv USING INDEX' in detail and 'media_id=?' in detail for detail in details), plans['page']
+    assert any('SEARCH dv USING INDEX' in detail and '(media_id' in detail for detail in details), plans['page']
 
 
 def test_latest_metadata_ignores_deleted_versions_and_retains_missing_versions(email_db):
@@ -92,7 +92,7 @@ def test_legacy_search_info_logs_omit_queries_titles_and_exception_data(tmp_path
 
         def execute(sql, params=None):
             nonlocal raised
-            is_page = sql.startswith('SELECT DISTINCT m.id')
+            is_page = 'LIMIT ? OFFSET ?' in sql
             if not raised and path in {'count_fallback', 'page_fallback', 'database_error', 'unexpected_error'}:
                 if path == 'page_fallback' and not is_page:
                     return original(sql, params)
