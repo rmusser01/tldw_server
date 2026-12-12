@@ -16,8 +16,8 @@ ergonomic CRUD methods for the four manuscript tables introduced in schema V41:
 - ``manuscript_chapters``
 - ``manuscript_scenes``
 
-All public methods use the underlying DB's ``transaction()`` context manager
-and follow the existing optimistic-locking / soft-delete conventions.
+Writes use the underlying DB's transaction context and follow the existing
+optimistic-locking and soft-delete conventions.
 """
 
 import hashlib  # noqa: E402
@@ -301,7 +301,6 @@ class ManuscriptDBHelper:
 
     def __init__(self, db: CharactersRAGDB) -> None:
         self.db = db
-        self._ensure_version_schema()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -312,34 +311,6 @@ class ManuscriptDBHelper:
 
     def _uuid(self) -> str:
         return str(uuid.uuid4())
-
-    def _ensure_version_schema(self) -> None:
-        """Ensure manuscript manual snapshot storage exists."""
-        with self.db.transaction() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS manuscript_versions (
-                    id TEXT PRIMARY KEY,
-                    entity_type TEXT NOT NULL CHECK(entity_type IN ('manuscript','chapter','scene')),
-                    entity_id TEXT NOT NULL,
-                    project_id TEXT NOT NULL REFERENCES manuscript_projects(id) ON DELETE CASCADE,
-                    version_number INTEGER NOT NULL,
-                    label TEXT,
-                    payload_json TEXT NOT NULL,
-                    created_at TIMESTAMP NOT NULL,
-                    client_id TEXT NOT NULL DEFAULT 'unknown',
-                    UNIQUE(entity_type, entity_id, version_number)
-                )
-                """
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_manuscript_versions_entity "
-                "ON manuscript_versions(entity_type, entity_id, version_number DESC)"
-            )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_manuscript_versions_project "
-                "ON manuscript_versions(project_id, created_at DESC)"
-            )
 
     @property
     def _client_id(self) -> str:
@@ -748,31 +719,32 @@ class ManuscriptDBHelper:
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         """Return ``(projects, total_count)`` with optional status filter."""
-        with self.db.transaction() as conn:
-            total_row = conn.execute(
-                """
-                SELECT COUNT(*) AS cnt
-                  FROM manuscript_projects
-                 WHERE deleted = 0
-                   AND (? IS NULL OR status = ?)
-                """,
-                (status_filter, status_filter),
-            ).fetchone()
-            total = total_row["cnt"] if total_row else 0
-
-            rows = conn.execute(
-                """
-                SELECT *
-                  FROM manuscript_projects
-                 WHERE deleted = 0
-                   AND (? IS NULL OR status = ?)
-                 ORDER BY last_modified DESC
-                 LIMIT ? OFFSET ?
-                """,
-                (status_filter, status_filter, limit, offset),
-            ).fetchall()
-
-        return [self._project_row_to_dict(r) for r in rows], int(total)
+        # One read preserves the count when the requested page is empty, and
+        # gives SQLite a consistent snapshot without reserving its writer.
+        rows = self.db.execute_query(
+            """
+            WITH totals AS (
+                SELECT COUNT(*) AS project_count FROM manuscript_projects
+                 WHERE deleted = 0 AND status = COALESCE(?, status)
+            ), page AS (
+                SELECT * FROM manuscript_projects
+                 WHERE deleted = 0 AND status = COALESCE(?, status)
+                 ORDER BY last_modified DESC, id LIMIT ? OFFSET ?
+            )
+            SELECT page.*, totals.project_count
+              FROM totals LEFT JOIN page ON TRUE
+             ORDER BY page.last_modified DESC, page.id
+            """,
+            (status_filter, status_filter, limit, offset),
+            read_only=True,
+        ).fetchall()
+        projects = []
+        for row in rows:
+            if row["id"] is not None:
+                project = self._project_row_to_dict(row)
+                del project["project_count"]
+                projects.append(project)
+        return projects, int(rows[0]["project_count"])
 
     def update_project(
         self,
@@ -1900,29 +1872,29 @@ class ManuscriptDBHelper:
         """List manual snapshots for a manuscript/chapter/scene."""
         normalized_type = self._normalize_entity_type(entity_type)
         self._validate_version_entity_type(normalized_type)
-        with self.db.transaction() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM manuscript_versions
-                 WHERE entity_type = ? AND entity_id = ?
-                 ORDER BY version_number DESC
-                """,
-                (normalized_type, entity_id),
-            ).fetchall()
+        rows = self.db.execute_query(
+            """
+            SELECT * FROM manuscript_versions
+             WHERE entity_type = ? AND entity_id = ?
+             ORDER BY version_number DESC
+            """,
+            (normalized_type, entity_id),
+            read_only=True,
+        ).fetchall()
         return [self._version_row_to_dict(row) for row in rows]
 
     def get_version(self, entity_type: str, entity_id: str, version_number: int) -> dict[str, Any]:
         """Fetch a single manual snapshot."""
         normalized_type = self._normalize_entity_type(entity_type)
         self._validate_version_entity_type(normalized_type)
-        with self.db.transaction() as conn:
-            row = conn.execute(
-                """
-                SELECT * FROM manuscript_versions
-                 WHERE entity_type = ? AND entity_id = ? AND version_number = ?
-                """,
-                (normalized_type, entity_id, version_number),
-            ).fetchone()
+        row = self.db.execute_query(
+            """
+            SELECT * FROM manuscript_versions
+             WHERE entity_type = ? AND entity_id = ? AND version_number = ?
+            """,
+            (normalized_type, entity_id, version_number),
+            read_only=True,
+        ).fetchone()
         if row is None:
             raise NotFoundError("manuscript version not found")
         return self._version_row_to_dict(row)

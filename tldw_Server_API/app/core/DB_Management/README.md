@@ -16,7 +16,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Backend abstraction for SQLite and PostgreSQL (pooling, transactions, FTS, schema management).
   - Per-user database layout and helpers (paths, structure validation, backups).
   - Media DB v2 with soft-deletes, versioning, sync logs, FTS5, chunking support, claims, templates, and scope columns (org/team).
-  - ChaChaNotes DB for chat, characters, messages, and note-taking.
+  - ChaChaNotes DB for chat, characters, messages, and note-taking. Its `manuscript_versions` entry in `db_schema_version` installs manual writing snapshots at initialization. Existing SQLite snapshots keep their original rows and keys. PostgreSQL stores snapshot times as `TIMESTAMPTZ` and interprets legacy zone-less values as UTC.
   - Prompt Studio DB (projects, prompts, iterations, tests) + FTS and indices.
   - Evaluations DB for unified evaluation flows and metrics.
   - Workflows DB for job orchestration and scheduler state.
