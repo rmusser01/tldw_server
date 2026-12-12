@@ -452,7 +452,7 @@ export const PlaygroundConversationInspector: React.FC<
                 </span>
                 <span
                   data-testid="inspector-context-capacity-source"
-                  className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-muted"
+                  className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted"
                 >
                   {capacitySourceLabel}
                 </span>
@@ -465,7 +465,7 @@ export const PlaygroundConversationInspector: React.FC<
                     {t("playground:inspector.tokensUnit", "tokens")}
                   </span>
                 </span>
-                <span className="text-[11px] text-text-muted">
+                <span className="text-caption text-text-muted">
                   {capacityPercent}%
                 </span>
               </div>
@@ -483,7 +483,7 @@ export const PlaygroundConversationInspector: React.FC<
               </div>
               {canPromoteTemporaryChat && onPromoteTemporaryChat && (
                 <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/70 pt-2">
-                  <span className="text-[11px] text-text-muted">
+                  <span className="text-caption text-text-muted">
                     {t(
                       "playground:inspector.temporaryHint",
                       "Temporary chat — not saved on server."
@@ -504,7 +504,7 @@ export const PlaygroundConversationInspector: React.FC<
               )}
               {canCompactConversation && onOpenCompactionPreview && (
                 <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/70 pt-2">
-                  <span className="text-[11px] text-text-muted">
+                  <span className="text-caption text-text-muted">
                     {t(
                       "playground:inspector.compactionHint",
                       "Summarize earlier turns for model context without deleting history."
@@ -548,7 +548,7 @@ export const PlaygroundConversationInspector: React.FC<
                     "Session usage & cost"
                   )}
                 </span>
-                <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-[10px] font-medium text-text-muted">
+                <span className="rounded-full border border-border bg-surface px-2 py-0.5 text-caption font-medium text-text-muted">
                   {usageTotals.anyReported
                     ? t("playground:inspector.reportedBadge", "Reported")
                     : t("playground:inspector.estimatedBadge", "Estimated")}
@@ -557,7 +557,7 @@ export const PlaygroundConversationInspector: React.FC<
 
               <dl className="mt-2.5 grid grid-cols-3 gap-2 text-xs tabular-nums">
                 <div className="rounded-md border border-border/70 bg-surface px-2.5 py-2">
-                  <dt className="text-[10px] text-text-muted">
+                  <dt className="text-caption text-text-muted">
                     {t("playground:inspector.totalTokens", "Tokens")}
                   </dt>
                   <dd className="mt-0.5 font-semibold text-text">
@@ -565,7 +565,7 @@ export const PlaygroundConversationInspector: React.FC<
                   </dd>
                 </div>
                 <div className="rounded-md border border-border/70 bg-surface px-2.5 py-2">
-                  <dt className="text-[10px] text-text-muted">
+                  <dt className="text-caption text-text-muted">
                     {t("playground:inspector.cachedTokens", "Cached")}
                   </dt>
                   <dd className="mt-0.5 font-semibold text-text">
@@ -573,7 +573,7 @@ export const PlaygroundConversationInspector: React.FC<
                   </dd>
                 </div>
                 <div className="rounded-md border border-border/70 bg-surface px-2.5 py-2">
-                  <dt className="text-[10px] text-text-muted">
+                  <dt className="text-caption text-text-muted">
                     {t("playground:inspector.estCost", "Est. cost")}
                   </dt>
                   <dd
@@ -587,7 +587,7 @@ export const PlaygroundConversationInspector: React.FC<
 
               {turnUsageRows.length > 0 && (
                 <div className="mt-3 space-y-1.5 border-t border-border/70 pt-2.5">
-                  <div className="text-[11px] font-medium text-text-muted">
+                  <div className="text-caption font-medium text-text-muted">
                     {t("playground:inspector.turnBreakdown", "Per-turn breakdown")}
                   </div>
                   <ul className="space-y-1.5">
@@ -595,17 +595,17 @@ export const PlaygroundConversationInspector: React.FC<
                       <li
                         key={metrics.messageId}
                         data-testid="inspector-usage-turn-row"
-                        className="rounded-md border border-border/70 bg-surface px-2.5 py-2 text-[11px] tabular-nums"
+                        className="rounded-md border border-border/70 bg-surface px-2.5 py-2 text-caption tabular-nums"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[10px] text-text-muted">
+                          <span className="truncate font-mono text-caption text-text-muted">
                             {metrics.messageId}
                           </span>
                           <span className="shrink-0 font-medium text-text">
                             {metrics.costLabel}
                           </span>
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-text-subtle">
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-text-subtle">
                           <span>
                             {t("playground:inspector.inTokens", "In")}:{" "}
                             {formatNumber(metrics.promptTokens)}
@@ -645,7 +645,7 @@ export const PlaygroundConversationInspector: React.FC<
                 <h3 className="text-xs font-medium text-text">
                   {t("playground:inspector.exchangesTitle", "Recent turns")}
                 </h3>
-                <span className="text-[11px] text-text-muted tabular-nums">
+                <span className="text-caption text-text-muted tabular-nums">
                   {reverseMessages.length}
                 </span>
               </div>
@@ -693,7 +693,7 @@ export const PlaygroundConversationInspector: React.FC<
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              className={`rounded px-1.5 py-0.5 text-caption font-medium ${
                                 isAssistant
                                   ? "bg-primary/10 text-primaryStrong"
                                   : "bg-surface2 text-text-muted"
@@ -703,13 +703,13 @@ export const PlaygroundConversationInspector: React.FC<
                                 ? t("playground:inspector.roleAssistant", "Assistant")
                                 : t("playground:inspector.roleUser", "User")}
                             </span>
-                            <span className="truncate font-mono text-[10px] text-text-subtle">
+                            <span className="truncate font-mono text-caption text-text-subtle">
                               {messageId}
                             </span>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
                             {timestamp && (
-                              <span className="text-[10px] text-text-subtle tabular-nums">
+                              <span className="text-caption text-text-subtle tabular-nums">
                                 {timestamp}
                               </span>
                             )}
@@ -737,7 +737,7 @@ export const PlaygroundConversationInspector: React.FC<
                         </div>
 
                         {previewText && (
-                          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[11px] leading-relaxed text-text">
+                          <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-caption leading-relaxed text-text">
                             {previewText}
                           </p>
                         )}
@@ -745,7 +745,7 @@ export const PlaygroundConversationInspector: React.FC<
                         {hasDetails && (
                           <div className="mt-2 flex flex-wrap items-center gap-1.5">
                             {toolCalls.length > 0 && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-muted">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-muted">
                                 <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
                                 {toolCalls.length === 1
                                   ? t("playground:inspector.oneToolCall", "1 tool call")
@@ -756,7 +756,7 @@ export const PlaygroundConversationInspector: React.FC<
                               </span>
                             )}
                             {thinkingText && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text-muted">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface2 px-2 py-0.5 text-caption font-medium text-text-muted">
                                 <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                                 {t("playground:inspector.thinkingBadge", "Thinking")}
                               </span>
@@ -770,7 +770,7 @@ export const PlaygroundConversationInspector: React.FC<
                                   [messageId]: !prev[messageId]
                                 }))
                               }
-                              className="ml-auto inline-flex items-center gap-0.5 text-[10px] font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                              className="ml-auto inline-flex items-center gap-0.5 text-caption font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                             >
                               {isExpanded ? (
                                 <ChevronDown className="h-3 w-3" aria-hidden="true" />
@@ -787,7 +787,7 @@ export const PlaygroundConversationInspector: React.FC<
                         {isExpanded && hasDetails && (
                           <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
                             {thinkingText && (
-                              <div className="rounded bg-surface2/60 p-2 text-[11px] text-text-muted whitespace-pre-wrap">
+                              <div className="rounded bg-surface2/60 p-2 text-caption text-text-muted whitespace-pre-wrap">
                                 {thinkingText}
                               </div>
                             )}
@@ -805,10 +805,10 @@ export const PlaygroundConversationInspector: React.FC<
                                   key={call.id || `${messageId}-tool-${callIndex}`}
                                   className="rounded border border-border/70 bg-surface2/40 p-2"
                                 >
-                                  <div className="font-mono text-[10px] font-medium text-text">
+                                  <div className="font-mono text-caption font-medium text-text">
                                     {toolName}
                                   </div>
-                                  <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-text-muted">
+                                  <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-caption text-text-muted">
                                     {formattedArgs}
                                   </pre>
                                 </div>
@@ -842,7 +842,7 @@ export const PlaygroundConversationInspector: React.FC<
                   <button
                     type="button"
                     onClick={() => clearChatRequestDebugHistory()}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-caption font-medium text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                     {t("common:clear", "Clear")}
@@ -851,7 +851,7 @@ export const PlaygroundConversationInspector: React.FC<
               </div>
 
               {debugSnapshots.length === 0 ? (
-                <p className="text-[11px] text-text-muted">
+                <p className="text-caption text-text-muted">
                   {t(
                     "playground:inspector.noCapturedRequests",
                     "Request payloads sent while this tab is open appear here (max 25)."
@@ -865,7 +865,7 @@ export const PlaygroundConversationInspector: React.FC<
                     return (
                       <li
                         key={key}
-                        className="rounded-md border border-border bg-surface p-2 text-[11px]"
+                        className="rounded-md border border-border bg-surface p-2 text-caption"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <button
@@ -877,7 +877,7 @@ export const PlaygroundConversationInspector: React.FC<
                                 [key]: !prev[key]
                               }))
                             }
-                            className="inline-flex min-w-0 items-center gap-1 font-mono text-[10px] font-medium text-text hover:text-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                            className="inline-flex min-w-0 items-center gap-1 font-mono text-caption font-medium text-text hover:text-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                           >
                             {open ? (
                               <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -889,7 +889,7 @@ export const PlaygroundConversationInspector: React.FC<
                             </span>
                           </button>
                           <div className="flex shrink-0 items-center gap-1">
-                            <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-text-muted">
+                            <span className="rounded bg-surface2 px-1.5 py-0.5 text-caption text-text-muted">
                               {snapshot.mode}
                             </span>
                             <button
@@ -915,7 +915,7 @@ export const PlaygroundConversationInspector: React.FC<
                           </div>
                         </div>
                         {open && (
-                          <pre className="mt-2 max-h-60 overflow-auto rounded bg-surface2/60 p-2 font-mono text-[10px] text-text-muted">
+                          <pre className="mt-2 max-h-60 overflow-auto rounded bg-surface2/60 p-2 font-mono text-caption text-text-muted">
                             {JSON.stringify(snapshot.body, null, 2)}
                           </pre>
                         )}
