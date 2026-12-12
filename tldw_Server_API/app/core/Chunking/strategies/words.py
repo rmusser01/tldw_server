@@ -152,7 +152,6 @@ class WordChunkingStrategy(BaseChunkingStrategy):
         if not tokens:
             return [], tokens, spans
         records: list[dict[str, Any]] = []
-        step = max(1, max_size - overlap)
         try:
             min_size = int(options.get('min_chunk_size', 0))
         except Exception:
@@ -161,36 +160,27 @@ class WordChunkingStrategy(BaseChunkingStrategy):
         preserve_sentences = bool(options.get('preserve_sentences', False))
         no_space_languages = {'zh', 'zh-cn', 'zh-tw', 'ja', 'th'}
 
-        for i in range(0, len(tokens), step):
-            end = min(i + max_size, len(tokens))
-            if end <= i:
-                continue
-            token_indices = list(range(i, end))
-            chunk_tokens = [tokens[idx] for idx in token_indices]
-
-            # Optional sentence boundary preservation (mirrors original logic)
+        start = 0
+        covered = 0
+        while covered < len(tokens):
+            end = min(start + max_size, len(tokens))
             if preserve_sentences and end < len(tokens) and self.language not in no_space_languages:
-                chunk_text_tmp = ' '.join(chunk_tokens)
-                last_period = chunk_text_tmp.rfind('. ')
-                last_question = chunk_text_tmp.rfind('? ')
-                last_exclaim = chunk_text_tmp.rfind('! ')
-                boundary = max(last_period, last_question, last_exclaim)
-                if boundary > len(chunk_text_tmp) * 0.8:
-                    partial_text = chunk_text_tmp[:boundary + 2]
-                    boundary_words = partial_text.split()
-                    count = len(boundary_words)
-                    if count > 0:
-                        token_indices = token_indices[:count]
-                        chunk_tokens = chunk_tokens[:count]
+                candidate = ' '.join(tokens[start:end])
+                boundary = max(candidate.rfind(mark) for mark in ('. ', '? ', '! '))
+                if boundary > len(candidate) * 0.8:
+                    trimmed_end = start + len(candidate[:boundary + 1].split())
+                    # An ending inside the retained overlap adds no new words.
+                    if trimmed_end > covered:
+                        end = trimmed_end
 
-            if not token_indices:
-                continue
-
-            chunk_text = self._join_words(chunk_tokens)
+            token_indices = list(range(start, end))
+            chunk_text = self._join_words(tokens[start:end])
+            covered = end
+            start = max(start + 1, end - overlap)
 
             if len(token_indices) >= min_size or not records:
                 records.append({
-                    'token_indices': token_indices[:],
+                    'token_indices': token_indices,
                     'text': chunk_text,
                 })
             else:
@@ -450,8 +440,8 @@ class WordChunkingStrategy(BaseChunkingStrategy):
                 word_count=word_count,
                 token_count=word_count,
                 language=self.language,
-                overlap_with_previous=overlap if idx > 0 else 0,
-                overlap_with_next=overlap if idx < total - 1 else 0,
+                overlap_with_previous=records[idx - 1]['token_indices'][-1] + 1 - start_idx if idx else 0,
+                overlap_with_next=end_idx + 1 - records[idx + 1]['token_indices'][0] if idx + 1 < total else 0,
                 method='words',
                 options={
                     'preserve_sentences': bool(options.get('preserve_sentences', False)),
