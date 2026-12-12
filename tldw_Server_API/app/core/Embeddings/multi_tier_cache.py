@@ -3,14 +3,11 @@
 
 import asyncio
 import builtins
-import contextlib
 import functools
-import hashlib
 import io
 import json
-import os
 import pickle
-import tempfile
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -20,6 +17,7 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.embedding_disk_cache import EmbeddingDiskIndex
 from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
 from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
@@ -61,6 +59,20 @@ class CacheEntry:
         self.access_count += 1
 
 
+@dataclass(frozen=True)
+class _CacheHit:
+    """Return value and promotion limits from the same tier lookup."""
+
+    value: Any
+    expires_at: float | None
+    access_count: int = 0
+
+
+def _lifetime(now: float, ttl: int, expires_at: float | None) -> float:
+    """Bound a write by both its tier TTL and any upstream expiration."""
+    return ttl if expires_at is None else min(ttl, expires_at - now)
+
+
 class _SafeUnpickler(pickle.Unpickler):
     """Restrictive unpickler for cache values."""
 
@@ -82,11 +94,6 @@ class _SafeUnpickler(pickle.Unpickler):
         if module == "collections" and name == "OrderedDict":
             return OrderedDict
         raise pickle.UnpicklingError(f"Disallowed type: {module}.{name}")
-
-
-def _safe_pickle_load(file_obj) -> Any:
-    """Safely unpickle from a file-like object."""
-    return _SafeUnpickler(file_obj).load()
 
 
 def _safe_pickle_loads(data: bytes) -> Any:
@@ -243,303 +250,114 @@ class L1MemoryCache:
 
 
 class L2DiskCache:
-    """
-    Level 2 cache - Disk-based cache for warm data.
-    Slower than memory but larger capacity.
-    """
+    """Shared SQLite disk cache. The quota accounts for serialized payload bytes."""
 
-    def __init__(self, cache_dir: str = "./cache/l2", max_size_gb: int = 10, ttl_seconds: int = 3600):
-        """
-        Initialize L2 disk cache.
-
-        Args:
-            cache_dir: Directory for cache files
-            max_size_gb: Maximum cache size in GB
-            ttl_seconds: Default TTL for entries
-        """
-        self.cache_dir = Path(cache_dir)
+    def __init__(
+        self, cache_dir: str = "./cache/l2", max_size_gb: int = 10, ttl_seconds: int = 3600,
+        max_entries: int | None = None,
+    ):
+        self.cache_dir = Path(cache_dir).resolve()
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-
+        self.max_entries = max_entries
         self.max_size_bytes = max_size_gb * 1024 * 1024 * 1024
         self.default_ttl = ttl_seconds
-        self.index: dict[str, dict[str, Any]] = {}
+        self.index = EmbeddingDiskIndex(self.cache_dir / "embeddings-v2.sqlite3")
         self._lock = threading.RLock()
         self.metrics = get_metrics()
-
-        # Load existing index
-        self._load_index()
-
-        # Statistics
-        self.stats = {
-            'hits': 0,
-            'misses': 0,
-            'evictions': 0,
-            'expired': 0
-        }
-
-        logger.info(f"L2 Disk cache initialized: {cache_dir}, {max_size_gb}GB")
+        self.stats = {"hits": 0, "misses": 0, "evictions": 0, "expired": 0}
 
     def get(self, key: str) -> Optional[Any]:
-        """Get value from cache"""
+        """Get the value without the promotion metadata."""
+        hit = self.get_entry(key)
+        return hit.value if hit else None
+
+    def get_entry(self, key: str) -> _CacheHit | None:
+        """Read the value, access count and original deadline in one transaction."""
         with self._lock:
-            if key not in self.index:
-                self.stats['misses'] += 1
-                self.metrics.log_cache_miss("L2")
-                return None
-
-            entry_info = self.index[key]
-
-            # Check expiration
-            if self._is_expired(entry_info):
-                self._remove_entry(key)
-                self.stats['expired'] += 1
-                self.stats['misses'] += 1
-                self.metrics.log_cache_miss("L2")
-                return None
-
-            # Read from disk
-            file_path = self.cache_dir / entry_info['file']
-
             try:
-                with open(file_path, 'rb') as f:
-                    value = _safe_pickle_load(f)
+                data, expired, info = self.index.read(key, time.time)
+                if expired:
+                    self.stats["expired"] += 1
+                if data is not None and info is not None:
+                    try:
+                        value = _safe_pickle_loads(data)
+                    except (*_CACHE_NONCRITICAL_EXCEPTIONS, EOFError, OverflowError):
+                        self.index.discard(key, access_order=info["access_order"])
+                        raise
+                    self.stats["hits"] += 1
+                    self.metrics.log_cache_hit("L2")
+                    return _CacheHit(value, info["expires_at"], info["access_count"])
+            except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error, EOFError, OverflowError) as exc:
+                self._report_error("l2_read_error", exc)
+            self.stats["misses"] += 1
+            self.metrics.log_cache_miss("L2")
+            return None
 
-                # Update access time
-                entry_info['last_accessed'] = time.time()
-                entry_info['access_count'] += 1
-
-                self.stats['hits'] += 1
-                self.metrics.log_cache_hit("L2")
-
-                return value
-
-            except _CACHE_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Error reading L2 cache file {file_path}: {e}")
-                try:
-                    get_metrics_registry().increment(
-                        "app_exception_events_total",
-                        labels={"component": "embeddings_cache", "event": "l2_read_error"},
-                    )
-                except _CACHE_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for embeddings_cache l2_read_error")
-                self._remove_entry(key)
-                self.stats['misses'] += 1
-                return None
+    @staticmethod
+    def _report_error(event: str, error: Exception) -> None:
+        """Report a nonfatal cache failure without logging the key or value."""
+        logger.warning("L2 cache operation failed: {} ({})", event, type(error).__name__)
+        try:
+            get_metrics_registry().increment(
+                "app_exception_events_total",
+                labels={"component": "embeddings_cache", "event": event},
+            )
+        except _CACHE_NONCRITICAL_EXCEPTIONS:
+            logger.debug("Failed to increment L2 cache error metric")
 
     def get_access_count(self, key: str) -> int:
-        """Return the current access count for a cached item."""
-        with self._lock:
-            entry_info = self.index.get(key)
-            if not entry_info:
-                return 0
-            return int(entry_info.get('access_count', 0))
+        """Return the shared access count for a cached item."""
+        return self.index.get(key, {}).get("access_count", 0)
 
-    def set(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
-        """Set value in cache"""
+    def set(
+        self, key: str, value: Any, ttl: Optional[int] = None, *, expires_at: float | None = None
+    ) -> bool:
+        """Admit a serialized value without sacrificing existing entries on failure."""
         if ttl is not None and ttl <= 0:
             return False
-        with self._lock:
-            # Generate file name
-            file_name = f"{hashlib.md5(key.encode(), usedforsecurity=False).hexdigest()}.cache"
-            file_path = self.cache_dir / file_name
-
-            try:
-                tmp_path = None
-
-                # Write to a temp file first so we don't corrupt an existing entry on failure
-                with tempfile.NamedTemporaryFile(dir=self.cache_dir, delete=False, suffix=".tmp") as tmp_file:
-                    pickle.dump(value, tmp_file)
-                    tmp_file.flush()
-                    os.fsync(tmp_file.fileno())
-                    tmp_path = Path(tmp_file.name)
-
-                # Get file size
-                size_bytes = tmp_path.stat().st_size if tmp_path else 0
-
-                def _total_excluding_current() -> int:
-                    total_size = self._get_total_size()
-                    if key in self.index:
-                        with contextlib.suppress(_CACHE_NONCRITICAL_EXCEPTIONS):
-                            total_size -= int(self.index[key].get('size_bytes') or 0)
-                    return max(0, total_size)
-
-                # Check total cache size and evict until we have room
-                total = _total_excluding_current()
-                if total + size_bytes > self.max_size_bytes:
-                    # Keep evicting while over capacity and there are entries to evict
-                    while total + size_bytes > self.max_size_bytes and self.index:
-                        self._evict_lru()
-                        total = _total_excluding_current()
-                    if total + size_bytes > self.max_size_bytes:
-                        # Give up: refuse to cache this entry and clean up temp file
-                        try:
-                            if tmp_path and tmp_path.exists():
-                                tmp_path.unlink()
-                        except _CACHE_NONCRITICAL_EXCEPTIONS as de:
-                            logger.debug(f"L2 cleanup temp unlink failed at capacity: {de}")
-                            try:
-                                get_metrics_registry().increment(
-                                    "app_warning_events_total",
-                                    labels={"component": "embeddings_cache", "event": "l2_unlink_failed"},
-                                )
-                            except _CACHE_NONCRITICAL_EXCEPTIONS:
-                                logger.debug("metrics increment failed for embeddings_cache l2_unlink_failed")
-                        # Ensure index doesn't reference missing files after a failed update
-                        try:
-                            if key in self.index:
-                                existing_file = self.cache_dir / self.index[key].get('file', '')
-                                if not existing_file.exists():
-                                    self.index.pop(key, None)
-                                    self._save_index()
-                        except _CACHE_NONCRITICAL_EXCEPTIONS:
-                            pass
-                        logger.warning(f"L2 Disk cache at capacity; refusing to cache key {key}")
-                        return False
-
-                # Replace the existing cache file atomically
-                if tmp_path:
-                    os.replace(tmp_path, file_path)
-                    tmp_path = None
-
-                # Update index
-                self.index[key] = {
-                    'file': file_name,
-                    'size_bytes': size_bytes,
-                    'created_at': time.time(),
-                    'last_accessed': time.time(),
-                    'access_count': 0,
-                    'ttl': self.default_ttl if ttl is None else ttl
-                }
-
-                # Save index
-                self._save_index()
-
-                return True
-
-            except _CACHE_NONCRITICAL_EXCEPTIONS as e:
-                try:
-                    if 'tmp_path' in locals() and tmp_path and tmp_path.exists():
-                        tmp_path.unlink()
-                except _CACHE_NONCRITICAL_EXCEPTIONS:
-                    pass
-                logger.error(f"Error writing L2 cache file {file_path}: {e}")
-                try:
-                    get_metrics_registry().increment(
-                        "app_exception_events_total",
-                        labels={"component": "embeddings_cache", "event": "l2_write_error"},
-                    )
-                except _CACHE_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for embeddings_cache l2_write_error")
+        try:
+            payload = pickle.dumps(value)
+            if len(payload) > self.max_size_bytes:
                 return False
-
-    def _is_expired(self, entry_info: dict[str, Any]) -> bool:
-        """Check if entry has expired"""
-        if entry_info.get('ttl') is None:
+            with self._lock:
+                now = time.time()
+                lifetime = _lifetime(now, self.default_ttl if ttl is None else ttl, expires_at)
+                if lifetime <= 0:
+                    return False
+                self.stats["evictions"] += self.index.put(
+                    key, payload, now, now + lifetime, self.max_size_bytes, self.max_entries
+                )
+                return True
+        except (*_CACHE_NONCRITICAL_EXCEPTIONS, sqlite3.Error, OverflowError) as exc:
+            self._report_error("l2_write_error", exc)
             return False
-        return time.time() - entry_info['created_at'] > entry_info['ttl']
 
-    def _evict_lru(self):
-        """Evict least recently used entries"""
-        # Sort by last access time
-        sorted_entries = sorted(
-            self.index.items(),
-            key=lambda x: x[1]['last_accessed']
-        )
-
-        # Remove oldest 10% of entries
-        num_to_remove = max(1, len(sorted_entries) // 10)
-
-        for key, _ in sorted_entries[:num_to_remove]:
-            self._remove_entry(key, persist=False)
-            self.stats['evictions'] += 1
-        self._save_index()
-
-    def _remove_entry(self, key: str, persist: bool = True):
-        """Remove an entry from cache"""
-        if key in self.index:
-            entry_info = self.index[key]
-            file_path = self.cache_dir / entry_info['file']
-
-            try:
-                file_path.unlink()
-            except _CACHE_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Failed to remove L2 cache file during eviction: file={file_path}, error={e}")
-                try:
-                    get_metrics_registry().increment(
-                        "app_warning_events_total",
-                        labels={"component": "embeddings_cache", "event": "l2_evict_delete_failed"},
-                    )
-                except _CACHE_NONCRITICAL_EXCEPTIONS:
-                    logger.debug("metrics increment failed for embeddings_cache l2_evict_delete_failed")
-
-            del self.index[key]
-            if persist:
-                self._save_index()
+    def discard_before(self, key: str, started: float) -> None:
+        """Discard a superseded value without removing a newer write."""
+        self.index.discard(key, before=started)
 
     def _get_total_size(self) -> int:
-        """Get total size of cached files"""
-        return sum(entry['size_bytes'] for entry in self.index.values())
+        """Read the shared byte count in constant time."""
+        return self.index.totals()[1]
 
-    def _load_index(self):
-        """Load index from disk"""
-        index_file = self.cache_dir / "index.json"
-
-        if index_file.exists():
-            try:
-                with open(index_file) as f:
-                    self.index = json.load(f)
-                logger.info(f"Loaded L2 cache index with {len(self.index)} entries")
-            except _CACHE_NONCRITICAL_EXCEPTIONS as e:
-                logger.error(f"Error loading L2 cache index: {e}")
-                self.index = {}
-
-    def _save_index(self):
-        """Save index to disk"""
-        index_file = self.cache_dir / "index.json"
-        tmp_file = index_file.with_suffix(".json.tmp")
-
-        try:
-            with open(tmp_file, 'w') as f:
-                json.dump(self.index, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_file, index_file)
-        except _CACHE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error saving L2 cache index: {e}")
-            try:
-                if tmp_file.exists():
-                    tmp_file.unlink()
-            except _CACHE_NONCRITICAL_EXCEPTIONS:
-                pass
-
-    def clear(self):
-        """Clear all cache entries"""
-        with self._lock:
-            # Remove all cache files
-            for entry in self.index.values():
-                file_path = self.cache_dir / entry['file']
-                try:
-                    file_path.unlink()
-                except _CACHE_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Failed to remove L2 cache file during clear: file={file_path}, error={e}")
-
-            self.index.clear()
-            self._save_index()
+    def clear(self) -> None:
+        """Clear all disk entries in one transaction."""
+        self.index.clear()
 
     def get_stats(self) -> dict[str, Any]:
-        """Get cache statistics"""
-        hit_rate = (self.stats['hits'] /
-                   (self.stats['hits'] + self.stats['misses']) * 100
-                   if self.stats['hits'] + self.stats['misses'] > 0 else 0)
-
-        return {
-            'level': 'L2',
-            'entries': len(self.index),
-            'size_gb': self._get_total_size() / (1024 * 1024 * 1024),
-            'max_size_gb': self.max_size_bytes / (1024 * 1024 * 1024),
-            'hit_rate': f"{hit_rate:.1f}%",
-            **self.stats
-        }
+        """Read consistent global occupancy alongside this instance's event counts."""
+        with self._lock:
+            count, used = self.index.totals()
+            requests = self.stats["hits"] + self.stats["misses"]
+            hit_rate = self.stats["hits"] / requests * 100 if requests else 0
+            return {
+                "level": "L2",
+                "entries": count,
+                "size_gb": used / (1024**3),
+                "max_size_gb": self.max_size_bytes / (1024**3),
+                "hit_rate": f"{hit_rate:.1f}%",
+                **self.stats,
+            }
 
 
 class L3RemoteCache:
@@ -775,12 +593,11 @@ class MultiTierCache:
             return value
 
         # Try L2
-        value = await self._call_in_executor(self.l2.get, key)
-        if value is not None:
-            access_count = self.l2.get_access_count(key)
-            if access_count >= self.l2_to_l1_threshold:
-                self.l1.set(key, value)
-            return value
+        hit = await self._call_in_executor(self.l2.get_entry, key)
+        if hit is not None:
+            if hit.access_count >= self.l2_to_l1_threshold:
+                self.l1.set(key, hit.value)
+            return hit.value
 
         # Try L3
         if self.l3.enabled:
@@ -865,9 +682,7 @@ class MultiTierCache:
                 self.l1._remove_entry(key)
 
         # Remove from L2
-        with self.l2._lock:
-            if key in self.l2.index:
-                self.l2._remove_entry(key)
+        self.l2.index.discard(key)
 
         # Remove from L3
         if self.l3.enabled:
@@ -891,13 +706,14 @@ class MultiTierCache:
         self.l3.clear()
     def get_statistics(self) -> dict[str, Any]:
         """Get statistics for all tiers"""
+        disk = self.l2.get_stats()
         return {
             'l1': self.l1.get_stats(),
-            'l2': self.l2.get_stats(),
+            'l2': disk,
             'l3': self.l3.get_stats(),
             'total_entries': (
                 len(self.l1.cache) +
-                len(self.l2.index) +
+                disk['entries'] +
                 (self.l3.redis_client.dbsize() if self.l3.enabled else 0)
             )
         }
