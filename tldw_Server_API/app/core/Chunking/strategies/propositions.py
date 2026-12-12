@@ -32,6 +32,8 @@ from loguru import logger
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 
 from ..base import BaseChunkingStrategy, ChunkMetadata, ChunkResult
+from ..exceptions import ProcessingError
+from .provider_call import LLM_USAGE_SUCCEEDED_KEY, LLM_USAGE_TRACKER_KEY, call_chunk_analyzer
 
 
 class PropositionChunkingStrategy(BaseChunkingStrategy):
@@ -94,7 +96,10 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
             # Fallback: return original text as a single chunk
             return [text.strip()] if text.strip() else []
 
-        # Step 3: pack propositions into chunks with overlap (by proposition count)
+        return self._pack_propositions(propositions, max_size, overlap)
+
+    def _pack_propositions(self, propositions: list[str], max_size: int, overlap: int) -> list[str]:
+        """Pack consecutive claims into the same windows for text and metadata callers."""
         step = max(1, max_size - overlap)
         chunks: list[str] = []
         for i in range(0, len(propositions), step):
@@ -125,6 +130,20 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
         engine = str(options.get("engine", options.get("proposition_engine", "heuristic"))).lower()
         aggressiveness = int(options.get("aggressiveness", options.get("proposition_aggressiveness", 1)))
         min_prop_len = int(options.get("min_proposition_length", 15))
+
+        if engine == "llm":
+            profile = str(options.get("proposition_prompt_profile", options.get("prompt_profile", "generic"))).lower()
+            propositions = self._propositions_via_llm(text, min_prop_len, profile)
+            if propositions:
+                # Rewritten claims have no exact lexical position in the original.
+                return [
+                    ChunkResult(chunk, ChunkMetadata(
+                        index=index, start_char=None, end_char=None, word_count=len(chunk.split()),
+                        language=self.language, method="propositions", options={"engine": "llm", "offsets_valid": False},
+                    ))
+                    for index, chunk in enumerate(self._pack_propositions(propositions, max_size, overlap))
+                ]
+            engine = "heuristic"
 
         # Build proposition spans from source text (heuristic path for reliable offsets)
         spans = self._proposition_spans_with_offsets(
@@ -275,16 +294,15 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
             return []
 
         results: list[str] = []
+        tracker = self.llm_config.get(LLM_USAGE_TRACKER_KEY)
         for prompt in self.llm_window_prompts(text, prompt_profile):
-            try:
-                extracted = self._call_llm(prompt)
-                self.append_llm_window(results, extracted, min_prop_len)
-            except Exception as e:
-                logger.warning(
-                    "LLM proposition extraction failed on a window; error_type={}",
-                    type(e).__name__,
-                )
-                continue
+            extracted = self._call_llm(prompt)
+            appended = self.append_llm_window(results, extracted, min_prop_len)
+            if isinstance(tracker, dict) and not appended:
+                raise ProcessingError("Proposition extraction provider returned no usable result.",
+                                      stage="propositions", operation="provider_response")
+        if results and isinstance(tracker, dict):
+            tracker[LLM_USAGE_SUCCEEDED_KEY] = True
 
         return results
 
@@ -293,10 +311,11 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
         for window in self._windows_by_chars(text, target=self.llm_config.get("window_chars", 1200)):
             yield self._build_llm_prompt(window, profile=profile)
 
-    def append_llm_window(self, results: list[str], output: str | None, min_prop_len: int) -> None:
+    def append_llm_window(self, results: list[str], output: str | None, min_prop_len: int) -> bool:
         """Parse and normalize one response, merging short continuations across windows."""
         props = [self._normalize_space(prop) for prop in self._parse_llm_props(output)]
         self._merge_short_propositions(props, min_prop_len, into=results)
+        return bool(props)
 
     def _windows_by_chars(self, text: str, target: int = 1200) -> list[str]:
         # Split into windows near target size, preferring sentence boundaries
@@ -365,30 +384,12 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
 
     def call_llm_window(self, prompt: str) -> str | None:
         """Call the configured analyzer and expose failures to its dispatch owner."""
-        config = self.llm_config.copy()
-        snapshot_kwargs = {}
-        if 'app_config' in config:
-            snapshot_kwargs['app_config'] = config['app_config']
-        if 'credentials_resolved' in config:
-            snapshot_kwargs['credentials_resolved'] = config['credentials_resolved']
-        if 'provider_credentials' in config:
-            snapshot_kwargs['provider_credentials'] = config['provider_credentials']
-        result = self.llm_call_func(
-            config.get('api_name', 'openai'),
-            prompt,
-            None,
-            config.get('api_key'),
-            config.get('system_message', 'You extract atomic factual propositions.'),
-            config.get('temp', 0.2),
-            False,
-            False,
-            False,
-            model_override=config.get('model_override'),
-            **snapshot_kwargs,
-        )
-        if isinstance(result, tuple) and result:
-            result = result[0]
-        return result if isinstance(result, str) else None
+        config = self.llm_config
+        return call_chunk_analyzer(self.llm_call_func, config, (
+            config.get("api_name", "openai"), prompt, None, config.get("api_key"),
+            config.get("system_message", "You extract atomic factual propositions."),
+            config.get("temp", 0.2), False, False, False,
+        ), include_default_model=True)
 
     def _parse_llm_props(self, output: Optional[str]) -> list[str]:
         if not output:

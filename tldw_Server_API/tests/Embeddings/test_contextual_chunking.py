@@ -50,6 +50,26 @@ class TestContextualChunking:
             finally:
                 manager.close()
 
+    def test_rolling_results_reach_embedding_and_index_storage(self, mock_chroma_manager, monkeypatch):
+        source = "A quiet morning. Another clear day."
+        stored = MagicMock()
+        embed = MagicMock(return_value=[[0.1] * 1536, [0.2] * 1536])
+        monkeypatch.setattr('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embeddings_batch', embed)
+        monkeypatch.setattr(mock_chroma_manager, "store_in_chroma", stored)
+        monkeypatch.setattr(mock_chroma_manager, "get_or_create_collection", lambda *a, **kw: MagicMock())
+
+        summaries = iter(["First observation.", "Second observation."])
+        mock_chroma_manager.process_and_store_content(
+            content=source, media_id=1, file_name="weather.txt", create_contextualized=False,
+            chunk_options={"method": "rolling_summarize", "max_size": 1, "overlap": 0,
+                           "llm_call_func": lambda *args: next(summaries)},
+        )
+        assert embed.call_args.kwargs["texts"] == ["First observation.", "Second observation."]
+        assert stored.call_args.kwargs["texts"] == embed.call_args.kwargs["texts"]
+        assert [source[m["start_char"]:m["end_char"]] for m in stored.call_args.kwargs["metadatas"]] == [
+            "A quiet morning.", "Another clear day."
+        ]
+
     def test_contextual_chunking_disabled_by_default(self, mock_chroma_manager):
 
         """Test that contextual chunking is disabled by default."""

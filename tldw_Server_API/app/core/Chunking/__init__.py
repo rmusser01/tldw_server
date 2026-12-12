@@ -109,13 +109,14 @@ def improved_chunking_process(text: str,
     }
     if tokenizer_name_or_path and not (filtered_options.get('tokenizer_name_or_path') or filtered_options.get('tokenizer_name')):
         filtered_options['tokenizer_name_or_path'] = tokenizer_name_or_path
-    is_xml = chunker._normalize_method_argument(method) == ChunkingMethod.XML.value
+    normalized_method = chunker._normalize_method_argument(method)
+    is_xml = normalized_method == ChunkingMethod.XML.value
     if is_xml:
         filtered_options.setdefault('include_paths', False)
     align_text_to_source = options.get('align_text_to_source')
     if align_text_to_source is None:
         # An XML text range can contain tags between its selected fields.
-        align_text_to_source = not is_xml
+        align_text_to_source = normalized_method not in (ChunkingMethod.XML.value, ChunkingMethod.ROLLING_SUMMARIZE.value)
     chunks = chunker.chunk_text_with_metadata(
         text=text,
         method=method,
@@ -129,11 +130,14 @@ def improved_chunking_process(text: str,
     # Convert to expected format
     result = []
     for chunk in chunks:
-        token_metadata = {}
+        strategy_metadata = {}
+        result_options = chunk.metadata.options or {}
         if method in ('tokens', 'semantic') and chunk.metadata.token_count is not None:
-            token_metadata['token_count'] = chunk.metadata.token_count
-            if (chunk.metadata.options or {}).get('approximate'):
-                token_metadata['approximate'] = True
+            strategy_metadata['token_count'] = chunk.metadata.token_count
+            if result_options.get('approximate'):
+                strategy_metadata['approximate'] = True
+        elif normalized_method == ChunkingMethod.PROPOSITIONS.value:
+            strategy_metadata = {key: result_options[key] for key in ("engine", "offsets_valid") if key in result_options}
         result.append({
             'text': chunk.text,
             'metadata': {
@@ -141,7 +145,7 @@ def improved_chunking_process(text: str,
                 'start_index': chunk.metadata.start_char,
                 'end_index': chunk.metadata.end_char,
                 'word_count': chunk.metadata.word_count,
-                **token_metadata,
+                **strategy_metadata,
                 'language': chunk.metadata.language,
                 # Standardized keys for consistency across endpoints
                 'chunk_method': method,
@@ -167,7 +171,7 @@ def chunk_for_embedding(text: str, file_name: str, **kwargs) -> list:
         List of chunk dictionaries suitable for embedding
     """
     # Create chunker with embedding-optimized settings
-    chunker = Chunker()
+    chunker = Chunker(llm_call_func=kwargs.pop("llm_call_func", None), llm_config=kwargs.pop("llm_config", None))
 
     # Use semantic chunking if available, otherwise sentences
     method = kwargs.get('method', 'sentences')
@@ -210,7 +214,8 @@ def chunk_for_embedding(text: str, file_name: str, **kwargs) -> list:
         txt = chunk.text
         content_sig = _hashlib.sha1((txt or '').encode('utf-8'), usedforsecurity=False).hexdigest()[:12]
         file_sig = _hashlib.md5((file_name or '').encode('utf-8'), usedforsecurity=False).hexdigest()[:8]
-        chunk_uid = f"ck_{file_sig}_{start_c if start_c is not None else 's'}_{end_c if end_c is not None else 'e'}_{content_sig}"
+        position = f"{start_c}_{end_c}" if start_c is not None and end_c is not None else f"index_{chunk.metadata.index}"
+        chunk_uid = f"ck_{file_sig}_{position}_{content_sig}"
         # Fielded metadata
         try:
             # Prefer v2 Chunker fields when present
