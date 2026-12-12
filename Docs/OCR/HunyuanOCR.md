@@ -59,6 +59,12 @@ Example (form fields)
 
 ## Structured output
 
+When Hunyuan cannot parse requested JSON, the page keeps the original output in
+`text` and `raw` and includes a parsing warning. The page reports its fallback
+format in `format`. A JSON request normally falls back to text. Document and
+table prompts fall back to Markdown. The original format request remains in
+`meta.output_format`.
+
 When `ocr_output_format` or `ocr_prompt_preset` is set, the pipeline persists structured OCR output into `analysis_details.ocr.structured` alongside the plain text content.
 
 Example curl (process PDF)

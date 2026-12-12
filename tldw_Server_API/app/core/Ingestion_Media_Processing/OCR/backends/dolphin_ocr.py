@@ -10,6 +10,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    parse_embedded_json as _try_parse_json,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRResult,
     normalize_ocr_format,
@@ -491,37 +494,6 @@ def _is_local_url(url: str) -> bool:
         return host in ("localhost", "127.0.0.1", "::1")
     except (AttributeError, TypeError, ValueError):
         return False
-
-
-def _try_parse_json(raw_text: str) -> Any | None:
-    if not raw_text:
-        return None
-    txt = raw_text.strip()
-    if not txt:
-        return None
-
-    try:
-        return json.loads(txt)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-
-    obj_start = txt.find("{")
-    obj_end = txt.rfind("}")
-    if obj_start != -1 and obj_end != -1 and obj_end > obj_start:
-        try:
-            return json.loads(txt[obj_start : obj_end + 1])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-
-    arr_start = txt.find("[")
-    arr_end = txt.rfind("]")
-    if arr_start != -1 and arr_end != -1 and arr_end > arr_start:
-        try:
-            return json.loads(txt[arr_start : arr_end + 1])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-
-    return None
 
 
 def _extract_text_from_parsed(parsed: Any) -> str:
