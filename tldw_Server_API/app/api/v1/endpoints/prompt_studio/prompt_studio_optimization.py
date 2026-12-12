@@ -1541,7 +1541,11 @@ async def list_optimization_iterations(
     db: PromptStudioDatabase = Depends(get_prompt_studio_db),
     user_context: dict = Depends(get_prompt_studio_user)
 ) -> PageStandardResponse:
-    """List persisted iterations for an optimization."""
+    """List persisted iterations for an optimization.
+
+    Each `prompt_variant` and `metrics` value is a JSON object or null. An unreadable or
+    non-object historical field is returned as null. Reading leaves the stored values intact.
+    """
     try:
         optimization = db.get_optimization(optimization_id)
         if not optimization or optimization.get("deleted"):
