@@ -53,7 +53,7 @@ from uuid import uuid4
 import aiosqlite
 from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.audit_integrity import compute_event_hash
-from tldw_Server_API.app.core.DB_Management.audit_security_summary import read_security_summary
+from tldw_Server_API.app.core.DB_Management import audit_store
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection_async,
 )
@@ -261,9 +261,7 @@ def _resolve_storage_mode(explicit: Optional[str] = None) -> str:
 
 def _resolve_shared_db_path() -> Path:
     try:
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
-        return DatabasePaths.get_shared_audit_db_path()
+        return audit_store.shared_database_path()
     except _AUDIT_NONCRITICAL_EXCEPTIONS:
         db_dir = Path("./Databases")
         db_dir.mkdir(parents=True, exist_ok=True)
@@ -3754,7 +3752,7 @@ class UnifiedAuditService:
         start_time = datetime.now(timezone.utc) - timedelta(hours=hours)
         try:
             async with self._read_db() as db:
-                return await read_security_summary(
+                return await audit_store.read_security_summary(
                     db,
                     start_iso=start_time.isoformat(),
                     category=AuditEventCategory.SECURITY.value,

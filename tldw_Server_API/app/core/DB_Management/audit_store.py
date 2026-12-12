@@ -1,8 +1,17 @@
-"""Scoped security summaries for SQLite audit stores."""
+"""Shared database location and scoped security summaries for SQLite audit stores."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import aiosqlite
+
+
+def shared_database_path() -> Path:
+    """Resolve storage lazily so per-user audit stores need no shared configuration."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    return DatabasePaths.get_shared_audit_db_path()
 
 
 async def read_security_summary(
