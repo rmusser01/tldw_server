@@ -20,7 +20,6 @@ import {
 import type { AssistantSelection } from "@/types/assistant-selection";
 import { useStorage } from "@plasmohq/storage/hook";
 import { AssistantSelect } from "@/components/Common/AssistantSelect";
-import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton";
 import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY } from "@/utils/output-formatting-guide";
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import {
@@ -60,7 +59,6 @@ export type ComposerToolbarProps = {
     isCurrent?: () => boolean,
   ) => boolean | Promise<boolean>;
   onToggleOptions: () => void;
-  onRolePlayTriggerCapture?: (element: HTMLButtonElement) => void;
   promptAssistAction?: React.ReactNode;
   sendControlPlacement?: "toolbar" | "external";
   modeLauncherButton?: React.ReactNode;
@@ -154,7 +152,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     openUIRequestMode = false,
     toolChoice = "none",
     onToggleOptions,
-    onRolePlayTriggerCapture,
     modelSelectButton,
     attachmentButton,
     sendControl,
@@ -719,23 +716,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 {characterSelectControl}
               </div>
               <div className="flex flex-wrap items-center gap-1">
-                <div
-                  onClickCapture={(event) => {
-                    const button = event.currentTarget.querySelector("button");
-                    if (button) onRolePlayTriggerCapture?.(button);
-                  }}
-                >
-                  <BuddyManagementButton
-                    target={
-                      serverChatId
-                        ? { scope_type: "conversation", scope_id: serverChatId }
-                        : null
-                    }
-                    onConversationSettings={
-                      rolePlayActions?.onOpenRolePlaySetup
-                    }
-                  />
-                </div>
                 {rolePlayActions?.onOpenRolePlaySetup && (
                   <button
                     type="button"
@@ -744,7 +724,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                     className={controlClass}
                   >
                     <Users className="h-4 w-4" aria-hidden="true" />
-                    {t("playground:composer.rolePlaySetup", "Role-play setup")}
+                    {t("playground:composer.characterScene", "Character & scene")}
                   </button>
                 )}
               </div>

@@ -1040,10 +1040,10 @@ describe("RolePlaySetupDrawer", () => {
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Saved setups" }))
     expect(
-      screen.getByRole("list", { name: "Saved role-play setup list" })
+      screen.getByRole("list", { name: "Saved setup list" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("listitem", { name: "Mira detective scene role-play setup" })
+      screen.getByRole("listitem", { name: "Mira detective scene setup" })
     ).toBeInTheDocument()
     expect(screen.getByText("Mira detective scene")).toBeInTheDocument()
     expect(screen.queryByText("Generic writing template")).not.toBeInTheDocument()

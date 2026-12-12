@@ -64,7 +64,7 @@ describe("PlaygroundModeLauncher voice availability", () => {
       compareFeatureEnabled: true,
       onToggleCompare: vi.fn(),
       selectedCharacterName: null,
-      onOpenActorSettings: vi.fn(),
+      onOpenCharacterScene: vi.fn(),
       onModeAnnouncement: vi.fn(),
       t: (key: string, fallback?: string) => fallback || key
     } satisfies React.ComponentProps<typeof PlaygroundModeLauncher>

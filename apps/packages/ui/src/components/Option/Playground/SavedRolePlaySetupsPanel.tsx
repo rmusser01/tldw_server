@@ -80,15 +80,15 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
   return (
     <section
       aria-label={t(
-        "playground:composer.savedRolePlaySetups",
-        "Saved role-play setups"
+        "playground:composer.savedSetups",
+        "Saved setups"
       )}
       className="space-y-3 rounded-md border border-border bg-surface p-3">
       <div className="space-y-1">
         <h3 className="text-sm font-semibold text-text">
           {t(
-            "playground:composer.savedRolePlaySetups",
-            "Saved role-play setups"
+            "playground:composer.savedSetups",
+            "Saved setups"
           )}
         </h3>
         <p className="text-xs text-text-muted">
@@ -123,15 +123,15 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
       {rolePlaySetups.length === 0 ? (
         <p className="text-xs text-text-muted">
           {t(
-            "playground:composer.noSavedRolePlaySetups",
-            "No saved role-play setups yet."
+            "playground:composer.noSavedSetups",
+            "No saved setups yet."
           )}
         </p>
       ) : (
         <ul
           aria-label={t(
-            "playground:composer.savedRolePlaySetupList",
-            "Saved role-play setup list"
+            "playground:composer.savedSetupList",
+            "Saved setup list"
           )}
           className="space-y-2">
           {rolePlaySetups.map((setup) => {
@@ -142,8 +142,8 @@ export const SavedRolePlaySetupsPanel: React.FC<SavedRolePlaySetupsPanelProps> =
               <li
                 key={setup.id}
                 aria-label={t(
-                  "playground:composer.savedRolePlaySetupListItem",
-                  "{{name}} role-play setup",
+                  "playground:composer.savedSetupListItem",
+                  "{{name}} setup",
                   { name: setup.name }
                 )}
                 className="space-y-2 rounded-md border border-border bg-surface2 p-2">

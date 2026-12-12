@@ -130,7 +130,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   ragPinnedResultIds = [],
   savedRolePlaySetups = [],
   savedSetupDraftName = "",
-  savedSetupNameFallback = "New role-play setup",
+  savedSetupNameFallback = "New setup",
   onClose,
   onEditInstructions,
   onApply,
@@ -1320,10 +1320,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         onRenameSavedSetup &&
         onDeleteSavedSetup &&
         savedSetupsOpen ? (
-          <section
-            id={savedSetupsId}
-            aria-label={t("playground:composer.savedSetups", "Saved setups")}
-            className="space-y-2">
+          <div id={savedSetupsId} className="space-y-2">
             <SavedRolePlaySetupsPanel
               setups={savedRolePlaySetups}
               draftName={savedSetupDraftName}
@@ -1336,7 +1333,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               onDeleteSetup={onDeleteSavedSetup}
               t={t}
             />
-          </section>
+          </div>
         ) : null}
       </fieldset>
     </Modal>

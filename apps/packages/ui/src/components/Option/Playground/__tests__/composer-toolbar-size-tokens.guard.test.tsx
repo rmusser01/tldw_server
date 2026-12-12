@@ -98,7 +98,7 @@ describe("composer toolbar size tokens", () => {
           compareFeatureEnabled={false}
           onToggleCompare={vi.fn()}
           selectedCharacterName={null}
-          onOpenActorSettings={vi.fn()}
+          onOpenCharacterScene={vi.fn()}
           onModeAnnouncement={vi.fn()}
           t={t}
         />

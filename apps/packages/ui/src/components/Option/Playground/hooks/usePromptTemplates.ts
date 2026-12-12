@@ -386,8 +386,8 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
       setStartupTemplateDraftName(templateName);
       setModeAnnouncement(
         t(
-          "playground:composer.rolePlaySetupSavedNotice",
-          "Role-play setup saved."
+          "playground:composer.setupSavedNotice",
+          "Setup saved."
         )
       )
     },
@@ -654,8 +654,8 @@ export function usePromptTemplates(deps: UsePromptTemplatesDeps) {
   const handleSavedRolePlaySetupApplied = React.useCallback(() => {
     setModeAnnouncement(
       t(
-        "playground:composer.rolePlaySetupAppliedNotice",
-        "Role-play setup applied."
+        "playground:composer.setupAppliedNotice",
+        "Setup applied."
       )
     )
   }, [setModeAnnouncement, t])

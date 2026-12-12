@@ -16,7 +16,7 @@ export interface PlaygroundModeLauncherProps {
   onToggleCompare: () => void
 
   selectedCharacterName: string | null
-  onOpenActorSettings: () => void
+  onOpenCharacterScene: () => void
 
   onModeAnnouncement: (msg: string) => void
   t: (key: string, defaultValue?: string, options?: any) => any
@@ -35,7 +35,7 @@ export const PlaygroundModeLauncher: React.FC<PlaygroundModeLauncherProps> =
       compareFeatureEnabled,
       onToggleCompare,
       selectedCharacterName,
-      onOpenActorSettings,
+      onOpenCharacterScene,
       onModeAnnouncement,
       t
     } = props
@@ -93,18 +93,18 @@ export const PlaygroundModeLauncher: React.FC<PlaygroundModeLauncherProps> =
         <button
           type="button"
           onClick={() => {
-            onOpenActorSettings()
+            onOpenCharacterScene()
             onModeAnnouncement(
               t(
                 "playground:composer.modeCharacterNotice",
-                "Character / scene settings opened."
+                "Character & scene opened."
               )
             )
             onOpenChange(false)
           }}
           className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2">
           <span>
-            {t("playground:composer.modeCharacter", "Character / Scene")}
+            {t("playground:composer.modeCharacter", "Character & scene")}
           </span>
           <span className="truncate text-xs text-text-muted">
             {selectedCharacterName
