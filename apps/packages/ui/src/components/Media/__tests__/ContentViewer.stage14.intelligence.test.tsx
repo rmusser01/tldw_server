@@ -1,6 +1,7 @@
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 import { useMediaReadingProgress } from '@/hooks/useMediaReadingProgress'
 
@@ -76,6 +77,9 @@ const selectedMedia = {
     type: 'document'
   }
 }
+
+// These tests use the Info inspector, which starts open at desktop widths (>= 1600 px).
+useViewportWidth(1600)
 
 describe('ContentViewer stage 14 document intelligence', () => {
   beforeEach(() => {

@@ -8,6 +8,7 @@ import { FilterPanel } from '@/components/Media/FilterPanel'
 import { Pagination } from '@/components/Media/Pagination'
 import { ResultsList } from '@/components/Media/ResultsList'
 import { SearchBar } from '@/components/Media/SearchBar'
+import { groupTranscriptSegments } from '@/components/Media/transcriptNavigationBlocks'
 import { mediaResultKey } from '@/components/Media/types'
 import type { MediaResultItem } from '@/components/Media/types'
 import {
@@ -614,7 +615,7 @@ const MediaPageContent: React.FC = () => {
     includeGeneratedFallback: viewPrefs.includeGeneratedFallbackValue
   })
   const navigationNodes = useMemo(() => {
-    const nodes = navigationData?.nodes || []
+    const nodes = groupTranscriptSegments(navigationData?.nodes || [])
     const readingContent = stripMediaMetadata(nav.selectedContent)
     if (readingContent === nav.selectedContent) return nodes
     // API character ranges refer to the stored source, including its envelope.
