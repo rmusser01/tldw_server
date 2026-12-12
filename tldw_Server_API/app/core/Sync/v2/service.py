@@ -1370,8 +1370,12 @@ def _reject_every_envelope(
     )
 
 
-def _is_default_personal_dataset(dataset: SyncDataset) -> bool:
-    """Whether this is the owner's Chatbook default personal dataset, where server-origin writes go."""
+def is_default_personal_dataset(dataset: SyncDataset) -> bool:
+    """Whether this is the owner's Chatbook default personal dataset, where server-origin writes go.
+
+    The one test of it: the outbox drain at a device's exchange uses it, and
+    so should every lookup of that dataset (``server_origin``).
+    """
     return (
         dataset.scope_type == "personal"
         and dataset.metadata.get("default_personal") is True
@@ -10109,7 +10113,7 @@ class SyncV2Service:
         """
 
         drainer = self.outbox_drainer
-        if drainer is None or not _is_default_personal_dataset(dataset):
+        if drainer is None or not is_default_personal_dataset(dataset):
             return
         try:
             drainer(self, user_id=user_id)
@@ -11745,5 +11749,6 @@ __all__ = [
     "SyncV2Capabilities",
     "SyncV2Service",
     "SyncV2Settings",
+    "is_default_personal_dataset",
     "personal_context_sync_capabilities_from_env",
 ]

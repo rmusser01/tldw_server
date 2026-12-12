@@ -464,6 +464,26 @@ async def test_a_row_pending_past_the_stale_threshold_is_warned_about_once(make_
     assert "owner 1" in stale[0] and "stuck" in stale[0]
 
 
+@pytest.mark.asyncio
+async def test_a_stale_check_that_fails_keeps_the_owners_drain_counts(
+    make_owner: Callable[[int], _Owner], monkeypatch: pytest.MonkeyPatch, warnings_logged: list[str]
+) -> None:
+    """The rows were published before the check: the pass counts them, and the owner is not a failure."""
+    owner = make_owner(1)
+    turn = _save_turn(owner.db)
+
+    def unreadable(*_args: Any, **_kwargs: Any) -> None:
+        raise CharactersRAGDBError("outbox unreadable")
+
+    monkeypatch.setattr(drain_service, "_warn_if_stale", unreadable)
+
+    result = await _pass({1: owner.db}, {1: owner.service}, now=NOW, stale_warn_sec=86400)
+
+    assert (result.owners, result.published, result.failed_owners) == (1, 3, 0)
+    assert _published(owner) == turn
+    assert any("owner 1" in message and "stale" in message for message in warnings_logged)
+
+
 # ---------------------------------------------------------------------------
 # Opening owners
 # ---------------------------------------------------------------------------

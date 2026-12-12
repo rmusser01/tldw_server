@@ -24,12 +24,13 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import factory, outbox_drainer
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError
+from tldw_Server_API.app.core.Sync.v2.models import SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import (
     SyncOutboxRequestDrainer,
     release_owner_drain,
     try_claim_owner_drain,
 )
-from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, is_default_personal_dataset
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     CHAT_DOMAINS,
     USER,
@@ -182,6 +183,35 @@ def test_a_service_built_without_a_drainer_behaves_as_before(
 
     assert _log(sync_service) == []
     assert _outbox_ids(chacha_db) == TURN
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "metadata", "expected"),
+    [
+        ("personal", {"default_personal": True, "client_family": "chatbook"}, True),
+        ("personal", {"default_personal": "true", "client_family": "chatbook"}, False),
+        ("personal", {"default_personal": True, "client_family": "other"}, False),
+        ("personal", {"client_family": "chatbook"}, False),
+        ("workspace", {"default_personal": True, "client_family": "chatbook"}, False),
+    ],
+)
+def test_the_default_personal_dataset_is_the_chatbook_default_personal_one(
+    scope_type: str, metadata: dict[str, Any], expected: bool
+) -> None:
+    """The one check the exchange's drain, the server-origin writes and the outbox lookups share."""
+    dataset = SyncDataset(
+        dataset_id="ds",
+        owner_user_id=USER,
+        scope_type=scope_type,
+        encryption_policy="server_trusted_v1",
+        domains=list(CHAT_DOMAINS),
+        workspace_id=None,
+        metadata=metadata,
+        created_at="2026-12-11T00:00:00Z",
+        updated_at="2026-12-11T00:00:00Z",
+    )
+
+    assert is_default_personal_dataset(dataset) is expected
 
 
 def test_only_a_pull_of_the_default_personal_dataset_drains(chacha_db: CharactersRAGDB, drained: SyncV2Service) -> None:

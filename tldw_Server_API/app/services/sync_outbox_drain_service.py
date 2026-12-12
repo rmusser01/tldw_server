@@ -189,12 +189,20 @@ def _drain_owner(
     The operation scope gives the thread an owned PostgreSQL checkout that is
     returned when the owner is done, instead of a thread-local connection kept
     by the worker thread; ``drain_owner_outbox`` commits the outbox writes
-    before it goes back.
+    before it goes back. The stale-row check after it is a warning only: when
+    it fails, the drain's result still counts.
     """
     with chacha_operation(independent=True):
         result = drain_owner_outbox(db, owner_id=owner_id, sync_service=sync_service, limit=batch_size)
         if stale_before is not None and result != SyncOutboxDrainResult():
-            _warn_if_stale(db, owner_id, stale_before, stale_warned)
+            try:
+                _warn_if_stale(db, owner_id, stale_before, stale_warned)
+            except Exception as exc:  # noqa: BLE001 - the rows are already drained; only the warning is lost
+                logger.bind(error_type=type(exc).__name__).warning(
+                    "sync_outbox_drain: owner {}'s stale-row check failed ({}); retried on the next pass",
+                    owner_id,
+                    type(exc).__name__,
+                )
     return result
 
 
