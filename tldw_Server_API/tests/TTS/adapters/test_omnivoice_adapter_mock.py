@@ -495,6 +495,69 @@ async def test_failed_or_cancelled_reference_write_reclaims_only_its_file(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scratch_setting", [None, "references/private"])
+async def test_managed_clone_uses_the_sidecar_directory_from_another_cwd(tmp_path, monkeypatch, scratch_setting):
+    """Run adapter serialization and sidecar path validation with a local model double."""
+    import numpy as np
+
+    from tldw_Server_API.app.core.TTS.adapters.omnivoice_runtime import OmniVoiceRuntime, OmniVoiceRuntimeError
+    from tldw_Server_API.app.core.TTS.adapters.omnivoice_sidecar_server import create_app, load_runtime_config_from_env
+    from tldw_Server_API.app.core.TTS.adapters.omnivoice_sidecar_supervisor import OmniVoiceSidecarSupervisor
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    launch = tmp_path / "service"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+    extras = {"runtime_path": "runtime"}
+    if scratch_setting is not None:
+        extras["scratch_dir"] = scratch_setting
+    expected = repo / (scratch_setting or "runtime/scratch")
+    config = {"extra_params": extras}
+
+    class InProcessSupervisor(OmniVoiceSidecarSupervisor):
+        async def ensure_started(self):
+            return "http://127.0.0.1:8039"
+
+        async def get_http_client(self):
+            return client
+
+    supervisor = InProcessSupervisor(config, repo_root=repo)
+    env = supervisor._build_subprocess_env(port=8039)
+    for key in ("OMNIVOICE_RUNTIME_PATH", "OMNIVOICE_SCRATCH_DIR"):
+        monkeypatch.setenv(key, env[key])
+    runtime = OmniVoiceRuntime({**load_runtime_config_from_env(), "model_path": str(repo)})
+    reads = []
+
+    def synthesize(*, ref_audio, **_):
+        path = Path(ref_audio)
+        reads.append((path.parent, path.read_bytes()))
+        return np.array([0.0, 0.25, -0.25], dtype=np.float32)
+
+    runtime.model = SimpleNamespace(generate=synthesize)
+    sidecar = create_app(runtime=runtime, sidecar_token=supervisor.sidecar_token)
+    adapter = OmniVoiceAdapter(config)
+    adapter.set_supervisor(supervisor)
+    request = _clone_request()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sidecar)) as client:
+        response = await adapter.generate(request)
+    assert response.audio_data.startswith(b"RIFF")
+    assert reads == [(expected, request.voice_reference)]
+    assert not list(expected.iterdir())
+    assert not (launch / (scratch_setting or "runtime/scratch")).exists()
+
+    outside = launch / "outside.wav"
+    outside.write_bytes(request.voice_reference)
+    with pytest.raises(OmniVoiceRuntimeError) as rejected:
+        await runtime.synthesize(
+            OmniVoiceSynthesizeRequest(
+                text="test", mode="clone", reference_audio_path=str(outside), reference_text="test"
+            )
+        )
+    assert rejected.value.code == "REFERENCE_PATH_NOT_ALLOWED"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ending", ["success", "sidecar_error", "cancel_during_synthesis"])
 async def test_managed_reference_survives_authenticated_sidecar_synthesis(tmp_path, ending):
     import numpy as np
