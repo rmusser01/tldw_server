@@ -3,6 +3,7 @@
 API endpoints for managing chunking templates.
 """
 
+import asyncio
 import contextlib
 import json
 import os
@@ -29,12 +30,12 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateConfig,
     TemplateValidationError,
     TemplateValidationResponse,
+    resolve_stored_template,
 )
+from tldw_Server_API.app.core.Chunking.exceptions import ChunkingError
 from tldw_Server_API.app.core.Chunking.templates import (
-    ChunkingTemplate,
     TemplateClassifier,
     TemplateLearner,
-    TemplateStage,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError, TemplateNameConflict
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunking_templates import (
@@ -430,75 +431,49 @@ async def apply_template(
         if template_data is None:
             raise _not_found(request.template_name)
 
-        # Parse template JSON
-        template_config = json.loads(template_data['template_json'])
-
-        # Create ChunkingTemplate object
-        stages = []
-
-        # Add preprocessing stage if exists
-        if 'preprocessing' in template_config:
-            stages.append(TemplateStage(
-                name='preprocess',
-                operations=template_config['preprocessing'],
-                enabled=True
-            ))
-
-        # Add chunking stage
-        stages.append(TemplateStage(
-            name='chunk',
-            operations=[template_config['chunking']],
-            enabled=True
-        ))
-
-        # Add postprocessing stage if exists
-        if 'postprocessing' in template_config:
-            stages.append(TemplateStage(
-                name='postprocess',
-                operations=template_config['postprocessing'],
-                enabled=True
-            ))
-
-        template = ChunkingTemplate(
-            name=template_data['name'],
-            description=template_data['description'] or "",
-            base_method=template_config['chunking']['method'],
-            stages=stages,
-            default_options=template_config['chunking'].get('config', {}),
-            metadata={'tags': template_data['tags']}
-        )
-
-        # Apply template using TemplateProcessor
+        template, options = resolve_stored_template(template_data, request.override_options or {})
         processor = _templates.TemplateProcessor()
-
-        # Override options if provided
-        options = {}
-        if request.override_options:
-            options.update(request.override_options)
-
-        chunks = processor.process_template(
-            text=request.text,
-            template=template,
-            **options
-        )
+        chunks = await asyncio.to_thread(processor.process_template, text=request.text, template=template, **options)
         # Format according to include_metadata
         if include_metadata:
             out_chunks = chunks  # already List[Dict]
         else:
-            out_chunks = [c.get('text', '') if isinstance(c, dict) else str(c) for c in chunks]
+            out_chunks = [c.get("text", "") if isinstance(c, dict) else str(c) for c in chunks]
 
-        increment_counter("chunking_templates_apply_total", labels={"template": template_data['name']})
+        increment_counter("chunking_templates_apply_total", labels={"template": template_data["name"]})
         return ApplyTemplateResponse(
             template_name=request.template_name,
             chunks=out_chunks,  # type: ignore[arg-type]
             metadata={
-                'chunk_count': len(chunks),
-                'template_version': template_data['version']
-            }
+                "chunk_count": len(chunks),
+                "template_version": template_data["version"],
+                "applied_options": {
+                    key: options[key]
+                    for key in (
+                        "method",
+                        "max_size",
+                        "overlap",
+                        "language",
+                        "hierarchical",
+                        "min_chunk_size",
+                        "preserve_sentences",
+                        "code_mode",
+                        "semantic_similarity_threshold",
+                        "semantic_overlap_sentences",
+                        "json_chunkable_data_key",
+                        "proposition_engine",
+                        "proposition_aggressiveness",
+                    )
+                    if key in options
+                },
+            },
         )
 
     except HTTPException:
         raise
+    except (ChunkingError, ValidationError) as exc:
+        logger.error("Invalid chunking template application")
+        raise HTTPException(status_code=400, detail="Invalid chunking template or options.") from exc
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error applying template")
         raise HTTPException(status_code=400, detail={"success": False, "error": f"Template application error: {str(e)}", "error_code": "BAD_REQUEST"}) from e

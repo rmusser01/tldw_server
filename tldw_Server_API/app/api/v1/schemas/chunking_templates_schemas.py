@@ -26,9 +26,12 @@ from typing_extensions import NotRequired, Required, TypedDict
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern, compile_flags, warn_ambiguity
 from tldw_Server_API.app.core.Chunking.templates import (
+    ChunkingTemplate,
     PostprocessingOperation,
     PreprocessingOperation,
+    TemplateStage,
     normalize_stage_operation,
+    resolve_chunk_options,
 )
 from tldw_Server_API.app.core.Metrics import increment_counter
 
@@ -135,6 +138,7 @@ class _TemplateFields(TypedDict, total=False):
 
 
 _template_fields = TypeAdapter(_TemplateFields)
+_chunking_options = TypeAdapter(ChunkingOptions)
 
 
 class TemplateConfig(BaseModel):
@@ -176,6 +180,32 @@ class TemplateConfig(BaseModel):
                 if warning:
                     warnings.append(f"chunking.{key}.hierarchical_template.boundaries[{index}].pattern: {warning}")
         return warnings
+
+
+def resolve_stored_template(
+    record: dict[str, Any], overrides: dict[str, Any]
+) -> tuple[ChunkingTemplate, dict[str, Any]]:
+    """Validate the stored pipeline and resolve settings before selecting a provider."""
+    config = TemplateConfig.model_validate_json(record["template_json"])
+    operation = config.chunking
+    template = ChunkingTemplate(
+        name=record["name"],
+        description=record.get("description") or "",
+        base_method=operation["method"],
+        stages=[
+            TemplateStage("preprocess", config.preprocessing or []),
+            TemplateStage("chunk", [operation]),
+            TemplateStage("postprocess", config.postprocessing or []),
+        ],
+        default_options=operation["config"],
+        metadata={"tags": record.get("tags")},
+    )
+    options = resolve_chunk_options(operation, overrides, method=template.base_method)
+    if "method" in overrides:
+        options["method"] = _chunking_method(options["method"])
+    # Validate runtime hierarchy rules with the same limits used at save time.
+    _chunking_options.validate_python(options)
+    return template, options
 
 
 class ChunkingTemplateCreate(ChunkingTemplateBase):
