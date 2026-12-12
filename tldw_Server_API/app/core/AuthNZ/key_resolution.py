@@ -52,6 +52,14 @@ def _compute_legacy_hmac_digests(api_key: str, key_materials: list[bytes]) -> li
     return digests
 
 
+async def _legacy_key_materials(settings: Any) -> tuple[bytes, ...]:
+    """Prepare legacy lookup material without offloading the inexpensive warm path."""
+    from tldw_Server_API.app.core.AuthNZ.crypto_utils import prepare_hmac_keys
+
+    await prepare_hmac_keys(settings)
+    return tuple(derive_hmac_key_candidates(settings))
+
+
 async def resolve_api_key_by_hash(api_key: str, *, settings=None) -> dict[str, Any] | None:
     """
     Resolve an API key to its database identity via key_id or legacy HMAC lookup.
@@ -96,7 +104,7 @@ async def resolve_api_key_by_hash(api_key: str, *, settings=None) -> dict[str, A
 
         # Legacy hash stored with key_id: verify directly against HMAC candidates.
         try:
-            key_materials = tuple(derive_hmac_key_candidates(s))
+            key_materials = await _legacy_key_materials(s)
         except Exception as e:
             logger.warning(
                 "resolve_api_key_by_hash: failed to derive HMAC materials; legacy lookup disabled: {}",
@@ -110,7 +118,7 @@ async def resolve_api_key_by_hash(api_key: str, *, settings=None) -> dict[str, A
         return None
 
     try:
-        key_materials = tuple(derive_hmac_key_candidates(s))
+        key_materials = await _legacy_key_materials(s)
         if env_flag_enabled("BUDGET_MW_DEBUG") or os.getenv("PYTEST_CURRENT_TEST"):
             try:
                 logger.debug(f"resolve_api_key_by_hash: key_materials={len(key_materials)}")

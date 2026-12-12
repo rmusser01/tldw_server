@@ -29,11 +29,11 @@ else:
     _FALLBACK_QR_PNG = None
 #
 # Local imports
-from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candidates
+from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candidates, prepare_hmac_keys
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
-from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings, get_settings_generation
 
 _DB_POOL_NOT_INITIALIZED = "MFAService database pool not initialized"
 
@@ -338,6 +338,7 @@ class MFAService:
             await self.initialize()
 
         try:
+            await prepare_hmac_keys(self.settings)
             encrypted_secret = self._encrypt_secret(secret)
             hashed_codes = [self._hash_backup_code(user_id, code) for code in backup_codes]
             backup_codes_json = json.dumps(hashed_codes)
@@ -404,6 +405,8 @@ class MFAService:
         try:
             repo = self._get_repo()
             encrypted = await repo.get_encrypted_totp_secret(user_id)
+            if encrypted:
+                await prepare_hmac_keys(self.settings)
             return self._decrypt_secret(encrypted)
         except DatabaseError:
             raise
@@ -499,6 +502,7 @@ class MFAService:
                 return False
 
             backup_codes = json.loads(backup_codes_json)
+            await prepare_hmac_keys(self.settings)
             hash_candidates = self._hash_backup_code_candidates(user_id, code)
             normalized_input = self._normalize_backup_code(code)
 
@@ -576,6 +580,7 @@ class MFAService:
         try:
             # Generate new codes
             new_codes = self.generate_backup_codes()
+            await prepare_hmac_keys(self.settings)
             hashed_codes = [self._hash_backup_code(user_id, code) for code in new_codes]
             backup_codes_json = json.dumps(hashed_codes)
 
@@ -606,8 +611,11 @@ _mfa_service: Optional[MFAService] = None
 def get_mfa_service() -> MFAService:
     """Get MFA service singleton instance"""
     global _mfa_service
-    if not _mfa_service:
-        _mfa_service = MFAService()
+    generation = get_settings_generation()
+    if _mfa_service is None or getattr(_mfa_service, "_settings_generation", generation) != generation:
+        service = MFAService()
+        service._settings_generation = generation
+        _mfa_service = service
     return _mfa_service
 
 

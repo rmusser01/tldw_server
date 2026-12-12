@@ -40,7 +40,7 @@ _JWT_SERVICE_NONCRITICAL_EXCEPTIONS = (
 
 #
 # Local imports
-from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings, get_settings_generation
 from tldw_Server_API.app.core.Utils.app_services import app_services
 
 #######################################################################################################################
@@ -1181,15 +1181,19 @@ _jwt_service_lock = threading.Lock()
 def get_jwt_service() -> JWTService:
     """Get the JWT service from the app-service container (thread-safe)."""
     services = app_services()
-    # Fast path - no lock if already initialized
-    if services.jwt_service is not None:
-        return services.jwt_service
+    generation = get_settings_generation()
 
-    # Slow path - acquire lock for initialization
+    def current(service: JWTService | None) -> bool:
+        # Explicitly injected services are owned by their caller.
+        return service is not None and getattr(service, "_settings_generation", generation) == generation
+
+    if current(services.jwt_service):
+        return services.jwt_service
     with _jwt_service_lock:
-        # Double-check after acquiring lock
-        if services.jwt_service is None:
-            services.jwt_service = JWTService()
+        if not current(services.jwt_service):
+            service = JWTService()
+            service._settings_generation = generation
+            services.jwt_service = service
         return services.jwt_service
 
 
