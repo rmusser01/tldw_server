@@ -1145,6 +1145,9 @@
   "items_noUrlHint": {
     "message": "This item does not include an original URL."
   },
+  "items_descriptionRows": {
+    "message": "Description rows"
+  },
   "items_pageSizeLabel": {
     "message": "Items per page"
   },
