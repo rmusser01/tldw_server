@@ -965,8 +965,11 @@
   "composer_rolePlayRestoreError": {
     "message": "Settings could not be applied, and the previous scene could not be restored. Keep this drawer open and retry Apply."
   },
-  "composer_chooseBehaviorTemplate": {
-    "message": "Choose behavior template"
+  "composer_behaviorDefault": {
+    "message": "Default"
+  },
+  "composer_editInInstructions": {
+    "message": "Edit in Instructions"
   },
   "composer_clearIdentity": {
     "message": "Clear identity"

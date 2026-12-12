@@ -1470,16 +1470,10 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
                 name: "Guide",
                 metadata: { selectionMode: "tracked" }
               },
-              behaviorTemplate: {
-                id: "guarded-behavior",
-                title: "Guarded behavior",
-                content: "Original behavior proposal",
-                category: "roleplay"
-              },
               generationPresetKey: "precise"
             })
           }>
-          Apply behavior and generation setup
+          Apply identity and generation setup
         </button>
         <button
           onClick={() =>
@@ -1490,16 +1484,10 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
                 name: "Guide",
                 metadata: { selectionMode: "overlay" }
               },
-              behaviorTemplate: {
-                id: "guarded-behavior",
-                title: "Guarded behavior",
-                content: "Original behavior proposal",
-                category: "roleplay"
-              },
               generationPresetKey: "precise"
             })
           }>
-          Apply overlay behavior and generation setup
+          Apply overlay identity and generation setup
         </button>
         <button onClick={applySaved}>Apply owned model saved setup</button>
         <button
@@ -2946,9 +2934,10 @@ describe("PlaygroundForm role-play starter", () => {
   )
 
   it.each(["uninterrupted", "same-value model revision"] as const)(
-    "Form manual Scene CAS preserves its original selected-model lease after behavior settles (%s)",
+    "Form manual Scene CAS preserves its original selected-model lease after a generation change settles (%s)",
     async (retirement) => {
       nativeSetupFixture.realSettings = true
+      nativeSetupFixture.realRolePlayPresets = true
       const modelStore = nativeSetupFixture.actualSettingsStore!
       modelStore.getState().setActiveSettingsScope("openai:deepseek-chat")
       modelStore
@@ -2978,10 +2967,7 @@ describe("PlaygroundForm role-play starter", () => {
         return record === undefined ? undefined : structuredClone(record)
       })
       try {
-        expect(
-          screen.getByRole("button", { name: "Clear behavior" })
-        ).toBeEnabled()
-        await f.user.click(screen.getByRole("button", { name: "Clear behavior" }))
+        await f.user.click(screen.getByRole("radio", { name: "Precise" }))
         await f.user.click(
           screen.getByRole("button", { name: "Apply" })
         )
@@ -2997,9 +2983,9 @@ describe("PlaygroundForm role-play starter", () => {
           expect.objectContaining({
             activeSettingsScope: "openai:deepseek-chat",
             apiProvider: "openai",
-            systemPrompt: "",
-            systemPromptTemplateId: undefined,
-            temperature: 0.4
+            systemPrompt: "Original manual behavior",
+            temperature: 0.2,
+            topP: 0.8
           })
         )
         expect(save.target?.key).toBe(f.target.key)
@@ -3600,10 +3586,9 @@ describe("PlaygroundForm role-play starter", () => {
 
   it.each([
     "uninterrupted",
-    "first behavior setter",
-    "behavior settings setter"
+    "generation settings setter"
   ] as const)(
-    "Form role-play continuation fences behavior and generation after %s",
+    "Form role-play continuation fences generation and leaves instructions alone after %s",
     async (boundary) => {
       const f = prepareQualifiedSceneSource("fresh")
       f.source.serverChatAssistantKind = null
@@ -3611,8 +3596,6 @@ describe("PlaygroundForm role-play starter", () => {
       f.source.serverChatCharacterId = null
       nativeSetupFixture.realRolePlayPresets = true
       const settings = nativeSetupFixture.settings!
-      const originalSystemPromptWriter =
-        chatModelSettingsState.setSystemPrompt.getMockImplementation()!
       let foreign:
         | {
             address: ChatDraftAddress
@@ -3649,17 +3632,14 @@ describe("PlaygroundForm role-play starter", () => {
           quickPromptRevision: f.source.quickPromptRevision
         }
       }
-      chatModelSettingsState.setSystemPrompt.mockImplementation((prompt) => {
-        originalSystemPromptWriter(prompt)
-        if (boundary === "first behavior setter") replace()
-      })
+      const entryInstructions = {
+        systemPrompt: settings.systemPrompt,
+        systemPromptTemplateId: settings.systemPromptTemplateId
+      }
       chatModelSettingsState.updateSettings.mockImplementation(
         (updates: Partial<import("@/store/model").ChatModelSettings>) => {
           Object.assign(settings, updates)
-          if (
-            boundary === "behavior settings setter" &&
-            "systemPromptTemplateId" in updates
-          )
+          if (boundary === "generation settings setter" && "temperature" in updates && !foreign)
             replace()
         }
       )
@@ -3671,41 +3651,29 @@ describe("PlaygroundForm role-play starter", () => {
         )
         await user.click(
           await screen.findByRole("button", {
-            name: "Apply overlay behavior and generation setup"
+            name: "Apply overlay identity and generation setup"
           })
         )
         let accepted: boolean | void
         await act(async () => {
           accepted = await nativeSetupFixture.selectionApply
         })
-        expect(
-          chatModelSettingsState.setSystemPrompt
-        ).toHaveBeenCalledExactlyOnceWith("Original behavior proposal")
+        // Behavior is edited in Instructions now: Apply never writes it.
+        expect(chatModelSettingsState.setSystemPrompt).not.toHaveBeenCalled()
         if (boundary === "uninterrupted") {
           expect(accepted!).toBe(true)
-          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(2)
           expect(settings).toEqual(
-            expect.objectContaining({
-              systemPrompt: "Original behavior proposal",
-              systemPromptTemplateId: "guarded-behavior",
-              temperature: 0.2,
-              topP: 0.8,
-              topK: 20
-            })
+            expect.objectContaining({ temperature: 0.2, topP: 0.8, topK: 20 })
           )
-          expect(
-            f.source.setSelectedSystemPrompt
-          ).toHaveBeenCalledExactlyOnceWith(undefined)
-          expect(f.source.setSelectedQuickPrompt).toHaveBeenCalledExactlyOnceWith(
-            null
-          )
+          expect(settings.systemPrompt).toBe(entryInstructions.systemPrompt)
+          expect(settings.systemPromptTemplateId).toBe(entryInstructions.systemPromptTemplateId)
+          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
+          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
           expect(f.source.chatDraftAddress).toBe(f.address)
         } else {
           expect(foreign).toBeDefined()
           expect(accepted!).toBe(false)
-          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(
-            boundary === "first behavior setter" ? 0 : 1
-          )
+          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(1)
           expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
           // The new composer may acquire its own command once. Old Apply must
           // never use the unadorned clear that bypasses command ownership.
@@ -4497,7 +4465,7 @@ describe("PlaygroundForm role-play starter", () => {
         )
         await user.click(
           await screen.findByRole("button", {
-            name: "Apply overlay behavior and generation setup"
+            name: "Apply overlay identity and generation setup"
           })
         )
         await waitFor(() =>
@@ -4534,21 +4502,17 @@ describe("PlaygroundForm role-play starter", () => {
         })
         expect(accepted!).toBe(retirement === "uninterrupted")
         if (retirement === "uninterrupted") {
+          // Apply carries generation only; the instructions stay as they were.
           expect(modelStore.getState()).toEqual(
             expect.objectContaining({
-              systemPrompt: "Original behavior proposal",
-              systemPromptTemplateId: "guarded-behavior",
+              systemPrompt: "Original behavior",
               temperature: 0.2,
               topP: 0.8,
               topK: 20
             })
           )
-          expect(
-            f.source.setSelectedSystemPrompt
-          ).toHaveBeenCalledExactlyOnceWith(undefined)
-          expect(f.source.setSelectedQuickPrompt).toHaveBeenCalledExactlyOnceWith(
-            null
-          )
+          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
+          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
         } else {
           expect(modelStore.getState()).toBe(editedSettings)
           expect(modelStore.getState()).toEqual(

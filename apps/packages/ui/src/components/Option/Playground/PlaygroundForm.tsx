@@ -291,7 +291,7 @@ import {
 import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
-import { PlaygroundInstructions, openInstructionsFromComposer } from "./PlaygroundInstructions";
+import { PlaygroundInstructions, openInstructionsFromComposer, openInstructionsFromRolePlaySetup } from "./PlaygroundInstructions";
 import { PromptSelect } from "@/components/Common/PromptSelect";
 import { dispatchOpenPromptSelect } from "@/utils/prompt-select-events";
 // buildImagePromptRefineMessages, extractImagePromptRefineCandidate moved to usePlaygroundImageGen
@@ -2371,7 +2371,6 @@ export const PlaygroundForm = ({
     handleOpenStartupTemplatePreview,
     applyStartupTemplateBundle,
     handleDeleteStartupTemplate,
-    handleTemplateSelect,
     promptSummaryLabel,
     handleSaveRolePlaySetup,
     handleApplySavedRolePlaySetup,
@@ -3063,15 +3062,7 @@ export const PlaygroundForm = ({
           ? getPresetByKey(payload.generationPresetKey)
           : undefined
       const settings = {
-        ...(preset && preset.key !== "custom" ? preset.settings : {}),
-        ...(payload.clearBehavior
-          ? { systemPrompt: "", systemPromptTemplateId: undefined }
-          : payload.behaviorTemplate
-            ? {
-                systemPrompt: payload.behaviorTemplate.content,
-                systemPromptTemplateId: payload.behaviorTemplate.id
-              }
-            : {})
+        ...(preset && preset.key !== "custom" ? preset.settings : {})
       }
       const active = useStoreMessageOption.getState()
       const existingIdentity =
@@ -3104,28 +3095,12 @@ export const PlaygroundForm = ({
             },
             applyIdentity: Boolean(
               payload.clearIdentity || payload.identitySelection
-            ),
-            ...(payload.clearBehavior || payload.behaviorTemplate
-              ? { selectedSystemPrompt: null }
-              : {})
+            )
           }
         ))
       )
         return false
       if (!isCurrent()) return false
-      if (payload.clearBehavior) {
-        if (!clearPromptContext(isCurrent, destination?.settingsOperation))
-          return false
-      } else if (payload.behaviorTemplate) {
-        if (
-          !handleTemplateSelect(
-            payload.behaviorTemplate,
-            isCurrent,
-            destination?.settingsOperation
-          )
-        )
-          return false
-      }
       if (payload.resetGenerationStyle) {
         if (
           !resetRolePlayGenerationStyle(isCurrent, destination?.settingsOperation)
@@ -3146,8 +3121,6 @@ export const PlaygroundForm = ({
       return isCurrent()
     },
     [
-      clearPromptContext,
-      handleTemplateSelect,
       resetRolePlayGenerationStyle,
       applyAssistantSelection,
       resolvedAssistantSelection,
@@ -7808,6 +7781,7 @@ export const PlaygroundForm = ({
                   : null)
               }
               currentSystemPrompt={systemPrompt}
+              onEditInstructions={openInstructionsFromRolePlaySetup}
               ragPinnedResultIds={ragPinnedResults.map((result) =>
                 String(result.id)
               )}

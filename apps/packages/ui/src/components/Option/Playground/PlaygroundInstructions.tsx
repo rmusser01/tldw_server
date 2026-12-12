@@ -28,6 +28,13 @@ const TOOLBAR_BUTTON_SELECTOR = "[data-testid='composer-instructions-button']"
 export const openInstructionsFromComposer = () =>
   dispatchOpenInstructions({ source: "composer-toolbar" })
 
+/** Role-play setup stays open underneath; focus returns to its Behavior link. */
+export const openInstructionsFromRolePlaySetup = () =>
+  dispatchOpenInstructions({
+    source: "role-play-setup",
+    returnFocusSelector: "[data-testid='role-play-behavior'] button"
+  })
+
 type Sources = { key: string; library: InstructionsPromptRef | null; defaultText: string }
 
 /**
