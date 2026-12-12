@@ -229,7 +229,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           label: t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' }),
           icon: (<FilePlusIcon className="w-4 h-4" />),
           disabled: !canSave || isSaving,
-          className: 'xl:!hidden'
+          className: 'min-[1440px]:!hidden'
         })
       }
 
@@ -601,7 +601,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
               disabled={!canSave || isSaving}
               aria-description={saveUnavailableReason || undefined}
               icon={(<FilePlusIcon className="w-4 h-4" />)}
-              className={`${touchTargetClass} max-xl:!hidden`}
+              className={`${touchTargetClass} max-[1439px]:!hidden`}
               data-testid="notes-save-and-new-button"
             >
               {t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' })}

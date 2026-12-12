@@ -57,6 +57,14 @@ ADR check: per item.
   - New adr142 test: red, now green. Task workspace tests: 42/42. Typecheck: no new diagnostics. Copy lint: 0.
   - Live (`out/p17.json`): 66 task rows, 0 Reconcile buttons (Phase 1 had one per row), 0 raw enums, filters "Any link / Synced / Unlinked / Needs review / Deleted".
   - Not seen live: this corpus has no unsynced tasks, so the badge and review panel are covered by the unit test only.
+- R2-WRI-03 (chrome shifts the canvas mid-typing). Owner default: "chrome after first save".
+  - Measured first (`out/p18-before-*.json`). After the R2-WRI-02 slices, the first keystroke shifted the canvas only at 1280 px (36 px); 390, 1024 and 1440 showed 0 px. The 1280 shift came from the header actions wrapping once Save & new and Study appeared.
+  - The after-save reveal was built and tested. It moved the 1280 shift to the first save, and it hid Study, Generate title and the outline from drafts that cannot save yet (unverified owner, offline). 29 tests in 6 files covered those paths, including the unsaved-note flashcard handoff.
+  - Shipped instead: the in-header Save & new moves from 1280 to 1440 px; below that it sits in ⋯, as at 1024. The reveal timing is unchanged (ADR-142 wording kept).
+  - Live (`out/p18-final-*.json`): editor top and height are identical before typing, after the first key and after the save at 390, 1024, 1280 and 1440. A saved note at 1280 gains 36 px of canvas (396 vs 360).
+  - `out/p02l-after.json`: Save & new is in ⋯ at 1024 and 1279 and in the header at 1440.
+  - stage2 class test updated. The 6 affected files pass 111/111.
+  - The after-save reveal remains available if the owner still wants it.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Definition of Done

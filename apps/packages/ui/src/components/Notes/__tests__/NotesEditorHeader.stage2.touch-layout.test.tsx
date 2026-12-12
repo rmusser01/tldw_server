@@ -126,13 +126,13 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(screen.getByTestId("notes-save-and-new-button")).toBeDisabled()
   })
 
-  it("moves desktop Save & new into More actions below 1280 px so the header fits one row (R2-WRI-02)", async () => {
+  it("moves desktop Save & new into More actions below 1440 px so the header fits one row (R2-WRI-02, R2-WRI-03)", async () => {
     responsiveState.isMobile = false
     renderHeader({ onSaveAndNew: () => undefined })
 
-    expect(screen.getByTestId("notes-save-and-new-button")).toHaveClass("max-xl:!hidden")
+    expect(screen.getByTestId("notes-save-and-new-button")).toHaveClass("max-[1439px]:!hidden")
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveClass("xl:!hidden")
+    expect(await screen.findByRole("menuitem", { name: "Save & new" })).toHaveClass("min-[1440px]:!hidden")
   })
 
   it("disables mobile Save & new overflow item while a save is in progress", async () => {
