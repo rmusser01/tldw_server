@@ -745,3 +745,13 @@ def test_omnivoice_sidecar_argv_matches_reviewed_inventory(monkeypatch, tmp_path
         ([*pip, *(assets[key].identity.resource for key in ("fastapi", "uvicorn", "httpx", "pydantic", "loguru"))], None),
         ([*pip, "-e", str(checkout)], tmp_path),
     ]
+
+
+def test_dia_installs_the_generation_checkpoint_and_its_audio_codec(monkeypatch):
+    """Offline setup must include the DAC model referenced by the processor."""
+    snapshots = []
+    monkeypatch.setattr(install_manager, "_snapshot_repo", snapshots.append)
+
+    install_manager._install_dia()
+
+    assert snapshots == ["nari-labs/Dia-1.6B-0626", "descript/dac_44khz"]

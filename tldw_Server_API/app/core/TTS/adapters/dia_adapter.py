@@ -2,9 +2,9 @@
 # Description: Dia TTS adapter implementation for ultra-realistic dialogue generation
 #
 # Imports
-import asyncio
 import contextlib
 import importlib
+import io
 import os
 import re
 from collections.abc import AsyncGenerator
@@ -18,7 +18,9 @@ from loguru import logger
 
 from ...testing import env_flag_enabled, is_test_context
 from ..tts_exceptions import (
+    TTSAudioProcessingError,
     TTSGPUError,
+    TTSInvalidVoiceReferenceError,
     TTSModelLoadError,
     TTSProviderInitializationError,
     TTSProviderNotConfiguredError,
@@ -133,7 +135,7 @@ class DiaAdapter(TTSAdapter):
         super().__init__(config)
 
         # Model configuration
-        self.model_path = self.config.get("dia_model_path", "nari-labs/dia")
+        self.model_path = self.config.get("dia_model_path", "nari-labs/Dia-1.6B-0626")
         self.model_revision = self.config.get("dia_model_revision") or os.getenv("DIA_MODEL_REVISION")
         # Device selection: prefer explicit; fallback to CUDA if available else CPU
         preferred = self.config.get("dia_device")
@@ -155,8 +157,8 @@ class DiaAdapter(TTSAdapter):
         env_auto = os.getenv("DIA_AUTO_DOWNLOAD") or os.getenv("TTS_AUTO_DOWNLOAD")
         self.auto_download = parse_bool(cfg_auto, default=parse_bool(env_auto, default=True))
 
-        # Audio configuration
-        self.sample_rate = self.config.get("dia_sample_rate", 24000)
+        # The processor's codec owns the rate once loaded.
+        self.sample_rate = 44100
 
         # Model instances
         self.model = None
@@ -230,7 +232,7 @@ class DiaAdapter(TTSAdapter):
     async def _load_dia_model(self) -> bool:
         """Load Dia processor and model. Split out for easier testing/mocking."""
         try:
-            from transformers import AutoModelForCausalLM, AutoProcessor  # type: ignore
+            from transformers import AutoProcessor, DiaForConditionalGeneration  # type: ignore
         except ImportError as e:
             logger.error(f"{self.provider_name}: transformers library not installed")
             self._status = ProviderStatus.NOT_CONFIGURED
@@ -245,14 +247,20 @@ class DiaAdapter(TTSAdapter):
         self.processor = AutoProcessor.from_pretrained(
             self.model_path,
             revision=self.model_revision,
-            trust_remote_code=True,
             local_files_only=(not self.auto_download)
         )  # nosec B615
+
+        if not self._has_decoder():
+            raise TTSModelLoadError("Dia requires a working audio decoder", provider=self.provider_name)
+        codec_config = getattr(self.processor.audio_tokenizer, "config", None)
+        rate = getattr(codec_config, "sampling_rate", None)
+        if not isinstance(rate, int) or rate <= 1:
+            raise TTSModelLoadError("Invalid Dia codec sample rate", provider=self.provider_name)
+        self.sample_rate = rate
 
         # Load model with appropriate dtype
         logger.info(f"{self.provider_name}: Loading model from {self.model_path}")
         model_kwargs = {
-            "trust_remote_code": True,
             "use_safetensors": self.use_safetensors,
         }
         torch_mod = _get_torch(allow_import=True)
@@ -265,7 +273,7 @@ class DiaAdapter(TTSAdapter):
         if self.use_bf16:
             model_kwargs["torch_dtype"] = torch_mod.bfloat16
 
-        self.model = AutoModelForCausalLM.from_pretrained(
+        self.model = DiaForConditionalGeneration.from_pretrained(
             self.model_path,
             revision=self.model_revision,
             local_files_only=(not self.auto_download),
@@ -274,6 +282,21 @@ class DiaAdapter(TTSAdapter):
         self.model = self.model.to(self.device)
         self.model.eval()
         return True
+
+    def _has_decoder(self) -> bool:
+        """The processor must handle the delay pattern and own a working DAC."""
+        codec = getattr(self.processor, "audio_tokenizer", None)
+        return callable(getattr(self.processor, "batch_decode", None)) and callable(getattr(codec, "decode", None))
+
+    def _supports_prompt(self) -> bool:
+        """Prompt encoding and prefix exclusion are both required for cloning."""
+        codec = getattr(self.processor, "audio_tokenizer", None)
+        return (
+            self._has_decoder()
+            and callable(getattr(codec, "encode", None))
+            and callable(getattr(self.processor, "get_audio_prompt_len", None))
+            and getattr(getattr(self.processor, "feature_extractor", None), "sampling_rate", None) == self.sample_rate
+        )
 
     async def get_capabilities(self) -> TTSCapabilities:
         """Get Dia TTS capabilities"""
@@ -290,7 +313,7 @@ class DiaAdapter(TTSAdapter):
             },
             max_text_length=30000,
             supports_streaming=True,
-            supports_voice_cloning=True,  # Via audio prompts
+            supports_voice_cloning=self.processor is None or self._supports_prompt(),
             supports_emotion_control=False,  # Emotion through nonverbal tags
             supports_speech_rate=True,
             supports_pitch_control=False,
@@ -322,6 +345,13 @@ class DiaAdapter(TTSAdapter):
             )
             raise
 
+        if not self._has_decoder():
+            raise TTSProviderNotConfiguredError("Dia audio decoder unavailable", provider=self.provider_name)
+        if request.voice_reference is not None and (not request.voice_reference or not self._supports_prompt()):
+            raise TTSInvalidVoiceReferenceError(
+                "Dia requires nonempty reference audio and a processor with prompt support", provider=self.provider_name
+            )
+
         # Process text for dialogue
         dialogue_parts = self._process_dialogue(request.text, request.speakers)
 
@@ -339,6 +369,7 @@ class DiaAdapter(TTSAdapter):
                     sample_rate=self.sample_rate,
                     channels=1,
                     provider=self.provider_name,
+                    voice_used=request.voice,
                     metadata={"dialogue_parts": len(dialogue_parts)}
                 )
             else:
@@ -350,6 +381,7 @@ class DiaAdapter(TTSAdapter):
                     sample_rate=self.sample_rate,
                     channels=1,
                     provider=self.provider_name,
+                    voice_used=request.voice,
                     metadata={"dialogue_parts": len(dialogue_parts)}
                 )
 
@@ -380,54 +412,8 @@ class DiaAdapter(TTSAdapter):
         )
 
         try:
-            # Prepare input for Dia
             input_text = self._format_dia_input(dialogue_parts, request)
-
-            # Process with Dia
-            inputs = self.processor(
-                text=input_text,
-                return_tensors="pt",
-                padding=True
-            ).to(self.device)
-
-            # Set generation parameters
-            extras = request.extra_params or {}
-            if not isinstance(extras, dict):
-                extras = {}
-            gen_kwargs = {
-                "max_new_tokens": int(extras.get("max_new_tokens", 2000)),
-                "temperature": extras.get("temperature", 0.8),
-                "do_sample": True,
-                "top_p": extras.get("top_p", 0.95),
-                "pad_token_id": self.processor.tokenizer.eos_token_id,
-            }
-            if extras.get("min_new_tokens") is not None:
-                with contextlib.suppress(Exception):
-                    gen_kwargs["min_new_tokens"] = int(extras.get("min_new_tokens"))
-
-            # Add seed for consistent voice if specified
-            if request.seed:
-                gen_kwargs["seed"] = request.seed
-                torch_mod = _get_torch(allow_import=True)
-                if torch_mod is not None:
-                    torch_mod.manual_seed(request.seed)
-
-            # Generate audio
-            torch_mod = _get_torch(allow_import=True)
-            if torch_mod is None:
-                raise TTSProviderNotConfiguredError(
-                    "Dia generation requires torch, which is unavailable",
-                    provider=self.provider_name,
-                )
-            def _generate_outputs():
-                """Run Dia model generation without blocking the event loop."""
-                with torch_mod.no_grad():
-                    return self.model.generate(**inputs, **gen_kwargs)
-
-            outputs = await run_tts_blocking_call(_generate_outputs)
-
-            # Decode to audio waveform
-            audio_array = self._decode_dia_output(outputs[0])
+            audio_array = await run_tts_blocking_call(self._synthesize, input_text, request)
 
             # Process audio in chunks for streaming
             chunk_size = int(self.sample_rate * 0.5)  # 0.5 second chunks
@@ -556,16 +542,22 @@ class DiaAdapter(TTSAdapter):
         formatted_parts = []
 
         for part in dialogue_parts:
-            # Format: [Speaker]: text (nonverbal)
-            speaker_tag = f"[{part['voice']}]"
-            text = part['text']
+            voice = part["voice"]
+            text = part["text"]
 
             # Add nonverbal cues
             for cue in part.get('nonverbal', []):
                 if cue not in text:
                     text += f" {cue}"
 
-            formatted_parts.append(f"{speaker_tag}: {text}")
+            # Preserve preformatted dialogue and custom speaker labels. The
+            # tokenizer recognizes [S1] and [S2] as special speaker tokens.
+            if text.startswith(("[S1]", "[S2]")):
+                formatted_parts.append(text)
+            elif voice.lower() in ("speaker1", "speaker2", "s1", "s2"):
+                formatted_parts.append(f"[S{voice[-1]}] {text}")
+            else:
+                formatted_parts.append(f"[{voice}]: {text}")
 
         # Join all parts
         full_text = "\n".join(formatted_parts)
@@ -574,21 +566,85 @@ class DiaAdapter(TTSAdapter):
         if request.speed != 1.0:
             full_text = f"<speed:{request.speed}>{full_text}</speed>"
 
-        # Add voice reference prompt if provided
         if request.voice_reference:
-            full_text = f"<voice_prompt>{full_text}</voice_prompt>"
+            extras = request.extra_params if isinstance(request.extra_params, dict) else {}
+            transcript = extras.get("voice_reference_text") or extras.get("reference_text") or extras.get("ref_text")
+            if isinstance(transcript, str) and transcript.strip():
+                full_text = f"{transcript.strip()} {full_text}"
 
         return full_text
 
-    def _decode_dia_output(self, tokens: Any) -> np.ndarray:
-        """
-        Decode Dia output tokens to audio waveform.
-        This is a placeholder - actual Dia uses custom decoding.
-        """
-        # In production, this would use Dia's audio decoder
-        # For now, return dummy audio
-        num_samples = len(tokens) * 150  # Approximation
-        return np.random.randn(num_samples).astype(np.float32) * 0.1
+    def _read_prompt(self, data: bytes) -> np.ndarray:
+        """Decode a bounded mono or stereo prompt at the codec's native rate."""
+        import soundfile as sf
+
+        try:
+            with sf.SoundFile(io.BytesIO(data)) as source:
+                rate = source.samplerate
+                # Dia has about 35 seconds of context for prompt and generation.
+                if source.channels not in (1, 2) or not 0 < rate <= 192000 or not 0 < len(source) <= rate * 30:
+                    raise ValueError("Invalid Dia prompt dimensions")
+                samples = source.read(dtype="float32", always_2d=True).mean(axis=1)
+            if not samples.size or not np.isfinite(samples).all():
+                raise ValueError("Invalid Dia prompt samples")
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise TTSInvalidVoiceReferenceError(
+                "Dia requires readable mono or stereo reference audio up to 30 seconds", provider=self.provider_name
+            ) from exc
+
+        if rate != self.sample_rate:
+            from scipy.signal import resample_poly
+
+            samples = resample_poly(samples, self.sample_rate, rate)
+        return samples
+
+    def _synthesize(self, text: str, request: TTSRequest) -> np.ndarray:
+        """Keep prompt processing, inference and waveform decoding off the event loop."""
+        torch_mod = _get_torch(allow_import=True)
+        if torch_mod is None:
+            raise TTSProviderNotConfiguredError("Dia generation requires torch", provider=self.provider_name)
+
+        extras = request.extra_params if isinstance(request.extra_params, dict) else {}
+        gen_kwargs = {
+            "max_new_tokens": int(extras.get("max_new_tokens", 2000)),
+            "do_sample": True,
+            "top_p": extras.get("top_p", 0.95),
+        }
+        if extras.get("temperature") is not None:
+            gen_kwargs["temperature"] = extras["temperature"]
+        if extras.get("min_new_tokens") is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                gen_kwargs["min_new_tokens"] = int(extras["min_new_tokens"])
+
+        prompt = {}
+        if request.voice_reference is not None:
+            prompt = {"audio": self._read_prompt(request.voice_reference), "sampling_rate": self.sample_rate}
+
+        with torch_mod.no_grad():
+            inputs = self.processor(text=text, return_tensors="pt", padding=True, **prompt).to(self.device)
+            prompt_len = None
+            if prompt:
+                prompt_len = self.processor.get_audio_prompt_len(inputs["decoder_attention_mask"])
+                if not isinstance(prompt_len, int) or prompt_len <= 1:
+                    raise TTSInvalidVoiceReferenceError("Dia failed to encode reference audio", provider=self.provider_name)
+            if request.seed is not None:
+                torch_mod.manual_seed(request.seed)
+            outputs = self.model.generate(**inputs, **gen_kwargs)
+            return self._decode_dia_output(outputs, prompt_len)
+
+    def _decode_dia_output(self, tokens: Any, prompt_len: int | None) -> np.ndarray:
+        """Undo codebook delays and decode only newly generated audio."""
+        kwargs = {"audio_prompt_len": prompt_len} if prompt_len is not None else {}
+        decoded = self.processor.batch_decode(tokens, **kwargs)
+        if not isinstance(decoded, (list, tuple)) or len(decoded) != 1:
+            raise TTSAudioProcessingError("Expected one decoded Dia waveform", provider=self.provider_name)
+        waveform = decoded[0]
+        if hasattr(waveform, "detach"):
+            waveform = waveform.detach().cpu().float().numpy()
+        audio = np.asarray(waveform)
+        if audio.ndim != 1 or not audio.size or audio.dtype.kind != "f" or not np.isfinite(audio).all():
+            raise TTSAudioProcessingError("Invalid decoded Dia waveform", provider=self.provider_name)
+        return audio.astype(np.float32, copy=False)
 
     def map_voice(self, voice_id: str) -> str:
         """Map generic voice ID to Dia speaker"""

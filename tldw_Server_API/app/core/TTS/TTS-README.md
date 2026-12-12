@@ -639,6 +639,8 @@ The registry automatically aliases common, generic keys from your YAML to the pr
 - Dia
   - Generic: `model_path`, `device`, `use_safetensors`, `use_bf16`, `sample_rate`, `auto_detect_speakers`, `max_speakers`
   - Aliased to: `dia_model_path`, `dia_device`, `dia_use_safetensors`, `dia_use_bf16`, `dia_sample_rate`, `dia_auto_detect_speakers`, `dia_max_speakers`
+  - Use the [Transformers Dia checkpoint](https://huggingface.co/docs/transformers/model_doc/dia) `nari-labs/Dia-1.6B-0626` in place of the old `nari-labs/dia` setting. Offline deployments also need the processor’s [DAC codec](https://huggingface.co/nari-labs/Dia-1.6B-0626/blob/main/audio_tokenizer_config.json), `descript/dac_44khz`. The codec sets the output sample rate (44,100 Hz by default). The legacy sample rate setting cannot override it.
+  - Use `[S1]` and `[S2]` dialogue tags or `Speaker1:` and `Speaker2:` labels. For cloning, provide a short mono or stereo audio reference (up to 30 seconds). Include its transcript in `extra_params.voice_reference_text` or as a prefix to the input dialogue. The processor encodes the reference and excludes its frames from the response. Runtimes without prompt support reject reference requests.
 
 - Chatterbox
   - Generic: `device`, `variant`, `model_path`, `multilingual_model_path`, `turbo_model_path`, `use_multilingual`, `disable_watermark`, `sample_rate`, `target_latency_ms`, `auto_download`

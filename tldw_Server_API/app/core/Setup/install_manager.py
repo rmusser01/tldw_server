@@ -1382,8 +1382,9 @@ def _install_kitten_tts(variants: list[str]) -> None:
 
 
 def _install_dia() -> None:
-    logger.info('Downloading Dia dialogue TTS model (nari-labs/dia)')
-    _snapshot_repo('nari-labs/dia')
+    logger.info('Downloading the Dia dialogue model and its 44.1 kHz DAC codec')
+    _snapshot_repo('nari-labs/Dia-1.6B-0626')
+    _snapshot_repo('descript/dac_44khz')
 
 
 def _install_higgs() -> None:
@@ -1748,7 +1749,8 @@ TTS_DEPENDENCIES: dict[str, list[PipRequirement]] = {
     ],
     'dia': [
         PipRequirement(package='torch>=2.2.0', import_name='torch'),
-        PipRequirement(package='transformers>=4.41.0', import_name='transformers'),
+        PipRequirement(package='transformers>=5.5.3', import_name='transformers'),
+        PipRequirement(package='scipy>=1.10.0', import_name='scipy'),
         PipRequirement(package='accelerate>=0.28.0', import_name='accelerate'),
         PipRequirement(package='safetensors>=0.4.0', import_name='safetensors'),
         PipRequirement(package='sentencepiece>=0.1.99', import_name='sentencepiece'),
