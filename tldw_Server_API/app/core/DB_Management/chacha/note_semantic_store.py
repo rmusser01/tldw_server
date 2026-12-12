@@ -4464,7 +4464,9 @@ class NoteSemanticStore:
                 raise ValueError("notes_semantic_projection_time_bound_invalid") from exc
 
         # SQLite keeps note timestamps as text in more than one form, so compare
-        # instants there; PostgreSQL reads an offset-free bound in the session zone.
+        # instants there with julianday(). On PostgreSQL the columns are TIMESTAMPTZ
+        # and utc_bound always gives an offset (+00:00), so neither side depends on
+        # the session time zone.
         if self.is_postgres:
             timestamp_value, bound_value = timestamp_column, "CAST(? AS TIMESTAMPTZ)"
         else:
