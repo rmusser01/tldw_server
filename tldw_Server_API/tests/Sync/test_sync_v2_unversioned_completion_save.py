@@ -360,3 +360,81 @@ def test_a_failed_profile_lookup_still_saves_and_enqueues(client, chat_db, sync_
     assert response.status_code == 200, response.text
     rows = _assert_every_row_enqueued(chat_db, _conversation_id(response))
     assert any(row["sender"] == "assistant" and row["content"] == REPLY for row in rows)
+
+
+# ---------------------------------------------------------------------------
+# The inline drain, after the request's last save (Wave 12 integration)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def inline_drains(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Each inline drain the request starts, with the owner's outbox as it stood then."""
+    seen: list[dict[str, Any]] = []
+
+    def drain(db: CharactersRAGDB, *, user_id: str, sync_service: object, limit: int) -> None:
+        seen.append({"user_id": user_id, "sync_service": sync_service, "limit": limit, "outbox": _outbox(db)})
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.outbox.drain_sync_outbox", drain)
+    return seen
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_inline_drain_runs_once_after_the_last_save(
+    client, chat_db, sync_profile, inline_drains, stream: bool
+) -> None:
+    response = _complete(client, stream=stream)
+    assert response.status_code == 200, response.text
+    conversation_id = _conversation_id(response)
+
+    [drain] = inline_drains
+    assert (drain["user_id"], drain["sync_service"]) == (OWNER, sync_profile.service)
+    # Every row of the turn, the reply included, was saved and enqueued before the drain started.
+    assert drain["outbox"] == _outbox(chat_db)
+    _assert_every_row_enqueued(chat_db, conversation_id)
+    assert any(row["sender"] == "assistant" for row in _rows(chat_db, conversation_id))
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_inline_drain_follows_the_tool_rows_and_the_tool_loop_reply(
+    client, chat_db, provider, inline_drains, monkeypatch, stream: bool
+) -> None:
+    monkeypatch.setenv("CHAT_AUTO_EXECUTE_TOOLS", "1")
+    monkeypatch.setenv("CHAT_TOOL_AUTO_CONTINUE_ONCE", "1")
+
+    async def execute(**_kwargs: Any) -> ToolExecutionBatchResult:
+        record = ToolExecutionRecord(tool_call_id="call-1", tool_name="notes.search", ok=True, content='{"ok":true}')
+        return ToolExecutionBatchResult(
+            requested_calls=1, processed_calls=1, execution_attempts=1, executed_calls=1, truncated=False, results=[record],
+        )
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.tool_auto_exec.execute_assistant_tool_calls", execute)
+    provider.replies = [_stream_tool_call()] if stream else [_tool_call_reply(), _text_reply(REPLY)]
+
+    response = _complete(client, "find my notes", stream=stream)
+    assert response.status_code == 200, response.text
+
+    [drain] = inline_drains
+    assert drain["outbox"] == _outbox(chat_db)
+    rows = _assert_every_row_enqueued(chat_db, _conversation_id(response))
+    assert [row["sender"] for row in rows].count("tool") == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_provider_failure_leaves_the_rows_for_a_later_drain(client, chat_db, provider, inline_drains, stream: bool) -> None:
+    conversation_id = chat_db.add_conversation({"title": "Failed turn", "client_id": OWNER})
+    provider.replies = [HTTPException(502, "Provider failed")]
+    response = _complete(client, "still here?", stream=stream, conversation_id=conversation_id)
+    assert response.status_code == 502, response.text
+    assert inline_drains == []
+    _assert_every_row_enqueued(chat_db, conversation_id, chat_created=False)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_failed_profile_lookup_is_not_drained_inline(client, chat_db, sync_profile, inline_drains, stream: bool) -> None:
+    """A drain needs the service; with no answer from the lookup, the rows wait for the sweep."""
+    sync_profile.error = SyncStoreError("sync store unavailable")
+    response = _complete(client, stream=stream)
+    assert response.status_code == 200, response.text
+    assert inline_drains == []
+    _assert_every_row_enqueued(chat_db, _conversation_id(response))

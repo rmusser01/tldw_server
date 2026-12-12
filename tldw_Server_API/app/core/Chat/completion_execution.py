@@ -19,6 +19,7 @@ import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetr
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Chat.sync_outbox_arming as _sync_outbox_arming
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
@@ -1032,6 +1033,8 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             state.cleaned_args = state.refreshed_args
             state.model = state.refreshed_model or state.model
             state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+    # The reply and the tool loop have saved their rows: publish the turn now (#3182). Bounded, never fails the reply.
+    await _sync_outbox_arming.drain_after_completion_save(state.chat_db)
     persona_telemetry: dict[str, Any] | None = None
     assistant_reply_text = (
         _extract_assistant_text_from_completion_payload(encoded_payload)

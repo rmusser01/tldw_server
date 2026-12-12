@@ -518,6 +518,7 @@ async def _arm_sync_outbox(state: ChatCompletionCall, active_message_sync_servic
         media_analysis=state.media_analysis_id is not None,
         versioned=state.native_history_selection is not None,
         lookup_active_profile=lambda: active_message_sync_service(state.current_user, scope),
+        tenant_id=getattr(state.chat_db, "client_id", None),
     )
 
 
