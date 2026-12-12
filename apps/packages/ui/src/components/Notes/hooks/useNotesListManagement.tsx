@@ -1567,7 +1567,9 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
     bulkSelectedIdSet, selectedBulkNotes,
     hasActiveFilters,
     // query data
-    data, error, isError, isFetching, isPlaceholderData, refetch, listErrorMessage,
+    data, error, isError, isPlaceholderData, refetch, listErrorMessage,
+    // Until the account is verified the list has not loaded; it must not read as an empty library (R2-ORG-06).
+    isFetching: isFetching || (isOnline && authorityScope === null),
     // helpers
     fetchFilteredNotesRaw,
     clearSearchQueryTimeout,
