@@ -40,7 +40,14 @@ error) does not arm: every later lookup, the sweep's too, would fail the same
 way, and the rows would pile up undrained. Nothing here writes to Sync, so Sync
 can never fail the save (decision 20, Q8).
 
-Every unversioned completion sets the variable before its first write, so a
+A workspace-scoped save is not armed, but it may not write to its workspace
+chat: when that chat's assistant does not match, ``get_or_create_conversation``
+forks it into a new global chat. For that case the arming leaves
+:data:`current_sync_outbox_fork_arming`, which the fork awaits before it
+creates the chat. It looks the owner's profile up then, as for a global save,
+and arms the rest of the request; a save that does not fork never looks it up.
+
+Every unversioned completion sets both variables before its first write, so a
 value can never carry into another request's saves, even where a caller runs
 the app in its own task (an in-process ASGI transport).
 
@@ -61,8 +68,9 @@ device's next push or pull and the periodic sweep.
 from __future__ import annotations
 
 import asyncio
+import functools
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -131,6 +139,10 @@ class SyncOutboxArming:
 
 
 current_sync_outbox_arming: ContextVar[SyncOutboxArming | None] = ContextVar("sync_outbox_arming", default=None)
+# For a workspace-scoped save: arms the request when it forks its workspace chat into a new global chat.
+current_sync_outbox_fork_arming: ContextVar[Callable[[], Awaitable[SyncOutboxArming | None]] | None] = ContextVar(
+    "sync_outbox_fork_arming", default=None
+)
 
 
 async def record_existing_conversation(db: Any, conversation_id: str | None, *, created: bool, persists: bool) -> None:
@@ -171,8 +183,14 @@ async def arm_completion_save(
     lookup_active_profile: Callable[[], object | None],
     tenant_id: str | None = None,
     lookup_timeout_sec: float = PROFILE_LOOKUP_TIMEOUT_SEC,
+    lookup_global_profile: Callable[[], object | None] | None = None,
 ) -> SyncOutboxArming | None:
     """Decide whether this completion's saves are recorded in the outbox, and set it for the request.
+
+    For a workspace-scoped save, ``lookup_global_profile`` is the owner's
+    global-scope lookup. Nothing is looked up now; the request's fork arming
+    (:data:`current_sync_outbox_fork_arming`) runs it if the save forks its
+    workspace chat into a new global chat.
 
     ``lookup_active_profile`` returns the owner's active Sync v2 service, or
     ``None``. It runs only for a save that could be armed, off the event loop,
@@ -186,7 +204,23 @@ async def arm_completion_save(
     fault: the save goes ahead unarmed, as before the outbox (decision 20).
     """
     arming: SyncOutboxArming | None = None
-    if persists and owner_id and scope_type != "workspace" and not media_analysis and not versioned:
+    eligible = bool(persists and owner_id and not media_analysis and not versioned)
+    current_sync_outbox_fork_arming.set(
+        functools.partial(
+            arm_completion_save,
+            owner_id=owner_id,
+            persists=True,
+            scope_type="global",
+            media_analysis=False,
+            versioned=False,
+            lookup_active_profile=lookup_global_profile,
+            tenant_id=tenant_id,
+            lookup_timeout_sec=lookup_timeout_sec,
+        )
+        if eligible and scope_type == "workspace" and lookup_global_profile is not None
+        else None
+    )
+    if eligible and owner_id and scope_type != "workspace":
         if tenant_id is not None and str(tenant_id) != owner_id:
             logger.warning(
                 "A completion save's database is bound to another tenant than its owner; it is not recorded in "

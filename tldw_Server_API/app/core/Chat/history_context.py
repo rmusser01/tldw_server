@@ -758,6 +758,7 @@ async def build_context_and_messages(
                 loop,
                 first_user_message=_chat_helpers.first_user_message_text(request_data.messages),
                 sync_outbox=_sync_outbox_arming.current_sync_outbox_arming.get(),
+                arm_created_conversation=_sync_outbox_arming.current_sync_outbox_fork_arming.get(),
             )
     else:
         if not conv_id:

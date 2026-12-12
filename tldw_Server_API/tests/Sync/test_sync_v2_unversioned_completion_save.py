@@ -408,6 +408,35 @@ def test_a_workspace_chat_enqueues_nothing(client, chat_db, sync_profile) -> Non
 
 
 @pytest.mark.parametrize("stream", [False, True])
+def test_a_workspace_chat_forked_into_a_new_chat_enqueues_the_new_chat(client, chat_db, sync_profile, stream: bool) -> None:
+    """A save that cannot reuse a workspace chat's assistant forks it into a new global chat, which Sync must publish.
+
+    The workspace chat itself stays unrouted: nothing of it is enqueued.
+    """
+    chat_db.workspace_store.upsert_workspace("outbox-workspace", "Outbox Workspace")
+    other = chat_db.add_character_card({"name": "Another Assistant", "system_prompt": "You are terse."})
+    workspace_chat = chat_db.add_conversation({
+        "title": "Workspace", "client_id": OWNER, "character_id": other,
+        "scope_type": "workspace", "workspace_id": "outbox-workspace",
+    })
+
+    default_character = chat_db.get_character_card_by_name(DEFAULT_CHARACTER_NAME)
+    response = _complete(
+        client, stream=stream, conversation_id=workspace_chat, character_id=str(default_character["id"])
+    )
+
+    assert response.status_code == 200, response.text
+    forked = _conversation_id(response)
+    assert forked != workspace_chat
+    assert chat_db.get_conversation_by_id(forked)["scope_type"] == "global"
+    assert _rows(chat_db, workspace_chat) == []
+    rows = _assert_every_row_enqueued(chat_db, forked)
+    assert any(row["sender"] == "assistant" for row in rows)
+    assert workspace_chat not in {object_id for _, object_id, _ in _outbox(chat_db)}
+    assert sync_profile.lookups == [OWNER]
+
+
+@pytest.mark.parametrize("stream", [False, True])
 def test_an_owner_without_a_profile_enqueues_nothing(client, chat_db, sync_profile, stream: bool) -> None:
     sync_profile.service = None
     response = _complete(client, stream=stream)

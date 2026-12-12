@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
     SyncOutboxArming,
     arm_completion_save,
     current_sync_outbox_arming,
+    current_sync_outbox_fork_arming,
     drain_after_completion_save,
     record_existing_conversation,
 )
@@ -57,7 +58,9 @@ _SAVE = {"owner_id": "7", "persists": True, "scope_type": "global", "media_analy
 def _isolated_context() -> Any:
     """Each test reads and writes the variable as one request would; restore it afterwards."""
     token = current_sync_outbox_arming.set(None)
+    fork_token = current_sync_outbox_fork_arming.set(None)
     yield
+    current_sync_outbox_fork_arming.reset(fork_token)
     current_sync_outbox_arming.reset(token)
 
 
@@ -213,6 +216,44 @@ async def test_saves_that_cannot_be_armed_never_look_the_profile_up(change: dict
     assert await arm_completion_save(**{**_SAVE, **change}, lookup_active_profile=lookup) is None
     assert current_sync_outbox_arming.get() is None
     assert lookup.calls == 0
+
+
+async def test_a_workspace_save_is_armed_only_when_it_forks_a_new_global_chat() -> None:
+    """A workspace chat is never routed, but a save that forks it writes a new global chat, which Sync must get.
+
+    Nothing is looked up unless the fork happens; then the new chat's save is
+    armed as any global save is, for the rest of the request.
+    """
+    workspace_lookup, global_lookup = _Lookup(result=_service()), _Lookup(result=_service())
+    save = {**_SAVE, "scope_type": "workspace"}
+
+    assert await arm_completion_save(
+        **save, lookup_active_profile=workspace_lookup, lookup_global_profile=global_lookup
+    ) is None
+    assert current_sync_outbox_arming.get() is None
+    assert (workspace_lookup.calls, global_lookup.calls) == (0, 0)
+
+    arm_fork = current_sync_outbox_fork_arming.get()
+    assert arm_fork is not None
+    arming = await arm_fork()
+    assert arming == SyncOutboxArming("7")
+    assert current_sync_outbox_arming.get() == arming
+    assert (workspace_lookup.calls, global_lookup.calls) == (0, 1)
+    assert current_sync_outbox_fork_arming.get() is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"scope_type": "global"}, {"persists": False}, {"media_analysis": True}, {"versioned": True}],
+)
+async def test_only_a_saving_workspace_completion_can_arm_a_fork(change: dict[str, Any]) -> None:
+    current_sync_outbox_fork_arming.set(lambda: None)  # left by an earlier request
+    await arm_completion_save(
+        **{**_SAVE, "scope_type": "workspace", **change},
+        lookup_active_profile=_Lookup(result=None),
+        lookup_global_profile=_Lookup(result=_service()),
+    )
+    assert current_sync_outbox_fork_arming.get() is None
 
 
 async def test_every_request_replaces_a_value_left_in_its_context() -> None:

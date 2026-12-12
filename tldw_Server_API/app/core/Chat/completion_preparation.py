@@ -519,6 +519,10 @@ async def _arm_sync_outbox(state: ChatCompletionCall, active_message_sync_servic
         versioned=state.native_history_selection is not None,
         lookup_active_profile=lambda: active_message_sync_service(state.current_user, scope),
         tenant_id=getattr(state.chat_db, "client_id", None),
+        # A workspace chat the save forks into a new global chat is published as a global save (#3182).
+        lookup_global_profile=lambda: active_message_sync_service(
+            state.current_user, _resolve_conversation_scope("global", None)
+        ),
     )
 
 
