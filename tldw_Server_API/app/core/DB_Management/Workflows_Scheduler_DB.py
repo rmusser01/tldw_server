@@ -400,14 +400,21 @@ class WorkflowsSchedulerDB:
         user_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        acp_only: bool = False,
     ) -> list[WorkflowSchedule]:
         params: list[Any] = [tenant_id]
         sql = "SELECT * FROM workflow_schedules WHERE tenant_id = ?"
         if user_id:
             sql += " AND user_id = ?"
             params.append(user_id)
-        sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
+        if acp_only:
+            # ACP is identified by nonempty stored text, including older non-JSON values.
+            sql += " AND acp_config_json <> '' ORDER BY created_at DESC, id"
+        else:
+            sql += " ORDER BY created_at DESC"
+        sql += " LIMIT ? OFFSET ?"
+        # Both drivers bind OFFSET as a signed 64-bit integer.
+        params.extend([limit, min(offset, 2**63 - 1)])
         with self.backend.transaction() as conn:
             res = self.backend.execute(sql, tuple(params), connection=conn)
         out: list[WorkflowSchedule] = []

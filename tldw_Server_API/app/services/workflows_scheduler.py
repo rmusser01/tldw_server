@@ -821,13 +821,18 @@ class _WFRecurringScheduler:
             logger.debug(f"Workflows scheduler: failed to locate schedule {schedule_id}: {e}")
         return None
 
-    def list(self, *, tenant_id: str, user_id: str | None = None, limit: int = 50, offset: int = 0) -> builtins.list[WorkflowSchedule]:
+    def list(
+        self, *, tenant_id: str, user_id: str | None = None, limit: int = 50,
+        offset: int = 0, acp_only: bool = False,
+    ) -> builtins.list[WorkflowSchedule]:
         # Require user_id to select correct per-user DB
         if not user_id:
             return []
         try:
             db = self._get_db(int(user_id))
-            return db.list_schedules(tenant_id=tenant_id, user_id=user_id, limit=limit, offset=offset)
+            return db.list_schedules(
+                tenant_id=tenant_id, user_id=user_id, limit=limit, offset=offset, acp_only=acp_only,
+            )
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: list failed for user {user_id}: {e}")
             return []

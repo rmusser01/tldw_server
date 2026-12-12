@@ -8,9 +8,9 @@ ACP-specific configuration (prompt, cwd, agent_type, etc.).
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from apscheduler.triggers.cron import CronTrigger
@@ -201,8 +201,8 @@ async def create_acp_schedule(
 @router.get("", response_model=list[ACPScheduleResponse])
 async def list_acp_schedules(
     user: User = Depends(get_request_user),
-    limit: int = 50,
-    offset: int = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
     """List ACP agent schedules for the current user.
 
@@ -210,18 +210,14 @@ async def list_acp_schedules(
     out plain workflow schedules).
     """
     svc = _get_scheduler()
-    all_schedules = svc.list(
+    schedules = svc.list(
         tenant_id="default",
         user_id=str(user.id),
         limit=limit,
         offset=offset,
+        acp_only=True,
     )
-    # Filter to ACP-only schedules
-    return [
-        _schedule_to_response(s)
-        for s in all_schedules
-        if s.acp_config_json
-    ]
+    return [_schedule_to_response(s) for s in schedules]
 
 
 @router.put("/{schedule_id}", response_model=ACPScheduleResponse)
