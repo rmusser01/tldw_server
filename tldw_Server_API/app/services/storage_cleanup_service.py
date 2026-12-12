@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -88,10 +89,32 @@ def _safe_resolve_user_path(
 async def remove_unshared_file_bytes(repo: AuthnzGeneratedFilesRepo, record: dict) -> None:
     """Remove only the final reference to an owner-relative file, including trash references."""
     user_id, path, category = record["user_id"], record["storage_path"], record["file_category"]
-    other_categories = await repo.other_file_categories_at_path(user_id, path, record["id"])
-    voice_root = _stored_in_voices(category, Path(path))
-    if any(_stored_in_voices(other, Path(path)) == voice_root for other in other_categories):
-        return
+    relative = Path(path)
+    voice_root = _stored_in_voices(category, relative)
+    folded = unicodedata.normalize("NFD", str(relative).casefold())
+
+    def same_file(other_path: str, other_category: str) -> bool:
+        """Ask the filesystem when names differ only by case or Unicode composition."""
+        target = _safe_resolve_user_path(user_id, path, category)
+        sibling = _safe_resolve_user_path(user_id, other_path, other_category)
+        if target is None or sibling is None:
+            return False
+        try:
+            return target.samefile(sibling)
+        except FileNotFoundError:
+            return False
+
+    async for other_path, other_category in repo.iter_other_file_paths(user_id, record["id"]):
+        # Use the same Path semantics as unlink for redundant separators
+        # and dot components. Distinct storage roots remain independent.
+        other = Path(other_path)
+        if _stored_in_voices(other_category, other) != voice_root:
+            continue
+        if str(other) == str(relative):
+            return
+        if unicodedata.normalize("NFD", str(other).casefold()) == folded:
+            if await asyncio.to_thread(same_file, other_path, other_category):
+                return
 
     def unlink() -> None:
         target = _safe_resolve_user_path(user_id, path, category)

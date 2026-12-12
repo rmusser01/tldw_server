@@ -641,15 +641,23 @@ class AuthnzGeneratedFilesRepo:
             logger.error(f"AuthnzGeneratedFilesRepo.restore_file failed: {exc}")
             raise
 
-    async def other_file_categories_at_path(
-        self, user_id: int, storage_path: str, file_id: int,
-    ) -> set[str]:
-        """Find sibling registrations, including soft-deleted files that may be restored."""
-        rows = await self.db_pool.fetchall(
-            "SELECT DISTINCT file_category FROM generated_files WHERE user_id = ? AND storage_path = ? AND id <> ?",
-            user_id, storage_path, file_id,
-        )
-        return {row["file_category"] for row in rows}
+    async def iter_other_file_paths(self, user_id: int, file_id: int) -> AsyncIterator[tuple[str, str]]:
+        """Page through sibling registrations, including trash, under the caller's owner lock."""
+        # Legacy paths need not be canonical. A string equality filter would
+        # miss registrations that resolve to the same directory entry.
+        after_id = 0
+        page_size = 256
+        while True:
+            rows = await self.db_pool.fetchall(
+                "SELECT id, storage_path, file_category FROM generated_files "
+                "WHERE user_id = ? AND id <> ? AND id > ? ORDER BY id LIMIT ?",
+                user_id, file_id, after_id, page_size,
+            )
+            for row in rows:
+                yield row["storage_path"], row["file_category"]
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
 
     async def hard_delete_file(self, file_id: int) -> bool:
         """Permanently delete a file record."""

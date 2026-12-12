@@ -177,6 +177,51 @@ async def test_hard_delete_rejects_redirected_file(files):
     assert await files.balances() == (0, 4, 4)
 
 
+@pytest.mark.parametrize("first_path,second_path,trash", [
+    ("images/shared.png", "images/shared.png", False),
+    ("images/shared.png", "images/./shared.png", False),
+    ("images/shared.png", "images//shared.png", True),
+    ("./images/shared.png", "images/shared.png", False),
+])
+async def test_permanent_delete_preserves_equivalent_path(files, first_path: str, second_path: str, trash: bool) -> None:
+    """Both live and restorable registrations retain bytes until the last alias is purged."""
+    first, target = await files.register(first_path)
+    second, same = await files.register(second_path)
+    assert first != second and target == same
+    if trash:
+        assert (await files.client.delete(f"{ROOT}/files/{second}")).status_code == 200
+    assert (await files.client.delete(f"{ROOT}/files/{first}?hard_delete=true")).status_code == 200
+    assert target.read_bytes() == b"data"
+    last = f"{ROOT}/trash/{second}" if trash else f"{ROOT}/files/{second}?hard_delete=true"
+    assert (await files.client.delete(last)).status_code == 200
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("first_path,second_path", [
+    ("images/sample.png", "IMAGES/SAMPLE.png"),
+    ("images/café.png", "images/café.png"),
+])
+async def test_purge_honors_filesystem_name_rules(files, first_path: str, second_path: str) -> None:
+    """Protect case and composition aliases on folded filesystems, but unlink distinct files on case-sensitive ones."""
+    first, target = await files.register(first_path)
+    second, remaining = await files.register(second_path)
+    aliases = target.samefile(remaining)
+    assert (await files.client.delete(f"{ROOT}/files/{first}?hard_delete=true")).status_code == 200
+    assert remaining.read_bytes() == b"data"
+    assert target.exists() == aliases
+    assert (await files.client.delete(f"{ROOT}/files/{second}?hard_delete=true")).status_code == 200
+    assert not remaining.exists()
+
+
+async def test_purge_keeps_equal_names_in_distinct_storage_roots_independent(files) -> None:
+    """The same relative path in voices and outputs describes two different files."""
+    first, output = await files.register("processed/sample.wav", "tts_audio")
+    _, voice = await files.register("processed/./sample.wav", "voice_clone", voice=True)
+    assert (await files.client.delete(f"{ROOT}/files/{first}?hard_delete=true")).status_code == 200
+    assert not output.exists()
+    assert voice.read_bytes() == b"data"
+
+
 async def test_shared_path_survives_until_final_delete(files):
     first, target = await files.register("images/shared.png")
     second, _ = await files.register("images/shared.png")
