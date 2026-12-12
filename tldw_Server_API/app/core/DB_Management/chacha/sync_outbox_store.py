@@ -73,10 +73,13 @@ _LIST_PENDING = """
     LIMIT ?
 """
 _HAS_PENDING = "SELECT 1 AS pending FROM sync_outbox WHERE owner_id = ? AND state = 'pending' LIMIT 1"
-_RECORD_RETRYABLE = "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ? WHERE seq = ?"
+_RECORD_RETRYABLE = (
+    "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ? "
+    "WHERE owner_id = ? AND seq = ?"
+)
 _RECORD_FAILED = (
     "UPDATE sync_outbox SET attempts = attempts + 1, last_attempt_at = ?, last_error_code = ?, state = 'failed' "
-    "WHERE seq = ?"
+    "WHERE owner_id = ? AND seq = ?"
 )
 
 
@@ -206,12 +209,13 @@ class SyncOutboxStore:
         _require_text("owner_id", owner_id)
         return self._ctx.execute_query(_HAS_PENDING, (owner_id,), read_only=True).fetchone() is not None
 
-    def delete(self, seqs: Iterable[int], *, kind: str | None = None) -> int:
-        """Delete the rows with these sequences and return how many went.
+    def delete(self, owner_id: str, seqs: Iterable[int], *, kind: str | None = None) -> int:
+        """Delete the owner's rows with these sequences and return how many went.
 
         With ``kind``, a row is deleted only while it still has that kind, so
         a create the drain published is kept if a tombstone upgraded it since.
         """
+        _require_text("owner_id", owner_id)
         _require_kind(kind)
         wanted = sorted({_require_seq(seq) for seq in seqs})
         if not wanted:
@@ -221,15 +225,17 @@ class SyncOutboxStore:
         with self._ctx.transaction() as conn:
             for chunk in self._ctx.chunk_list(wanted, _DELETE_CHUNK):
                 marks = ", ".join("?" for _ in chunk)
-                query = f"DELETE FROM sync_outbox WHERE seq IN ({marks})"  # nosec B608 - placeholders only
-                params: tuple[Any, ...] = tuple(chunk)
+                query = f"DELETE FROM sync_outbox WHERE owner_id = ? AND seq IN ({marks})"  # nosec B608 - placeholders only
+                params: tuple[Any, ...] = (owner_id, *chunk)
                 if kind is not None:
                     query += " AND kind = ?"
                     params += (kind,)
                 deleted += max(conn.execute(query, params).rowcount, 0)
         return deleted
 
-    def record_attempt(self, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None) -> bool:
+    def record_attempt(
+        self, owner_id: str, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None
+    ) -> bool:
         """Count one failed publication attempt; return whether the row was found.
 
         A retryable failure (``failed=False``) leaves the row pending. A
@@ -237,10 +243,11 @@ class SyncOutboxStore:
         later retryable attempt does not reopen it. ``kind`` guards the update
         as it does for ``delete``.
         """
+        _require_text("owner_id", owner_id)
         _require_seq(seq)
         _require_kind(kind)
         query = _RECORD_FAILED if failed else _RECORD_RETRYABLE
-        params: tuple[Any, ...] = (self._ctx.utc_now_iso(), error_code, seq)
+        params: tuple[Any, ...] = (self._ctx.utc_now_iso(), error_code, owner_id, seq)
         if kind is not None:
             query += " AND kind = ?"
             params += (kind,)

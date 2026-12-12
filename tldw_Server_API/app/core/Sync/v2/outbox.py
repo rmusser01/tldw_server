@@ -236,7 +236,7 @@ def _delete_settled(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutbo
         if not seqs:
             continue
         try:
-            db.sync_outbox.delete(seqs, kind=kind)
+            db.sync_outbox.delete(owner_id, seqs, kind=kind)
         except Exception as exc:  # noqa: BLE001 - the next drain finds the history and drops them
             logger.warning(
                 "Sync outbox: owner {} rows were settled in Sync, but their outbox rows were not deleted; "
@@ -259,7 +259,7 @@ def _mark_failed(db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[Syn
             code,
         )
         try:
-            db.sync_outbox.record_attempt(row["seq"], error_code=code, failed=True, kind=row["kind"])
+            db.sync_outbox.record_attempt(owner_id, row["seq"], error_code=code, failed=True, kind=row["kind"])
         except Exception as exc:  # noqa: BLE001 - the row stays pending and is refused again next time
             logger.warning(
                 "Sync outbox: owner {} row {} could not be marked failed ({}).", owner_id, row["seq"], type(exc).__name__
@@ -279,7 +279,7 @@ def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_
         error_code,
     )
     try:
-        db.sync_outbox.record_attempt(row["seq"], error_code=error_code, failed=False, kind=row["kind"])
+        db.sync_outbox.record_attempt(owner_id, row["seq"], error_code=error_code, failed=False, kind=row["kind"])
     except Exception as exc:  # noqa: BLE001 - only the attempt count is lost
         logger.warning(
             "Sync outbox: owner {} row {} attempt was not recorded ({}).", owner_id, row["seq"], type(exc).__name__

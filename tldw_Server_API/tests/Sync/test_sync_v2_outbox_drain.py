@@ -417,7 +417,7 @@ def test_a_tombstone_that_upgrades_a_create_between_the_sync_commit_and_the_outb
     real_delete = chacha_db.sync_outbox.delete
     tombstone = message_tombstone_payload(ANSWER, CHAT, USER)
 
-    def delete_after_a_direct_delete(seqs: Any, *, kind: str | None = None) -> int:
+    def delete_after_a_direct_delete(owner_id: str, seqs: Any, *, kind: str | None = None) -> int:
         # The owner deletes the answer between commits 2 and 3, and the delete records its tombstone.
         if chacha_db.get_message_by_id(ANSWER) is not None:
             with chacha_db.transaction() as conn:
@@ -430,7 +430,7 @@ def test_a_tombstone_that_upgrades_a_create_between_the_sync_commit_and_the_outb
                     conversation_id=CHAT,
                     tombstone_payload=tombstone,
                 )
-        return real_delete(seqs, kind=kind)
+        return real_delete(owner_id, seqs, kind=kind)
 
     with _patched(chacha_db.sync_outbox, "delete", delete_after_a_direct_delete):
         assert _drain(chacha_db, sync_service) == _result(published=4)
