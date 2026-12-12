@@ -64,6 +64,10 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
 
   // Determine what to show: previewed item (if no selection), or selected items in viewer mode
   const showPreviewMode = !state.readingActive && previewedId != null
+  // Open items marks the item the viewer is showing, which is the previewed
+  // result (possibly unselected) unless a selected reading is active.
+  const shownId = state.readingActive ? focusedId : previewedId
+  const isShown = (id: string | number) => shownId != null && String(shownId) === String(id)
   const effectiveItems = React.useMemo(() => showPreviewMode ? (previewedDetail ? [previewedDetail] : []) : viewerItems, [showPreviewMode, previewedDetail, viewerItems])
   const navigationIndex = showPreviewMode ? (previewIndex >= 0 ? previewIndex : 0) : focusIndex
   const navigationTotal = state.navigationTotal ?? (state.readingActive ? selectedIds.length : Math.max(allResults.length, showPreviewMode ? 1 : 0))
@@ -843,7 +847,8 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                     <Button
                       key={String(id)}
                       size="small"
-                      type={focusedId === id ? "primary" : "default"}
+                      type={isShown(id) ? "primary" : "default"}
+                      aria-current={isShown(id) ? "true" : undefined}
                       danger={hasFailed}
                       onClick={() => {
                         startSelectedReview(id)
@@ -880,7 +885,7 @@ export const MediaReviewReadingPane: React.FC<MediaReviewReadingPaneProps> = ({ 
                       }
                     }
                   }),
-                  selectedKeys: focusedId != null ? [String(focusedId)] : []
+                  selectedKeys: shownId != null ? [String(shownId)] : []
                 }}
                 trigger={['click']}
               >

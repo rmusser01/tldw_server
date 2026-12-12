@@ -508,6 +508,29 @@ describe('MediaReviewPage stage7 three-panel layout', () => {
     expect(row).toHaveAttribute('aria-current', 'true')
   })
 
+  it('marks only the item shown in the viewer as current in Open items (2026-12-11 review F10)', async () => {
+    render(<MediaReviewPage />)
+    await waitFor(() => {
+      expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
+    })
+    selectItemByCheckbox('Item 1')
+    selectItemByCheckbox('Item 2')
+    await waitFor(() => {
+      expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('2 selected')
+    })
+
+    fireEvent.click(getResultRowByTitle('Item 3'))
+    const strip = await screen.findByTestId('media-review-open-items')
+    await waitFor(() => {
+      expect(within(strip).queryAllByRole('button', { current: true })).toHaveLength(0)
+    })
+
+    fireEvent.click(getResultRowByTitle('Item 2'))
+    await waitFor(() => {
+      expect(within(strip).getByRole('button', { current: true })).toHaveTextContent('Item 2')
+    })
+  })
+
   it('clicking a checkbox toggles selection without affecting preview', async () => {
     render(<MediaReviewPage />)
 
