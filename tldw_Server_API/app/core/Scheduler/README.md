@@ -62,7 +62,7 @@ Related Services/DB
 
 `Scheduler.stop()` waits for buffered submissions to finish before disconnecting. If a write loses its acknowledgment, the buffer looks up the original task IDs and retries only missing entries. This also applies to emergency backup recovery. A failed final drain keeps the existing three attempts and backup path, then reports the failure. The memory backend retains tasks only for the lifetime of its connection.
 
-`wait_for_task()` returns completed, failed, dead and cancelled tasks. Cancellation becomes visible on the next poll. Missing tasks and elapsed timeouts return `None`.
+`wait_for_task()` returns completed, failed, dead and cancelled tasks. For a locally buffered ID, it waits for the normal batch flush and then polls the stored task. Waiting never forces an early flush. Cancellation becomes visible on the next poll. Unknown IDs and elapsed timeouts return `None`. The timeout covers the buffer wait and database reads.
 
 ### Extension Checklist
 
