@@ -46,7 +46,7 @@ When a web crawl ends in failure before saving any article, the planned web endp
 
 - GET `/ingest/jobs?batch_id=...` - List jobs for a batch (owner or admin)
   - Response: `{ batch_id, jobs: [MediaIngestJobStatus...] }`
-  - Notes: Uses indexed `batch_group` lookup with legacy payload fallback for older rows.
+  - Jobs appear newest first, with larger job IDs first for equal timestamps. The offset counts matching jobs across indexed and older payload-only records. Rows assigned to another batch are excluded before decoding.
 
 - GET `/ingest/jobs/{job_id}` - Get job status (owner or admin)
   - Response includes progress fields (`progress_percent`, `progress_message`), result summary,
