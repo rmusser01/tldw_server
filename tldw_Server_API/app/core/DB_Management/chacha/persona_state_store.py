@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
@@ -431,17 +432,29 @@ class PersonaStateStore:
         self._ensure_persona_live_voice_session_summaries_table()
         cutoff = (
             datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
-        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        )
+        if self.backend_type == BackendType.POSTGRESQL:
+            # The fallback column and offsetless historical starts are UTC wall times.
+            # Only the time portion of an ISO start can contain a UTC offset.
+            session_time = """COALESCE(
+                CASE WHEN substring(started_at FROM 11) ~ '[-+Zz]'
+                     THEN started_at::timestamptz
+                     ELSE NULLIF(started_at, '')::timestamp AT TIME ZONE 'UTC' END,
+                created_at AT TIME ZONE 'UTC')"""
+            updated_time = "updated_at"
+        else:
+            session_time = "COALESCE(tldw_utc_timestamp(started_at), tldw_utc_timestamp(created_at))"
+            updated_time = "tldw_utc_timestamp(updated_at)"
         cursor = self.execute_query(
-            """
+            f"""
             SELECT *
             FROM persona_live_voice_session_summaries
             WHERE user_id = ? AND persona_id = ?
-              AND COALESCE(started_at, created_at) >= ?
-            ORDER BY COALESCE(started_at, created_at) DESC, updated_at DESC
+              AND {session_time} >= ?
+            ORDER BY {session_time} DESC, {updated_time} DESC, id DESC
             LIMIT ?
-            """,
-            (user_id, persona_id, cutoff, max(1, int(limit))),
+            """,  # nosec B608 - fixed timestamp expressions selected by backend
+            (user_id, persona_id, utc_iso_sort_key(cutoff), max(1, int(limit))),
         )
         return [dict(row) for row in cursor.fetchall() if row]
 
