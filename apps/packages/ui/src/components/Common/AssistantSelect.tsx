@@ -2,7 +2,7 @@ import { Dropdown, Input, Tooltip } from "antd"
 import type { InputRef } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
 import React from "react"
-import { Search, Star, UserCircle2 } from "lucide-react"
+import { Search, Star, UserCircle2, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { PersonaInfo } from "@/routes/personaTypes"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -47,7 +47,26 @@ type Props = {
     isCurrent?: () => boolean
   ) => boolean | void | Promise<boolean | void>
   onSelectionComplete?: (selection: AssistantSelection) => void | Promise<void>
+  /** A first row that clears the selection, for hosts that stage the change. */
+  noneOption?: {
+    label: string
+    selected: boolean
+    note?: string | null
+    onSelect: () => void
+  }
+  /** A short note for a row, given the selection a click would apply (mode included). */
+  entryNote?: (candidate: AssistantSelection) => string | null
+  /** Leaves out the scene button, for hosts that offer their own. */
+  hideActorSettings?: boolean
 }
+
+const withSelectionMode = (
+  entry: AssistantSelection,
+  selectionMode: "tracked" | "overlay"
+): AssistantSelection => ({
+  ...entry,
+  metadata: { ...(entry.metadata ?? {}), selectionMode }
+})
 
 type CharacterSummary = Record<string, unknown> & {
   id?: string | number
@@ -133,11 +152,15 @@ export const AssistantSelect: React.FC<Props> = ({
   onSelectionChange,
   onTrackedSelection,
   trackedSelectionLoading = false,
-  onSelectionComplete
+  onSelectionComplete,
+  noneOption,
+  entryNote,
+  hideActorSettings = false
 }) => {
   const { t } = useTranslation(["option", "common", "playground"])
   const historySelection = useHistorySelectionContext()
   const personaGuidanceId = React.useId()
+  const noteIdBase = React.useId()
   const [storedAssistant, setSelectedAssistant, assistantMeta] =
     useSelectedAssistant(null)
   const selectedAssistant =
@@ -619,13 +642,7 @@ export const AssistantSelect: React.FC<Props> = ({
         return
       }
 
-      const nextEntry: AssistantSelection = {
-        ...entry,
-        metadata: {
-          ...(entry.metadata ?? {}),
-          selectionMode: nextMode
-        }
-      }
+      const nextEntry = withSelectionMode(entry, nextMode)
       if (!onSelectionChange && nextMode === "tracked" && onTrackedSelection) {
         const attempt = {}
         trackedSelectionPendingRef.current = attempt
@@ -905,6 +922,13 @@ export const AssistantSelect: React.FC<Props> = ({
           const isActive =
             selectedAssistant?.kind === entry.kind &&
             selectedAssistant?.id === entry.id
+          const note =
+            !isActive && entryNote
+              ? entryNote(withSelectionMode(entry, requestedSelectionMode))
+              : null
+          const noteId = note ? `${noteIdBase}-${entry.kind}-${entry.id}` : undefined
+          const personaGuidance =
+            entry.kind === "persona" && trackedPersonaUnavailable ? personaGuidanceId : undefined
           const isFavorite =
             activeTabShowsFavorites && isFavoriteCharacter(entry)
           const favoriteLabel = isFavorite
@@ -925,7 +949,7 @@ export const AssistantSelect: React.FC<Props> = ({
                 type="button"
                 aria-label={entry.name}
                 disabled={selectionPending || waitingForTrackedModels || (entry.kind === "persona" && trackedPersonaUnavailable)}
-                aria-describedby={entry.kind === "persona" && trackedPersonaUnavailable ? personaGuidanceId : undefined}
+                aria-describedby={[personaGuidance, noteId].filter(Boolean).join(" ") || undefined}
                 className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
@@ -953,6 +977,11 @@ export const AssistantSelect: React.FC<Props> = ({
                 <span className="min-w-0 flex-1 truncate font-medium">
                   {entry.name}
                 </span>
+                {note ? (
+                  <span id={noteId} className="text-xs text-text-subtle">
+                    {note}
+                  </span>
+                ) : null}
                 <span aria-hidden="true" className="text-xs text-text-subtle">
                   {entry.kind === "persona" ? "Persona" : "Character"}
                 </span>
@@ -1054,16 +1083,57 @@ export const AssistantSelect: React.FC<Props> = ({
         id={`assistant-tabpanel-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`assistant-tab-${activeTab}`}>
+        {noneOption ? (
+          <div className="px-2 pt-2">
+            <button
+              type="button"
+              aria-label={noneOption.label}
+              aria-describedby={noneOption.note && !noneOption.selected ? `${noteIdBase}-none` : undefined}
+              disabled={selectionPending || waitingForTrackedModels}
+              className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
+                noneOption.selected
+                  ? "border-primary bg-primary/10 text-text"
+                  : "border-border bg-background text-text hover:bg-surface2"
+              }`}
+              onPointerDown={(event) => {
+                event.stopPropagation()
+              }}
+              onMouseDown={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onClick={() => {
+                setOpen(false)
+                setSearchText("")
+                publishSelectionModeIntent(selectionModePreference)
+                pendingSelectionModeIntentRef.current = null
+                restoreReturnFocus()
+                noneOption.onSelect()
+              }}>
+              <X className="h-5 w-5 flex-shrink-0 text-text-subtle" />
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {noneOption.label}
+              </span>
+              {noneOption.note && !noneOption.selected ? (
+                <span id={`${noteIdBase}-none`} className="text-xs text-text-subtle">
+                  {noneOption.note}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        ) : null}
         {activeTabContent}
       </div>
-      <div className="border-t border-border p-2">
-        <button
-          type="button"
-          className="w-full rounded-md px-3 py-2 text-left text-sm font-medium text-text transition hover:bg-surface2"
-          onClick={openActorSettings}>
-          {actorLabel}
-        </button>
-      </div>
+      {hideActorSettings ? null : (
+        <div className="border-t border-border p-2">
+          <button
+            type="button"
+            className="w-full rounded-md px-3 py-2 text-left text-sm font-medium text-text transition hover:bg-surface2"
+            onClick={openActorSettings}>
+            {actorLabel}
+          </button>
+        </div>
+      )}
     </div>
   )
 
