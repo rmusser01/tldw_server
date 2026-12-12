@@ -35,23 +35,11 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_utils import (
     map_sender_to_role,
     sanitize_sender_name,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import validate_roleplay_player_name
 from tldw_Server_API.app.core.Chat.generation_metadata import (
     GENERATION_METADATA_KEYS,
     GenerationMetadataError,
     validate_generation_metadata,
-)
-from tldw_Server_API.app.core.Chat.retained_thinking import (
-    CONTINUATION_METADATA_KEYS,
-    PROVIDER_CONTINUATION_KEY,
-    RETAINED_THINKING_KEY,
-    RetainedThinkingError,
-    validate_provider_continuation,
-    validate_retained_thinking,
-)
-from tldw_Server_API.app.core.Chat.video_tombstone import (
-    VIDEO_TOMBSTONE_KEY,
-    VideoTombstoneError,
-    validate_video_tombstone,
 )
 from tldw_Server_API.app.core.Chat.history_selection import (
     HistorySelectionError,
@@ -67,6 +55,19 @@ from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeForkCaptureV1,
     NativeForkRequestV1,
     NativeScopeV1,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    CONTINUATION_METADATA_KEYS,
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    RetainedThinkingError,
+    validate_provider_continuation,
+    validate_retained_thinking,
+)
+from tldw_Server_API.app.core.Chat.video_tombstone import (
+    VIDEO_TOMBSTONE_KEY,
+    VideoTombstoneError,
+    validate_video_tombstone,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
     build_materialized_behavior_settings,
@@ -214,6 +215,7 @@ _UNSUPPORTED_SETTINGS = {
 _METADATA_FIELDS = {
     "sender_role",
     "sender_name",
+    "roleplayPlayerName",
     "tool_name",
     "tool_call_id",
     "content_placeholder_reason",
@@ -504,6 +506,11 @@ def _project_messages(
         extra = {} if extra is None else extra
         if not isinstance(extra, dict) or set(extra) - _METADATA_FIELDS:
             _unsupported("metadata")
+        if "roleplayPlayerName" in extra:
+            try:
+                validate_roleplay_player_name(extra["roleplayPlayerName"])
+            except InputError:
+                _unsupported("metadata")
         if "client_message_id" in extra:
             source_retry_id = extra.pop("client_message_id")
             if not isinstance(source_retry_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", source_retry_id):

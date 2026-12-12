@@ -33,13 +33,17 @@ import tldw_Server_API.app.core.Chat.prompt_template_manager as _prompt_template
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
-from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import saved_roleplay_player_name
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     DEFAULT_PROMPT_PRESET,
     ST_DEFAULT_PROMPT_PRESET,
     build_character_system_prompt,
     build_custom_system_prompt,
     build_saved_builtin_system_prompt,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import (
+    ORIGINAL_PLAYER_NAME,
+    PLAYER_SETTINGS,
+    saved_roleplay_player_name,
 )
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 
@@ -75,7 +79,8 @@ _SUPPORTED_SETTINGS = {
     "chatPresetOverrideId",
     "promptPreset",
     "prompt_preset",
-    "roleplayPlayerName",
+    *PLAYER_SETTINGS,
+    ORIGINAL_PLAYER_NAME,
     "roleplayResumeV1",
     "roleplayBehaviorV1",
     "chatGenerationOverride",
@@ -139,6 +144,12 @@ def render_saved_character_prompt(
         card["system_prompt"] = build_character_system_prompt(
             card, card["name"], user_name, preset=ST_DEFAULT_PROMPT_PRESET
         )
+    # Append literal data after preset expansion. Local profile IDs stay out of the provider request.
+    player = values.get("behavior_controls", {}).get("applied_overrides", {})
+    if player.get("roleplayPlayerId"):
+        card["system_prompt"] += f"\n\nPlayer: {user_name}"
+        if player.get("roleplayPlayerDescription"):
+            card["system_prompt"] += "\n" + player["roleplayPlayerDescription"]
     return card
 
 

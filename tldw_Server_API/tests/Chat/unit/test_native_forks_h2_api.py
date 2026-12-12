@@ -276,6 +276,7 @@ def test_resolve_frozen_child_behavior_extracts_immutable_snapshot() -> None:
 def test_native_fork_propagates_asset_claims_and_references_surviving_parent_deletion(tmp_path) -> None:
     """Critical #2: child native_chat_asset_claims/references survive parent deletion and pass read_native_asset_context."""
     import hashlib
+
     from tldw_Server_API.app.core.Chat.native_fork_projection import AuthorizedNativeOwner
     from tldw_Server_API.app.core.Chat.native_fork_schemas import NativeScopeV1
     from tldw_Server_API.app.core.Sync_Contracts.blob_keys import namespace_storage_key
@@ -403,8 +404,8 @@ def test_native_fork_propagates_asset_claims_and_references_surviving_parent_del
     assert ctx_after.asset_manifest[0].reference_id == entry_before.reference_id
 
 
-@pytest.mark.parametrize("player", [None, "Kit"])
-def test_character_fork_projects_history_context_and_supports_second_fork(tmp_path, player) -> None:
+@pytest.mark.parametrize(("player", "pinned"), [(None, False), ("Kit", False), ("Kit", True)])
+def test_character_fork_projects_history_context_and_supports_second_fork(tmp_path, player, pinned) -> None:
     """Critical #3: character fork persists valid snapshot_v1 binding, projects history context, and forks a second time."""
     from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import build_behavior_snapshot
     from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import (
@@ -442,6 +443,9 @@ def test_character_fork_projects_history_context_and_supports_second_fork(tmp_pa
     settings = {"model": "accepted-model", "provider": "openai"}
     if player:
         settings["roleplayPlayerName"] = player
+    if pinned:
+        settings["roleplayPlayerId"] = str(uuid.uuid4())
+        settings["roleplayPlayerDescription"] = "Follows {{user}}."
     effective = {
         "provider": "openai",
         "model": "accepted-model",
@@ -568,5 +572,25 @@ def test_character_fork_projects_history_context_and_supports_second_fork(tmp_pa
     g_card, g_char_id, g_ctx = project_history_context(grand_state)
     assert g_card is not None and g_card["name"] == "Frozen Ada"
     assert f"Explain this to {player or 'User'}." in g_card["system_prompt"]
+    if pinned:
+        assert settings["roleplayPlayerDescription"] in g_card["system_prompt"]
+        assert grand_state["settings"]["roleplayPlayerId"] == settings["roleplayPlayerId"]
+    if player:
+        assert db.get_message_metadata(child_map[m1])["extra"]["roleplayPlayerName"] == player
+
+        # Switching the child uses its frozen binding after the original card was deleted.
+        from types import SimpleNamespace
+
+        from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _update_chat_settings_sync
+        from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import ChatSettingsUpdate
+
+        patch = {"roleplayPlayerName": "Jo", "roleplayPlayerId": str(uuid.uuid4()), "roleplayPlayerDescription": ""}
+        _update_chat_settings_sync(
+            ChatSettingsUpdate(settings=patch), child_id, None, None, db, SimpleNamespace(id="owner-1"),
+        )
+        updated = db.conversation_resume_store.get_roleplay_resume_state(child_id, owner_client_id="owner-1")
+        updated_card, _, _ = project_history_context(updated)
+        assert "Explain this to Jo." in updated_card["system_prompt"]
+        assert db.get_message_metadata(child_map[m1])["extra"]["roleplayPlayerName"] == player
     assert g_char_id is None
     assert g_ctx["assistant_binding_mode"] == "snapshot_v1"

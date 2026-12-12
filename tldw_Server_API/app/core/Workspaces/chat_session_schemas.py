@@ -5,6 +5,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import RoleplayPlayerPersona
 from tldw_Server_API.app.core.Chat.assistant_startup import reject_assistant_startup_input
 from tldw_Server_API.app.core.Chat.conversation_create_idempotency import normalize_client_conversation_id
 from tldw_Server_API.app.core.Workspaces.chat_startup_schemas import (
@@ -30,6 +31,9 @@ class ChatSessionCreate(BaseModel):
         json_schema_extra={"format": "uuid"},
     )
     character_id: int | None = Field(None, description="ID of the character for this chat", gt=0)
+    player_persona: RoleplayPlayerPersona | None = Field(
+        None, description="Player profile to freeze when starting a personal character chat."
+    )
     assistant_kind: Literal["character", "persona"] | None = Field(
         None,
         description="Normalized assistant identity kind for this chat",
@@ -99,6 +103,13 @@ class ChatSessionCreate(BaseModel):
 
     @model_validator(mode="after")
     def _normalize_assistant_identity(self) -> "ChatSessionCreate":
+        if self.player_persona is not None and (
+            self.scope_type == "workspace"
+            or self.workspace_id is not None
+            or self.assistant_kind == "persona"
+            or (self.character_id is None and self.assistant_kind != "character")
+        ):
+            raise ValueError("A player persona requires a personal character chat.")
         has_any_tracked_identity = any(
             value is not None
             for value in (

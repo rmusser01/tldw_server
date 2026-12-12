@@ -43,6 +43,33 @@ if TYPE_CHECKING:
 
 
 MAX_CHAT_ATTACHMENT_READ_BYTES = 32 * 1024 * 1024
+ORIGINAL_PLAYER_NAME = "roleplayOriginalPlayerName"
+
+
+def original_player_name(settings: Mapping[str, Any]) -> str | None:
+    """Resolve the author for older transcript rows that predate per-message labels."""
+    if "roleplayResumeV1" not in settings:
+        return None
+    return settings.get(ORIGINAL_PLAYER_NAME, settings.get("roleplayPlayerName"))
+
+
+def with_player_label(extra: Any, sender: str, name: str | None) -> Any:
+    """Preserve stamped turn identity, falling back only for older role-play rows."""
+    if not name or sender not in {"user", "assistant"} or (extra is not None and not isinstance(extra, dict)):
+        return extra
+    return {"sender_role": sender, "roleplayPlayerName": name, **(extra or {})}
+
+
+def _history_player_name(header: Mapping[str, Any]) -> str | None:
+    """Derive the pre-pin label from the same statement as the selected rows."""
+    if not header["settings_json"] or header["behavior_status"] != "valid":
+        return None
+    try:
+        settings = json.loads(header["settings_json"])
+    except (TypeError, ValueError) as exc:
+        raise HistorySelectionError("invalid_settings") from exc
+    return original_player_name(settings) if isinstance(settings, dict) else None
+
 
 class MessageStore:
     """Focused persistence seam for message CRUD operations."""
@@ -71,11 +98,11 @@ class MessageStore:
 
     def _lock_history_owner(
         self, conn: Any, conversation_id: str, owner_client_id: str | None = None, *, include_deleted: bool = False
-    ) -> None:
-        """Serialize the conversation before locking message rows or metadata."""
+    ) -> Any:
+        """Lock and return the conversation identity before locking message rows or metadata."""
         if owner_client_id is None and self._ctx.backend_type == BackendType.POSTGRESQL:
             owner_client_id = str(self._ctx.client_id)
-        query = "SELECT id FROM conversations WHERE id = ?"
+        query = "SELECT id, character_id, assistant_kind, scope_type FROM conversations WHERE id = ?"
         if not include_deleted:
             query += " AND deleted = FALSE"
         params = (conversation_id,)
@@ -84,8 +111,33 @@ class MessageStore:
             params += (owner_client_id,)
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        if conn.execute(query, params).fetchone() is None:
+        row = conn.execute(query, params).fetchone()
+        if row is None:
             raise NotFoundError("Conversation not found.")
+        return row
+
+    @staticmethod
+    def _player_for_new_message(conn: Any, conversation: Any, sender: str) -> str | None:
+        """Capture the accepted label after taking the same lock as the settings writer."""
+        if (
+            sender not in {"user", "assistant"}
+            or conversation["scope_type"] != "global"
+            or (conversation["character_id"] is None and conversation["assistant_kind"] != "character")
+        ):
+            return None
+        stored = conn.execute(
+            "SELECT settings_json FROM conversation_settings WHERE conversation_id = ?", (conversation["id"],)
+        ).fetchone()
+        if not stored:
+            return None
+        settings = json.loads(stored["settings_json"])
+        if (
+            isinstance(settings, dict)
+            and "roleplayResumeV1" in settings
+            and ("roleplayPlayerId" in settings or ORIGINAL_PLAYER_NAME in settings)
+        ):
+            return settings.get("roleplayPlayerName")
+        return None
 
     def _lock_message_conversation(self, conn: Any, message_id: str) -> str | None:
         """Keep legacy deleted-row access while acquiring the shared fence first."""
@@ -119,6 +171,7 @@ class MessageStore:
         conn: Any,
         selected_ids: tuple[str, ...] = (),
         include_message_versions: bool = False,
+        include_player_fallback: bool = True,
         edit_precondition: tuple[Mapping[str, Any], str] | None = None,
     ) -> tuple[HistorySelectionSnapshotV1, tuple[dict[str, Any], ...]]:
         """One statement captures all fences, rows, metadata, assets and an optional base.
@@ -213,6 +266,7 @@ class MessageStore:
         contents: dict[str, dict[str, Any]] = {}
         provenance: dict[str, Any] = {}
         selected_set = set(selected_ids)
+        player_fallback = _history_player_name(header) if selected_set and include_player_fallback else None
         for raw in records:
             record = dict(raw)
             mid = record["id"]
@@ -261,7 +315,7 @@ class MessageStore:
                         "message": record["selected_text"] or "",
                         "images": [],
                         "tool_calls": selected_tools,
-                        "extra_metadata": selected_extra,
+                        "extra_metadata": with_player_label(selected_extra, record["sender"], player_fallback),
                     }
                     if include_message_versions:
                         # Composition needs the physical version to distinguish an
@@ -733,6 +787,8 @@ class MessageStore:
             projection_id=None,
             conn=conn,
             selected_ids=(message_id,),
+            # Hash immutable physical rows independently of later display fallbacks.
+            include_player_fallback=False,
         )
         node = next((row for row in snapshot_to_wire(fresh)["nodes"] if row["id"] == message_id), None)
         if node is None or not content:
@@ -1605,7 +1661,7 @@ class MessageStore:
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
                 try:
-                    self._lock_history_owner(transaction_conn, msg_data["conversation_id"])
+                    conversation = self._lock_history_owner(transaction_conn, msg_data["conversation_id"])
                 except NotFoundError as exc:
                     raise InputError(  # noqa: TRY003, TRY301
                         f"Cannot add message: Conversation ID '{msg_data['conversation_id']}' not found or deleted."
@@ -1614,6 +1670,14 @@ class MessageStore:
                     transaction_conn, msg_data["conversation_id"], msg_data.get("parent_message_id")
                 )
                 transaction_conn.execute(query, params)
+                player = self._player_for_new_message(transaction_conn, conversation, msg_data["sender"])
+                if player:
+                    # Save metadata within the message version/fence, before admission is hashed.
+                    extra = {**(msg_data.get("extra_metadata") or {}), "sender_role": msg_data["sender"]}
+                    if not self._add_message_metadata_with_conn(
+                        msg_id, msg_data.get("tool_calls"), extra, transaction_conn, advance_history=False, player_name=player
+                    ):
+                        raise InputError("Could not retain the player name for this turn.")
                 if normalized_images:
                     self._insert_message_images(msg_id, normalized_images, conn=transaction_conn)
                 self._advance_history_version(transaction_conn, msg_data['conversation_id'])
@@ -3330,7 +3394,13 @@ class MessageStore:
         conn: Any,
         *,
         advance_history: bool = True,
+        player_name: str | None = None,
     ) -> bool:
+        # Only the locked conversation and the validated native fork may supply a label.
+        if isinstance(extra, dict) and "roleplayPlayerName" in extra:
+            extra = {key: value for key, value in extra.items() if key != "roleplayPlayerName"}
+        if player_name:
+            extra = {**(extra or {}), "roleplayPlayerName": player_name}
         cursor = conn.execute(
             "SELECT m.conversation_id, mm.message_id AS metadata_message_id, "
             "mm.tool_calls_json, mm.extra_json "
@@ -3346,6 +3416,10 @@ class MessageStore:
         if metadata_message_id is not None:
             stored_tool_calls = self._metadata_json_value(self._row_value(row, "tool_calls_json", 2))
             stored_extra = self._metadata_json_value(self._row_value(row, "extra_json", 3))
+            if isinstance(stored_extra, dict) and "roleplayPlayerName" in stored_extra:
+                extra = {**(extra or {}), "roleplayPlayerName": stored_extra["roleplayPlayerName"]}
+                if "sender_role" in stored_extra:
+                    extra["sender_role"] = stored_extra["sender_role"]
             if stored_tool_calls == tool_calls and stored_extra == extra:
                 return True
 

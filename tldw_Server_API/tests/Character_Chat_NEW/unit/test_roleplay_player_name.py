@@ -4,7 +4,9 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
+from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import ChatSessionCreate
 from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import create_character_conversation
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import validate_chat_settings_storage
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import build_custom_system_prompt
@@ -86,3 +88,106 @@ def test_unnamed_custom_presets_keep_their_existing_field_expansion():
         ["scene"], {"scene": "{{description}}"},
     )
     assert rendered == "The harbor"
+
+
+PLAYER = {"id": "86fb0134-2ce8-46d3-96b2-fd77c25af230", "name": "Kit <CHAR>", "description": "Scout {{user}}."}
+
+
+def test_player_persona_creation_requires_a_personal_character_chat():
+    """The player belongs to the tracked character session, separate from assistant identity."""
+    request = ChatSessionCreate(character_id=1, player_persona=PLAYER)
+    assert request.model_dump(mode="json", exclude_unset=True)["player_persona"] == PLAYER
+    assert request.assistant_kind == "character"
+    for options in (
+        {},
+        {"assistant_kind": "persona", "assistant_id": "abc"},
+        {"scope_type": "workspace", "workspace_id": "w", "character_id": 1},
+    ):
+        with pytest.raises(ValidationError):
+            ChatSessionCreate(**options, player_persona=PLAYER)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"id": ""},
+        {"id": "no"},
+        {"id": 1},
+        {"name": "  "},
+        {"name": "Hi\nKit"},
+        {"description": "a" * 2001},
+        {"description": None},
+        {"description": "\x00"},
+        {"portrait": "face.png"},
+    ],
+)
+def test_player_persona_rejects_invalid_creation_values(invalid):
+    with pytest.raises(ValidationError):
+        ChatSessionCreate(character_id=1, player_persona={**PLAYER, **invalid})
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"roleplayPlayerId": "bad"},
+        {"roleplayPlayerId": 2},
+        {"roleplayPlayerDescription": "a" * 2001},
+        {"roleplayPlayerDescription": "a\u202eb"},
+        {"roleplayPlayerDescription": None},
+        {"roleplayPlayerDescription": "\x01"},
+        {"roleplayPlayerId": ""},
+    ],
+)
+def test_settings_validate_profile_fields_together(invalid):
+    with pytest.raises(InputError):
+        validate_chat_settings_storage(
+            {
+                "roleplayPlayerId": PLAYER["id"],
+                "roleplayPlayerName": PLAYER["name"],
+                "roleplayPlayerDescription": PLAYER["description"],
+                **invalid,
+            }
+        )
+
+
+def test_saved_player_description_is_literal_and_bound_to_both_prompt_contracts(tmp_path):
+    """Both protected dispatch paths use frozen values after reopening the store."""
+    path = tmp_path / "persona.db"
+    settings = {
+        "roleplayPlayerId": PLAYER["id"],
+        "roleplayPlayerName": PLAYER["name"],
+        "roleplayPlayerDescription": "  {{user}} <CHAR>\r\n\t{{description}} " + "💡" * 1965,
+    }
+    db = CharactersRAGDB(path, client_id="owner")
+    try:
+        card = db.add_character_card({"name": "Ari", "description": "A librarian."})
+        cid = create_character_conversation(
+            db,
+            conversation_data={"character_id": card, "title": "Library"},
+            provider="local-llm",
+            model="local-test",
+            conversation_settings=settings,
+        )
+    finally:
+        db.close_all_connections()
+
+    db = CharactersRAGDB(path, client_id="owner")
+    try:
+        state = db.conversation_resume_store.get_roleplay_resume_state(cid)
+        description = settings["roleplayPlayerDescription"].replace("\r\n", "\n")
+        assert state["settings"]["roleplayPlayerDescription"] == description
+        context, _ = build_roleplay_resume_messages(state, [])
+        selected, _, _ = project_history_context(state)
+        for prompt in (context["card"]["system_prompt"], selected["system_prompt"]):
+            assert PLAYER["name"] in prompt
+            assert description in prompt
+            assert PLAYER["id"] not in prompt
+        for key in ("roleplayPlayerId", "roleplayPlayerDescription"):
+            changed = deepcopy(state)
+            del changed["settings"][key]
+            with pytest.raises(RoleplayResumeConflictError):
+                build_roleplay_resume_messages(changed, [])
+            with pytest.raises(HistorySelectionError):
+                project_history_context(changed)
+    finally:
+        db.close_all_connections()
