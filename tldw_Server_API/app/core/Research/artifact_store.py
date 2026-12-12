@@ -29,6 +29,7 @@ class ResearchCleanupPending(RuntimeError):
 
 # The current writer owns this namespace inside its private, hashed session directory.
 _GENERATED_LEAF = re.compile(r"artifact_[a-f0-9]{64}\.v[0-9]+\.[a-f0-9]{32}(?:\..+)?")
+_LEGACY_SESSION_ID = re.compile(r"rs_[0-9a-f]{12}")
 _STAGING_LEAF = re.compile(r"\.(.+)\.[a-f0-9]{32}\.tmp")
 _CLEANUP_PAGE = 128
 
@@ -62,7 +63,7 @@ class ResearchArtifactStore:
         current = self._safe_session_component(session_id)
         components = [current]
         # Older ResearchSessionsDB releases assigned rs_<12 hex> and used that ID verbatim.
-        if re.fullmatch(r"rs_[0-9a-f]{12}", session_id):
+        if _LEGACY_SESSION_ID.fullmatch(session_id):
             components.append(session_id)
         parents = set()
         for component in components:
@@ -222,23 +223,11 @@ class ResearchArtifactStore:
             tmp_path.unlink(missing_ok=True)
 
     def _next_version(self, session_id: str, artifact_name: str) -> int:
-        existing = [
-            artifact.artifact_version
-            for artifact in self.db.list_artifacts(session_id)
-            if artifact.artifact_name == artifact_name
-        ]
-        return (max(existing) + 1) if existing else 1
+        latest = self.db.get_latest_artifact(session_id, artifact_name)
+        return latest.artifact_version + 1 if latest else 1
 
     def _latest_artifact(self, session_id: str, artifact_name: str) -> ResearchArtifactRow | None:
-        safe_name = self._safe_artifact_name(artifact_name)
-        matches = [
-            artifact
-            for artifact in self.db.list_artifacts(session_id)
-            if artifact.artifact_name == safe_name
-        ]
-        if not matches:
-            return None
-        return max(matches, key=lambda artifact: artifact.artifact_version)
+        return self.db.get_latest_artifact(session_id, self._safe_artifact_name(artifact_name))
 
     @staticmethod
     def _artifact_event_payload(
@@ -376,15 +365,24 @@ class ResearchArtifactStore:
             job_id=job_id,
         )
 
-    def _recorded_artifact_path(self, session_id: str, storage_path: str) -> Path:
-        """Confine recorded reads to the owning session without following links."""
+    def _recorded_artifact_path(self, artifact: ResearchArtifactRow) -> Path:
+        """Read the registered file within its current or historical session directory."""
+        session_id = artifact.session_id
+        recorded = Path(artifact.storage_path).absolute()
+        component = self._safe_session_component(session_id)
+        if (
+            _LEGACY_SESSION_ID.fullmatch(session_id)
+            and str(recorded.parent) == str(self.base_dir / "research" / session_id)
+            and self._matches_recorded_leaf(recorded.name, artifact.artifact_name)
+        ):
+            component = session_id
         session_dir = Path(safe_join(
             str(self.base_dir),
-            f"research/{self._safe_session_component(session_id)}",
+            f"research/{component}",
             error_factory=lambda _exc: ValueError("Invalid artifact storage path"),
         ))
         try:
-            relative_path = Path(storage_path).relative_to(session_dir)
+            relative_path = recorded.relative_to(session_dir)
         except ValueError as exc:
             raise ValueError("Invalid artifact storage path") from exc
         return Path(safe_join(
@@ -397,7 +395,7 @@ class ResearchArtifactStore:
         artifact = self._latest_artifact(session_id, artifact_name)
         if artifact is None:
             return None
-        path = self._recorded_artifact_path(session_id, artifact.storage_path)
+        path = self._recorded_artifact_path(artifact)
         if not path.exists():
             return None
         try:
@@ -410,7 +408,7 @@ class ResearchArtifactStore:
         artifact = self._latest_artifact(session_id, artifact_name)
         if artifact is None:
             return None
-        path = self._recorded_artifact_path(session_id, artifact.storage_path)
+        path = self._recorded_artifact_path(artifact)
         if not path.exists():
             return None
         records: list[dict[str, Any]] = []
@@ -431,7 +429,7 @@ class ResearchArtifactStore:
         artifact = self._latest_artifact(session_id, artifact_name)
         if artifact is None:
             return None
-        path = self._recorded_artifact_path(session_id, artifact.storage_path)
+        path = self._recorded_artifact_path(artifact)
         if not path.exists():
             return None
         return path.read_text(encoding="utf-8")
