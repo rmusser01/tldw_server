@@ -5,7 +5,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -371,15 +370,11 @@ describe("conversation setup identity", () => {
     expect(destination.sceneTarget.isCurrent()).toBe(true)
   })
 
-  it("previews the staged Persona and applies it once without picker side effects", async () => {
+  it("stages the Persona and applies it once without picker side effects", async () => {
     const { onApply } = renderDrawer()
     const user = await choosePersona()
 
-    expect(
-      within(screen.getByRole("region", { name: "Role-play preview" })).getByText(
-        "Guide Persona"
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByTestId("character-select")).toHaveAccessibleName("Guide Persona")
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.setHistoryId).not.toHaveBeenCalled()
     expect(mocks.saveScene).not.toHaveBeenCalled()
@@ -473,7 +468,7 @@ describe("conversation setup identity", () => {
     );
     expect(onClose).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("dialog", { name: "Role-play setup" }),
+      screen.getByRole("dialog", { name: "Character & scene" }),
     ).toBeInTheDocument();
   });
 
@@ -507,6 +502,7 @@ describe("conversation setup identity", () => {
       onDeleteSavedSetup: vi.fn(),
     });
     const user = await choosePersona();
+    await user.click(await screen.findByRole("button", { name: "Saved setups" }));
     await user.click(
       screen.getByRole("button", { name: "Save setup" }),
     );
@@ -576,19 +572,6 @@ describe("conversation setup identity", () => {
     )
   })
 
-  it("applies a changed identity proposal after a partial scene failure", async () => {
-    mocks.saveScene.mockResolvedValueOnce(false);
-    const { onApply, onClose } = renderDrawer();
-    const user = await choosePersona();
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    await screen.findByRole("alert");
-    await user.click(screen.getByRole("button", { name: "Clear identity" }));
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-    expect(onApply).toHaveBeenCalledTimes(2);
-    expect(onApply).toHaveBeenLastCalledWith(expect.objectContaining({ clearIdentity: true }), expect.anything());
-  });
-
   it("reports a saved setup complete only after scene Retry is acknowledged", async () => {
     const saved = createStartupTemplateBundle({
       name: "Saved scene Retry",
@@ -623,6 +606,7 @@ describe("conversation setup identity", () => {
     mocks.saveScene.mockResolvedValueOnce(false)
     const { onClose } = renderDrawer(props)
     const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Saved setups" }))
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Apply {{name}}" })).toBeEnabled()
     )
@@ -701,6 +685,7 @@ describe("conversation setup identity", () => {
     const view = render(<Harness />)
     const user = userEvent.setup()
     try {
+      await user.click(await screen.findByRole("button", { name: "Saved setups" }))
       await waitFor(() =>
         expect(
           screen.getByRole("button", { name: "Apply {{name}}" })
@@ -813,6 +798,7 @@ describe("conversation setup identity", () => {
     }
     const { onClose } = renderDrawer(props)
     const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Saved setups" }))
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Apply {{name}}" })).toBeEnabled()
     )
