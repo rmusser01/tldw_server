@@ -85,6 +85,9 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
   const idBase = React.useId()
   const radioRefs = React.useRef<Partial<Record<NotesListMode, HTMLButtonElement | null>>>({})
   const viewOptions = buildNotesViewOptions(t)
+  const currentDescriptionId = `${idBase}-current-description`
+  const currentDescription =
+    viewOptions.find((option) => option.value === listViewMode)?.description ?? ''
   const modeLabels: Record<NotesListMode, string> = {
     active: t('option:notesSearch.modeActive', { defaultValue: 'Notes' }),
     trash: t('option:notesSearch.modeTrash', { defaultValue: 'Trash' })
@@ -164,6 +167,8 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
             virtual={false}
             popupMatchSelectWidth={260}
             aria-label={t('option:notesSearch.viewSelectLabel', { defaultValue: 'View' })}
+            // The closed select still says what the current view shows.
+            aria-describedby={currentDescriptionId}
             data-testid="notes-view-select"
             options={viewOptions.map((option) => ({
               value: option.value,
@@ -187,6 +192,9 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
               )
             }}
           />
+          <span id={currentDescriptionId} className="sr-only">
+            {currentDescription}
+          </span>
         </div>
       ) : null}
     </div>
