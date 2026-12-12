@@ -77,6 +77,9 @@ class ProviderConfig(BaseModel):
     stream_chunk_size_ms: Optional[int] = None
     auto_min_vram_gb: Optional[int] = None
     max_text_length: Optional[int] = None
+    max_text_bytes: Optional[int] = Field(default=None, gt=0)
+    min_speed: Optional[float] = Field(default=None, gt=0)
+    max_speed: Optional[float] = Field(default=None, gt=0)
     tokenizer_max_audio_seconds: Optional[int] = None
     tokenizer_max_tokens: Optional[int] = None
     tokenizer_max_payload_mb: Optional[int] = None
@@ -168,6 +171,10 @@ class TTSConfig(BaseModel):
     # Global input validation behavior; controls strict sanitization in TTSInputValidator.
     # When true (default), dangerous patterns raise errors; when false, they are stripped.
     strict_validation: bool = True
+    max_text_length: Optional[int] = Field(default=None, gt=0)
+    max_text_bytes: Optional[int] = Field(default=None, gt=0)
+    min_speed: Optional[float] = Field(default=None, gt=0)
+    max_speed: Optional[float] = Field(default=None, gt=0)
 
     # Settings from config.txt
     default_provider: Optional[str] = None

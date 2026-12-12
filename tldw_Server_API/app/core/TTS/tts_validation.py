@@ -428,47 +428,47 @@ class TTSInputValidator:
         configured = self._get_provider_setting(provider, "runtime")
         return resolve_qwen3_runtime_name(configured)
 
-    def _decode_base64_payload(self, payload: str) -> bytes:
-        """Decode base64 payload with optional data URL prefix."""
-        if "," in payload:
-            payload = payload.split(",", 1)[1]
+    @staticmethod
+    def _decode_base64_payload(payload: str, *, maximum: int, label: str, allow_data_uri: bool) -> bytes:
+        """Bound encoded data before slicing a URI or allocating a decoded buffer."""
+        start = payload.find(",") + 1 if allow_data_uri else 0
+        length = len(payload) - start
+        padding = 2 if payload.endswith("==") else int(payload.endswith("="))
+        if length > 4 * ((maximum + 2) // 3) or (length // 4) * 3 - padding > maximum:
+            raise TTSInvalidInputError(f"{label} too large (max {maximum} bytes)")
         try:
-            return base64.b64decode(payload, validate=True)
-        except Exception as exc:
-            raise TTSInvalidInputError("voice_clone_prompt must be valid base64") from exc
+            decoded = base64.b64decode(payload[start:], validate=True)
+        except ValueError as exc:
+            raise TTSInvalidInputError(f"{label} must be valid base64") from exc
+        if len(decoded) > maximum:
+            raise TTSInvalidInputError(f"{label} too large (max {maximum} bytes)")
+        return decoded
 
-    def _validate_voice_clone_prompt(self, payload: Any, provider: Optional[str]) -> None:
+    def _validate_audio_extra(self, request: TTSRequest, key: str, provider: Optional[str]) -> None:
+        """Validate one binary parameter and retain its decoded value for local synthesis."""
+        payload = request.extra_params.get(key)
         if payload is None:
             return
-        max_kb = self._coerce_int(self._get_provider_setting(provider, "voice_clone_prompt_max_kb"))
-        if max_kb is None or max_kb <= 0:
-            max_kb = self.VOICE_CLONE_PROMPT_MAX_KB_DEFAULT
-        max_bytes = max_kb * 1024
-
-        decoded: Optional[bytes] = None
+        prompt = key == "voice_clone_prompt"
+        maximum = self.EMO_REF_MAX_SIZE
+        if prompt:
+            max_kb = self._coerce_int(self._get_provider_setting(provider, "voice_clone_prompt_max_kb"))
+            maximum = (max_kb if max_kb and max_kb > 0 else self.VOICE_CLONE_PROMPT_MAX_KB_DEFAULT) * 1024
+            if isinstance(payload, dict):
+                fmt = payload.get("format")
+                if fmt and fmt != "qwen3_tts_prompt_v1":
+                    raise TTSInvalidInputError("voice_clone_prompt format must be 'qwen3_tts_prompt_v1'")
+                payload = payload.get("data_b64")
+                if not isinstance(payload, str) or not payload or payload.isspace():
+                    raise TTSInvalidInputError("voice_clone_prompt must include data_b64")
         if isinstance(payload, (bytes, bytearray)):
-            decoded = bytes(payload)
-        elif isinstance(payload, str):
-            decoded = self._decode_base64_payload(payload)
-        elif isinstance(payload, dict):
-            fmt = payload.get("format")
-            data_b64 = payload.get("data_b64")
-            if fmt and fmt != "qwen3_tts_prompt_v1":
-                raise TTSInvalidInputError("voice_clone_prompt format must be 'qwen3_tts_prompt_v1'")
-            if not isinstance(data_b64, str) or not data_b64.strip():
-                raise TTSInvalidInputError("voice_clone_prompt must include data_b64")
-            decoded = self._decode_base64_payload(data_b64)
-        else:
-            raise TTSInvalidInputError(
-                "voice_clone_prompt must be base64 string or {format,data_b64} object"
-            )
-
-        if decoded is None:
-            raise TTSInvalidInputError("voice_clone_prompt payload could not be decoded")
-        if max_bytes and len(decoded) > max_bytes:
-            raise TTSInvalidInputError(
-                f"voice_clone_prompt too large: {len(decoded)} bytes (max {max_bytes})"
-            )
+            if len(payload) > maximum:
+                raise TTSInvalidInputError(f"{key} too large (max {maximum} bytes)")
+            return
+        if not isinstance(payload, str):
+            raise TTSInvalidInputError(f"{key} must contain base64 data or bytes")
+        decoded = self._decode_base64_payload(payload, maximum=maximum, label=key, allow_data_uri=prompt)
+        request._decoded_audio_extras[key] = (payload, decoded)
 
     def _normalize_qwen3_speaker(self, speaker: str) -> str:
         normalized = speaker.strip().lower()
@@ -595,6 +595,7 @@ class TTSInputValidator:
             Tuple of (is_valid, error_message)
         """
         try:
+            request._decoded_audio_extras.clear()
             # Validate text
             self._validate_text(request.text, provider)
 
@@ -764,34 +765,53 @@ class TTSInputValidator:
             logger.error(f"Unexpected validation error; exception_type={type(e).__name__}")
             return False, f"Validation failed: {str(e)}"
 
+    def validate_structure(self, request: TTSRequest) -> None:
+        """Check raw inputs before voice enrichment, independently of adapter defaults."""
+        if not request.text or not request.text.strip():
+            raise TTSInvalidInputError("Text cannot be empty")
+        self._check_text_limits(request.text, None, self._coerce_int(self.max_text_length_override))
+        if request.voice:
+            self._validate_voice(request.voice)
+        if request.voice_reference:
+            self._validate_voice_reference(request.voice_reference)
+        if request.extra_params and not isinstance(request.extra_params, dict):
+            raise TTSInvalidInputError("extra_params must be an object")
+
+    def _check_text_limits(self, text: str, provider: Optional[str], max_length: Optional[int]) -> None:
+        """Apply the stricter of configured service and provider ceilings."""
+        global_max = self._coerce_int(self.max_text_length_override)
+        if global_max and global_max > 0:
+            max_length = min(global_max, max_length) if max_length else global_max
+        if max_length and len(text) > max_length:
+            raise TTSTextTooLongError(
+                f"Text length ({len(text)}) exceeds maximum of {max_length} characters",
+                provider=provider,
+                details={"text_length": len(text), "max_length": max_length},
+            )
+        byte_caps = (
+            self.MAX_TEXT_BYTES.get(provider),
+            self._coerce_int(self.config.get("max_text_bytes")),
+            self._coerce_int(self._get_provider_setting(provider, "max_text_bytes")),
+        )
+        max_bytes = min((cap for cap in byte_caps if cap and cap > 0), default=None)
+        if max_bytes is not None:
+            byte_len = len(text.encode("utf-8"))
+            if byte_len > max_bytes:
+                raise TTSTextTooLongError(
+                    f"Text byte length ({byte_len}) exceeds maximum of {max_bytes} bytes",
+                    provider=provider,
+                    details={"text_byte_length": byte_len, "max_bytes": max_bytes},
+                )
+
     def _validate_text(self, text: str, provider: Optional[str] = None):
         """Validate text content"""
         if not text or not text.strip():
             raise TTSInvalidInputError("Text cannot be empty")
 
-        # Check length limits (characters)
-        max_length = self.max_text_length_override or self.MAX_TEXT_LENGTHS.get(provider, self.MAX_TEXT_LENGTHS["default"])
-        provider_max_length = self._coerce_int(self._get_provider_setting(provider, "max_text_length"))
-        if provider_max_length and provider_max_length > 0:
-            max_length = provider_max_length
-
-        if len(text) > max_length:
-            raise TTSTextTooLongError(
-                f"Text length ({len(text)}) exceeds maximum of {max_length} characters",
-                provider=provider,
-                details={"text_length": len(text), "max_length": max_length}
-            )
-
-        # Provider-specific UTF-8 byte cap (exclude BOS)
-        if provider in self.MAX_TEXT_BYTES:
-            byte_len = len(text.encode("utf-8"))
-            max_bytes = self.MAX_TEXT_BYTES[provider]
-            if byte_len > max_bytes:
-                raise TTSTextTooLongError(
-                    f"Text byte length ({byte_len}) exceeds maximum of {max_bytes} bytes",
-                    provider=provider,
-                    details={"text_byte_length": byte_len, "max_bytes": max_bytes}
-                )
+        max_length = self._coerce_int(self._get_provider_setting(provider, "max_text_length"))
+        if not max_length or max_length <= 0:
+            max_length = self.MAX_TEXT_LENGTHS.get(provider, self.MAX_TEXT_LENGTHS["default"])
+        self._check_text_limits(text, provider, max_length)
 
         # Check for excessive repetition (potential abuse)
         if self._has_excessive_repetition(text):
@@ -909,18 +929,14 @@ class TTSInputValidator:
     def _validate_parameters(self, request: TTSRequest, provider: Optional[str] = None):
         """Validate TTS parameters"""
         raw_speed = getattr(request, "_original_speed", request.speed)
-        # Provider-aware speed validation; fall back to generic defaults when
-        # no provider hint is available.
-        try:
-            if provider:
-                limits = ProviderLimits.get_limits(provider)
-                min_speed = float(limits.get("min_speed", 0.1))
-                max_speed = float(limits.get("max_speed", 3.0))
-            else:
-                min_speed, max_speed = 0.1, 3.0
-        except Exception:
-            min_speed, max_speed = 0.1, 3.0
-        if raw_speed < min_speed or raw_speed > max_speed:
+        limits = ProviderLimits.get_limits(provider) if provider else {}
+        min_speed = float(limits.get("min_speed", 0.1))
+        max_speed = float(limits.get("max_speed", 3.0))
+        for bound in (self.config.get("min_speed"), self._get_provider_setting(provider, "min_speed")):
+            min_speed = max(min_speed, self._coerce_float(bound) or min_speed)
+        for bound in (self.config.get("max_speed"), self._get_provider_setting(provider, "max_speed")):
+            max_speed = min(max_speed, self._coerce_float(bound) or max_speed)
+        if not min_speed <= raw_speed <= max_speed:
             raise TTSInvalidInputError(
                 f"Speed must be between {min_speed} and {max_speed}, got {raw_speed}",
                 details={"min_speed": min_speed, "max_speed": max_speed}
@@ -967,22 +983,7 @@ class TTSInputValidator:
                     if not isinstance(value, (int, float)):
                         raise TTSInvalidInputError("emo_vector entries must be numeric")
 
-            emo_audio_reference = extras.get("emo_audio_reference")
-            if emo_audio_reference is not None:
-                if isinstance(emo_audio_reference, str):
-                    try:
-                        emo_audio_bytes = base64.b64decode(emo_audio_reference, validate=True)
-                    except Exception as exc:
-                        raise TTSInvalidInputError("emo_audio_reference must be valid base64 audio") from exc
-                elif isinstance(emo_audio_reference, (bytes, bytearray)):
-                    emo_audio_bytes = bytes(emo_audio_reference)
-                else:
-                    raise TTSInvalidInputError("emo_audio_reference must be a base64 string or bytes")
-
-                if len(emo_audio_bytes) > self.EMO_REF_MAX_SIZE:
-                    raise TTSInvalidInputError(
-                        f"Emotion reference audio too large: {len(emo_audio_bytes)} bytes (max {self.EMO_REF_MAX_SIZE})"
-                    )
+            self._validate_audio_extra(request, "emo_audio_reference", provider)
 
             interval_silence = extras.get("interval_silence")
             if interval_silence is not None:
@@ -1002,9 +1003,7 @@ class TTSInputValidator:
                 if max_tokens_value <= 0:
                     raise TTSInvalidInputError("max_text_tokens_per_segment must be greater than zero")
 
-            voice_clone_prompt = extras.get("voice_clone_prompt")
-            if voice_clone_prompt is not None:
-                self._validate_voice_clone_prompt(voice_clone_prompt, provider)
+            self._validate_audio_extra(request, "voice_clone_prompt", provider)
 
             if provider == "omnivoice":
                 reference_text = (

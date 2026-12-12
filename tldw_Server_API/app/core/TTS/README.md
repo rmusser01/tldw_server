@@ -48,6 +48,8 @@ Provider support snapshot (indicative): OpenAI (cloud), ElevenLabs (cloud, cloni
     - `default_tts_speed` -> `default_speed`
     - `local_tts_device`/`tts_device` -> `local_device`
     - Removal target for aliases: after 2026-06-30
+  - Speech validation uses the resolved provider. Set `max_text_length`, `max_text_bytes`, `min_speed` or `max_speed` at the YAML root for service-wide limits. Values under `providers.<name>` apply only to that provider. Its character limit defaults to the provider's built-in value. The service-wide cap still applies, and configured byte and speed limits can only narrow built-in bounds.
+  - `providers.qwen3_tts.voice_clone_prompt_max_kb` defaults to 256 KiB of decoded data. Local adapters reuse the validated bytes, while remote Qwen requests keep the original JSON prompt.
   - Environment:
     - `TTS_STREAM_ERRORS_AS_AUDIO` — override streaming error behavior
     - `TTS_VOICE_REGISTRY_ENABLED` — toggle persistent voice registry backing store (`true` default). Set `false` for compatibility-mode runtime/filesystem registry only; compatibility mode is deprecated and targeted for removal after 2026-12-31.

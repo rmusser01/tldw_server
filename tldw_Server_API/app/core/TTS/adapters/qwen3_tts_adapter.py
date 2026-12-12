@@ -1164,7 +1164,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                 if isinstance(ref_text, str) and ref_text.strip():
                     payload["ref_text"] = ref_text.strip()
                 payload["x_vector_only_mode"] = x_vector_only
-                voice_clone_prompt = extras.get("voice_clone_prompt")
+                voice_clone_prompt = request.local_audio_extra("voice_clone_prompt")
                 decoded_prompt = self._decode_voice_clone_prompt(voice_clone_prompt)
                 if decoded_prompt is not None:
                     payload["voice_clone_prompt"] = decoded_prompt
@@ -1407,7 +1407,7 @@ class Qwen3TTSAdapter(TTSAdapter):
             if isinstance(ref_text, str) and ref_text.strip():
                 payload["ref_text"] = ref_text.strip()
             payload["x_vector_only_mode"] = x_vector_only
-            voice_clone_prompt = extras.get("voice_clone_prompt")
+            voice_clone_prompt = request.local_audio_extra("voice_clone_prompt")
             decoded_prompt = self._decode_voice_clone_prompt(voice_clone_prompt)
             if decoded_prompt is not None:
                 payload["voice_clone_prompt"] = decoded_prompt

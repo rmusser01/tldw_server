@@ -161,3 +161,46 @@ def test_qwen3_base_default_reference_min_duration():
     with pytest.raises(TTSValidationError) as exc:
         validate_tts_request(request, provider="qwen3_tts", config=_qwen3_upstream_config())
     assert "too short" in str(exc.value).lower()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("size", [1024, 2048, 3072])
+def test_exact_prompt_limit_accepts_all_padding_lengths(size):
+    encoded = base64.b64encode(b"x" * size).decode("ascii")
+    request = TTSRequest(text="hello", extra_params={"voice_clone_prompt": "data:audio/wav;base64," + encoded})
+    validate_tts_request(request, "qwen3_tts", _qwen3_upstream_config(voice_clone_prompt_max_kb=size // 1024))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("field", ["voice_clone_prompt", "emo_audio_reference"])
+@pytest.mark.parametrize("size", [1025, 1026, 1027])
+def test_over_limit_rejected_before_base64_decode(monkeypatch, field, size):
+    from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
+
+    monkeypatch.setattr(TTSInputValidator, "EMO_REF_MAX_SIZE", 1024)
+    monkeypatch.setattr(base64, "b64decode", lambda *a, **kw: pytest.fail("oversized input reached decoder"))
+    encoded = base64.b64encode(b"x" * size).decode("ascii")
+    value = {"data_b64": "data:audio/wav;base64," + encoded} if field == "voice_clone_prompt" else encoded
+    request = TTSRequest(text="hello", extra_params={field: value})
+    with pytest.raises(TTSValidationError, match="too large"):
+        validate_tts_request(request, "qwen3_tts", _qwen3_upstream_config(voice_clone_prompt_max_kb=1))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("field", ["voice_clone_prompt", "emo_audio_reference"])
+def test_invalid_short_base64_is_rejected(field):
+    request = TTSRequest(text="hello", extra_params={field: "ab!d"})
+    with pytest.raises(TTSValidationError, match="base64"):
+        validate_tts_request(request, "qwen3_tts", _qwen3_upstream_config())
+
+
+@pytest.mark.unit
+def test_new_prompt_never_reuses_an_earlier_decode():
+    prompt = {"data_b64": "YQ=="}
+    request = TTSRequest(text="hello", extra_params={"voice_clone_prompt": prompt})
+    validate_tts_request(request, "qwen3_tts", _qwen3_upstream_config())
+    assert request.local_audio_extra("voice_clone_prompt") == b"a"
+    prompt["data_b64"] = "Yg=="
+    assert request.local_audio_extra("voice_clone_prompt") == prompt
+    validate_tts_request(request, "qwen3_tts", _qwen3_upstream_config())
+    assert request.local_audio_extra("voice_clone_prompt") == b"b"

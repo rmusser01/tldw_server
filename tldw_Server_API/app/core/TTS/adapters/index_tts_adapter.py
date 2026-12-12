@@ -270,6 +270,8 @@ class IndexTTS2Adapter(TTSAdapter):
             )
 
         extras = dict(request.extra_params or {})
+        if "emo_audio_reference" in extras:
+            extras["emo_audio_reference"] = request.local_audio_extra("emo_audio_reference")
 
         try:
             metadata = {
