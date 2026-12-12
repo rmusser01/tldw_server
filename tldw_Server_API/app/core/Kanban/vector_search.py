@@ -15,7 +15,6 @@ Metadata: card_id, board_id, list_id, due_date, priority, labels, created_at
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 from typing import Any
@@ -345,13 +344,7 @@ class KanbanVectorSearch:
                     require_redis=not redis_pipeline.allow_stub(),
                 )
             except Exception:
-                with contextlib.suppress(Exception):
-                    jm.fail_job(
-                        int(root_job["id"]),
-                        error="Failed to enqueue kanban embeddings job to Redis",
-                        retryable=False,
-                        enforce=False,
-                    )
+                redis_pipeline.fail_dispatch_root(jm, root_job, "Failed to enqueue kanban embeddings job to Redis")
                 raise
 
             logger.debug(f"Queued embeddings for card {card_id} (user {self.user_id})")

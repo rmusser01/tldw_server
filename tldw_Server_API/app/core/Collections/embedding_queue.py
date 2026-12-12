@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import os
 from typing import Any
 
@@ -118,13 +117,7 @@ async def enqueue_embeddings_job_for_item(
                 require_redis=not redis_pipeline.allow_stub(),
             )
         except Exception:
-            with contextlib.suppress(Exception):
-                jm.fail_job(
-                    int(root_job["id"]),
-                    error="Failed to enqueue content embeddings job to Redis",
-                    retryable=False,
-                    enforce=False,
-                )
+            redis_pipeline.fail_dispatch_root(jm, root_job, "Failed to enqueue content embeddings job to Redis")
             raise
     except Exception as exc:
         logger.debug(f"Embedding job enqueue failed for item {item_id}: {exc}")

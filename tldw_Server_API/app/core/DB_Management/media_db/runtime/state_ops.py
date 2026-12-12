@@ -133,7 +133,7 @@ def mark_embeddings_error(self, media_id: int, error_message: str) -> None:
         with self.transaction() as conn:
             row = self._fetchone_with_connection(
                 conn,
-                "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
+                "SELECT uuid, version, vector_processing, chunking_status FROM Media WHERE id = ? AND deleted = 0 "
                 "AND is_trash = 0 AND system_operation_id IS NULL",
                 (media_id,),
             )
@@ -151,6 +151,8 @@ def mark_embeddings_error(self, media_id: int, error_message: str) -> None:
             if len(safe_message) > max_error_len:
                 safe_message = f"{safe_message[: max_error_len - 3]}..."
             error_status = f"embeddings_error: {safe_message}"
+            if row["vector_processing"] == -1 and row["chunking_status"] == error_status:
+                return
             params: list[Any] = [
                 now,
                 next_version,

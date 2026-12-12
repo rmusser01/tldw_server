@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
+from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemorySyncRedis, create_sync_redis_client
 from tldw_Server_API.app.core.testing import is_truthy
 
 _STAGE_STREAM_DEFAULTS = {
@@ -57,7 +58,7 @@ def _sanitize_stream_value(value: Any) -> Any | None:
     return str(value)
 
 
-def _sanitize_stream_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def encode_stream_payload(payload: dict[str, Any]) -> dict[str, Any]:
     sanitized: dict[str, Any] = {}
     for key, value in (payload or {}).items():
         clean_value = _sanitize_stream_value(value)
@@ -87,7 +88,7 @@ def group_name(stage: str) -> str:
 
 
 def dlq_prefix() -> str:
-    return (os.getenv("EMBEDDINGS_REDIS_DLQ_PREFIX") or "embeddings:dlq").strip()
+    return (os.getenv("EMBEDDINGS_REDIS_DLQ_PREFIX") or "").strip()
 
 
 def allow_stub() -> bool:
@@ -104,6 +105,9 @@ class RedisEmbeddingsQueues:
     groups: dict[str, str]
     dlq_prefix: str
 
+    def dlq_stream(self, stage: str) -> str:
+        return f"{self.dlq_prefix}:{stage}" if self.dlq_prefix else f"{self.streams[stage]}:dlq"
+
 
 class RedisEnqueueError(RuntimeError):
     """Raised when an embeddings Redis enqueue operation cannot be completed."""
@@ -117,27 +121,184 @@ def load_queues() -> RedisEmbeddingsQueues:
     )
 
 
+# Redis does not roll back earlier writes on script errors. Validate the
+# Redis 7 marker permission before appending; write the receipt only after
+# XADD succeeds. The caller bounds the expiry to a valid Redis EX argument.
+_GUARDED_APPEND = """
+local existing = redis.call('GET', KEYS[1])
+if existing == '1' then return -1 end
+if existing then return false end
+if redis.acl_check_cmd then
+    if not redis.acl_check_cmd('SET', KEYS[1], '1', 'EX', ARGV[1]) then
+        return redis.error_reply('Embedding dispatch marker write denied')
+    end
+else
+    redis.call('SET', KEYS[1], '1', 'XX', 'EX', ARGV[1])
+end
+local entry = redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2))
+redis.call('SET', KEYS[1], entry, 'EX', ARGV[1])
+return entry
+"""
+
+
+def _marker(root_uuid: str, stage: str) -> str:
+    suffix = "enqueued" if stage == "chunking" else f"{stage}_enqueued"
+    return f"embeddings:root:{root_uuid}:{suffix}"
+
+
+def next_stream_id(entry: str) -> str:
+    """Inclusive lower bound just after entry, also on Redis 6.0."""
+    ms, sequence = map(int, entry.split("-"))
+    if sequence < (1 << 64) - 1:
+        return f"{ms}-{sequence + 1}"
+    return f"{ms + 1}-0"
+
+
+def _repair_legacy_guard(redis: Any, root_uuid: str, stage: str) -> None:
+    """Resolve an old failed SET-before-XADD using the existing stream history."""
+    marker, stream = _marker(root_uuid, stage), stream_name(stage)
+    if redis.get(marker) != "1":
+        return
+    # Only legacy bare markers take this upgrade path. Bound each read
+    # and fix the upper limit so new arrivals cannot prolong the scan.
+    tail = redis.xrevrange(stream, count=1)
+    start = "-"
+    found = None
+    while tail and not found:
+        page = redis.xrange(stream, min=start, max=tail[0][0], count=100)
+        if not page:
+            break
+        found = next((mid for mid, data in page if data.get("root_job_uuid") == root_uuid), None)
+        if page[-1][0] == tail[0][0]:
+            break
+        start = next_stream_id(page[-1][0])
+    redis.eval("""
+        if redis.call('GET', KEYS[1]) == '1' then
+            if ARGV[1] == '' then return redis.call('DEL', KEYS[1]) end
+            return redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+        end
+        """, 1, marker, found or "")
+
+
+def fail_dispatch_root(manager: Any, root: dict[str, Any], reason: str) -> None:
+    """Retain the original enqueue error while recording the Jobs admission failure."""
+    from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import EMBEDDINGS_DISPATCH_FAILED
+
+    try:
+        manager.fail_job(int(root["id"]), expected_uuid=root["uuid"], error=reason,
+                         error_code=EMBEDDINGS_DISPATCH_FAILED, retryable=False, enforce=False,
+                         completion_token=f"embedding-dispatch:{root['uuid']}")
+    except Exception as exc:
+        logger.warning("Failed to record embeddings dispatch failure for root {} ({})",
+                       root.get("uuid"), type(exc).__name__)
+
+
+def recover_dispatch_root(manager: Any, root: dict[str, Any]) -> dict[str, Any]:
+    """Readmit only a keyed Jobs root failed by a previous producer dispatch."""
+    from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import is_failed_embeddings_dispatch
+
+    if not root.get("idempotency_key") or not is_failed_embeddings_dispatch(root):
+        return root
+    from tldw_Server_API.app.core.Embeddings.media_embeddings import admitted_media_payload
+
+    payload = admitted_media_payload(root, {})
+    return manager.retry_failed_job_admission(
+        job_id=int(root["id"]), owner_user_id=str(root["owner_user_id"]), expected_uuid=str(root["uuid"]),
+        domain=root["domain"], queue=root["queue"], job_type=root["job_type"],
+        expected_payload=payload, idempotency_key=root["idempotency_key"],
+    )
+
+
+_ADMIN_REQUEUE = """
+local receipt = redis.call('GET', KEYS[2])
+if receipt then return string.match(receipt, '^(%S+) ') end
+if redis.acl_check_cmd then
+    if not redis.acl_check_cmd('SET', KEYS[2], ARGV[1]) then
+        return redis.error_reply('Embedding admin receipt write denied')
+    end
+else
+    redis.call('SET', KEYS[2], ARGV[1], 'XX')
+end
+local id = redis.call('XADD', KEYS[1], '*', unpack(ARGV, 2))
+redis.call('SET', KEYS[2], id .. ' ' .. ARGV[1])
+return id
+"""
+
+
+def admin_receipt_key(live_stream: str, reference: str) -> str:
+    return f"{live_stream}:embedding-admin-requeue:{reference}"
+
+
+async def admin_requeue(client: Any, live: str, dlq: str, entry_id: str,
+                        failed: dict, recovered: dict) -> str:
+    """Bind authenticated DLQ recovery to its new Redis entry and failed Jobs attempt."""
+    wire = encode_stream_payload(recovered)
+    wire.pop("_embedding_admin_retry", None)
+    wire.pop("_embedding_recovery_token", None)
+    wire.pop("embedding_failure_token", None)
+    root, owner = failed.get("root_job_uuid"), failed.get("user_id")
+    token, error = failed.get("embedding_failure_token"), failed.get("error")
+    if not (root and owner and error and failed.get("failed_stage")):
+        return await client.xadd(live, wire)
+    if wire.get("root_job_uuid") != root or wire.get("user_id") != owner:
+        raise ValueError("Admin recovery must preserve the failed root and owner")
+    ref = hashlib.sha256(f"{dlq} {entry_id}".encode()).hexdigest()
+    wire["_embedding_admin_retry"] = ref
+    proof = json.dumps({"root": root, "owner": owner, "token": token, "error": error})
+    args = [v for field in wire.items() for v in field]
+    return await client.eval(_ADMIN_REQUEUE, 2, live, admin_receipt_key(live, ref), proof, *args)
+
+
 def enqueue_stage(
     *,
     stage: str,
     payload: dict[str, Any],
     redis_client: Any | None = None,
     require_redis: bool = True,
+    root_job_uuid: str | None = None,
+    force_regenerate: bool = False,
 ) -> str | None:
-    """Enqueue a stage payload into Redis Streams."""
-    stage_norm = _stage_key(stage)
+    """Return the new ID, or None for an already admitted root and stage."""
+    stage = _stage_key(stage)
+    stream = stream_name(stage)
+    fields = encode_stream_payload(payload)
+    fields.pop("_embedding_admin_retry", None)
+    fields.pop("_embedding_recovery_token", None)
+    created_client = redis_client is None
     client = redis_client
-    created_client = False
-    if client is None:
+    if created_client:
         client = create_sync_redis_client(
-            context="embeddings-redis-enqueue",
-            fallback_to_fake=not require_redis and allow_stub(),
+            context="embeddings-redis-enqueue", fallback_to_fake=not require_redis and allow_stub(),
         )
-        created_client = True
-
-    stream = stream_name(stage_norm)
     try:
-        return client.xadd(stream, _sanitize_stream_payload(payload))
+        if not root_job_uuid or force_regenerate:
+            return client.xadd(stream, fields)
+        marker = _marker(root_job_uuid, stage)
+        ttl = idempotency_ttl_seconds()
+        if not 0 < ttl <= 2**31 - 1:
+            raise ValueError("Redis idempotency TTL must be between 1 and 2147483647 seconds")
+        if isinstance(client, InMemorySyncRedis):
+            return client.xadd_once(stream, fields, marker=marker, ttl=ttl)
+        args = [value for item in fields.items() for value in item]
+        try:
+            entry = client.eval(_GUARDED_APPEND, 2, marker, stream, ttl, *args)
+            if entry == -1:
+                _repair_legacy_guard(client, root_job_uuid, stage)
+                entry = client.eval(_GUARDED_APPEND, 2, marker, stream, ttl, *args)
+                if entry == -1:
+                    raise RedisEnqueueError("Legacy embeddings marker was recreated during recovery")
+            return entry
+        except Exception:
+            # A lost reply can follow a committed script. A valid receipt is
+            # proof of acceptance; an unavailable or damaged guard is not.
+            receipt = client.get(marker)
+            if isinstance(receipt, bytes):
+                receipt = receipt.decode("ascii")
+            if receipt and all(part.isdigit() for part in receipt.split("-", 1)) and "-" in receipt:
+                return None
+            raise
+    except Exception as exc:
+        raise RedisEnqueueError(f"Failed to enqueue embeddings {stage} with Redis idempotency guard") from exc
     finally:
         if created_client:
             with contextlib.suppress(Exception):
@@ -145,101 +306,25 @@ def enqueue_stage(
 
 
 def enqueue_chunking_job(
-    *,
-    payload: dict[str, Any],
-    root_job_uuid: str | None,
-    force_regenerate: bool,
-    redis_client: Any | None = None,
-    require_redis: bool = True,
+    *, payload: dict[str, Any], root_job_uuid: str | None, force_regenerate: bool,
+    redis_client: Any | None = None, require_redis: bool = True,
 ) -> str | None:
-    """Enqueue the chunking stage with idempotency guard."""
+    """Enqueue chunking with its historical per-root marker."""
     if not root_job_uuid:
         raise ValueError("root_job_uuid is required for embeddings chunking enqueue")
-
-    client = redis_client
-    created_client = False
-    if client is None:
-        client = create_sync_redis_client(
-            context="embeddings-redis-enqueue",
-            fallback_to_fake=not require_redis and allow_stub(),
-        )
-        created_client = True
-
-    stream = stream_name("chunking")
-    ttl = idempotency_ttl_seconds()
-    idempotency_key = f"embeddings:root:{root_job_uuid}:enqueued"
-    try:
-        if not force_regenerate:
-            try:
-                try:
-                    inserted = client.set(idempotency_key, "1", nx=True, ex=ttl)
-                except TypeError:
-                    if client.get(idempotency_key) is not None:
-                        inserted = False
-                    else:
-                        client.set(idempotency_key, "1", ex=ttl)
-                        inserted = True
-                if not inserted:
-                    return None
-            except Exception as exc:
-                logger.warning(f"Failed to set idempotency key for embeddings root {root_job_uuid}: {exc}")
-                raise RedisEnqueueError(
-                    f"Failed to set Redis idempotency key for embeddings root {root_job_uuid}"
-                ) from exc
-        return client.xadd(stream, _sanitize_stream_payload(payload))
-    finally:
-        if created_client:
-            with contextlib.suppress(Exception):
-                client.close()
+    return enqueue_stage(stage="chunking", payload=payload, root_job_uuid=root_job_uuid,
+                         force_regenerate=force_regenerate, redis_client=redis_client, require_redis=require_redis)
 
 
 def enqueue_content_job(
-    *,
-    payload: dict[str, Any],
-    root_job_uuid: str | None,
-    force_regenerate: bool,
-    redis_client: Any | None = None,
-    require_redis: bool = True,
+    *, payload: dict[str, Any], root_job_uuid: str | None, force_regenerate: bool,
+    redis_client: Any | None = None, require_redis: bool = True,
 ) -> str | None:
-    """Enqueue the content stage with idempotency guard."""
+    """Enqueue collection or Kanban content with its historical per-root marker."""
     if not root_job_uuid:
         raise ValueError("root_job_uuid is required for embeddings content enqueue")
-
-    client = redis_client
-    created_client = False
-    if client is None:
-        client = create_sync_redis_client(
-            context="embeddings-redis-enqueue",
-            fallback_to_fake=not require_redis and allow_stub(),
-        )
-        created_client = True
-
-    stream = stream_name("content")
-    ttl = idempotency_ttl_seconds()
-    idempotency_key = f"embeddings:root:{root_job_uuid}:content_enqueued"
-    try:
-        if not force_regenerate:
-            try:
-                try:
-                    inserted = client.set(idempotency_key, "1", nx=True, ex=ttl)
-                except TypeError:
-                    if client.get(idempotency_key) is not None:
-                        inserted = False
-                    else:
-                        client.set(idempotency_key, "1", ex=ttl)
-                        inserted = True
-                if not inserted:
-                    return None
-            except Exception as exc:
-                logger.warning(f"Failed to set content idempotency key for embeddings root {root_job_uuid}: {exc}")
-                raise RedisEnqueueError(
-                    f"Failed to set Redis idempotency key for embeddings root {root_job_uuid}"
-                ) from exc
-        return client.xadd(stream, _sanitize_stream_payload(payload))
-    finally:
-        if created_client:
-            with contextlib.suppress(Exception):
-                client.close()
+    return enqueue_stage(stage="content", payload=payload, root_job_uuid=root_job_uuid,
+                         force_regenerate=force_regenerate, redis_client=redis_client, require_redis=require_redis)
 
 
 __all__ = [
