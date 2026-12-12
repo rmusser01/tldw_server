@@ -37,7 +37,12 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationPredecessorError, SyncStoreError
@@ -704,17 +709,27 @@ def test_a_direct_message_delete_that_published_at_once_leaves_only_a_record_the
     assert _outbox(chacha_db) == []
 
 
+# The owner database's errors an outbox write can raise. ChaChaNotes' InputError is a
+# ValueError, not a CharactersRAGDBError (Wave 12 review c4).
+_OUTBOX_WRITE_ERRORS = [
+    pytest.param(CharactersRAGDBError("outbox is unavailable"), id="database_error"),
+    pytest.param(InputError("A chat.message outbox row needs its conversation_id."), id="input_error"),
+]
+
+
+@pytest.mark.parametrize("error", _OUTBOX_WRITE_ERRORS)
 def test_a_direct_message_delete_and_its_outbox_record_commit_together(
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
     sync_service: SyncV2Service,
     chacha_db: CharactersRAGDB,
+    error: Exception,
 ) -> None:
     """The record is written in the delete's own transaction: if it cannot be written, the delete rolls back."""
     _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
 
     def failing_enqueue(*_args, **_kwargs):
-        raise CharactersRAGDBError("outbox is unavailable")
+        raise error
 
     monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", failing_enqueue)
 
@@ -722,7 +737,8 @@ def test_a_direct_message_delete_and_its_outbox_record_commit_together(
 
     assert refused.status_code == 500, refused.text
     # The outbox is a ChaChaNotes table written with the delete, not a Sync call: the
-    # error is the owner database's, and never claims that Sync failed.
+    # error is the owner database's, and never claims that Sync failed. An InputError
+    # here describes the server's own write, not the request, so it is no 400 either.
     assert refused.json()["detail"] == "Failed to delete message"
     assert not _is_deleted(chacha_db, LEGACY_QUESTION)
     assert _log(sync_service) == []
@@ -838,6 +854,32 @@ def test_a_direct_chat_delete_whose_tombstones_sync_could_not_record_is_publishe
         ("chat.message", "tombstone", LEGACY_ANSWER, "applied"),
         ("chat.conversation", "tombstone", LEGACY_CHAT, "applied"),
     ]
+    assert _outbox(chacha_db) == []
+
+
+@pytest.mark.parametrize("error", _OUTBOX_WRITE_ERRORS)
+def test_a_direct_chat_delete_whose_message_records_cannot_be_written_deletes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    error: Exception,
+) -> None:
+    """The messages and their records are one transaction; its failure is the owner database's, not Sync's."""
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION, LEGACY_ANSWER))
+
+    def failing_enqueue(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", failing_enqueue)
+
+    refused = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert refused.status_code == 500, refused.text
+    assert refused.json()["detail"] == "Failed to delete chat session"
+    assert not _is_deleted(chacha_db, LEGACY_QUESTION) and not _is_deleted(chacha_db, LEGACY_ANSWER)
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is not None
+    assert _log(sync_service) == []
     assert _outbox(chacha_db) == []
 
 

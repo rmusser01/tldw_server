@@ -1481,9 +1481,10 @@ async def delete_message(
                     )
             except HTTPException:
                 raise
-            except (ConflictError, CharactersRAGDBError):
+            except (ConflictError, CharactersRAGDBError, InputError):
                 # The owner database refused the delete or its outbox record (one ChaChaNotes
                 # transaction): its own answer below, not a Sync failure (as the chat delete does).
+                # ChaChaNotes' InputError is a ValueError, not a CharactersRAGDBError.
                 raise
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
@@ -1511,8 +1512,14 @@ async def delete_message(
     except ConflictError as e:
         logger.warning(f"Conflict deleting message {message_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as exc:
-        raise map_db_error_to_http(exc, default_detail="Failed to delete message") from exc
+    except (CharactersRAGDBError, InputError) as exc:
+        # An InputError here comes from the server's own outbox write, not from the request.
+        raise map_db_error_to_http(
+            exc,
+            default_detail="Failed to delete message",
+            input_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            input_detail="Failed to delete message",
+        ) from exc
     except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error deleting message {message_id}: {e}", exc_info=True)
         raise HTTPException(

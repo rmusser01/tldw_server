@@ -8849,8 +8849,9 @@ async def delete_chat_session(
                         payload=chat_tombstone_payload,
                         source="server_api",
                     )
-            except (ConflictError, CharactersRAGDBError):
-                # A refused direct delete is the owner database's answer, not a Sync failure.
+            except (ConflictError, CharactersRAGDBError, InputError):
+                # A refused direct delete, or its outbox record, is the owner database's answer,
+                # not a Sync failure. ChaChaNotes' InputError is a ValueError, not a CharactersRAGDBError.
                 raise
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
@@ -8870,9 +8871,15 @@ async def delete_chat_session(
     except ConflictError as e:
         logger.warning(f"Conflict deleting chat session {chat_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (CharactersRAGDBError, InputError) as e:
         logger.error(f"DB error deleting chat session {chat_id}: {e}", exc_info=True)
-        raise map_db_error_to_http(e, default_detail="Failed to delete chat session") from e
+        # An InputError here comes from the server's own outbox write, not from the request.
+        raise map_db_error_to_http(
+            e,
+            default_detail="Failed to delete chat session",
+            input_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            input_detail="Failed to delete chat session",
+        ) from e
     except HTTPException:
         raise
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
