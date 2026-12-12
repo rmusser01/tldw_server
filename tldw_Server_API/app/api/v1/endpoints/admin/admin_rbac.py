@@ -134,6 +134,18 @@ def _get_kanban_db_for_user_id(user_id: int) -> KanbanDB:
     return KanbanDB(db_path=str(db_path), user_id=str(user_id))
 
 
+def _run_kanban_fts_maintenance(user_id: int, action: Literal["optimize", "rebuild"]) -> None:
+    """Open, maintain and close the user's Kanban database on one worker thread."""
+    db = _get_kanban_db_for_user_id(user_id)
+    try:
+        if action == "rebuild":
+            db.rebuild_fts()
+        else:
+            db.optimize_fts()
+    finally:
+        db.close()
+
+
 @router.post(
     "/kanban/fts/{action}",
     response_model=KanbanFtsMaintenanceResponse,
@@ -144,17 +156,9 @@ async def admin_kanban_fts_maintenance(
     user_id: int = Query(..., ge=1),
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> KanbanFtsMaintenanceResponse:
-    db: KanbanDB | None = None
     try:
         await _enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
-        db = _get_kanban_db_for_user_id(user_id)
-        try:
-            if action == "rebuild":
-                db.rebuild_fts()
-            else:
-                db.optimize_fts()
-        finally:
-            db.close()
+        await asyncio.to_thread(_run_kanban_fts_maintenance, user_id, action)
     except InputError as exc:
         raise map_db_error_to_http(exc, default_detail="Kanban FTS maintenance failed") from exc
     except KanbanDBError as exc:
