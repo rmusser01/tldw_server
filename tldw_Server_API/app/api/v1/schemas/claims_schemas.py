@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.claims_analytics_export_contract import (
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.Claims_Extraction.claims_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
     FVAAdjudicationResult,
+    FVAClaimFailure,
     FVAClaimResult,
     FVAEvidenceItem,
 )
@@ -775,7 +776,7 @@ class ClaimsAnalyticsDashboardResponse(BaseModel):
 
 
 class FVAConfigRequest(BaseModel):
-    """Configuration options for FVA pipeline."""
+    """Only explicitly supplied fields override FVA deployment settings."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -830,7 +831,9 @@ class FVAVerifyResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    results: list[FVAClaimResult] = Field(default_factory=list)
+    results: list[FVAClaimResult | FVAClaimFailure] = Field(
+        default_factory=list, description="One verification result or failure per claim, in input order."
+    )
     total_claims: int = Field(..., description="Total number of claims processed.")
     falsification_triggered_count: int = Field(..., description="Claims that triggered falsification.")
     status_changes: dict[str, int] = Field(
@@ -845,7 +848,7 @@ class FVASettingsResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = Field(..., description="Whether FVA is enabled globally.")
+    enabled: bool = Field(..., description="Whether FVA is enabled by default.")
     confidence_threshold: float = Field(..., description="Default confidence threshold.")
     contested_threshold: float = Field(..., description="Default contested threshold.")
     max_budget_ratio: float = Field(default=0.3, description="Maximum share of the verification budget allocated to FVA.")
