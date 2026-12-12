@@ -106,11 +106,11 @@ class ChunkExecutionService:
                 cache_reason = "policy_error"
         # Attempt get if allowed
         effective_llm_call, effective_llm_cfg = self.context._get_effective_llm_hooks()
-        llm_signature = self.context._get_llm_signature(
-            llm_call_func=effective_llm_call,
-            llm_config=effective_llm_cfg,
-        )
         if self.context._cache is not None and cache_allowed:
+            llm_signature = self.context._get_llm_signature(
+                llm_call_func=effective_llm_call,
+                llm_config=effective_llm_cfg,
+            )
             cache_key = self.context._get_cache_key(
                 text,
                 method,
