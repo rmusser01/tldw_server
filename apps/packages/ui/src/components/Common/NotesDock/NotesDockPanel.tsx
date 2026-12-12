@@ -663,17 +663,16 @@ export const NotesDockPanel: React.FC = () => {
 
       let saved: NoteListItem
       if (note.id) {
-        const path = note.version
-          ? (`/api/v1/notes/${note.id}?expected_version=${encodeURIComponent(
-              note.version
-            )}` as AllowedPath)
-          : (`/api/v1/notes/${note.id}` as AllowedPath)
-
+        // PUT /notes/{id} reads the version from the expected-version header (R2-XS-03).
         saved = await bgRequest<NoteListItem>({
           ...ownedRequest,
-          path,
+          path: `/api/v1/notes/${note.id}` as AllowedPath,
           method: "PUT",
-          headers: { ...ownedRequest.headers, "Content-Type": "application/json" },
+          headers: {
+            ...ownedRequest.headers,
+            "Content-Type": "application/json",
+            ...(note.version ? { "expected-version": String(note.version) } : {})
+          },
           body: payload
         })
       } else {

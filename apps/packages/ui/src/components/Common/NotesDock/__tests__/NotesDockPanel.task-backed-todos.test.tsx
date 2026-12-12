@@ -135,7 +135,7 @@ const setupTaskBackedDockMock = (options: {
   let taskVersion = 5
   let activityDismissed = false
 
-  mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any }) => {
+  mockBgRequest.mockImplementation(async (request: { path?: string; method?: string; body?: any; headers?: Record<string, string> }) => {
     const path = String(request.path || "")
     const method = String(request.method || "GET").toUpperCase()
 
@@ -217,7 +217,7 @@ const setupTaskBackedDockMock = (options: {
       return { tasks: [] }
     }
 
-    if (path.startsWith("/api/v1/notes/101?expected_version=") && method === "PUT") {
+    if (path === "/api/v1/notes/101" && method === "PUT" && request.headers?.["expected-version"] != null) {
       if (options.conflictOnSave) {
         const error = new Error("version mismatch") as Error & { status?: number }
         error.status = 409
