@@ -55,7 +55,7 @@ Provide an admin-only, full-export workflow that bundles per-dataset backups cre
    - Admin Data Ops endpoint: `POST /api/v1/admin/backups/bundles` (admin auth).
    - Accept a dataset list plus `user_id`.
      - `user_id` is **required** when any per-user dataset (`media`, `chacha`, `prompts`, `evaluations`, `audit`) is included. Omit it only when the request contains exclusively global datasets (`authnz`).
-     - In **single-user mode**, the server auto-resolves `user_id` from the authenticated session when the field is omitted. The resolved value is recorded in the manifest.
+     - In **single-user mode**, the server uses the configured `SINGLE_USER_FIXED_ID` when the field is omitted. The resolved value is recorded in the manifest.
    - Sync-first: create the bundle and return metadata + download id in a single request; async job support is a follow-up if needed.
 2. **Artifact Contents**
    - Bundle includes per-dataset snapshots created via `DB_Backups` for selected datasets: `media`, `chacha`, `prompts`, `evaluations`, `audit`, `authnz`.
@@ -119,7 +119,7 @@ Request body:
   "retention_hours": 24
 }
 ```
-- `user_id`: required when any per-user dataset is included. Omit (or `null`) for global-only bundles. In single-user mode, omitting auto-resolves from the authenticated session.
+- `user_id`: required when any per-user dataset is included. Omit (or `null`) for global-only bundles. In single-user mode, omission selects the configured fixed account.
 - `include_vector_store`: accepted for forward compatibility; returns `422` if set to `true` until Phase 2.
 
 Response (`201 Created`):
@@ -148,7 +148,8 @@ The service assembles each archive in a private directory on the backup volume a
 `GET /api/v1/admin/backups/bundles/{bundle_id}/download` → streams the ZIP artifact using `StreamingResponse` with `Transfer-Encoding: chunked`. Sets `Content-Disposition: attachment; filename="<bundle_id>"` and `Content-Length` headers. Range requests (`Accept-Ranges: bytes`) are not required in Phase 1 but should be considered for Phase 4.
 
 #### Import bundle
-`POST /api/v1/admin/backups/bundles/import` → multipart file upload + JSON options.
+`POST /api/v1/admin/backups/bundles/import` accepts a multipart `file` and query parameters. For example, use `?user_id=17&dry_run=true` to check compatibility for account 17.
+On a multi-user server, specify `user_id` for every per-user or mixed bundle, including a dry run. A missing target returns HTTP 400 with `user_id_required`. The archived owner describes the source only. To migrate content to another account, pass its ID explicitly. The admin must have permission to manage that destination. In single-user mode an omitted ID selects the configured fixed account. Global AuthNZ data always restores globally, even in a mixed bundle.
 
 Options (as form field or query params):
 ```json

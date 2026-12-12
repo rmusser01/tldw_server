@@ -27,7 +27,6 @@ from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     _sqlite_error_is_busy,
     validate_postgres_backup,
 )
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.factory import (
     get_current_media_schema_version,
 )
@@ -39,6 +38,7 @@ from tldw_Server_API.app.core.exceptions import (
     BundleNotFoundError,
     BundleRateLimitError,
     BundleSchemaIncompatibleError,
+    InvalidBackupUserIdError,
     UnsupportedBackupBackendError,
 )
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
@@ -48,6 +48,7 @@ from tldw_Server_API.app.services.admin_data_ops_service import (
     _require_supported_backup_storage,
     _reserve_backup_output,
     _resolve_dataset_db_path,
+    _resolve_per_user_backup_target,
     _validate_backup_dataset,
     create_backup_snapshot,
     restore_backup_file,
@@ -127,6 +128,18 @@ def _get_schema_versions() -> dict[str, int | None]:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+def _resolve_bundle_target(
+    datasets: list[str], user_id: int | None, error_type: type[BundleExportError] | type[BundleImportError]
+) -> int | None:
+    """Apply the caller's destination to per-user members, never the archived source ID."""
+    if _PER_USER_DATASETS.isdisjoint(datasets):
+        return None
+    try:
+        return _resolve_per_user_backup_target(user_id)
+    except InvalidBackupUserIdError as exc:
+        raise error_type(str(exc), error_code=str(exc)) from exc
+
+
 def _preflight_backup_storage(
     datasets: list[str], error_type: type[BundleExportError] | type[BundleImportError]
 ) -> None:
@@ -257,7 +270,7 @@ def _estimate_total_db_size(datasets: list[str], user_id: int | None) -> int:
     total = 0
     for ds in datasets:
         try:
-            db_path, _ = _resolve_dataset_db_path(ds, user_id)
+            db_path, _ = _resolve_dataset_db_path(ds, user_id if ds in _PER_USER_DATASETS else None)
             if os.path.isfile(db_path):
                 total += os.path.getsize(db_path)
         except Exception as size_error:
@@ -478,16 +491,8 @@ def create_bundle(
     if len(set(effective_datasets)) != len(effective_datasets):
         raise BundleExportError("duplicate_datasets", error_code="duplicate_datasets")
 
+    user_id = _resolve_bundle_target(effective_datasets, user_id, BundleExportError)
     _preflight_backup_storage(effective_datasets, BundleExportError)
-
-    # Validate user_id requirement
-    per_user_requested = [ds for ds in effective_datasets if ds in _PER_USER_DATASETS]
-    if per_user_requested and user_id is None:
-        # Auto-resolve in single-user mode
-        try:
-            user_id = DatabasePaths.get_single_user_id()
-        except Exception as exc:
-            raise BundleExportError("user_id_required", error_code="user_id_required") from exc
 
     # Rate limit
     _check_rate_limit(admin_user_id, "export")
@@ -903,14 +908,7 @@ def import_bundle(
         raise BundleImportError("invalid_bundle_manifest", error_code="invalid_bundle_manifest") from exc
     _preflight_backup_storage(datasets, BundleImportError)
     current_versions = _get_schema_versions()
-
-    # Per-user datasets need a user_id
-    per_user_in_bundle = [ds for ds in datasets if ds in _PER_USER_DATASETS]
-    if per_user_in_bundle and user_id is None:
-        try:
-            user_id = DatabasePaths.get_single_user_id()
-        except Exception as exc:
-            raise BundleImportError("user_id_required", error_code="user_id_required") from exc
+    user_id = _resolve_bundle_target(datasets, user_id, BundleImportError)
 
     # Check disk space across all import write targets.
     _check_import_disk_space(
@@ -1106,6 +1104,7 @@ def import_bundle(
         _record_rate_limit(admin_user_id, "import")
         return {
             "status": "imported",
+            "user_id": user_id,
             "datasets_restored": datasets_restored,
             "warnings": warnings,
             "safety_snapshots": safety_snapshots,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 
@@ -24,7 +24,11 @@ class BundleCreateRequest(BaseModel):
         None,
         description="Datasets to include. Omitted defaults to media, chacha, prompts, evaluations, audit and authnz. Select postgresql alone for a platform-admin whole-database archive; recovery is offline.",
     )
-    user_id: int | None = Field(None, description="User ID for per-user datasets; must be omitted for postgresql archives.")
+    user_id: int | None = Field(
+        None,
+        ge=1,
+        description="Required for per-user datasets in multi-user mode. Omit for PostgreSQL archives.",
+    )
     include_vector_store: bool = Field(
         False,
         description="Include vector store data (not yet supported).",
@@ -38,6 +42,14 @@ class BundleCreateRequest(BaseModel):
     notes: str | None = Field(None, max_length=2000)
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator("user_id", mode="before")
+    @classmethod
+    def reject_boolean_target(cls, value: object) -> object:
+        """Prevent JSON true from becoming an explicit request for user 1."""
+        if isinstance(value, bool):
+            raise ValueError("invalid_user_id")
+        return value
 
 
 class BundleItem(BaseModel):
