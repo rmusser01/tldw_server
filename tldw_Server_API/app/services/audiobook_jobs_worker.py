@@ -262,48 +262,10 @@ def _resolve_tts_voice(provider: str | None, voice: str | None) -> str:
 
 
 def _infer_tts_provider_from_model(model: str | None) -> str | None:
-    canonical = _canonicalize_omnivoice_model(model)
-    if not canonical:
-        return None
-    m = canonical.lower()
-    if m in {"tts-1", "tts-1-hd"}:
-        return "openai"
-    if (
-        m.startswith("kitten_tts")
-        or m.startswith("kitten-tts")
-        or m.startswith("kittentts")
-        or m.startswith("kittenml/kitten-tts")
-    ):
-        return "kitten_tts"
-    if m.startswith("kokoro"):
-        return "kokoro"
-    if m.startswith("omnivoice") or m.startswith("omni-voice") or m.startswith("omni_voice"):
-        return "omnivoice"
-    if m.startswith("higgs"):
-        return "higgs"
-    if m.startswith("dia"):
-        return "dia"
-    if m.startswith("chatterbox"):
-        return "chatterbox"
-    if m.startswith("vibevoice"):
-        return "vibevoice"
-    if m.startswith("neutts"):
-        return "neutts"
-    if m.startswith("eleven"):
-        return "elevenlabs"
-    if m.startswith("index_tts") or m.startswith("indextts"):
-        return "index_tts"
-    if m.startswith("supertonic2") or m.startswith("supertonic-2") or m.startswith("tts-supertonic2"):
-        return "supertonic2"
-    if m.startswith("supertonic") or m.startswith("tts-supertonic"):
-        return "supertonic"
-    if m.startswith("pocket_tts_cpp") or m.startswith("pocket-tts-cpp"):
-        return "pocket_tts_cpp"
-    if m.startswith("pocket"):
-        return "pocket_tts"
-    if m.startswith("echo-tts") or m.startswith("echo_tts") or m.startswith("jordand/echo-tts"):
-        return "echo_tts"
-    return None
+    """Keep the audiobook worker entry point while sharing transport routing."""
+    from tldw_Server_API.app.core.TTS.tts_request_resolution import infer_tts_provider_from_model
+
+    return infer_tts_provider_from_model(model)
 
 
 def _sanitize_filename(value: str) -> str:
