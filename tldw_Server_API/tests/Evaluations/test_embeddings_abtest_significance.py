@@ -17,6 +17,7 @@ from sqlalchemy.engine import Engine
 
 from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_embeddings_abtest as endpoint
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import (
     EvaluationsDatabase,
     _normalize_sqlalchemy_postgres_url,
@@ -28,7 +29,6 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_repository import (
     EmbeddingsABTestStore,
     RepositoryConfig,
 )
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import EmbeddingsABTestConfig
 
 
 @pytest.fixture(

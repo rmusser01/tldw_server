@@ -4,7 +4,7 @@
 **Date:** 2026-12-05
 **Backfilled from:** not backfilled
 **Decision owner:** User directive to complete remaining Chatbook Console parity (`TASK-16040`–`TASK-16048`)
-**Related task:** [TASK-16040](../../backlog/tasks/task-16040%20-%20Horizon-4.0-Draft-ADR-138-and-Horizon-4-Final-Console-Parity-Spec.md)
+**Related task:** [TASK-16040](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-16040%20-%20Horizon-4.0-Draft-ADR-138-and-Horizon-4-Final-Console-Parity-Spec.md)
 **Related spec/plan:** `Docs/Design/2026-12-05-chat-horizon-4-final-console-parity-spec.md`, `Docs/ADR/050-native-chat-fork-storage-lifecycle.md`, `Docs/ADR/097-webui-chat-workbench-consolidation-and-offline-shell.md`, `Docs/ADR/139-chat-horizon-2-local-canvas-traces-and-voice-turn-contract.md`, `Docs/ADR/140-chat-horizon-3-acp-d5-transport-execution-host-and-agent-workbench.md`
 
 ## Decision

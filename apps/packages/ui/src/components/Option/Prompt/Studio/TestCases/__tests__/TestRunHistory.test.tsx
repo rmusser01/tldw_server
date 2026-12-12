@@ -27,6 +27,8 @@ let client: QueryClient
 let root: ReturnType<typeof render>
 let requests: Array<{ path: string; method: string; headers: Headers }>
 let rows: Array<Record<string, unknown>>
+let ownerStatus: number
+let listStatus: number
 let detailStatus: number
 let detailOverride: Record<string, unknown> | undefined
 let heldDetail: Promise<Response> | undefined
@@ -62,6 +64,12 @@ async function openHistory() {
 async function openRun(id = 41) {
   fireEvent.click(await screen.findByRole("button", { name: `Open run #${id}` }))
 }
+async function expectHistoryAlert(dialog: HTMLElement, text: string) {
+  const alert = await within(dialog).findByRole("alert")
+  expect(alert).toBeVisible()
+  expect(alert).toHaveTextContent(text)
+  expect(alert).toHaveAttribute("data-ds-component", "Alert")
+}
 const mutations = () => requests.filter(request => request.method !== "GET")
 
 beforeEach(() => {
@@ -69,6 +77,7 @@ beforeEach(() => {
   config = { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user", accessToken: token(7) }
   requests = []
   rows = [original]
+  ownerStatus = listStatus = 200
   detailStatus = 200
   detailOverride = undefined
   heldDetail = heldPrompt = undefined
@@ -85,9 +94,13 @@ beforeEach(() => {
     const url = new URL(String(input), window.location.origin)
     const request = { path: url.pathname + url.search, method: init?.method ?? "GET", headers: new Headers(init?.headers) }
     requests.push(request)
-    if (url.pathname === "/api/v1/users/me/capabilities") return json({ user_id: config.authSource === "cookie-session" ? cookieOwnerId : Number(config.accessToken === token(8) ? 8 : 7),
-      can_read_scheduled_tasks: false, can_read_notifications: false, can_read_monitoring_alerts: false })
+    if (url.pathname === "/api/v1/users/me/capabilities") {
+      if (ownerStatus !== 200) return json({ detail: "Owner lookup failed" }, ownerStatus)
+      return json({ user_id: config.authSource === "cookie-session" ? cookieOwnerId : Number(config.accessToken === token(8) ? 8 : 7),
+        can_read_scheduled_tasks: false, can_read_notifications: false, can_read_monitoring_alerts: false })
+    }
     if (url.pathname === "/api/v1/prompt-studio/test-cases/runs") {
+      if (listStatus !== 200) return json({ detail: "History list failed" }, listStatus)
       const page = Number(url.searchParams.get("page"))
       const project = Number(url.searchParams.get("project_id"))
       return json({ success: true, data: project === 2 ? rows.slice((page - 1) * 20, page * 20) : [],
@@ -146,12 +159,35 @@ describe("actual Test Cases durable history", () => {
     expect(mutations()).toEqual([])
   })
 
+  it("shows an owner lookup failure and keeps Refresh able to load history", async () => {
+    ownerStatus = 503
+    mount()
+    const drawer = await openHistory()
+
+    await expectHistoryAlert(drawer, "Unable to resolve history owner.")
+    expect(requests.some(request => request.path.includes("/test-cases/runs"))).toBe(false)
+    ownerStatus = 200
+    fireEvent.click(within(drawer).getByRole("button", { name: "Refresh" }))
+
+    expect(await within(drawer).findByRole("button", { name: "Open run #41" })).toBeVisible()
+    expect(mutations()).toEqual([])
+  })
+
+  it("shows a shared alert when the saved-run list fails to load", async () => {
+    listStatus = 503
+    mount()
+    const drawer = await openHistory()
+
+    await expectHistoryAlert(drawer, "Unable to load saved test runs.")
+    expect(within(drawer).queryByRole("button", { name: "Open run #41" })).not.toBeInTheDocument()
+  })
+
   it.each([403, 404, 412])("shows a truthful saved-run refusal (%s) without fabricated output", async status => {
     detailStatus = status
     mount()
-    await openHistory()
+    const drawer = await openHistory()
     await openRun()
-    expect(await screen.findByText("Unable to load saved test run.")).toBeVisible()
+    await expectHistoryAlert(drawer, "Unable to load saved test run.")
     expect(screen.queryByText('"Mira Vale"', { exact: false })).not.toBeInTheDocument()
     expect(mutations()).toEqual([])
   })
@@ -160,9 +196,9 @@ describe("actual Test Cases durable history", () => {
     detailOverride = { ...original, outputs: null, expected_outputs: null, model_params: null,
       created_at: null, error_message: "Provider unavailable" }
     mount()
-    await openHistory()
+    const drawer = await openHistory()
     await openRun()
-    expect(await screen.findByText("Provider unavailable")).toBeVisible()
+    await expectHistoryAlert(drawer, "Provider unavailable")
     expect(screen.getAllByText("Not recorded").length).toBeGreaterThan(1)
     expect(screen.queryByText('"Mira Vale"', { exact: false })).not.toBeInTheDocument()
   })
@@ -222,13 +258,13 @@ describe("actual Test Cases durable history", () => {
     vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
     config = { serverUrl: window.location.origin, authMode: "single-user", authSource: "cookie-session" }
     mount()
-    await openHistory()
+    const drawer = await openHistory()
     await openRun()
     await screen.findByRole("button", { name: "Open prompt version #21" })
     cookieOwnerId = 8
     detailOverride = { ...original, prompt_system_prompt: "Other owner's colliding template" }
     fireEvent.click(screen.getByRole("button", { name: "Open prompt version #21" }))
-    expect(await screen.findByText("Unable to load original prompt version.")).toBeVisible()
+    await expectHistoryAlert(drawer, "Unable to load original prompt version.")
     expect(screen.queryByText('"Other owner\'s colliding template"')).not.toBeInTheDocument()
     expect(requests.filter(request => request.path.endsWith("runs/41"))).toHaveLength(2)
     expect(mutations()).toEqual([])
@@ -238,11 +274,11 @@ describe("actual Test Cases durable history", () => {
     detailOverride = { ...original, prompt_deleted: deleted, prompt_version_number: deleted ? 1 : null,
       prompt_system_prompt: deleted ? "Saved deleted template" : null, prompt_user_prompt: null }
     mount()
-    await openHistory()
+    const drawer = await openHistory()
     await openRun()
     fireEvent.click(await screen.findByRole("button", { name: "Open prompt version #21" }))
-    expect(await screen.findByText(deleted ? "Original prompt version is deleted; showing its saved template."
-      : "Original prompt version is unavailable.")).toBeVisible()
+    await expectHistoryAlert(drawer, deleted ? "Original prompt version is deleted; showing its saved template."
+      : "Original prompt version is unavailable.")
     if (deleted) expect(screen.getByText('"Saved deleted template"')).toBeVisible()
     else expect(screen.queryByText('"Give the full name."')).not.toBeInTheDocument()
   })

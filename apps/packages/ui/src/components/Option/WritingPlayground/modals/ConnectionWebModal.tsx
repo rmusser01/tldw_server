@@ -72,13 +72,13 @@ export function ConnectionWebModal({ open, onClose }: ConnectionWebModalProps) {
 function GraphLoading({ inline = false }: { inline?: boolean }) {
   const { t } = useTranslation("common")
   return (
-    <div role="status" className={inline ? "py-2" : "h-[520px] flex items-center justify-center"}>
-      <LoadingState
-        mode={inline ? "inline" : "spinner"}
-        size="md"
-        label={t("common:loading.content", "Loading content…")}
-      />
-    </div>
+    <LoadingState
+      mode={inline ? "inline" : "spinner"}
+      size="md"
+      role="status"
+      className={inline ? "w-full py-2" : "h-[520px] justify-center"}
+      label={t("common:loading.content", "Loading content…")}
+    />
   )
 }
 

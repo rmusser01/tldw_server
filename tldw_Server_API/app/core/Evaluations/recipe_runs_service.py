@@ -15,6 +15,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
@@ -23,7 +24,6 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecommendationSlot,
     ReviewState,
 )
-from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     approved_dataset_samples,
     build_dataset_content_hash,

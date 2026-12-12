@@ -2,6 +2,7 @@ import React from "react"
 import { Button, InputNumber, Skeleton, Typography } from "antd"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
+import { READY_STATE_LABEL } from "@/design-system"
 import type {
   LlamacppSnapshotSlotsResponse,
   LlamacppSnapshotCatalogResponse,
@@ -99,7 +100,7 @@ export const LlamacppSnapshotsPanel = (props: LlamacppSnapshotsPanelProps) => {
     selected?.compatibility === "compatible" &&
     idleSlots.some((slot) => slot.slot_id === destination)
   const stateLabels = {
-    ready: copy("ready", "Ready"),
+    ready: copy("ready", READY_STATE_LABEL),
     stopped: copy(
       "stopped",
       "Start this profile to inspect slots and save or restore."

@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useCallback, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { Input, Button, Spin, Tooltip, type InputRef } from "antd"
 import { X, ChevronUp, ChevronDown } from "lucide-react"
+import { UNAVAILABLE_STATE_LABEL } from "@/design-system"
 import { usePdfSearch, type PdfDocumentProxy } from "@/hooks/document-workspace/usePdfSearch"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 
@@ -113,7 +114,10 @@ export const PdfSearch: React.FC<PdfSearchProps> = ({ pdfDocumentRef }) => {
                   "Could not index this PDF. Close and reopen search to retry."
                 )}
               >
-                {t("option:documentWorkspace.searchIndexFailed", "Unavailable")}
+                {t(
+                  "option:documentWorkspace.searchIndexFailed",
+                  UNAVAILABLE_STATE_LABEL
+                )}
               </span>
             ) : searchQuery ? (
               <span className="text-xs text-muted">0 / 0</span>

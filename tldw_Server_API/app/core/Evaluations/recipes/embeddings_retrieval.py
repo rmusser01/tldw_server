@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import ABTestArm, ABTestRetrieval
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import ABTestArm, ABTestRetrieval
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
     RecipeManifest,

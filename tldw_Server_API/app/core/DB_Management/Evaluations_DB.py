@@ -25,7 +25,7 @@ from typing import Any, Literal, NotRequired, Optional, TypedDict
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestDefinitionConflict,
     EmbeddingsABTestConfig,
 )
@@ -57,7 +57,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
-from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
+from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (

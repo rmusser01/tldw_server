@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from tldw_Server_API.app.core.Evaluations.synthetic_eval_schemas import (
+from tldw_Server_API.app.core.DB_Management.synthetic_eval_schemas import (
     SyntheticEvalProvenance,
 )
 

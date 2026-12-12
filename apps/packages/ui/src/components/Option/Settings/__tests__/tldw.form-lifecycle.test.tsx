@@ -34,6 +34,7 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({
 
 
 import { TldwSettings } from "../tldw"
+import { probeServerHealth } from "../server-health-probe"
 
 const target: TldwConfig = { serverUrl: "https://settings.example.test", authMode: "multi-user", authSource: "manual" }
 const signedIn: TldwConfig = { ...target, accessToken: "alice-access", refreshToken: "alice-refresh" }
@@ -120,6 +121,37 @@ it("loads the actual form before applying async configuration values", async () 
   expect(formErrors(errors)).toEqual([])
 })
 
+it("shows and dismisses the shared configuration load alert", async () => {
+  mocks.getConfig.mockRejectedValueOnce(new Error("Configuration storage unavailable"))
+  mount()
+
+  const notice = await screen.findByRole("alert")
+  expect(notice).toHaveAttribute("data-ds-component", "Alert")
+  expect(notice).toHaveTextContent("Unable to load tldw settings")
+  expect(notice).toHaveTextContent("Configuration storage unavailable")
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+  expect(screen.queryByText("Configuration storage unavailable")).not.toBeInTheDocument()
+})
+
+it("shows and dismisses the shared demo key warning after a successful Recheck", async () => {
+  const localConfig: TldwConfig = {
+    ...target, authMode: "single-user", apiKey: "default-key"
+  }
+  await storage.set("tldwConfig", localConfig)
+  mocks.getConfig.mockResolvedValue(localConfig)
+  vi.mocked(probeServerHealth).mockResolvedValueOnce({ ok: true, status: 200 })
+  mount()
+  const serverUrl = await screen.findByRole("textbox", { name: "Server URL" })
+  await waitFor(() => expect(serverUrl).toHaveValue(target.serverUrl))
+  fireEvent.click(screen.getByRole("button", { name: "Recheck" }))
+
+  const warning = await screen.findByRole("alert")
+  expect(warning).toHaveAttribute("data-ds-component", "Alert")
+  expect(warning).toHaveTextContent("Default demo API key in use")
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+  expect(screen.queryByText("Default demo API key in use")).not.toBeInTheDocument()
+})
+
 it("normal logout reaches the actual login form without a disconnected-form warning", async () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {})
   mount()
@@ -177,7 +209,9 @@ it('warns and keeps an unsaved Server URL when leaving Settings is cancelled', a
   await screen.findByText('Logged In', { exact: true })
   const input = screen.getByRole('textbox', { name: 'Server URL' })
   fireEvent.change(input, { target: { value: 'https://unsaved.example.test' } })
-  expect(screen.getByText(/unsaved connection settings/i)).toBeInTheDocument()
+  const warning = screen.getByRole('alert')
+  expect(warning).toHaveAttribute('data-ds-component', 'Alert')
+  expect(warning).toHaveTextContent('Unsaved connection settings')
   await navigateSettings('/settings/preferences')
   await waitFor(() => expect(confirm).toHaveBeenCalled())
   expect(input).toHaveValue('https://unsaved.example.test')

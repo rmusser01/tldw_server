@@ -7,7 +7,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
     ABTestArm,
     ABTestChunking,
     ABTestCleanupPolicy,

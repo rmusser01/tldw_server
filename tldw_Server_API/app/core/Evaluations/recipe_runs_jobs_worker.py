@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.embeddings_retrieval import (
     build_embedding_recipe_retrieval,
 )
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestChunking,
     ABTestQuery,
     EmbeddingsABTestConfig,
@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
+from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset

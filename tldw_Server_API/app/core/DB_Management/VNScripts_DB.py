@@ -10,7 +10,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import ensure_vn_profile_snapshot_tables
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.VN_Platform.generation_profiles import normalize_generation_profile_ids
+from tldw_Server_API.app.core.DB_Management.vn_generation_profiles import normalize_generation_profile_ids
 
 
 VN_SCRIPTS_SCHEMA_SQL = """

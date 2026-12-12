@@ -1,8 +1,9 @@
 import React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Alert, Descriptions, Drawer, Empty, Skeleton, Table, Tag } from "antd"
+import { Descriptions, Drawer, Empty, Skeleton, Table, Tag } from "antd"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/Common/Button"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { loadCallerCapabilities } from "@/services/caller-capabilities"
 import { buildChatSurfaceScopeKeyFromConfig, derivePromptAssistAuthorizationRevision } from "@/services/chat-surface-scope"
@@ -67,7 +68,7 @@ const HistoryContent = ({ projectId, scope }: { projectId: number; scope: TestRu
   const row = detail.data
   return <div className="space-y-4">
     {list.isPending ? <Skeleton active /> : list.isError
-      ? <Alert type="error" showIcon title={t("managePrompts.studio.history.listFailed", { defaultValue: "Unable to load saved test runs." })} />
+      ? <Alert variant="error" title={t("managePrompts.studio.history.listFailed", { defaultValue: "Unable to load saved test runs." })} />
       : <>
         <Table<SavedTestRun> rowKey="id" dataSource={list.data?.rows} size="small" pagination={false}
           locale={{ emptyText: <Empty description="No saved test runs" /> }} columns={[
@@ -86,10 +87,10 @@ const HistoryContent = ({ projectId, scope }: { projectId: number; scope: TestRu
         </div>
       </>}
     {selectedId !== null && (detail.isPending ? <Skeleton active /> : detail.isError
-      ? <Alert type="error" showIcon title="Unable to load saved test run." />
+      ? <Alert variant="error" title="Unable to load saved test run." />
       : row && <section aria-label={`Saved run #${row.id}`} className="space-y-3">
         <h3>Saved run #{row.id}</h3>
-        {row.error_message && <Alert type="error" showIcon title={row.error_message} />}
+        {row.error_message && <Alert variant="error" className="break-words" title={row.error_message} />}
         <Descriptions column={1} items={[
           { key: "prompt", label: "Original prompt version", children: `#${row.prompt_id} (${row.prompt_version_number == null ? "version not recorded" : `v${row.prompt_version_number}`})` },
           { key: "model", label: "Model", children: row.model_name || "Not recorded" },
@@ -105,11 +106,11 @@ const HistoryContent = ({ projectId, scope }: { projectId: number; scope: TestRu
         ]} />
         <Button onClick={() => setShowPrompt(true)}>Open prompt version #{row.prompt_id}</Button>
         {showPrompt && (version.isPending ? <Skeleton active /> : version.isError
-          ? <Alert type="error" showIcon title="Unable to load original prompt version." />
+          ? <Alert variant="error" title="Unable to load original prompt version." />
           : <section aria-label="Original prompt template">
             <h4>Original prompt template</h4>
-            {version.data?.prompt_version_number == null ? <Alert type="warning" title="Original prompt version is unavailable." /> : <>
-              {version.data.prompt_deleted && <Alert type="warning" title="Original prompt version is deleted; showing its saved template." />}
+            {version.data?.prompt_version_number == null ? <Alert variant="warning" title="Original prompt version is unavailable." /> : <>
+              {version.data.prompt_deleted && <Alert variant="warning" title="Original prompt version is deleted; showing its saved template." />}
               <Snapshot value={version.data.prompt_system_prompt} />
               <Snapshot value={version.data.prompt_user_prompt} />
               {version.data.prompt_definition && <Snapshot value={version.data.prompt_definition} />}
@@ -132,7 +133,7 @@ export const TestRunHistoryDrawer = ({ projectId, onClose }: Props) => {
   return <Drawer open title="Test run history" onClose={onClose} size="large" destroyOnHidden
     extra={<Button disabled={authorityLoading || authority.isFetching} onClick={() => setRevision(value => value + 1)}>Refresh</Button>}>
     {authorityLoading || authority.isPending ? <Skeleton active /> : authority.isError
-      ? <Alert type="error" showIcon title="Unable to resolve history owner." />
+      ? <Alert variant="error" title="Unable to resolve history owner." />
       : scope && <HistoryContent key={`${scope.scopeKey}:${projectId}:${revision}`} projectId={projectId} scope={scope} />}
   </Drawer>
 }

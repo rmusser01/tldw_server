@@ -1,9 +1,10 @@
 import React, { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Modal, Select, Spin, Alert, Typography, Button, Space } from "antd"
+import { Modal, Select, Spin, Typography, Button, Space } from "antd"
 import { useQuery } from "@tanstack/react-query"
 import { bgRequest } from "@/services/background-proxy"
 import { Database, FileText } from "lucide-react"
+import { Alert } from "@/components/ui/primitives/Alert"
 
 const { Text } = Typography
 
@@ -162,13 +163,14 @@ export const ImportFromKnowledgeBase: React.FC<ImportFromKnowledgeBaseProps> = (
       <div className="space-y-4 py-4">
         {listError ? (
           <Alert
-            type="error"
+            variant="error"
             title={t(
               "audiobook:import.loadMediaListError",
               "Failed to load media library"
             )}
-            description={(listError as Error)?.message}
-          />
+          >
+            {(listError as Error)?.message}
+          </Alert>
         ) : (
           <>
             <div className="space-y-2">
@@ -211,7 +213,7 @@ export const ImportFromKnowledgeBase: React.FC<ImportFromKnowledgeBaseProps> = (
             )}
 
             {contentError && (
-              <Alert type="warning" title={contentError} showIcon />
+              <Alert variant="warning" title={contentError} />
             )}
 
             {previewContent && (

@@ -1,5 +1,5 @@
 import React from "react"
-import { render } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import { LoadingState } from "../LoadingState"
 
@@ -38,5 +38,28 @@ describe("LoadingState style", () => {
     expect(loadingState).toHaveClass("inline-flex", "items-center")
     expect(loadingState).not.toHaveClass("flex-col", "px-2", "py-4")
     expect(loadingState.querySelector("svg")).toHaveClass("size-6")
+  })
+})
+
+describe("LoadingState status", () => {
+  it.each([
+    ["standard", { mode: "spinner" }],
+    ["inline", { mode: "inline" }],
+    ["fullscreen", { mode: "spinner", fullscreen: true }],
+    ["overlay", { mode: "spinner", overlay: true }],
+  ] as const)("only announces the %s indicator when requested", (_layout, props) => {
+    const label = "Preparing the preview"
+    const content = "Existing content"
+    const { rerender } = render(
+      <LoadingState {...props} label={label}>{content}</LoadingState>
+    )
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+
+    rerender(
+      <LoadingState {...props} label={label} role="status">{content}</LoadingState>
+    )
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(label)
+    expect(status).not.toHaveTextContent(content)
   })
 })
