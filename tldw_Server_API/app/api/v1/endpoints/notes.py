@@ -2715,17 +2715,23 @@ _LEGACY_ALIASES_DESCRIPTION = (
 _NOTES_CONTENT_PREVIEW_MAX_CHARS = 10_000
 _CONTENT_PREVIEW_DESCRIPTION = (
     "If set, each note's `content` holds at most this many characters of its body (0: an empty "
-    "string), for lists and pickers that don't need whole bodies. The body is cut, not summarized: "
-    "fetch the note to read or edit all of it. Omitted: whole bodies."
+    "string), for lists and pickers that don't need whole bodies. The body is cut, not summarized, "
+    "and each item's `content_truncated` says whether it was: fetch the note to read, edit or save "
+    "all of it, never save a cut body back. Omitted: whole bodies, and `content_truncated` is false."
 )
 
 
 def _cut_note_bodies(notes_data: list[dict[str, Any]], max_chars: int | None) -> None:
-    """Cut each note's ``content`` to ``max_chars`` characters (W7-9c); ``None`` keeps it whole."""
+    """Cut each note's ``content`` to ``max_chars`` characters and flag the cut ones (W7-9c).
+
+    ``None`` keeps bodies whole; ``content_truncated`` then takes its default, false.
+    """
     if max_chars is None:
         return
     for note in notes_data:
-        note["content"] = str(note.get("content") or "")[:max_chars]
+        body = str(note.get("content") or "")
+        note["content"] = body[:max_chars]
+        note["content_truncated"] = len(body) > max_chars
 
 
 def _attach_search_snippets(db: CharactersRAGDB, query_term: str, notes_data: list[dict[str, Any]]) -> None:

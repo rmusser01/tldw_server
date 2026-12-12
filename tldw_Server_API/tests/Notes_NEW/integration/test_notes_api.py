@@ -544,6 +544,29 @@ def test_list_and_search_can_cut_note_bodies(client_with_notes_db: TestClient):
 
     assert client.get("/api/v1/notes/", params={"content_preview_chars": -1}).status_code == 422
 
+def test_each_listed_note_says_whether_its_body_was_cut(client_with_notes_db: TestClient):
+    """content_truncated tells a client the body it holds is not the whole note, so it
+    never saves a cut body back (W7-9c review). It is false whenever nothing was cut."""
+    client = client_with_notes_db
+    long_body = "A long body " * 20
+    client.post("/api/v1/notes/", json={"title": "Long", "content": long_body})
+    client.post("/api/v1/notes/", json={"title": "Short", "content": "Tiny"})
+
+    def truncated(path: str, **params) -> dict[str, bool]:
+        response = client.get(path, params={"legacy_aliases": False, **params})
+        assert response.status_code == 200, response.text
+        return {item["title"]: item["content_truncated"] for item in response.json()["items"]}
+
+    assert truncated("/api/v1/notes/") == {"Long": False, "Short": False}
+    assert truncated("/api/v1/notes/", content_preview_chars=4) == {"Long": True, "Short": False}
+    assert truncated("/api/v1/notes/", content_preview_chars=0) == {"Long": True, "Short": True}
+    assert truncated("/api/v1/notes/search/", query="body") == {"Long": False}
+    assert truncated("/api/v1/notes/search/", query="body", content_preview_chars=4) == {"Long": True}
+    assert truncated(
+        "/api/v1/notes/search/", query="Short", title_only=True, content_preview_chars=40
+    ) == {"Short": False}
+
+
 def test_create_note_invalid_links_404(client_with_notes_db: TestClient):
     client = client_with_notes_db
 
