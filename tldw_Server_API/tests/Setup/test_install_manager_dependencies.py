@@ -46,16 +46,13 @@ def _read_status(path: str):
 def test_install_status_file_candidate_failure_log_is_sanitized(tmp_path, monkeypatch):
     status_dir = tmp_path / "private" / "install-state"
     logger = _CapturingLogger()
-    original_open = Path.open
 
-    def _raise_write_probe(self, *args, **kwargs):
-        if self.name == ".write_test":
-            raise OSError(f"install status write denied at {self}")
-        return original_open(self, *args, **kwargs)
+    def _raise_write_probe(directory: Path) -> None:
+        raise OSError(f"install status write denied at {directory}")
 
     monkeypatch.setattr(install_manager, "logger", logger)
     monkeypatch.setattr(install_manager, "_candidate_status_dirs", lambda: [status_dir])
-    monkeypatch.setattr(install_manager.Path, "open", _raise_write_probe)
+    monkeypatch.setattr(install_manager, "probe_state_directory", _raise_write_probe)
 
     assert install_manager._resolve_status_file() is None
 
@@ -112,24 +109,7 @@ def test_dependencies_trigger_pip_install(monkeypatch):
         monkeypatch.delenv('TLDW_SETUP_SKIP_PIP', raising=False)
         monkeypatch.setenv('TLDW_SETUP_SKIP_DOWNLOADS', '1')
 
-        commands = []
-
-        original_find_spec = importlib.util.find_spec
-
-        def fake_find_spec(name):
-
-            if name == 'faster_whisper':
-                return None
-            return original_find_spec(name)
-
-        monkeypatch.setattr(importlib.util, 'find_spec', fake_find_spec)
-
-        def fake_subprocess(cmd, check=False, capture_output=True, text=True):  # noqa: ARG001
-            commands.append(cmd)
-            return
-
-        monkeypatch.setattr(install_manager, '_run_subprocess', fake_subprocess)
-
+        commands = _capture_package_install_commands(monkeypatch)
         install_manager.execute_install_plan(plan)
 
         assert commands, "Expected pip install command to execute"

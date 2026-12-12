@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     get_audio_bundle_catalog,
 )
 from tldw_Server_API.app.core.Setup.install_schema import DEFAULT_WHISPER_MODELS, InstallPlan
+from tldw_Server_API.app.core.Setup.state_directory import probe_state_directory
 from tldw_Server_API.app.core.exceptions import SetupSubprocessError
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
@@ -79,12 +80,7 @@ def _resolve_status_file() -> Path | None:
         if not root:
             continue
         try:
-            root.mkdir(parents=True, exist_ok=True)
-            probe = root / '.write_test'
-            with probe.open('w', encoding='utf-8') as handle:
-                handle.write('ok')
-            with contextlib.suppress(FileNotFoundError):
-                probe.unlink()
+            probe_state_directory(root)
             return root / STATUS_FILENAME
         except Exception:  # noqa: BLE001
             logger.debug('Install status directory not writable')
