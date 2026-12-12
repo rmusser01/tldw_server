@@ -643,6 +643,11 @@ async def setup_database():
                     "AuthNZ initialize: ensure_usage_tables_pg failed for Postgres backend "
                     f"(db={db_url_safe}); usage tables may be missing: {usage_err}"
                 )
+            from tldw_Server_API.app.core.DB_Management.backends.pg_prototype_schema import ensure_prototype_tables_pg
+
+            if not await ensure_prototype_tables_pg(pool):
+                raise RuntimeError("Failed to ensure Postgres prototype workspace tables")
+
             try:
                 await ensure_generated_files_table_pg(pool)
             except _AUTHNZ_INIT_NONCRITICAL_EXCEPTIONS as files_err:

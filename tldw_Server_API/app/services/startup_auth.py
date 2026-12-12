@@ -201,6 +201,7 @@ async def _ensure_pg_extras(db_pool: DatabasePool) -> None:
             ensure_user_timestamp_timezones_pg,
             ensure_virtual_key_counters_pg,
         )
+        from tldw_Server_API.app.core.DB_Management.backends.pg_prototype_schema import ensure_prototype_tables_pg
 
         pg_ensures: list[tuple[str, Callable[[DatabasePool], Awaitable[bool]], str | None]] = [
             (
@@ -256,6 +257,7 @@ async def _ensure_pg_extras(db_pool: DatabasePool) -> None:
             ("privilege_snapshots table", ensure_privilege_snapshots_table_pg, None),
             ("api_keys tables", ensure_api_keys_tables_pg, None),
             ("usage tables", ensure_usage_tables_pg, None),
+            ("prototype workspace tables", ensure_prototype_tables_pg, "AUTHNZ_PG_PROTOTYPE_SCHEMA_NOT_READY"),
             ("virtual-key counters tables", ensure_virtual_key_counters_pg, None),
             ("llm_provider_overrides table", ensure_llm_provider_overrides_pg, None),
         ]
