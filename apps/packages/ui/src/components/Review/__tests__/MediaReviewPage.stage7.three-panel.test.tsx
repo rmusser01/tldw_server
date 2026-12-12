@@ -1,6 +1,8 @@
 import React from 'react'
+import userEvent from '@testing-library/user-event'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import axe from 'axe-core'
 import MediaReviewPage from '../MediaReviewPage'
 
 const mediaItems = Array.from({ length: 10 }).map((_, idx) => ({
@@ -449,10 +451,15 @@ describe('MediaReviewPage stage7 three-panel layout', () => {
   const getResultRowByTitle = (title: string): HTMLElement => {
     const list = screen.getByTestId('media-review-results-list')
     const text = within(list).getByText(title)
-    const row = text.closest('[role="button"]')
+    const row = text.closest('[data-testid="media-review-result-row"]')
     if (!row) throw new Error(`Missing row for title: ${title}`)
     return row as HTMLElement
   }
+
+  // Each result row holds two sibling controls: the selection checkbox and this
+  // preview button (2026-12-11 review F10 removed the role="button" row).
+  const getPreviewButton = (title: string): HTMLElement =>
+    within(screen.getByTestId("media-review-results-list")).getByRole("button", { name: title })
 
   const selectItemByCheckbox = (title: string, options?: Record<string, unknown>): void => {
     const row = getResultRowByTitle(title)
@@ -503,9 +510,22 @@ describe('MediaReviewPage stage7 three-panel layout', () => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
     })
 
-    // The row should be marked as previewed (aria-current)
-    const row = getResultRowByTitle('Item 1')
-    expect(row).toHaveAttribute('aria-current', 'true')
+    // The row's preview button should be marked as previewed (aria-current)
+    expect(getPreviewButton('Item 1')).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('does not nest the selection checkbox inside another control (2026-12-11 review F10)', async () => {
+    render(<MediaReviewPage />)
+    await waitFor(() => {
+      expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
+    })
+
+    const results = await axe.run(screen.getByTestId('media-review-results-list'), {
+      runOnly: { type: 'rule', values: ['nested-interactive'] },
+      resultTypes: ['violations']
+    })
+    expect(results.violations.map((v) => v.id)).toEqual([])
+    expect(screen.getByRole('button', { name: 'Item 1' })).toBeInTheDocument()
   })
 
   it('clicking a checkbox toggles selection without affecting preview', async () => {
@@ -554,7 +574,7 @@ describe('MediaReviewPage stage7 three-panel layout', () => {
     })
 
     // Item 1 is previewed (aria-current)
-    expect(getResultRowByTitle('Item 1')).toHaveAttribute('aria-current', 'true')
+    expect(getPreviewButton('Item 1')).toHaveAttribute('aria-current', 'true')
     // Item 2 is selected (aria-selected)
     expect(within(getResultRowByTitle('Item 2')).getByRole('checkbox')).toBeChecked()
     // Item 1 is NOT selected
@@ -626,23 +646,21 @@ describe('MediaReviewPage stage7 three-panel layout', () => {
     fireEvent.click(getResultRowByTitle('Item 1'))
 
     await waitFor(() => {
-      expect(getResultRowByTitle('Item 1')).toHaveAttribute('aria-current', 'true')
+      expect(getPreviewButton('Item 1')).toHaveAttribute('aria-current', 'true')
     })
 
     // Navigate down with j (from Item 1 to Item 2)
     fireEvent.keyDown(document, { key: 'j' })
 
     await waitFor(() => {
-      const row2 = getResultRowByTitle('Item 2')
-      expect(row2).toHaveAttribute('aria-current', 'true')
+      expect(getPreviewButton('Item 2')).toHaveAttribute('aria-current', 'true')
     })
 
     // Navigate up with k (from Item 2 back to Item 1)
     fireEvent.keyDown(document, { key: 'k' })
 
     await waitFor(() => {
-      const row1 = getResultRowByTitle('Item 1')
-      expect(row1).toHaveAttribute('aria-current', 'true')
+      expect(getPreviewButton('Item 1')).toHaveAttribute('aria-current', 'true')
     })
 
     // Selection should still be empty throughout
@@ -744,12 +762,14 @@ describe('MediaReviewPage stage7 three-panel layout', () => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
     })
 
-    const row = getResultRowByTitle('Item 1')
-    fireEvent.keyDown(row, { key: 'Enter' })
+    const user = userEvent.setup()
+    const previewButton = getPreviewButton('Item 1')
+    previewButton.focus()
+    await user.keyboard('{Enter}')
 
     await waitFor(() => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
-      expect(row).toHaveAttribute('aria-current', 'true')
+      expect(previewButton).toHaveAttribute('aria-current', 'true')
     })
   })
 })

@@ -492,7 +492,7 @@ describe("MediaReviewPage stage4 card density improvements", () => {
 
   const selectItems = async (...indices: number[]) => {
     const resultsList = await screen.findByTestId("media-review-results-list")
-    const rows = within(resultsList).getAllByRole("button")
+    const rows = within(resultsList).getAllByTestId("media-review-result-row")
     indices.forEach((index) => {
       const checkbox = within(rows[index]).getByRole('checkbox')
       fireEvent.click(checkbox)
