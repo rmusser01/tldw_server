@@ -259,7 +259,9 @@ The score reads `labels.csv` in the selected split by default. Pass `--labels` t
 
 For a consistency audit, pass multiple `--run-dir` arguments from the same revision, provider and model. The `consistency` counts compare distinct first-attempt receipt rows for identical text and evidence. Identical hashes count once. Multiple rows with one verdict count as agreement, differing verdicts as disagreement, and any unscored row as incomplete. All three groups remain ambiguous for accuracy scoring. Score each run separately for its accuracy rates.
 
-The v6 section verification protocol asks for an exact cited clause when an acronym names the speaker of a statement. A nearby reference to an agency alone cannot validate an attributed warning. Reviewers should still check the speaker, scope and conditions in context.
+The v7 section verification protocol asks for an exact cited clause when an acronym names the speaker of a statement. A nearby reference to an agency alone cannot validate an attributed warning. Reviewers should still check the speaker, scope and conditions in context. It also requires a cited statement for broad claims of absence about a chapter, document, book or report. Phrase a limit on the excerpts as “the cited passages do not establish whether it was enacted.” A proposal alone cannot establish either current outcome.
+
+Use `fixture=Helper_Scripts/Evals/configs/political_pdf_scope.v1.json` with the verification regression command and a fresh run directory. The eight pairs share evidence within each pair. Five reproduce disputed approvals from the December 12 review. Three isolate enactment, an explicit prerequisite and speaker attribution. These are development probes with provisional agent labels. Keep them separate from the previous 50 controls and held-out results.
 
 Tune against the tuning split and run the held-out check after freezing a candidate. Read the denominators and unscored cases with the rates. A small collection of hand-authored probes is useful for finding mistakes. Estimating reliability across documents requires independently human-labeled claims from representative real runs.
 

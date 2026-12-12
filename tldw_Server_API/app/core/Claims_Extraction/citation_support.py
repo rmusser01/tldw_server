@@ -129,6 +129,13 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
     return documents, context_text, None
 
 
+_WHOLE_SOURCE_ABSENCE = re.compile(
+    r"\b(?P<scope>chapter|document|report|book)\s+(?:does\s+not|doesn['’]t|never)\s+"
+    r"(?:mention|describe|address|discuss|identify|state|say|specify|establish|include|name)\b",
+    re.IGNORECASE,
+)
+
+
 _SPEAKER = re.compile(
     r"\b([A-Z]{2,10})\s+(?i:(?:itself\s+)?(?:has\s+)?"
     r"(?:warns|warned|(?:states|reports) that|stated|reported|says|said|concludes|concluded))\b"
@@ -186,6 +193,20 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
+        # The verifier sees selected excerpts only. Silence in those excerpts
+        # cannot establish a negative about the whole chapter or document.
+        for absence in _WHOLE_SOURCE_ABSENCE.finditer(claim_text):
+            if not any(
+                absence.group().casefold() in item["claim"].casefold()
+                and any(
+                    match["scope"].casefold() == absence["scope"].casefold()
+                    for match in _WHOLE_SOURCE_ABSENCE.finditer(item["evidence"])
+                )
+                and any(item["evidence"] in doc.content for doc in documents or [])
+                for item in comparisons
+            ):
+                failed.append("Limit the absence claim to the cited passages or cite an explicit disclaimer")
+                break
         for actor in sorted(set(_SPEAKER.findall(claim_text))):
             if not _speaker_supported(actor, comparisons, documents or []):
                 failed.append(f"No cited quote attributes this statement to {actor}")

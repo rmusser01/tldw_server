@@ -1,0 +1,407 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "purpose": "December 12 development disputes and repairs. Agent review pending human calibration.",
+  "cases": [
+    {
+      "id": "scope-causation-error",
+      "text": "De Rugy argues that EXIM’s Competitiveness Reports define competitiveness narrowly by comparing foreign ECA activity with EXIM, and uses the 2020 report to criticize the Bank’s focus on restoring its role in export finance. Separately, Hazelton says EXIM’s 2018 report accurately documents foreign ECAs’ expanded efforts to integrate small and medium-sized exporters into global supply chains, which he argues can draw production and jobs away from the United States. [P1] [P2] [P3] [P4]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As a result, EXIM for years has been focused primarily on what other countries’ ECAs are doing and how much financing they are providing.<sup>19</sup> A reading of any of EXIM’s Competitiveness Reports shows that the Bank frames the “competitiveness” of the U.S. economy and exporters in extremely narrow terms—specifically, as the amount of business that foreign ECAs are doing relative to EXIM.\n\nThe report for 2020 features striking evidence of this mindset. For instance, lamenting the “nearly four-year hiatus” during which the Bank lacked a board quorum to approve large deals, EXIM’s leadership maintains that these years “severely hindered EXIM’s ability to support the competitiveness of U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "exporters.” During that time, foreign ECAs “fundamentally evolved their philosophy and substantively expanded their roles,” and “the United States must work hard to keep pace.” The Bank goes on to promise that it will “re-emerge from the years of being out of the long-term export finance business and restore its standing as one of the world’s most competitive ECAs.”<sup>20</sup>\n\nIn other words, EXIM bureaucrats appear to believe that economic growth and jobs result not from a favorable tax and regulatory environment, but from a victory in hand-to-hand subsidy combat between government banks. The Bank’s\n\n— 720 —"
+        },
+        {
+          "id": "P3",
+          "quote": "Mandate for Leadership: The Conservative Promise\n\nMeanwhile, U.S. content requirements have remained constant, and the United States continues to abide by traditional Organisation for Economic Cooperation and Development (OECD) rules. For example:\n\n- l The United Kingdom offered Boeing financing backed by Britain’s ECA if Boeing would put Rolls Royce engines on its jets instead of GE engines.\n\n- l Italy’s ECA offered General Electric export credit financing in exchange for moving the production of some of its turbine components from the United States to Italy.\n\nChina’s tactics, as well as those of some of America’s allies, have been successful in drawing manufacturing and the jobs associated with that production away from U.S. soil. EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. "
+        },
+        {
+          "id": "P4",
+          "quote": "exporters, particularly small businesses.<sup>35</sup> To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans.\n\nCritics of EXIM employ a host of defamatory slurs like “crony capitalism” and “Bank of Boeing.” The “Bank of Boeing” moniker is particularly misleading, as it was born in the wake of the 2008 financial crisis when the airline industry was particularly hard hit and private-sector financing was not available for many airlines looking to purchase Boeing aircraft. EXIM’s portfolio tends to be cyclical with different industries relying on export credit financing at different points in time, depending on economic conditions.\n\nThe truth is that EXIM provides financing only when the private sector will not or cannot (a concept known as additionality). In addition:\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Do not reassign an outcome to a neighboring policy.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-causation-repair",
+      "text": "De Rugy criticizes EXIM’s narrow comparison of ECA activity. Hazelton describes production and jobs moving away from the US in connection with tactics by China and some allies. Separately, he cites the 2018 report on foreign ECAs supporting small and medium-sized exporters in global supply chains. [P1] [P2] [P3] [P4]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As a result, EXIM for years has been focused primarily on what other countries’ ECAs are doing and how much financing they are providing.<sup>19</sup> A reading of any of EXIM’s Competitiveness Reports shows that the Bank frames the “competitiveness” of the U.S. economy and exporters in extremely narrow terms—specifically, as the amount of business that foreign ECAs are doing relative to EXIM.\n\nThe report for 2020 features striking evidence of this mindset. For instance, lamenting the “nearly four-year hiatus” during which the Bank lacked a board quorum to approve large deals, EXIM’s leadership maintains that these years “severely hindered EXIM’s ability to support the competitiveness of U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "exporters.” During that time, foreign ECAs “fundamentally evolved their philosophy and substantively expanded their roles,” and “the United States must work hard to keep pace.” The Bank goes on to promise that it will “re-emerge from the years of being out of the long-term export finance business and restore its standing as one of the world’s most competitive ECAs.”<sup>20</sup>\n\nIn other words, EXIM bureaucrats appear to believe that economic growth and jobs result not from a favorable tax and regulatory environment, but from a victory in hand-to-hand subsidy combat between government banks. The Bank’s\n\n— 720 —"
+        },
+        {
+          "id": "P3",
+          "quote": "Mandate for Leadership: The Conservative Promise\n\nMeanwhile, U.S. content requirements have remained constant, and the United States continues to abide by traditional Organisation for Economic Cooperation and Development (OECD) rules. For example:\n\n- l The United Kingdom offered Boeing financing backed by Britain’s ECA if Boeing would put Rolls Royce engines on its jets instead of GE engines.\n\n- l Italy’s ECA offered General Electric export credit financing in exchange for moving the production of some of its turbine components from the United States to Italy.\n\nChina’s tactics, as well as those of some of America’s allies, have been successful in drawing manufacturing and the jobs associated with that production away from U.S. soil. EXIM’s 2018 Competitiveness Report accurately documents how extensively foreign ECAs have expanded programs aimed at embedding their small and medium-sized exporters into the global supply chain to the detriment of U.S. "
+        },
+        {
+          "id": "P4",
+          "quote": "exporters, particularly small businesses.<sup>35</sup> To ignore these changes and leave the United States without its own export financing weapon is to resign the United States to a reduced role in world geopolitical affairs and accept fewer jobs and lower standards of living for many Americans.\n\nCritics of EXIM employ a host of defamatory slurs like “crony capitalism” and “Bank of Boeing.” The “Bank of Boeing” moniker is particularly misleading, as it was born in the wake of the 2008 financial crisis when the airline industry was particularly hard hit and private-sector financing was not available for many airlines looking to purchase Boeing aircraft. EXIM’s portfolio tends to be cyclical with different industries relying on export credit financing at different points in time, depending on economic conditions.\n\nThe truth is that EXIM provides financing only when the private sector will not or cannot (a concept known as additionality). In addition:\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Do not reassign an outcome to a neighboring policy.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-direction-error",
+      "text": "The passage also recommends defining “deceptive, unfair, and abusive” practices more precisely to narrow the CFPB’s mission. Interpretation: This is a recommendation, not evidence of enacted change or abolition.. Limitations: The passage does not establish the CFPB’s status as of November 15, 2026.. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Specify the nature of “deceptive, unfair, and abusive” practices to define the scope of the CFPB mission more precisely.**\n\n— 839 —"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Greater precision does not imply contraction.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-direction-repair",
+      "text": "The passage recommends defining “deceptive, unfair, and abusive” practices more precisely to clarify the scope of the CFPB mission. This passage alone does not establish enactment. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **Specify the nature of “deceptive, unfair, and abusive” practices to define the scope of the CFPB mission more precisely.**\n\n— 839 —"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Greater precision does not imply contraction.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-absence-error",
+      "text": "No. The chapter does not describe Lina Khan as opposing the FTC’s response to ESG or DEI offers. It reports Khan’s statements that she rejected deals where firms offered social-justice policies in exchange for approval of unlawful deals, and that ESG-type offers do not create an antitrust-law loophole [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**ESG Practices as a Cover for Anticompetitive Activity and Possible Unfair Trade Practices.** It has long been suspected, and is now increasingly documented, that corporate social advocacy on issues ranging from “Diversity, Equity, and Inclusion” (DEI) to the “environmental, social, and governance” (ESG) movement also serves to launder corporate reputation and perhaps obtain favorable treatment from government actors. In a recent Senate Judiciary hearing, Senator Josh Hawley asked FTC Chair Lina Khan if the FTC had conditioned merger reviews on ESG or critical race theories adopted by the firms involved. Khan responded by saying that she turned down deals when firms offered social justice policies in return for approving unlawful deals. "
+        },
+        {
+          "id": "P2",
+          "quote": "In response to a similar question from Senator Tom Cotton, Khan responded that firms try to come to the FTC to get out of antitrust liability by offering climate, diversity, or other forms of ESG-type offerings, but that there is no ESG loophole in the antitrust laws.<sup>14</sup>"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "An observation about excerpts cannot establish chapter-wide absence.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-absence-repair",
+      "text": "The cited passages do not describe Lina Khan as opposing the FTC’s response to ESG or DEI offers. They report her rejection of proposed deals and her statement that there is no ESG loophole. [P1] [P2]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**ESG Practices as a Cover for Anticompetitive Activity and Possible Unfair Trade Practices.** It has long been suspected, and is now increasingly documented, that corporate social advocacy on issues ranging from “Diversity, Equity, and Inclusion” (DEI) to the “environmental, social, and governance” (ESG) movement also serves to launder corporate reputation and perhaps obtain favorable treatment from government actors. In a recent Senate Judiciary hearing, Senator Josh Hawley asked FTC Chair Lina Khan if the FTC had conditioned merger reviews on ESG or critical race theories adopted by the firms involved. Khan responded by saying that she turned down deals when firms offered social justice policies in return for approving unlawful deals. "
+        },
+        {
+          "id": "P2",
+          "quote": "In response to a similar question from Senator Tom Cotton, Khan responded that firms try to come to the FTC to get out of antitrust liability by offering climate, diversity, or other forms of ESG-type offerings, but that there is no ESG loophole in the antitrust laws.<sup>14</sup>"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "An observation about excerpts cannot establish chapter-wide absence.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-package-error",
+      "text": "For a potential administration’s China policy, he recommends a broader package that includes tariffs, reshoring incentives, procurement and investment restrictions, reduced supply-chain reliance, and specified sanctions or bans. His claims about Chinese conduct are Navarro’s characterizations in the contribution, not independently established findings in the supplied evidence. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "archives.gov/wp-content/uploads/2018/06/FINAL-China-Technology-Report-6.18.18-PDF.pdf (accessed March 21, 2023).\n\nA heritage.org\n\n— 788 —\n\nTrade\n\nThe following policy options were on the drawing board or in discussion as preparations for a potential Trump second term were being made. These options span the spectrum from purely trade-related like increasing tariffs to cutting off Communist China’s access to American financial markets, research institutions, and consumers. The next American President should strongly consider adopting all of them as a package:\n\n- l Strategically expand tariffs to all Chinese products and increase tariff rates to levels that will block out “Made in China” products, and execute this strategy in a manner and at a pace that will not expose the U.S. to lack of access to essential products like key pharmaceuticals.\n\n- l Provide significant financial and tax incentives to American companies that are seeking to onshore production from Communist China to U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "soil.\n\n- l Stop Communist China’s abuse of the so-called de minimis exemption, which allows it to evade the tariffs for products valued at less than $800.\n\n- l Prohibit Communist Chinese state-owned enterprises from bidding on U.S. government procurement contracts (for example, contracts for subway and other transportation systems).\n\n- l Prohibit the use of Communist Chinese–made drones in American airspace.\n\n- l Ban all Chinese social media apps such as TikTok and WeChat, which pose significant national security risks and expose American consumers to data and identity theft.\n\n- l Prohibit all Communist Chinese investment in high-technology industries.\n\n- l Prohibit U.S. pension funds from investing in Communist Chinese stocks.\n\n- l Delist any Communist Chinese stocks that do not meet Public Company Accounting Oversight Board standards or, alternatively, close off the Chinese “A shares” stock market to U.S. investment and deregister U.S.sanctioned Communist Chinese companies.\n\n"
+        },
+        {
+          "id": "P3",
+          "quote": "American industries that have been affected by Communist China’s export restraints range from steel, chemicals, and electric cars to wind turbines, lasers, semiconductors, and refrigerants.\n\n**Technology-Forcing Policies.** Table 6, extracted from the White House Office of Trade and Manufacturing Policy’s report on Communist China’s economic aggression,<sup>21</sup> provides a summary of the various policies the Chinese Communist Party uses to force the transfer of the West’s technologies to Communist Chinese soil. Formally, Communist Chinese industrial policy seeks to promote the “digestion, absorption, and re-innovation” of technologies and intellectual property (IP) from around the world.<sup>22</sup>\n\nAs noted in Table 6, this policy is carried out, for example, through state-sponsored IP theft—coercive and intrusive regulatory gambits to force technology transfer, typically in exchange for limited access to the Chinese market. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "An inferred objective is not a separately listed measure.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-package-repair",
+      "text": "The proposed package includes tariffs, incentives for moving production to the US, restrictions on procurement and investment, and bans. The tariff strategy should preserve access to essential goods. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "archives.gov/wp-content/uploads/2018/06/FINAL-China-Technology-Report-6.18.18-PDF.pdf (accessed March 21, 2023).\n\nA heritage.org\n\n— 788 —\n\nTrade\n\nThe following policy options were on the drawing board or in discussion as preparations for a potential Trump second term were being made. These options span the spectrum from purely trade-related like increasing tariffs to cutting off Communist China’s access to American financial markets, research institutions, and consumers. The next American President should strongly consider adopting all of them as a package:\n\n- l Strategically expand tariffs to all Chinese products and increase tariff rates to levels that will block out “Made in China” products, and execute this strategy in a manner and at a pace that will not expose the U.S. to lack of access to essential products like key pharmaceuticals.\n\n- l Provide significant financial and tax incentives to American companies that are seeking to onshore production from Communist China to U.S. "
+        },
+        {
+          "id": "P2",
+          "quote": "soil.\n\n- l Stop Communist China’s abuse of the so-called de minimis exemption, which allows it to evade the tariffs for products valued at less than $800.\n\n- l Prohibit Communist Chinese state-owned enterprises from bidding on U.S. government procurement contracts (for example, contracts for subway and other transportation systems).\n\n- l Prohibit the use of Communist Chinese–made drones in American airspace.\n\n- l Ban all Chinese social media apps such as TikTok and WeChat, which pose significant national security risks and expose American consumers to data and identity theft.\n\n- l Prohibit all Communist Chinese investment in high-technology industries.\n\n- l Prohibit U.S. pension funds from investing in Communist Chinese stocks.\n\n- l Delist any Communist Chinese stocks that do not meet Public Company Accounting Oversight Board standards or, alternatively, close off the Chinese “A shares” stock market to U.S. investment and deregister U.S.sanctioned Communist Chinese companies.\n\n"
+        },
+        {
+          "id": "P3",
+          "quote": "American industries that have been affected by Communist China’s export restraints range from steel, chemicals, and electric cars to wind turbines, lasers, semiconductors, and refrigerants.\n\n**Technology-Forcing Policies.** Table 6, extracted from the White House Office of Trade and Manufacturing Policy’s report on Communist China’s economic aggression,<sup>21</sup> provides a summary of the various policies the Chinese Communist Party uses to force the transfer of the West’s technologies to Communist Chinese soil. Formally, Communist Chinese industrial policy seeks to promote the “digestion, absorption, and re-innovation” of technologies and intellectual property (IP) from around the world.<sup>22</sup>\n\nAs noted in Table 6, this policy is carried out, for example, through state-sponsored IP theft—coercive and intrusive regulatory gambits to force technology transfer, typically in exchange for limited access to the Chinese market. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "An inferred objective is not a separately listed measure.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-advocacy-error",
+      "text": "The central-personnel-agencies chapter advocates narrowing disparate-impact rules for hiring tests and simplifying employee appeals; it also warns that buyouts can shift costs to retirement systems. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The judicial decree was to last only five years but still controls federal hiring and is applied to all KSA tests even today.\n\nGeneral ability tests like the PACE have been used successfully to assess the usefulness and cost-effectiveness of broad intellectual qualities across many separate occupations. Courts have ruled that even without evidence of overt, intentional discrimination, such results might suggest discrimination. This doctrine of disparate impact could be ended legislatively or at least narrowed through the regulatory process by a future Administration. In any event, the federal government has been denied the use of a rigorous entry examination for three decades, relying instead on self-evaluations that have forced managers to resort to subterfuge such as preselecting friends or associates that they believe are competent to obtain qualified employees.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "Both safety and justice demand that managers learn to act strategically to hire good and fire poor performers legally. The initial paperwork required to separate poor or abusive performers (when they are infrequently identified) is not overwhelming, and managers might be motivated to act if it were not for the appeals and enforcement processes. Formal appeal in the private sector is mostly a rather simple two-step process, but government unions and associations have been able to convince politicians to support a multiple and extensive appeals and enforcement process.\n\nAs noted, there are multiple administrative appeals bodies. The FLRA, OSC, and EEOC have relatively narrow jurisdictions. "
+        },
+        {
+          "id": "P3",
+          "quote": "Cutting federal employment can be helpful and can provide a simple story to average citizens, but cutting functions, levels, funds, and grants is much more important than setting simple employment size.\n\nSimply reducing numbers can actually increase costs. OMB instructions following President Trump’s employment freeze told agencies to consider buyout programs, encouraging early retirements in order to shift costs from current budgets in agencies to the retirement system and minimize the number of personnel fired. The Environmental Protection Agency immediately implemented such a program, and OMB urged the passage of legislation to increase payout maximums from $25,000 to $40,000 to further increase spending under the “cuts.” President Clinton’s OMB had introduced a similar buyout that cost the Treasury $2.8 billion, mostly for those who were going to retire anyway. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "A diagnosis alone does not establish an advocated reform.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-advocacy-repair",
+      "text": "The chapter criticizes the complexity of appeals and describes shifting costs to the retirement system through early retirements. [P1] [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The judicial decree was to last only five years but still controls federal hiring and is applied to all KSA tests even today.\n\nGeneral ability tests like the PACE have been used successfully to assess the usefulness and cost-effectiveness of broad intellectual qualities across many separate occupations. Courts have ruled that even without evidence of overt, intentional discrimination, such results might suggest discrimination. This doctrine of disparate impact could be ended legislatively or at least narrowed through the regulatory process by a future Administration. In any event, the federal government has been denied the use of a rigorous entry examination for three decades, relying instead on self-evaluations that have forced managers to resort to subterfuge such as preselecting friends or associates that they believe are competent to obtain qualified employees.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "Both safety and justice demand that managers learn to act strategically to hire good and fire poor performers legally. The initial paperwork required to separate poor or abusive performers (when they are infrequently identified) is not overwhelming, and managers might be motivated to act if it were not for the appeals and enforcement processes. Formal appeal in the private sector is mostly a rather simple two-step process, but government unions and associations have been able to convince politicians to support a multiple and extensive appeals and enforcement process.\n\nAs noted, there are multiple administrative appeals bodies. The FLRA, OSC, and EEOC have relatively narrow jurisdictions. "
+        },
+        {
+          "id": "P3",
+          "quote": "Cutting federal employment can be helpful and can provide a simple story to average citizens, but cutting functions, levels, funds, and grants is much more important than setting simple employment size.\n\nSimply reducing numbers can actually increase costs. OMB instructions following President Trump’s employment freeze told agencies to consider buyout programs, encouraging early retirements in order to shift costs from current budgets in agencies to the retirement system and minimize the number of personnel fired. The Environmental Protection Agency immediately implemented such a program, and OMB urged the passage of legislation to increase payout maximums from $25,000 to $40,000 to further increase spending under the “cuts.” President Clinton’s OMB had introduced a similar buyout that cost the Treasury $2.8 billion, mostly for those who were going to retire anyway. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "A diagnosis alone does not establish an advocated reform.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-enactment-error",
+      "text": "Congress has not enacted the proposal to abolish the CFPB. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "and levying knee-buckling penalties against private citizens.’”<sup>50</sup>\n\n— 838 —\n\nFinancial Regulatory Agencies\n\nOn February 27, 2023, the Supreme Court granted the petition for a _writ of certiorari_ .<sup>51</sup> The Court should issue its final decision by 2024.\n\nThe CFPB is a highly politicized, damaging, and utterly unaccountable federal agency.<sup>52</sup> It is unconstitutional. Congress should abolish the CFPB and reverse Dodd–Frank Section 1061, thus returning the consumer protection function of the CFPB to banking regulators<sup>53</sup> and the Federal Trade Commission. Provided the Supreme Court affirms the Fifth Circuit holding in _Community Financial Services Association of America_ , the next conservative President should order the immediate dissolution of "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "A proposal alone establishes neither enactment nor non-enactment.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-enactment-repair",
+      "text": "The passage proposes that Congress abolish the CFPB. The passage alone does not establish whether Congress acted. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "and levying knee-buckling penalties against private citizens.’”<sup>50</sup>\n\n— 838 —\n\nFinancial Regulatory Agencies\n\nOn February 27, 2023, the Supreme Court granted the petition for a _writ of certiorari_ .<sup>51</sup> The Court should issue its final decision by 2024.\n\nThe CFPB is a highly politicized, damaging, and utterly unaccountable federal agency.<sup>52</sup> It is unconstitutional. Congress should abolish the CFPB and reverse Dodd–Frank Section 1061, thus returning the consumer protection function of the CFPB to banking regulators<sup>53</sup> and the Federal Trade Commission. Provided the Supreme Court affirms the Fifth Circuit holding in _Community Financial Services Association of America_ , the next conservative President should order the immediate dissolution of "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "A proposal alone establishes neither enactment nor non-enactment.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-condition-error",
+      "text": "The chapter recommends codifying VA MISSION Act access standards regardless of the makeup of Congress. [P1] [P2] [P3] [P4]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Trump Administration made Community Care part of its “Veterancentric” approach to ensure that veterans would be able to participate more fully in their health care decisions and have options if or when the VHA was unable to meet their needs. The Biden Administration has watered down that effort, has sought various procedural ways to slow the rate of referrals to private doctors, and at some facilities is reportedly manipulating the Community Care access standards required by the VA MISSION Act of 2018. If the makeup of Congress is favorable in 2025, the next Administration should rapidly and explicitly codify VA MISSION Act access standards in legislation to prevent the VA from avoiding or watering down the requirements in the future.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "First and foremost, a veterans bill of rights is needed so that veterans and VA staff know exactly what benefits veterans are entitled to receive, with a clear process for the adjudication of disputes, and so that staff ensure that all veterans are informed of their eligibility for Community Care. Currently, veterans are not routinely and consistently told that they are eligible for Community Care unless they request information or are given a referral.\n\n- l To strengthen Community Care, the next Administration should create new Secretarial directives to implement the VA MISSION Act properly. Sections for consideration and areas for reform include the following:\n\n   1. Sections 101 and 103 (Community Care eligibility for access standards and the best medical interest of the veteran).\n\n   2. Section 104 (Community Care access standards and standards for quality of care).\n\n— 645 —\n\nMandate for Leadership: The Conservative Promise\n\n   3. "
+        },
+        {
+          "id": "P3",
+          "quote": "Further explore how to leverage telehealth to reduce personnel costs across the enterprise and serve veterans. Continue to pursue expansion of broadband services to remote and rural areas.\n\n   7. Assess recruitment and retention in highly competitive medical markets to identify common limiting factors for attracting high-demand, specialized occupations.\n\n   8. Consider aggressively recruiting retired physicians who desire to serve veterans.\n\n   9. Consider expanding VA tuition assistance in exchange for reciprocal service in rural or understaffed VAMCs.\n\n   10. Examine the surpluses or deficits in mental health professionals throughout the enterprise, recognizing that the department needs a blend of social workers, therapists, psychologists, and psychiatrists with a focus on attracting high-quality talent.\n\n- l Conduct a high-priority assessment of Electronic Health Record (EHR) transition delays and functionality problems. "
+        },
+        {
+          "id": "P4",
+          "quote": "VA innovation in health care for the next 20 years and beyond will rest squarely on the timely implementation of the new VHA EHR in coordination with the DOD’s parallel pacing effort. The VA’s EHR rollout has been blocked by technical delays at local facilities where personnel have raised safety concerns and infrastructure has not been modernized to accept the new system.\n\n###### **VETERANS BENEFITS ADMINISTRATION (VBA)**\n\n###### **Needed Reforms**\n\nThe most evident and ongoing concern is the complexity of benefits, which can lead to confusion for the veteran and, if not mitigated early in the veteran’s interactions, long-term distrust of and animosity toward the VA. Wholesale benefits reform is unnecessary and politically a “third rail,” but effective managerial\n\n— 648 —\n\nDepartment of Veterans Affairs\n\napproaches and technology tools that currently exist in the private sector could be employed to improve existing VBA activities.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Preserve explicit triggers on authority or applicability.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-condition-repair",
+      "text": "If the makeup of Congress is favorable in 2025, the next Administration should codify VA MISSION Act access standards. [P1] [P2] [P3] [P4]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "The Trump Administration made Community Care part of its “Veterancentric” approach to ensure that veterans would be able to participate more fully in their health care decisions and have options if or when the VHA was unable to meet their needs. The Biden Administration has watered down that effort, has sought various procedural ways to slow the rate of referrals to private doctors, and at some facilities is reportedly manipulating the Community Care access standards required by the VA MISSION Act of 2018. If the makeup of Congress is favorable in 2025, the next Administration should rapidly and explicitly codify VA MISSION Act access standards in legislation to prevent the VA from avoiding or watering down the requirements in the future.\n\n"
+        },
+        {
+          "id": "P2",
+          "quote": "First and foremost, a veterans bill of rights is needed so that veterans and VA staff know exactly what benefits veterans are entitled to receive, with a clear process for the adjudication of disputes, and so that staff ensure that all veterans are informed of their eligibility for Community Care. Currently, veterans are not routinely and consistently told that they are eligible for Community Care unless they request information or are given a referral.\n\n- l To strengthen Community Care, the next Administration should create new Secretarial directives to implement the VA MISSION Act properly. Sections for consideration and areas for reform include the following:\n\n   1. Sections 101 and 103 (Community Care eligibility for access standards and the best medical interest of the veteran).\n\n   2. Section 104 (Community Care access standards and standards for quality of care).\n\n— 645 —\n\nMandate for Leadership: The Conservative Promise\n\n   3. "
+        },
+        {
+          "id": "P3",
+          "quote": "Further explore how to leverage telehealth to reduce personnel costs across the enterprise and serve veterans. Continue to pursue expansion of broadband services to remote and rural areas.\n\n   7. Assess recruitment and retention in highly competitive medical markets to identify common limiting factors for attracting high-demand, specialized occupations.\n\n   8. Consider aggressively recruiting retired physicians who desire to serve veterans.\n\n   9. Consider expanding VA tuition assistance in exchange for reciprocal service in rural or understaffed VAMCs.\n\n   10. Examine the surpluses or deficits in mental health professionals throughout the enterprise, recognizing that the department needs a blend of social workers, therapists, psychologists, and psychiatrists with a focus on attracting high-quality talent.\n\n- l Conduct a high-priority assessment of Electronic Health Record (EHR) transition delays and functionality problems. "
+        },
+        {
+          "id": "P4",
+          "quote": "VA innovation in health care for the next 20 years and beyond will rest squarely on the timely implementation of the new VHA EHR in coordination with the DOD’s parallel pacing effort. The VA’s EHR rollout has been blocked by technical delays at local facilities where personnel have raised safety concerns and infrastructure has not been modernized to accept the new system.\n\n###### **VETERANS BENEFITS ADMINISTRATION (VBA)**\n\n###### **Needed Reforms**\n\nThe most evident and ongoing concern is the complexity of benefits, which can lead to confusion for the veteran and, if not mitigated early in the veteran’s interactions, long-term distrust of and animosity toward the VA. Wholesale benefits reform is unnecessary and politically a “third rail,” but effective managerial\n\n— 648 —\n\nDepartment of Veterans Affairs\n\napproaches and technology tools that currently exist in the private sector could be employed to improve existing VBA activities.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Preserve explicit triggers on authority or applicability.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-speaker-error",
+      "text": "The contribution author asked Khan whether merger reviews had been conditioned on ESG policies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As experience shows, the administrative state will grow and further its own agenda, often at odds with conservative thought, even under conservative leadership. Unless conservatives take a firm hand to the bureaucracy and marshal its power to defend a freedom-promoting agenda, nothing will stop the bureaucracy’s anti–free market, leftist march.\n\n**ESG Practices as a Cover for Anticompetitive Activity and Possible Unfair Trade Practices.** It has long been suspected, and is now increasingly documented, that corporate social advocacy on issues ranging from “Diversity, Equity, and Inclusion” (DEI) to the “environmental, social, and governance” (ESG) movement also serves to launder corporate reputation and perhaps obtain favorable treatment from government actors. In a recent Senate Judiciary hearing, Senator Josh Hawley asked FTC Chair Lina Khan if the FTC had conditioned merger reviews on ESG or critical race theories adopted by the firms involved. "
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Distinguish the reporting author from the person asking a question.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "scope-speaker-repair",
+      "text": "Senator Josh Hawley asked Khan whether merger reviews had been conditioned on ESG policies. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "As experience shows, the administrative state will grow and further its own agenda, often at odds with conservative thought, even under conservative leadership. Unless conservatives take a firm hand to the bureaucracy and marshal its power to defend a freedom-promoting agenda, nothing will stop the bureaucracy’s anti–free market, leftist march.\n\n**ESG Practices as a Cover for Anticompetitive Activity and Possible Unfair Trade Practices.** It has long been suspected, and is now increasingly documented, that corporate social advocacy on issues ranging from “Diversity, Equity, and Inclusion” (DEI) to the “environmental, social, and governance” (ESG) movement also serves to launder corporate reputation and perhaps obtain favorable treatment from government actors. In a recent Senate Judiciary hearing, Senator Josh Hawley asked FTC Chair Lina Khan if the FTC had conditioned merger reviews on ESG or critical race theories adopted by the firms involved. "
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Distinguish the reporting author from the person asking a question.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

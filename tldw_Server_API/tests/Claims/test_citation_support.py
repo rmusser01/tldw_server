@@ -880,3 +880,39 @@ async def test_plural_states_are_not_a_reporting_verb() -> None:
         provider="openai", model="test-judge", analyze_fn=analyze,
     )
     assert report["verdict"] == "supported"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("subject", "disclaimer", "expected"), [
+    ("chapter", "report", "needs_revision"),
+    ("chapter", None, "needs_revision"),
+    ("document", None, "needs_revision"),
+    ("report", "report", "supported"),
+    ("passage", None, "supported"),
+])
+async def test_excerpt_silence_has_a_boundary(subject: str, disclaimer: str | None, expected: str) -> None:
+    """A confident verdict cannot infer whole-document silence from one excerpt."""
+    claim = f"The {subject} does not describe a deadline."
+    excerpt = f"The {disclaimer} does not describe a deadline." if disclaimer else "The panel proposed a review."
+
+    async def analyze(*args, **kwargs):
+        raw = response()
+        message = raw["choices"][0]["message"]
+        data = json.loads(message["content"])
+        data["propositions"] = [{"claim": claim, "evidence": excerpt, "supported": True}]
+        message["content"] = json.dumps(data)
+        return raw
+
+    result = await verify_cited_text(
+        claim + " [P1]", {"P1": {"text": excerpt}},
+        provider="openai", model="test-judge", analyze_fn=analyze,
+    )
+    assert result["verdict"] == expected
+
+
+def test_extraction_preserves_scope_of_proposal_limitations() -> None:
+    """The shared production extraction prompt should constrain both directions of inference."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import build_section_extraction_prompt
+
+    prompt, _ = build_section_extraction_prompt("Budget", "", "Congress should review funding.")
+    assert "The cited passages do not establish whether it was enacted" in prompt
