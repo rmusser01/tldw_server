@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 
 from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
 from ...resource_policy import reject_resource_required, validate_resource_command
+from ...study_anchors import stored_anchor_key
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import PostgresResourceAdmissionStore
 
@@ -300,7 +301,14 @@ def _insert_job(
         ),
     )
     row = cur.fetchone()
-    return _row_to_dict(row) if row else None
+    if row is None:
+        return None
+    job = _row_to_dict(row)
+    key = stored_anchor_key(command.domain, command.job_type, command.payload)
+    if key is not None:
+        cur.execute("UPDATE jobs SET study_anchor_key = %s WHERE id = %s", (key, job["id"]))
+        job["study_anchor_key"] = key
+    return job
 
 
 def _insert_or_lock_idempotent_job(
