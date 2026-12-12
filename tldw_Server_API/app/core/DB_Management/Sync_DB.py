@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import typing
@@ -14,10 +13,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncConflictNotFoundError,
     SyncDatasetNotFoundError,
@@ -112,18 +109,15 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_task_readiness import (
     notes_task_sync_is_ready,
     parse_notes_task_readiness_record,
 )
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 from .backends.base import (
     BackendType,
     DatabaseBackend,
-    DatabaseConfig,
     QueryResult,
 )
 from .backends.base import DatabaseError as BackendDatabaseError
-from .backends.factory import DatabaseBackendFactory
+from .sync_storage_target import SYNC_DB_FILENAME, SyncStorageTarget, sync_storage_target_for_user
 
-SYNC_DB_FILENAME = "Sync_v2.db"
 SYNC_APPLY_STATUSES: set[str] = {
     "pending",
     "applied",
@@ -1569,23 +1563,6 @@ def _bool_from_storage(value: Any) -> bool:
     return bool(value)
 
 
-def _sqlite_path_from_url(database_url: str, default_path: Path) -> Path | str:
-    parsed = urlparse(database_url)
-    raw_path = parsed.path or ""
-    if raw_path in {"/:memory:", ":memory:"}:
-        return ":memory:"
-    if raw_path.startswith("/./"):
-        raw_path = raw_path[1:]
-    if raw_path.startswith("/") and raw_path != "/:memory:":
-        return Path(raw_path)
-    resolved = safe_join(
-        str(default_path.parent),
-        raw_path or default_path.name,
-        error_factory=lambda _exc: SyncStoreError("Sync v2 SQLite URL path escapes default directory"),
-    )
-    return Path(resolved)
-
-
 def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
     """Refuse a sync store that every account would share.
 
@@ -1622,11 +1599,6 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
         "way to separate it. Unset SYNC_V2_DATABASE_URL and SYNC_V2_SQLITE_PATH "
         "to use the per-user database directory."
     )
-
-
-def _default_sync_db_path(user_id: int | str | None) -> Path:
-    user_dir = DatabasePaths.get_user_base_directory(user_id)
-    return user_dir / SYNC_DB_FILENAME
 
 
 def _first(result: QueryResult) -> dict[str, Any] | None:
@@ -2496,63 +2468,16 @@ class SyncDatabase:
         *,
         sqlite_path: str | Path | None = None,
         user_id: int | str | None = None,
+        storage_target: SyncStorageTarget | None = None,
     ) -> None:
         if backend is not None:
             self.backend = backend
         else:
-            self.backend = DatabaseBackendFactory.create_backend(
-                self._build_config(sqlite_path=sqlite_path, user_id=user_id)
-            )
+            target = storage_target or sync_storage_target_for_user(user_id, sqlite_path)
+            if user_id is not None and target.configured:
+                _reject_shared_sync_store_in_multi_user_mode(target.location)
+            self.backend = target.open_backend()
         self.ensure_schema()
-
-    def _build_config(
-        self,
-        *,
-        sqlite_path: str | Path | None,
-        user_id: int | str | None,
-    ) -> DatabaseConfig:
-        default_path = _default_sync_db_path(user_id)
-        custom_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
-        custom_path = sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
-
-        if user_id is not None and (custom_url or custom_path):
-            _reject_shared_sync_store_in_multi_user_mode(custom_url or str(custom_path))
-
-        if custom_url:
-            parsed = urlparse(custom_url)
-            scheme = (parsed.scheme or "").lower().split("+", 1)[0]
-            if scheme in {"postgres", "postgresql"}:
-                return DatabaseConfig(
-                    backend_type=BackendType.POSTGRESQL,
-                    connection_string=custom_url,
-                    pg_host=parsed.hostname or "localhost",
-                    pg_port=int(parsed.port or 5432),
-                    pg_database=(parsed.path or "/").lstrip("/") or None,
-                    pg_user=parsed.username or None,
-                    pg_password=parsed.password or None,
-                )
-            if scheme in {"sqlite", "file", ""}:
-                sqlite_target = _sqlite_path_from_url(custom_url, default_path)
-                return DatabaseConfig(
-                    backend_type=BackendType.SQLITE,
-                    sqlite_path=str(sqlite_target),
-                )
-            raise SyncStoreError(
-                f"Unsupported SYNC_V2_DATABASE_URL scheme for Sync v2: {scheme}"
-            )
-
-        if custom_path:
-            return DatabaseConfig(
-                backend_type=BackendType.SQLITE,
-                sqlite_path=str(custom_path),
-            )
-
-        # lgtm[py/path-injection] default_path is built under the normalized per-user database root.
-        default_path.parent.mkdir(parents=True, exist_ok=True)
-        return DatabaseConfig(
-            backend_type=BackendType.SQLITE,
-            sqlite_path=str(default_path),
-        )
 
     @property
     def backend_type(self) -> BackendType | None:

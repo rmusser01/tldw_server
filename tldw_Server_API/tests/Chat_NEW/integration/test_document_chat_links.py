@@ -39,12 +39,8 @@ def activate_document_sync_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     service = SimpleNamespace(store=SimpleNamespace(list_datasets_for_user=lambda _: [dataset]))
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_storage_exists_for_user",
-        lambda user_id: user_id == "1",
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Sync.v2.factory.sync_v2_service_for_user",
-        lambda _: service,
+        "tldw_Server_API.app.core.Sync.v2.factory.existing_sync_v2_service_for_user",
+        lambda user_id: service if user_id == "1" else None,
     )
 
 

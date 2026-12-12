@@ -927,11 +927,11 @@ def stable_server_origin_envelope_id(
 def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
     """Return the active personal service, preserving lookup failures."""
 
-    from .factory import sync_v2_service_for_user, sync_v2_storage_exists_for_user
+    from .factory import existing_sync_v2_service_for_user
 
-    if not sync_v2_storage_exists_for_user(user_id):
+    service = existing_sync_v2_service_for_user(user_id)
+    if service is None:
         return None
-    service = sync_v2_service_for_user(user_id)
     for dataset in service.store.list_datasets_for_user(user_id):
         if (
             dataset.scope_type == "personal"

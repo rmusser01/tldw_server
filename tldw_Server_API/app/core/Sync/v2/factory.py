@@ -8,19 +8,17 @@ import os
 from base64 import urlsafe_b64encode
 from collections.abc import Mapping
 from functools import lru_cache
-from pathlib import Path
-from urllib.parse import urlparse
+from threading import RLock
 
+from cachetools import LRUCache, cached
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.DB_Management.db_path_utils import (
-    DatabasePaths,
-    _resolve_user_id_for_storage,
-)
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
-from tldw_Server_API.app.core.DB_Management.Sync_DB import SYNC_DB_FILENAME, SyncDatabase
+from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.DB_Management.sync_storage_target import SyncStorageTarget, sync_storage_target_for_user
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
@@ -33,7 +31,6 @@ from tldw_Server_API.app.core.Personalization.personal_context_repository import
 from tldw_Server_API.app.core.Personalization.personal_context_service import (
     PersonalContextService,
 )
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 from .adapters import StaticSyncAdapter, SyncAdapterRegistry
 from .blob_store import LocalSyncBlobStore
@@ -128,11 +125,18 @@ def default_sync_v2_registry() -> SyncAdapterRegistry:
 def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
     """Build a Sync v2 service for a user using cached storage wiring."""
 
-    store = _sync_v2_store_for_user(
-        user_id,
-        os.getenv("SYNC_V2_DATABASE_URL", "").strip(),
-        os.getenv("SYNC_V2_SQLITE_PATH", "").strip(),
-    )
+    target = sync_storage_target_for_user(user_id)
+    if target.in_memory:
+        # Serialize the first publication so simultaneous callers share one live private database.
+        with _sync_store_lock:
+            store = _sync_v2_store_for_user(user_id, target)
+    else:
+        store = _sync_v2_store_for_user(user_id, target)
+    return _service_from_store(user_id, store)
+
+
+def _service_from_store(user_id: str, store: SyncV2Store) -> SyncV2Service:
+    """Compose the service around the store retained by this request."""
     note_db = _chacha_notes_db_for_user(user_id)
     adapters = default_sync_v2_registry()
     settings = _sync_v2_settings_from_env()
@@ -417,28 +421,41 @@ def _personal_context_service_for_user(user_id: str) -> PersonalContextService:
     return PersonalContextService(PersonalContextRepository(database))
 
 
+_sync_stores: LRUCache = LRUCache(maxsize=256)
+_sync_store_lock = RLock()
+
+
+def _sync_store_key(user_id: str, target: SyncStorageTarget) -> tuple[str, SyncStorageTarget]:
+    return user_id, target
+
+
+@cached(cache=_sync_stores, key=_sync_store_key, lock=_sync_store_lock, info=True)
+def _sync_v2_store_for_user(user_id: str, target: SyncStorageTarget) -> SyncV2Store:
+    """Cache initialized stores and expose the hit counts used by Sync certification."""
+    return SyncV2Store(SyncDatabase(user_id=user_id, storage_target=target))
+
+
 def sync_v2_storage_exists_for_user(user_id: str) -> bool:
-    """Return whether durable Sync v2 storage already exists for a user."""
-
-    database_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
-    sqlite_path = os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
-    default_path = _default_sync_v2_path_for_user(user_id)
-    if database_url:
-        return _sync_v2_database_url_exists(database_url, default_path)
-    if sqlite_path:
-        return _sync_v2_sqlite_path_exists(sqlite_path)
-    # lgtm[py/path-injection]: default_path is built from a normalized Sync v2 user ID.
-    return default_path.exists()
+    """Probe the persistent target or active memory cache without initializing either."""
+    target = sync_storage_target_for_user(user_id)
+    if target.in_memory:
+        with _sync_store_lock:
+            return _sync_store_key(user_id, target) in _sync_stores
+    return target.available()
 
 
-@lru_cache(maxsize=256)
-def _sync_v2_store_for_user(
-    user_id: str,
-    database_url: str,
-    sqlite_path: str,
-) -> SyncV2Store:
-    del database_url, sqlite_path
-    return SyncV2Store(SyncDatabase(user_id=user_id))
+def existing_sync_v2_service_for_user(user_id: str) -> SyncV2Service | None:
+    """Keep a live memory store through composition even if another request evicts it."""
+    target = sync_storage_target_for_user(user_id)
+    if target.in_memory:
+        with _sync_store_lock:
+            if _sync_store_key(user_id, target) not in _sync_stores:
+                return None
+            store = _sync_v2_store_for_user(user_id, target)
+        return _service_from_store(user_id, store)
+    if not target.available():
+        return None
+    return _service_from_store(user_id, _sync_v2_store_for_user(user_id, target))
 
 
 @lru_cache(maxsize=256)
@@ -530,65 +547,9 @@ def _workspace_access_checker(user_id: str, workspace_id: str, permission: str) 
     return _chacha_notes_db_for_user(user_id).workspace_store.get_workspace(workspace_id) is not None
 
 
-def _default_sync_v2_path_for_user(user_id: str) -> Path:
-    base_dir = DatabasePaths.resolve_user_db_base_dir()
-    safe_user_id = _resolve_user_id_for_storage(user_id)
-    user_dir = safe_join(
-        str(base_dir),
-        safe_user_id,
-        error_factory=lambda _exc: ValueError("Sync v2 user path escapes base directory"),
-    )
-    if user_dir is None:
-        raise ValueError("Sync v2 user path escapes base directory")
-    db_path = safe_join(
-        user_dir,
-        SYNC_DB_FILENAME,
-        error_factory=lambda _exc: ValueError("Sync v2 DB path escapes user directory"),
-    )
-    if db_path is None:
-        raise ValueError("Sync v2 DB path escapes user directory")
-    return Path(db_path)
-
-
-def _sync_v2_database_url_exists(database_url: str, default_path: Path) -> bool:
-    parsed = urlparse(database_url)
-    scheme = (parsed.scheme or "").lower().split("+", 1)[0]
-    if scheme in {"postgres", "postgresql"}:
-        return True
-    if scheme in {"sqlite", "file", ""}:
-        # lgtm[py/path-injection]: SQLite URL paths are resolved under default_path.parent unless absolute/admin configured.
-        return _sync_v2_sqlite_url_path(database_url, default_path).exists()
-    return True
-
-
-def _sync_v2_sqlite_path_exists(sqlite_path: str) -> bool:
-    if sqlite_path == ":memory:":
-        return True
-    # lgtm[py/path-injection] SYNC_V2_SQLITE_PATH is an administrator-controlled configuration path.
-    return Path(sqlite_path).expanduser().exists()
-
-
-def _sync_v2_sqlite_url_path(database_url: str, default_path: Path) -> Path:
-    parsed = urlparse(database_url)
-    raw_path = parsed.path or ""
-    if raw_path in {"/:memory:", ":memory:"}:
-        return Path(":memory:")
-    if raw_path.startswith("/./"):
-        raw_path = raw_path[1:]
-    if raw_path.startswith("/") and raw_path != "/:memory:":
-        return Path(raw_path)
-    resolved = safe_join(
-        str(default_path.parent),
-        raw_path or default_path.name,
-        error_factory=lambda _exc: ValueError("Sync v2 SQLite URL path escapes default directory"),
-    )
-    if resolved is None:
-        raise ValueError("Sync v2 SQLite URL path escapes default directory")
-    return Path(resolved)
-
-
 __all__ = [
     "default_sync_v2_registry",
     "sync_v2_service_for_user",
     "sync_v2_storage_exists_for_user",
+    "existing_sync_v2_service_for_user",
 ]
