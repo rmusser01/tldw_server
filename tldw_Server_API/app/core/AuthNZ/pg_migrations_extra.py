@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.exceptions import (
 from .database import DatabasePool, get_db_pool
 from .exceptions import DatabaseError as AuthNZDatabaseError
 from .exceptions import TransactionError
+from .pg_setup_scope import current_pg_setup
 from .postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
     ensure_postgres_user_timestamp_timezones_on_connection,
@@ -3874,8 +3875,15 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
     not yet run dedicated migrations for these tables.
     """
     db_pool = pool or await get_db_pool()
-    if getattr(db_pool, "pool", None) is None:
+    physical_pool = getattr(db_pool, "pool", None)
+    if physical_pool is None:
         return False
+    setup = current_pg_setup()
+    if setup is not None:
+        if setup.ready_pool is physical_pool:
+            return True
+        setup.ready_pool = None
+
     try:
         async with db_pool.transaction() as conn:
             for sql, params in _CREATE_AUTHNZ_CORE_TABLES:
@@ -3918,6 +3926,9 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
 
     if not await ensure_mcp_prompt_read_permission_pg(db_pool):
         return False
+
+    if setup is not None and db_pool.pool is physical_pool:
+        setup.ready_pool = physical_pool
 
     logger.info(
         "Ensured PostgreSQL AuthNZ core tables "
