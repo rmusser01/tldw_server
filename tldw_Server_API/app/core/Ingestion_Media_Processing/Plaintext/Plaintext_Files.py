@@ -34,7 +34,11 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
 )
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
+    SummaryProviderError,
+    analyze,
+    summary_failure_code,
+)
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
 
@@ -522,11 +526,9 @@ def process_document_content( # Renamed from _process_single_document for clarit
                             custom_prompt_arg=custom_prompt,
                             api_key=None,
                             system_message=system_prompt,
-                            temp=None,
+                            raise_on_error=True,
                             recursive_summarization=False,
                         )
-                        if isinstance(analysis_text_for_chunk, str) and analysis_text_for_chunk.strip().lower().startswith("error:"):
-                            raise ValueError(analysis_text_for_chunk.strip().split(":", 1)[1].strip())
                         if analysis_text_for_chunk and isinstance(analysis_text_for_chunk, str) and analysis_text_for_chunk.strip():
                             chunk_summaries.append(analysis_text_for_chunk)
                             current_chunk_metadata['analysis'] = analysis_text_for_chunk # Store analysis in chunk metadata
@@ -534,10 +536,9 @@ def process_document_content( # Renamed from _process_single_document for clarit
                             current_chunk_metadata['analysis'] = None
                             result["warnings"].append(f"Analysis failed for chunk {i+1}: provider returned no analysis.")
                             logging.debug(f"Analysis yielded empty result for chunk {i+1}/{len(processed_chunks)} of {doc_path}.")
-                    except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as summ_err:
-                        logging.warning(f"Analysis failed for chunk {i+1}/{len(processed_chunks)} of {doc_path}: {summ_err}", exc_info=False)
+                    except (SummaryProviderError, *_PLAINTEXT_NONCRITICAL_EXCEPTIONS) as exc:
                         current_chunk_metadata['analysis'] = None
-                        result["warnings"].append(f"Analysis failed for chunk {i+1}: {str(summ_err)}")
+                        result["warnings"].append(f"Analysis failed for chunk {i+1}: {summary_failure_code(exc)}")
 
                 # Create a new chunk dict with updated metadata to avoid modifying list while iterating if not careful
                 updated_chunk_data = {'text': chunk_text_to_analyze, 'metadata': current_chunk_metadata}
@@ -557,11 +558,9 @@ def process_document_content( # Renamed from _process_single_document for clarit
                              custom_prompt_arg=custom_prompt or "Provide a concise overall summary of the following text sections.",
                              api_key=None,
                              system_message=system_prompt,
-                             temp=None,
+                             raise_on_error=True,
                              recursive_summarization=False, # Final pass
                          )
-                         if isinstance(final_analysis_text, str) and final_analysis_text.strip().lower().startswith("error:"):
-                             raise ValueError(final_analysis_text.strip().split(":", 1)[1].strip())
                          if not final_analysis_text or not final_analysis_text.strip():
                             logging.warning(f"Recursive analysis for {doc_path} yielded empty result. Falling back to joined summaries.")
                             final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
@@ -569,8 +568,8 @@ def process_document_content( # Renamed from _process_single_document for clarit
                          else:
                              log_counter("document_recursive_analysis_success", labels={"file_path": str(doc_path)})
 
-                    except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as rec_summ_err:
-                         logging.error(f"Recursive analysis failed for {doc_path}: {rec_summ_err}", exc_info=True)
+                    except (SummaryProviderError, *_PLAINTEXT_NONCRITICAL_EXCEPTIONS) as exc:
+                         rec_summ_err = summary_failure_code(exc)
                          final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive analysis failed: {str(rec_summ_err)}")
                          log_counter("document_recursive_analysis_error", labels={"file_path": str(doc_path), "error": str(rec_summ_err)})
