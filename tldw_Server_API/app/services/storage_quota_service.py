@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     DEFAULT_HARD_LIMIT_PCT,
     DEFAULT_SOFT_LIMIT_PCT,
     AuthnzStorageQuotasRepo,
+    evaluate_storage_allocation,
 )
 
 #
@@ -929,11 +930,8 @@ class StorageQuotaService:
         has_team_quota = True
         if team_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, team_id=team_id
-            )
-            has_team_quota = can_allocate
             team_info = await repo.check_quota_status(team_id=team_id)
+            has_team_quota, reason = evaluate_storage_allocation(team_info, new_bytes)
             team_info["reason"] = reason
 
         # Check org quota if applicable
@@ -941,11 +939,8 @@ class StorageQuotaService:
         has_org_quota = True
         if org_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, org_id=org_id
-            )
-            has_org_quota = can_allocate
             org_info = await repo.check_quota_status(org_id=org_id)
+            has_org_quota, reason = evaluate_storage_allocation(org_info, new_bytes)
             org_info["reason"] = reason
 
         # Combined check
@@ -1338,14 +1333,18 @@ class StorageQuotaService:
     ) -> list[dict[str, Any]]:
         """Reread the same authorized IDs after locking all quota owners in stable order."""
         selected = {int(record["id"]): record for record in file_records if record.get("id")}
-        current = {}
-        for file_id, selected_record in sorted(selected.items()):
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
-            if record["user_id"] != selected_record["user_id"]:
+
+        async def read_records(ids: list[int]) -> dict[int, dict[str, Any]]:
+            """Fetch each snapshot in one query, including the single-record paths."""
+            if len(ids) == 1:
+                record = await files_repo.get_file_by_id(ids[0])
+                return {ids[0]: record} if record is not None else {}
+            return {row["id"]: row for row in await files_repo.get_files_by_ids(ids)}
+
+        current = await read_records(sorted(selected))
+        for file_id, record in current.items():
+            if record["user_id"] != selected[file_id]["user_id"]:
                 raise StorageError("generated_file_owner_changed")
-            current[file_id] = record
         if not current:
             return []
         users = sorted({int(record["user_id"]) for record in current.values()})
@@ -1358,10 +1357,9 @@ class StorageQuotaService:
         for team_id in teams:
             await files_repo.lock_quota_scopes(user_id=users[0], org_id=None, team_id=team_id)
         locked = []
-        for file_id, previous in current.items():
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
+        refreshed = await read_records(sorted(current))
+        for file_id, record in sorted(refreshed.items()):
+            previous = current[file_id]
             if any(record.get(field) != previous.get(field) for field in ("user_id", "org_id", "team_id")):
                 raise StorageError("generated_file_quota_scope_changed")
             locked.append(record)
