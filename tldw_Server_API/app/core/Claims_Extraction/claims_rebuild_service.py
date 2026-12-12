@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sqlite3
 import threading
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from queue import Empty, Queue
@@ -23,6 +26,7 @@ from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 
@@ -30,6 +34,7 @@ _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    DatabaseError,
     LookupError,
     OSError,
     RuntimeError,
@@ -55,9 +60,11 @@ class ClaimsRebuildTask:
     owner_user_id: int | str | None = None
 
 
-def _claims_monitoring_system_user_id() -> int:
+def get_claims_monitoring_system_user_id() -> int:
+    """Use the same configured health database for rebuild writers and readers."""
+    key = "CLAIMS_MONITORING_SYSTEM_USER_ID"
     try:
-        return int(settings.get("CLAIMS_MONITORING_SYSTEM_USER_ID", 0))
+        return int(os.environ.get(key, settings.get(key, 0)))
     except (TypeError, ValueError):
         return 0
 
@@ -138,36 +145,36 @@ class ClaimsRebuildService:
     def __init__(self, worker_threads: int = 1):
         self._queue: Queue[ClaimsRebuildTask] = Queue()
         self._threads: list[threading.Thread] = []
+        self._threads_lock = threading.Lock()
         self._stop = threading.Event()
         self._worker_threads = max(1, int(worker_threads))
         # Stats
+        self._pending: Counter[tuple[str, int]] = Counter()
         self._stats_lock = threading.Lock()
         self._stats = {"enqueued": 0, "processed": 0, "failed": 0}
         self._last_heartbeat_ts = 0.0
         self._last_processed_ts = 0.0
         self._last_failure: dict[str, Any] | None = None
         self._last_health_persist_ts = 0.0
-        self._last_health_persist_queue: int | None = None
+        self._health_lock = threading.Lock()
         self._health_db_initialized = False
 
     def start(self) -> None:
-        if self._threads:
-            return
-        for i in range(self._worker_threads):
-            t = threading.Thread(target=self._worker_loop, name=f"claims-rebuild-{i}", daemon=True)
-            t.start()
-            self._threads.append(t)
+        with self._threads_lock:
+            self._stop.clear()
+            for i in range(len(self._threads), self._worker_threads):
+                worker = threading.Thread(target=self._worker_loop, name=f"claims-rebuild-{i}", daemon=True)
+                worker.start()
+                self._threads.append(worker)
         logger.info(f"ClaimsRebuildService started with {self._worker_threads} thread(s)")
 
     def stop(self) -> None:
-        self._stop.set()
-        for _ in self._threads:
-            self._queue.put_nowait(ClaimsRebuildTask(media_id=-1, db_path=""))
-        for t in self._threads:
+        with self._threads_lock:
+            self._stop.set()
+            workers = self._threads.copy()
+        for t in workers:
             with contextlib.suppress(_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS):
                 t.join(timeout=1.0)
-        self._threads.clear()
-        self._stop.clear()
         stats = self.get_stats()
         logger.info(
             "ClaimsRebuildService stopped (enqueued={enq}, processed={proc}, failed={fail}, queue_len={q})",
@@ -178,23 +185,46 @@ class ClaimsRebuildService:
         )
 
     def submit(self, media_id: int, db_path: str, owner_user_id: int | str | None = None) -> None:
-        self._queue.put_nowait(
-            ClaimsRebuildTask(media_id=int(media_id), db_path=str(db_path), owner_user_id=owner_user_id)
-        )
+        """Submit an explicit rebuild, including follow-ups to an active extraction."""
+        self._enqueue_batch([media_id], db_path, owner_user_id, scheduled=False)
+
+    def submit_scheduled_batch(
+        self, media_ids: Sequence[int], *, db_path: str, owner_user_id: int | str | None
+    ) -> None:
+        """Queue scheduled IDs once across overlapping scans and in-flight work."""
+        self._enqueue_batch(media_ids, db_path, owner_user_id, scheduled=True)
+
+    def _enqueue_batch(
+        self, media_ids: Sequence[int], db_path: str, owner_user_id: int | str | None, *, scheduled: bool
+    ) -> None:
+        path = ":memory:" if str(db_path) == ":memory:" else os.path.realpath(db_path)
+        tasks = [ClaimsRebuildTask(int(media_id), path, owner_user_id) for media_id in media_ids]
+        accepted = 0
         with self._stats_lock:
-            self._stats["enqueued"] += 1
-        record_claims_rebuild_metrics(queue_size=self._queue.qsize())
-        self._persist_health()
+            for task in tasks:
+                key = (path, task.media_id)
+                if scheduled and key in self._pending:
+                    continue
+                self._queue.put_nowait(task)
+                self._pending[key] += 1
+                accepted += 1
+            self._stats["enqueued"] += accepted
+        if accepted:
+            record_claims_rebuild_metrics(queue_size=self._queue.qsize())
+            self._persist_health(force=scheduled)
 
     def _persist_health(self, *, force: bool = False) -> None:
-        now = time.time()
-        queue_size = self._queue.qsize()
-        if not force:
-            if self._last_health_persist_queue == queue_size and (now - self._last_health_persist_ts) < 5.0:
+        # Serialize the snapshot with the write so an older writer cannot finish last.
+        with self._health_lock:
+            now = time.monotonic()
+            if not force and now - self._last_health_persist_ts < 5.0:
                 return
-        self._last_health_persist_ts = now
-        self._last_health_persist_queue = queue_size
-        user_id = _claims_monitoring_system_user_id()
+            self._last_health_persist_ts = now
+            self._write_health()
+
+    def _write_health(self) -> None:
+        queue_size = self._queue.qsize()
+        user_id = get_claims_monitoring_system_user_id()
         db_path = None
         try:
             db_path = get_user_media_db_path(user_id)
@@ -211,19 +241,17 @@ class ClaimsRebuildService:
             ) as db:
                 if should_initialize:
                     self._health_db_initialized = True
-                last_failure_reason = None
-                last_failure_at = None
-                if self._last_failure:
-                    last_failure_reason = self._last_failure.get("error")
-                    last_failure_at = _format_timestamp(self._last_failure.get("timestamp"))
+                with self._stats_lock:
+                    failure = self._last_failure or {}
+                    last_processed = self._last_processed_ts
                 db.upsert_claims_monitoring_health(
                     user_id=str(user_id),
                     queue_size=queue_size,
                     worker_count=self.get_worker_count(),
                     last_worker_heartbeat=_format_timestamp(self._last_heartbeat_ts),
-                    last_processed_at=_format_timestamp(self._last_processed_ts) if self._last_processed_ts else None,
-                    last_failure_at=last_failure_at,
-                    last_failure_reason=last_failure_reason,
+                    last_processed_at=_format_timestamp(last_processed),
+                    last_failure_at=_format_timestamp(failure.get("timestamp")),
+                    last_failure_reason=failure.get("error"),
                 )
         except _CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS as exc:
             if should_initialize and not self._health_db_initialized:
@@ -232,17 +260,20 @@ class ClaimsRebuildService:
                 logger.debug("Claims rebuild health persistence failed: {}", exc)
 
     def _worker_loop(self) -> None:
-        while not self._stop.is_set():
+        while True:
+            with self._threads_lock:
+                if self._stop.is_set():
+                    # A slow extraction can outlive stop()'s bounded join. Restart
+                    # reuses it until it retires here, preserving the worker limit.
+                    self._threads.remove(threading.current_thread())
+                    break
             self._touch_heartbeat()
             try:
                 task = self._queue.get(timeout=0.5)
             except Empty:
                 continue
-            if task.media_id < 0:
-                # sentinel
-                self._queue.task_done()
-                continue
             start_time = time.time()
+            failed = False
             try:
                 logger.debug(
                     "Processing claims rebuild task media_id={mid}, queue_size={qsize}",
@@ -252,13 +283,12 @@ class ClaimsRebuildService:
                 self._process_task(task)
                 with self._stats_lock:
                     self._stats["processed"] += 1
-                self._last_processed_ts = time.time()
+                    self._last_processed_ts = time.time()
                 record_claims_rebuild_metrics(
                     processed=1,
                     duration_s=time.time() - start_time,
                     queue_size=self._queue.qsize(),
                 )
-                self._persist_health()
             # A quota refusal fails this task only; uncaught, it would end the worker thread.
             except (*_CLAIMS_REBUILD_NONCRITICAL_EXCEPTIONS, LLMQuotaExceededError, LLMPolicyRefusal) as e:
                 if isinstance(e, (LLMQuotaExceededError, LLMPolicyRefusal)):
@@ -268,21 +298,31 @@ class ClaimsRebuildService:
                 else:
                     error = str(e)
                     logger.error(f"Claims rebuild failed for media_id={task.media_id}: {e}")
+                failed = True
                 with self._stats_lock:
                     self._stats["failed"] += 1
-                self._last_failure = {
-                    "media_id": task.media_id,
-                    "error": error,
-                    "timestamp": time.time(),
-                }
+                    self._last_failure = {
+                        "media_id": task.media_id,
+                        "error": error,
+                        "timestamp": time.time(),
+                    }
                 record_claims_rebuild_metrics(
                     failed=1,
                     duration_s=time.time() - start_time,
                     queue_size=self._queue.qsize(),
                 )
-                self._persist_health(force=True)
             finally:
-                self._queue.task_done()
+                key = (task.db_path, task.media_id)
+                with self._stats_lock:
+                    self._pending[key] -= 1
+                    if not self._pending[key]:
+                        del self._pending[key]
+                    drained = not self._pending
+                try:
+                    self._persist_health(force=failed or drained)
+                finally:
+                    self._queue.task_done()
+        self._persist_health(force=True)
 
     def _process_task(self, task: ClaimsRebuildTask) -> None:
         with llm_call_root(task.owner_user_id):
@@ -296,7 +336,8 @@ class ClaimsRebuildService:
         return self._queue.qsize()
 
     def get_worker_count(self) -> int:
-        return len(self._threads)
+        with self._threads_lock:
+            return len(self._threads)
 
     def get_health(self) -> dict[str, Any]:
         return {
@@ -315,11 +356,14 @@ class ClaimsRebuildService:
 
 # Module-level singleton for convenience
 _service_singleton: ClaimsRebuildService | None = None
+_singleton_lock = threading.Lock()
 
 
 def get_claims_rebuild_service() -> ClaimsRebuildService:
     global _service_singleton
-    if _service_singleton is None:
-        _service_singleton = ClaimsRebuildService(worker_threads=1)
-        _service_singleton.start()
-    return _service_singleton
+    with _singleton_lock:
+        if _service_singleton is None:
+            service = ClaimsRebuildService(worker_threads=1)
+            service.start()
+            _service_singleton = service
+        return _service_singleton

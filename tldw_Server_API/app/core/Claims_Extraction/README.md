@@ -58,6 +58,18 @@ label `nei`. Document-only verification without evidence returns `citation_not_f
 - Notification list and digest pages show the newest visible workspace notifications first. Higher IDs come first when timestamps tie. Reviewers see notifications addressed to them or to one of their review groups. Platform administrators can see every notification in the selected workspace. Digest counts and acknowledgments cover the returned page.
 - Embeddings/Chroma support semantic claim clustering and refresh flows.
 
+## Scheduled rebuilds
+
+Each interval queues up to 25 eligible media items for the configured default user.
+The scan advances by media ID and wraps after its last page. Restarting the
+scheduler starts a fresh sweep. A scheduled scan skips items already queued or
+running in the same process. An explicit rebuild can still request a follow-up
+pass during extraction.
+
+The service persists one health snapshot per accepted scheduled batch. Workers
+also flush health on failure, when the queue drains, and on exit. Configure
+`CLAIMS_MONITORING_SYSTEM_USER_ID` with a positive user ID for persisted health.
+
 ## Provider execution
 
 APS extraction admits each sentence window against the shared provider pool,
