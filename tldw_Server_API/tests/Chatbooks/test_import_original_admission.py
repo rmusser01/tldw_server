@@ -1101,13 +1101,32 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
     )
     assert versions.update_metadata(media_id, {"library_tag": "reading"}, version_number=2)
     edits = {"title": "A new library title"}
-    reprocessed = case in {
+    historical = case == "metadata_evolved_historical_unbound"
+    chunk_cleanup = case.startswith("metadata_evolved_chunk_")
+    reprocessed = historical or case in {
         "metadata_evolved_reprocess", "metadata_evolved_replaced_structure", "metadata_evolved_stale_chunks",
     }
     if reprocessed:
         edits["content"] = "Processed library text for the retained original. A second sentence remains searchable."
     media_db.apply_media_item_update(media_id=media_id, fields=edits)
     media = media_db.get_media_by_id(media_id)
+
+    if historical:
+        old_chunks = [{
+            "chunk_text": "An earlier library chunk.",
+            "chunk_index": 0,
+            "metadata": {
+                "source_chat_id": chat_fields["source_chat_id"],
+                "detail": {"source_message_id": chat_fields["source_message_id"], "note": "Preserve the note"},
+            },
+        }]
+        media_db.process_unvectorized_chunks(media_id, old_chunks)
+        # The same journal order can come from two separate transactions.
+        media_db.update_media_reprocess_state(media_id, chunking_status="completed", reset_vector_processing=False)
+        [prior_chunk] = [
+            event for event in media_db.get_sync_log_entries() if event["entity"] == "UnvectorizedMediaChunks"
+        ]
+        assert json.loads(prior_chunk["payload"]["metadata"]) == old_chunks[0]["metadata"]
 
     if reprocessed:
         monkeypatch.setattr(config, "rag_enable_structure_index", lambda: True)
@@ -1125,11 +1144,21 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
     if case == "metadata_evolved_stale_chunks":
         # A state update alone does not prove that it published the retained chunks.
         media_db.update_media_reprocess_state(media_id, chunking_status="completed", reset_vector_processing=False)
-    if case == "metadata_evolved_residual_chunk":
+    if chunk_cleanup:
+        section_path = ["Library heading"]
+        if case == "metadata_evolved_chunk_structure":
+            section_path = [{"source_chat_id": chat_fields["source_chat_id"]}]
+        expected_chunk_metadata = {
+            "section_path": section_path,
+            "notes": {"source_chat_id": "Independently entered source", "rating": 5},
+        }
         media_db.update_media_reprocess_state(
             media_id, chunking_status="completed", reset_vector_processing=False,
             source_revision=(media["uuid"], media["version"]),
-            replacement_chunks=[{"chunk_text": "Independent chunk text", "chunk_index": 0, "metadata": chat_fields}],
+            replacement_chunks=[{
+                "chunk_text": "Independent chunk text", "chunk_index": 0, "start_char": 0, "end_char": 22,
+                "metadata": {**expected_chunk_metadata, **chat_fields},
+            }],
         )
 
     def chunks():
@@ -1152,11 +1181,28 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
 
     retained_chunks = chunks()
     retained_structure = structure()
-    if reprocessed or case == "metadata_evolved_residual_chunk":
+    if reprocessed or chunk_cleanup:
         assert retained_chunks
     if reprocessed:
         assert "Processed library text" in " ".join(chunk["chunk_text"] for chunk in retained_chunks)
         assert retained_structure
+    if historical:
+        assert prior_chunk["entity_uuid"] not in {chunk["uuid"] for chunk in retained_chunks}
+    if chunk_cleanup:
+        [live_chunk] = retained_chunks
+        [chunk_creation] = [
+            event for event in media_db.get_sync_log_entries() if event["entity_uuid"] == live_chunk["uuid"]
+        ]
+        assert retained_structure
+    if case == "metadata_evolved_chunk_duplicate_key":
+        with media_db.transaction() as conn:
+            raw = conn.execute(
+                "SELECT payload FROM sync_log WHERE change_id=?", (chunk_creation["change_id"],),
+            ).fetchone()["payload"]
+            ambiguous_payload = '{"chunk_text":"Earlier independent text",' + raw[1:]
+            conn.execute(
+                "UPDATE sync_log SET payload=? WHERE change_id=?", (ambiguous_payload, chunk_creation["change_id"]),
+            )
     latest = get_document_version(media_db, media_id)["version_number"]
     prior = [get_document_version(media_db, media_id, version_number=i) for i in range(1, latest + 1)]
     uuids = {item["uuid"] for item in prior}
@@ -1167,16 +1213,26 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
     receipt = await _accepted(setup, "evolved-openwebui-metadata")
     epoch = await ensure_chat_erasure_binding(receipt)
 
-    if case in {"metadata_evolved_replaced_structure", "metadata_evolved_stale_chunks"}:
+    if case in {
+        "metadata_evolved_replaced_structure", "metadata_evolved_stale_chunks",
+        "metadata_evolved_chunk_structure", "metadata_evolved_chunk_duplicate_key",
+    }:
         with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
             await _drive_to(receipt, epoch, "reopened")
         assert await resolve_chat_erasure_outcome(receipt) is None
         assert prior == [get_document_version(media_db, media_id, version_number=i) for i in range(1, latest + 1)]
         assert chunks() == retained_chunks and structure() == retained_structure
         assert original_path.read_bytes() == source.read_bytes()
+        if chunk_cleanup:
+            assert chunk_creation in media_db.get_sync_log_entries()
+        if case == "metadata_evolved_chunk_duplicate_key":
+            with media_db.read_transaction() as conn:
+                assert conn.execute(
+                    "SELECT payload FROM sync_log WHERE change_id=?", (chunk_creation["change_id"],),
+                ).fetchone()["payload"] == ambiguous_payload
         return
 
-    if case == "metadata_evolved_ack_lost":
+    if case in {"metadata_evolved_ack_lost", "metadata_evolved_chunk_ack_lost"}:
         def stop_at_ack(*args, **kwargs):
             raise ValueError("fixture lost edited metadata acknowledgement")
 
@@ -1187,7 +1243,18 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
         assert await resolve_chat_erasure_outcome(receipt) is None
         epoch = await ensure_chat_erasure_binding(receipt)
 
-    if case == "metadata_evolved_residual_chunk":
+    if historical:
+        with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
+            await _drive_to(receipt, epoch, "reopened")
+        assert await resolve_chat_erasure_outcome(receipt) is None
+        assert prior_chunk in media_db.get_sync_log_entries()
+    elif case == "metadata_evolved_chunk_late_event":
+        epoch, _ = await _drive_to(receipt, epoch, "verified")
+        with media_db.transaction() as conn:
+            media_db._log_sync_event(
+                conn, "UnvectorizedMediaChunks", live_chunk["uuid"], "update", 3,
+                {"metadata": json.dumps(expected_chunk_metadata)},
+            )
         with pytest.raises(ValueError, match="native_erasure_hydration_media_retained"):
             await _drive_to(receipt, epoch, "reopened")
         assert await resolve_chat_erasure_outcome(receipt) is None
@@ -1214,8 +1281,26 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
         rewritten = new_payload.pop("safe_metadata")
         assert (json.loads(rewritten) if rewritten is not None else None) == cleaned(old_payload.pop("safe_metadata"))
         assert new_payload == old_payload
+    if chunk_cleanup:
+        [current_chunk] = chunks()
+        new_metadata = current_chunk["metadata"]
+        assert json.loads(new_metadata) == expected_chunk_metadata
+        assert current_chunk == {
+            **live_chunk, "metadata": new_metadata, "version": 2, "last_modified": current_chunk["last_modified"],
+        }
+        chunk_events = [
+            event for event in media_db.get_sync_log_entries() if event["entity_uuid"] == live_chunk["uuid"]
+        ]
+        assert len(chunk_events) == (3 if case == "metadata_evolved_chunk_late_event" else 2)
+        create, update = chunk_events[:2]
+        assert create == {**chunk_creation, "payload": {**chunk_creation["payload"], "metadata": new_metadata}}
+        assert (update["operation"], update["version"], update["timestamp"]) == (
+            "update", 2, current_chunk["last_modified"],
+        )
+        assert update["payload"] == {"metadata": new_metadata, "media_uuid": media["uuid"]}
+    else:
+        assert chunks() == retained_chunks
     assert media_db.get_media_by_id(media_id) == media
-    assert chunks() == retained_chunks
     assert structure() == retained_structure
     assert media_db.get_media_file(media_id) == original_file
     assert original_path.stat().st_ino == file_inode
@@ -1584,7 +1669,9 @@ async def test_retained_openwebui_hydration_metadata_cleanup(
 @pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
 @pytest.mark.parametrize("case", [
     "metadata_evolved_edited", "metadata_evolved_reprocess", "metadata_evolved_ack_lost",
-    "metadata_evolved_residual_chunk", "metadata_evolved_replaced_structure", "metadata_evolved_stale_chunks",
+    "metadata_evolved_replaced_structure", "metadata_evolved_stale_chunks", "metadata_evolved_historical_unbound",
+    "metadata_evolved_chunk_clear", "metadata_evolved_chunk_ack_lost", "metadata_evolved_chunk_late_event",
+    "metadata_evolved_chunk_structure", "metadata_evolved_chunk_duplicate_key",
 ])
 async def test_evolved_openwebui_hydration_metadata_cleanup(
     sqlite_receipt_setup, jobs_manager, case, tmp_path, monkeypatch,
