@@ -1803,12 +1803,26 @@ class EvaluationRunner:
                 else:
                     score_val = getattr(metric_data, "score", metric_data)
                 try:
-                    scores[metric_name] = float(score_val)
+                    score = float(score_val)
                 except (TypeError, ValueError):
-                    scores[metric_name] = 0.0
+                    continue
+                if 0 <= score <= 1:
+                    scores[metric_name] = score
 
-            # Add overall quality
-            scores["overall_quality"] = result.get("overall_quality", 0)
+            # Legacy evaluators can return measured metrics without an aggregate.
+            overall = result.get("overall_quality")
+            if "overall_quality" not in result:
+                measured = [value for key, value in scores.items() if not key.startswith("custom_")]
+                overall = statistics.mean(measured) if measured else None
+            if overall is None:
+                return {
+                    "sample_id": sample_id,
+                    "status": "unavailable",
+                    "error": "quality_unavailable",
+                    "unavailable_metrics": result.get("unavailable_metrics", []),
+                    "scores": scores,
+                }
+            scores["overall_quality"] = overall
 
             # Calculate pass/fail
             avg_score = scores.get("overall_quality", 0)
@@ -1820,6 +1834,8 @@ class EvaluationRunner:
                 "passed": passed,
                 "avg_score": avg_score,
                 "format_compliance": result.get("format_compliance", True),
+                "status": result.get("status", "completed"),
+                "unavailable_metrics": result.get("unavailable_metrics", []),
                 "grader": {
                     "provider": api_name, "model": model_override,
                     "model_source": "override" if model_override else "provider_default",

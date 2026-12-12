@@ -19,6 +19,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_cursor_pagination_aliases,
 )
+from tldw_Server_API.app.core.Evaluations.response_quality_plan import MAX_CRITERIA, validate_criteria
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus, normalize_run_status
 
 try:
@@ -603,7 +604,10 @@ class ResponseQualityRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=50000)
     response: str = Field(..., min_length=1, max_length=50000)
     expected_format: Optional[str] = Field(None, max_length=1000)
-    evaluation_criteria: Optional[dict[str, str]] = None
+    evaluation_criteria: Optional[dict[str, str]] = Field(
+        None, max_length=MAX_CRITERIA,
+        description="Up to eight criteria with nonblank names (100 characters) and descriptions (1000 characters).",
+    )
     api_name: Optional[str] = Field("openai")
     model: Optional[str] = Field(
         None,
@@ -611,6 +615,12 @@ class ResponseQualityRequest(BaseModel):
         max_length=512,
         description="LLM model; defaults to the model in the resolved provider snapshot",
     )
+
+    @field_validator("evaluation_criteria")
+    @classmethod
+    def check_criteria(cls, value: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+        validate_criteria(value)
+        return value
 
     @field_validator('prompt', 'response', 'expected_format')
     @classmethod
@@ -623,7 +633,9 @@ class ResponseQualityRequest(BaseModel):
 class ResponseQualityResponse(BaseModel):
     """Response quality response"""
     metrics: dict[str, EvaluationMetric]
-    overall_quality: float = Field(..., ge=0.0, le=1.0)
+    overall_quality: Optional[float] = Field(..., ge=0.0, le=1.0)
+    status: Literal["completed", "partial", "unavailable"] = "completed"
+    unavailable_metrics: list[str] = Field(default_factory=list)
     format_compliance: Optional[dict[str, bool]] = None
     issues: Optional[list[str]] = None
     improvements: Optional[list[str]] = None
@@ -835,6 +847,18 @@ class BatchEvaluationRequest(BaseModel):
     items: list[dict[str, Any]] = Field(..., min_length=1, max_length=1000)
     parallel_workers: int = Field(4, ge=1, le=20)
     continue_on_error: bool = Field(True)
+
+    @model_validator(mode="after")
+    def check_quality_work(self) -> "BatchEvaluationRequest":
+        """Reject invalid work across the entire batch before dispatching the first item."""
+        if self.evaluation_type == "response_quality":
+            for item in self.items:
+                validate_criteria(item.get("evaluation_criteria"))
+                for key, limit in (("prompt", 50000), ("response", 50000), ("expected_format", 1000)):
+                    text = item.get(key)
+                    if text is not None and (not isinstance(text, str) or len(text) > limit):
+                        raise ValueError(f"Invalid response quality {key}")
+        return self
 
 
 class BatchEvaluationResponse(BaseModel):
