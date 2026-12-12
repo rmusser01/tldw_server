@@ -47,11 +47,9 @@ from tldw_Server_API.app.api.v1.schemas.media_request_models import ProcessVideo
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     apply_chunking_template_if_any,
-    async_resolve_chunking_for_result,
-    attach_chunking_plan_to_result,
     resolve_chunking_options_and_plan,
-    uses_hierarchical_chunking,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.result_chunking import BatchResultChunker
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
     first_saved_filename,
@@ -336,63 +334,8 @@ async def process_videos_endpoint(
                 )
 
         if form_data.perform_chunking and chunk_options_dict:
-            from tldw_Server_API.app.core.Chunking import (  # type: ignore
-                improved_chunking_process as _improved_chunking_process,
-            )
-            from tldw_Server_API.app.core.Chunking.chunker import (  # type: ignore
-                Chunker as _Chunker,
-            )
-
-            ck: _Chunker | None = None
-            batch_auto_chunk_options = chunk_options_dict
-            batch_auto_chunking_plan = chunking_plan
-            batch_llm_chunking_resolved = False
-
-            for res in batch_result.get("results", []):
-                if not isinstance(res, dict):
-                    continue
-                status_value = str(res.get("status", "")).lower()
-                if status_value not in {"success", "warning"}:
-                    continue
-                text = res.get("content")
-                if not isinstance(text, str) or not text.strip():
-                    attach_chunking_plan_to_result(res, chunking_plan)
-                    continue
-
-                result_chunk_options, result_chunking_plan = await async_resolve_chunking_for_result(
-                    form_data,
-                    res,
-                    media_type="video",
-                    default_chunk_options=batch_auto_chunk_options,
-                    default_chunking_plan=batch_auto_chunking_plan,
-                    allow_llm_assist=not batch_llm_chunking_resolved,
-                )
-                attach_chunking_plan_to_result(res, result_chunking_plan)
-                if getattr(form_data, "auto_chunking_use_llm", False) and result_chunking_plan:
-                    batch_auto_chunk_options = result_chunk_options
-                    batch_auto_chunking_plan = result_chunking_plan
-                    batch_llm_chunking_resolved = True
-                if not result_chunk_options:
-                    continue
-
-                if uses_hierarchical_chunking(result_chunk_options):
-                    ck = ck or _Chunker()
-                    chunks = ck.chunk_text_hierarchical_flat(
-                        text,
-                        method=result_chunk_options.get("method") or "sentences",
-                        max_size=result_chunk_options.get("max_size") or 500,
-                        overlap=result_chunk_options.get("overlap") or 200,
-                        language=result_chunk_options.get("language"),
-                        template=(
-                            result_chunk_options.get("hierarchical_template")
-                            if isinstance(result_chunk_options.get("hierarchical_template"), dict)
-                            else None
-                        ),
-                    )
-                else:
-                    chunks = _improved_chunking_process(text, result_chunk_options)
-
-                res["chunks"] = chunks
+            chunker = BatchResultChunker(form_data, "video", chunk_options_dict, chunking_plan)
+            await chunker.apply(batch_result.get("results", []))
     except Exception:
         logger.debug("Video process endpoint rechunking failed; returning original result")
 
