@@ -1119,32 +1119,35 @@ class FileValidator:
         return ValidationResult(True, file_path=archive_path_obj)
 
     def sanitize_html_content(self, html_content: str, config: Optional[dict] = None) -> str:
-        # Sanitizer using bleach with restricted protocols; otherwise strip tags.
-        # Explicitly remove script/style/noscript contents and comments before cleaning to prevent code leakage.
+        """Remove active blocks, then apply the HTML policy used for document conversion."""
         try:
-            preprocessed = html_content
+            from bs4 import BeautifulSoup, Comment
+            soup = BeautifulSoup(html_content, 'html.parser')
+            # Remove script/style/noscript tags entirely (including their contents)
+            for tag_name in ('script', 'style', 'noscript'):
+                for t in soup.find_all(tag_name):
+                    try:
+                        t.decompose()
+                    except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
+                        with contextlib.suppress(*_UPLOAD_SINK_NONCRITICAL_EXCEPTIONS):
+                            t.extract()
+            # Remove HTML comments which may contain scripts
+            for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
+                with contextlib.suppress(*_UPLOAD_SINK_NONCRITICAL_EXCEPTIONS):
+                    c.extract()
+            preprocessed = str(soup)
+        except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
             try:
-                from bs4 import BeautifulSoup, Comment
-                soup = BeautifulSoup(html_content, 'html.parser')
-                # Remove script/style/noscript tags entirely (including their contents)
-                for tag_name in ('script', 'style', 'noscript'):
-                    for t in soup.find_all(tag_name):
-                        try:
-                            t.decompose()
-                        except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                            with contextlib.suppress(*_UPLOAD_SINK_NONCRITICAL_EXCEPTIONS):
-                                t.extract()
-                # Remove HTML comments which may contain scripts
-                for c in soup.find_all(string=lambda s: isinstance(s, Comment)):
-                    with contextlib.suppress(*_UPLOAD_SINK_NONCRITICAL_EXCEPTIONS):
-                        c.extract()
-                preprocessed = str(soup)
+                preprocessed = _drop_html_blocks(html_content, HTML_DANGEROUS_TAGS)
             except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                try:
-                    preprocessed = _drop_html_blocks(preprocessed, HTML_DANGEROUS_TAGS)
-                except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                    preprocessed = html_content
+                preprocessed = html_content
 
+        return self.clean_html_fragment(preprocessed, config)
+
+    @staticmethod
+    def clean_html_fragment(preprocessed: str, config: Optional[dict] = None) -> str:
+        """Filter markup and links after scripts, styles, noscript and comments have been removed."""
+        try:
             import bleach
             from bleach.html5lib_shim import Filter as _BleachTokenFilter
 
@@ -1185,15 +1188,9 @@ class FileValidator:
         except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS as e:
             logging.warning("HTML sanitizer unavailable; using fallback (error_type={})", exception_type_for_log(e))
             try:
-                # Prefer the preprocessed (script/style/comments removed) content if available
-                try:
-                    _pre = preprocessed
-                except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                    _pre = html_content
-                return _strip_html_tags(_pre, HTML_DANGEROUS_TAGS)
+                return _strip_html_tags(preprocessed, HTML_DANGEROUS_TAGS)
             except _UPLOAD_SINK_NONCRITICAL_EXCEPTIONS:
-                # As a last resort, return the original content
-                return html_content
+                return preprocessed
 
     def sanitize_xml_content(self, xml_content: str, config: Optional[dict] = None) -> str:
         # Guarded XML parse using defusedxml; optionally strip comments/PIs.
