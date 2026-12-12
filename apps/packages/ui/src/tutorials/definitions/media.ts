@@ -16,6 +16,9 @@ const mediaBasics: TutorialDefinition = {
   icon: BookText,
   priority: 1,
   requireFirstTargetForPrompt: true,
+  // The tour opens a saved item; an empty library already guides to Add media
+  // (2026-12-11 review F18).
+  promptTarget: '[data-testid="media-result-row"]',
   steps: [
     {
       target: '[data-testid="media-results-list"]',

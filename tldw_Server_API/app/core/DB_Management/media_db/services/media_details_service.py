@@ -278,10 +278,13 @@ def get_full_media_details_rich(
     ) or {}
     content_meta, content_text = _normalize_content_payload(media)
     has_original = _has_original_file(db_instance, media_id)
+    safe_metadata = _normalize_safe_metadata(latest.get("safe_metadata"))
 
     return {
         "media_id": media_id,
         "uuid": media.get("uuid"),
+        "author": media.get("author"),
+        "safe_metadata": safe_metadata,
         "source": {
             "url": media.get("url"),
             "title": media.get("title"),
@@ -291,7 +294,7 @@ def get_full_media_details_rich(
         "processing": {
             "prompt": latest.get("prompt"),
             "analysis": latest.get("analysis_content"),
-            "safe_metadata": _normalize_safe_metadata(latest.get("safe_metadata")),
+            "safe_metadata": safe_metadata,
             "model": media.get("transcription_model"),
             "timestamp_option": media.get("timestamp_option"),
             "chunking_status": media.get("chunking_status"),

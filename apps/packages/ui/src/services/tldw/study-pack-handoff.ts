@@ -10,7 +10,7 @@ export const buildStudyPackRoute = (token?: string | null): string => {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(token)) {
     throw new Error("The study pack transfer could not be opened. Reopen it from the source.")
   }
-  return `/flashcards?tab=importExport&study_pack_handoff=${token}`
+  return `/flashcards?tab=create&study_pack_handoff=${token}`
 }
 
 export const readStudyPackRoute = (location: { pathname?: string; search?: string; hash?: string }) =>

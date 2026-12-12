@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   setRagMediaIds: vi.fn(),
   downloadBlob: vi.fn(),
   owner: 'alice',
+  // Overrides only the home-milestone scope, which resolves after mount in the app.
+  milestoneScope: undefined as string | null | undefined,
   storageFailure: false,
   mobile: false,
   transferStudyPack: vi.fn()
@@ -30,7 +32,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => mocks.owner, quickIngestAuthority: { capture: () => ({ authorityKey: mocks.owner, requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: mocks.owner }, isCurrent: () => true }) } }))
 vi.mock('@/hooks/useMediaQuery', () => ({ useMobile: () => mocks.mobile }))
-vi.mock('@/hooks/useHomeMilestoneScope', () => ({ useHomeMilestoneScope: () => mocks.owner }))
+vi.mock('@/hooks/useHomeMilestoneScope', () => ({
+  useHomeMilestoneScope: () => (mocks.milestoneScope === undefined ? mocks.owner : mocks.milestoneScope)
+}))
 vi.mock('@/hooks/useFlashcardsGenerateTransfer', () => ({
   useStudyPackTransfer: () => mocks.transferStudyPack,
   useFlashcardsGenerateTransfer: () => vi.fn()
@@ -275,9 +279,9 @@ vi.mock('@/components/Media/ContentViewer', () => ({
   )
 }))
 
-const renderMediaPage = () => {
+const renderMediaPage = (initialEntry = '/media') => {
   return render(
-    <MemoryRouter initialEntries={['/media']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/media" element={<ViewMediaPage />} />
       </Routes>
@@ -311,6 +315,7 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
 
   beforeEach(() => {
     mocks.owner = 'alice'
+    mocks.milestoneScope = undefined
     mocks.mobile = false
     mocks.storageFailure = false
     mocks.transferStudyPack.mockReset()
@@ -536,6 +541,52 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
     expect(screen.queryByText('Review a batch')).not.toBeInTheDocument()
   })
 
+  it('opens a mobile permalink on the Content tab once the account scope resolves', async () => {
+    mocks.mobile = true
+    mocks.milestoneScope = null
+    const tree = () => (
+      <MemoryRouter initialEntries={['/media?id=2']}>
+        <Routes>
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const view = render(tree())
+    await screen.findByTestId('inspector-content-view')
+    mocks.milestoneScope = 'alice'
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-content-view')).toBeVisible())
+    expect(screen.getByTestId('inspector-results-view')).not.toBeVisible()
+    expect(screen.getByRole('button', { name: 'Content' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('returns a phone to Results when another account replaces the current one', async () => {
+    mocks.mobile = true
+    mocks.milestoneScope = 'alice'
+    const tree = () => (
+      <MemoryRouter initialEntries={['/media?id=2']}>
+        <Routes>
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    const view = render(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-content-view')).toBeVisible())
+    mocks.milestoneScope = 'bob'
+    view.rerender(tree())
+    await waitFor(() => expect(screen.getByTestId('inspector-results-view')).toBeVisible())
+  })
+
+  it('announces the result count and skips from search straight to the results (2026-12-11 review F12)', async () => {
+    renderMediaPage()
+
+    const count = await screen.findByText(/^Showing \d+ of \d+ items$/)
+    expect(count.closest('[aria-live="polite"]')).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: 'Skip to results' }))
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Results' }))
+  })
+
   it('offers Open Trash after a confirmed partial move and retains the failed selection', async () => {
     const original = mocks.bgRequest.getMockImplementation()!
     mocks.bgRequest.mockImplementation((request: { path?: string; method?: string }) => {
@@ -753,6 +804,19 @@ describe('ViewMediaPage stage 14 bulk actions baseline', () => {
         ['1']
       )
     })
+  })
+
+  it('keeps the Inspector bulk selection after opening it in Compare and returning', async () => {
+    mocks.setSetting.mockResolvedValue(undefined)
+    renderMediaPage()
+    await enableBulkMode()
+    await selectBulkItems(1, 2)
+
+    fireEvent.click(screen.getByTestId('media-bulk-open-multi'))
+    await screen.findByTestId('media-compare-view')
+    fireEvent.click(screen.getByTestId('media-view-mode-inspector'))
+
+    await waitFor(() => expect(screen.getByTestId('media-bulk-toolbar')).toHaveTextContent('2 selected'))
   })
 
   it('merges selection into an existing collection and filters by combined members', async () => {

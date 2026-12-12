@@ -255,7 +255,7 @@ export const MediaSectionNavigator: React.FC<Props> = ({
         ) : null}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-2" role="tree">
+      <div className="flex-1 min-h-0 overflow-y-auto p-2">
         {loading ? (
           <div className="px-2 py-3 text-sm text-text-muted">Loading sections...</div>
         ) : null}

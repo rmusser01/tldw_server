@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import React, { useState, Suspense, useMemo, useRef, useCallback, useEffect } from 'react'
 import { Select, Dropdown, Tooltip, message, Spin } from 'antd'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useTranslation } from 'react-i18next'
 import type { MenuProps } from 'antd'
 import type { MediaResultItem } from './types'
@@ -164,6 +165,17 @@ const parseTimestampToSeconds = (timestamp: string): number | null => {
 }
 
 type InspectorTabKey = 'info' | 'claims' | 'intel' | 'versions'
+
+// Find matches in rendered views are painted with the CSS Custom Highlight API
+// (useTranscriptDisplay). Turbopack's CSS parser rejects ::highlight() and drops
+// the whole stylesheet, so these rules ship inline. Colours match the PDF
+// matches; the active match is also underlined so it doesn't rely on colour.
+const FIND_HIGHLIGHT_CSS = `
+::highlight(media-find) { background-color: rgba(255, 255, 0, 0.4); }
+::highlight(media-find-active) { background-color: rgba(255, 165, 0, 0.6); text-decoration: underline 2px; }
+.dark ::highlight(media-find) { background-color: rgba(255, 220, 50, 0.35); }
+.dark ::highlight(media-find-active) { background-color: rgba(255, 180, 50, 0.5); }
+`
 
 export const shouldShowMediaDeveloperTools = (
   env: Record<string, unknown> | null | undefined
@@ -309,7 +321,11 @@ export function ContentViewer({
   const contentScrollContainerRef = useRef<HTMLDivElement | null>(null)
   const readAlongTransportAnchorRef = useRef<DOMRect | null>(null)
   const [versionHistoryMounted, setVersionHistoryMounted] = useState(false)
-  const [inspectorOpen, setInspectorOpen] = useState(true)
+  // Results rail, Sections, content and the Info drawer don't fit side by side
+  // below 1600 px: the drawer left the text ~390 px wide at 1440 (2026-12-11
+  // review F14). Start it closed there; the toggle still opens it.
+  const fourColumnsCramped = useMediaQuery('(min-width: 768px) and (max-width: 1599px)')
+  const [inspectorOpen, setInspectorOpen] = useState(() => !fourColumnsCramped)
   const [activeInspectorTab, setActiveInspectorTab] = useState<InspectorTabKey>('info')
   const [activePlaybackLineIndex, setActivePlaybackLineIndex] = useState<number | null>(null)
 
@@ -860,7 +876,7 @@ export function ContentViewer({
               </button>
             </Tooltip>
             <span className="text-xs text-text-muted tabular-nums min-w-[40px] text-center">
-              {totalResults > 0 ? `${currentIndex + 1}/${totalResults}` : '0/0'}
+              {totalResults === 0 ? '0/0' : currentIndex >= 0 ? `${currentIndex + 1}/${totalResults}` : null}
             </span>
             <Tooltip
               title={t('review:reviewPage.nextItem', { defaultValue: 'Next' })}
@@ -1211,7 +1227,8 @@ export function ContentViewer({
           </div>
 
           {/* Main Content */}
-          <div className="bg-surface border border-border rounded-lg mb-2 overflow-hidden">
+          {/* overflow-clip, not hidden: hidden would make this card the find bar's sticky container */}
+          <div className="bg-surface border border-border rounded-lg mb-2 overflow-clip">
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-surface2">
               <button
                 type="button"
@@ -1283,7 +1300,7 @@ export function ContentViewer({
                           if (option.value === rendering.resolvedTextSizePreset) return
                           void setTextSizePreset(option.value)
                         }}
-                        className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                        className={`inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 text-[11px] font-medium transition-colors ${
                           isActive
                             ? 'bg-primary text-primary-foreground'
                             : 'text-text-muted hover:bg-surface2 hover:text-text'
@@ -1392,9 +1409,10 @@ export function ContentViewer({
             </div>
             {!collapsedSections.content && (
               <div className="p-3 bg-surface animate-in fade-in slide-in-from-top-1 duration-150">
+                {transcript.findBarOpen && <style>{FIND_HIGHLIGHT_CSS}</style>}
                 {transcript.findBarOpen && (
                   <div
-                    className="mb-3 rounded-md border border-border bg-surface2 px-2 py-1.5"
+                    className="sticky top-0 z-10 mb-3 rounded-md border border-border bg-surface2 px-2 py-1.5"
                     data-testid="content-find-bar"
                   >
                     <div className="flex flex-wrap items-center gap-2">
@@ -1428,6 +1446,8 @@ export function ContentViewer({
                       />
                       <span
                         className="whitespace-nowrap text-[11px] text-text-muted"
+                        aria-live="polite"
+                        aria-atomic="true"
                         data-testid="content-find-count"
                       >
                         {transcript.findMatchCount > 0 && transcript.activeFindMatchIndex >= 0
@@ -1681,6 +1701,7 @@ export function ContentViewer({
                   ) : rendering.effectiveRenderMode === 'html' ? (
                     rendering.displayContent ? (
                       <div
+                        ref={transcript.richFindRootRef}
                         className={`${rendering.richTextTypographyClass} break-words dark:prose-invert max-w-prose prose-p:leading-relaxed`}
                         dangerouslySetInnerHTML={{
                           __html: rendering.sanitizedRichContent
@@ -1694,7 +1715,7 @@ export function ContentViewer({
                       </p>
                     )
                   ) : (
-                    <div className="max-w-prose">
+                    <div ref={transcript.richFindRootRef} className="max-w-prose">
                       <Suspense
                         fallback={
                           <div
@@ -2152,6 +2173,7 @@ export function ContentViewer({
                 {!isNote && numericMediaId ? (
                   <ContentViewerMetadataEditor
                     selectedMedia={selectedMedia}
+                    mediaDetail={mediaDetail}
                     mediaId={numericMediaId}
                     mediaUuid={selectedMediaUuid}
                     active={inspectorOpen && activeInspectorTab === 'info'}

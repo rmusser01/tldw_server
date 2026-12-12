@@ -511,13 +511,19 @@ export function useMediaNavigationState(deps: UseMediaNavigationStateDeps) {
       selectedMediaPermalinkId
     )
     if (nextSearch === location.search) return
+    // Opening a different item is a step the browser's Back button should undo;
+    // adding or clearing the id is a canonical URL update and replaces in place.
+    const switchesItem =
+      permalinkMediaId != null &&
+      selectedMediaPermalinkId != null &&
+      permalinkMediaId !== selectedMediaPermalinkId
     navigate(
       {
         pathname: location.pathname,
         search: nextSearch,
         hash: location.hash
       },
-      { replace: true }
+      { replace: !switchesItem }
     )
   }, [
     location.hash,

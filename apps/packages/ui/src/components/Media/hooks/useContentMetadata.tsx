@@ -571,7 +571,7 @@ export function useContentMetadata(deps: UseContentMetadataDeps) {
         ? [
             {
               key: 'open-multi-review',
-              label: t('review:reviewPage.openInMulti', 'Open in Multi-Item Review'),
+              label: t('review:reviewPage.openInMulti', 'Open in Compare'),
               icon: <ExternalLink className="w-4 h-4" />,
               onClick: onOpenInMultiReview
             }

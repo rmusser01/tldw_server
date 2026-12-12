@@ -195,4 +195,30 @@ describe('MediaLibraryStatsPanel', () => {
       'Unavailable via registry'
     )
   })
+
+  it('shows words as unknown instead of 0 when no visible item reports a count (2026-12-11 review F16)', () => {
+    render(
+      <MediaLibraryStatsPanel
+        results={[
+          { kind: 'media', id: 1, title: 'A', raw: {} },
+          { kind: 'media', id: 2, title: 'B', raw: { metadata: {} } }
+        ] as any}
+        totalCount={2}
+        storageUsage={{
+          loading: false,
+          error: null,
+          totalMb: null,
+          quotaMb: null,
+          usagePercentage: null,
+          warning: null
+        }}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId('media-library-stats-toggle'))
+    const words = screen.getByTestId('media-library-stats-words')
+    expect(words).toHaveTextContent('—')
+    expect(words).toHaveTextContent('Unavailable via registry')
+    expect(words.textContent).not.toMatch(/\b0\b/)
+  })
 })

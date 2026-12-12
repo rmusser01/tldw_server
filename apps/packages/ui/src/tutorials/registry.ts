@@ -72,6 +72,8 @@ export interface TutorialDefinition {
   /** The steps that make up this tutorial */
   /** Wait for the intro step's page content before offering the first-visit prompt. */
   requireFirstTargetForPrompt?: boolean
+  /** Wait for this selector instead, when the prompt needs more than the intro step's target. */
+  promptTarget?: string
   steps: TutorialStep[]
   /** IDs of other tutorials that should be completed first (optional) */
   prerequisites?: string[]

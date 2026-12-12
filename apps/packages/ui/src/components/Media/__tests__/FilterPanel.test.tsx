@@ -424,4 +424,23 @@ describe('FilterPanel', () => {
     expect(keywordsToggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByLabelText('Filter by keyword')).not.toBeInTheDocument()
   })
+
+  it('hides the filter controls behind a Filters disclosure when collapsed', () => {
+    const onToggleCollapsed = vi.fn()
+    renderFilterPanel({ collapsed: true, onToggleCollapsed })
+
+    const toggle = screen.getByRole('button', { name: /^Filters/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('combobox', { name: 'Sort by' })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the filter controls when the disclosure is expanded', () => {
+    renderFilterPanel({ collapsed: false, onToggleCollapsed: vi.fn() })
+
+    expect(screen.getByRole('button', { name: /^Filters/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('combobox', { name: 'Sort by' })).toBeInTheDocument()
+  })
 })

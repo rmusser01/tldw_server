@@ -59,7 +59,7 @@ describe("private Flashcards handoff", () => {
   it("shares exact unsaved content once through storage and an opaque route", async () => {
     const token = await createFlashcardsGenerateHandoff(intent, authority)
     const route = buildFlashcardsGenerateRoute(token)
-    expect(route).toMatch(/^\/flashcards\?tab=importExport&generate_handoff=[0-9a-f-]+$/)
+    expect(route).toMatch(/^\/flashcards\?tab=create&generate_handoff=[0-9a-f-]+$/)
     for (const value of Object.values(intent)) expect(route).not.toContain(encodeURIComponent(value))
     const stored = window.localStorage.getItem(`${FLASHCARDS_GENERATE_HANDOFF_PREFIX}${token}`)
     expect(stored).toContain("Private unsaved note")

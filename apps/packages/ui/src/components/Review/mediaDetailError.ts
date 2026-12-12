@@ -1,3 +1,5 @@
+import { classifyBackendUnreachableError } from '@/services/backend-unreachable'
+
 const getStatusCode = (error: unknown): number | null => {
   if (!error || typeof error !== 'object' || !('status' in error)) return null
   const status = (error as { status?: unknown }).status
@@ -10,5 +12,8 @@ const getStatusCode = (error: unknown): number | null => {
 
 export const shouldReportMediaDetailFetchError = (error: unknown): boolean => {
   const statusCode = getStatusCode(error)
-  return statusCode !== 404 && statusCode !== 410
+  if (statusCode === 404 || statusCode === 410) return false
+  if (statusCode !== null && statusCode > 0) return true
+  // A transport outage is shown in the page and the connection dialog; it is not a runtime bug.
+  return classifyBackendUnreachableError(error).kind !== 'backend_unreachable'
 }
