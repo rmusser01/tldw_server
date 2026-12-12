@@ -5743,6 +5743,22 @@ class WatchlistsDatabase:
         ).rows
         return [WatchlistContentAlertRuleRow(**row) for row in rows], total
 
+    def snapshot_content_alert_rules(self, watchlist_id: int) -> tuple[WatchlistContentAlertRuleRow, ...]:
+        """Read all enabled rules in one statement, independent of API list pagination."""
+        rows = self.backend.execute(
+            """
+            SELECT r.id, r.user_id, r.watchlist_id, r.name, r.enabled, r.rule_kind, r.match_mode,
+                   r.pattern, r.classification, r.descriptor, r.entity_type,
+                   r.source_constraints_json, r.severity, r.metadata_json, r.created_at, r.updated_at
+            FROM watchlist_content_alert_rules r
+            JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
+            WHERE r.user_id = ? AND r.watchlist_id = ? AND r.enabled = ? AND w.deleted_at IS NULL
+            ORDER BY r.created_at DESC, r.id DESC
+            """,
+            (self.user_id, int(watchlist_id), 1),
+        ).rows
+        return tuple(WatchlistContentAlertRuleRow(**row) for row in rows)
+
     def update_content_alert_rule(
         self,
         rule_id: int,
@@ -5842,6 +5858,57 @@ class WatchlistsDatabase:
 
     def content_alert_duplicate_exists(self, dedupe_key: str) -> bool:
         return self.get_content_alert_by_dedupe_key(dedupe_key) is not None
+
+    def accept_content_alert_match(
+        self,
+        *,
+        rule: WatchlistContentAlertRuleRow,
+        item: ScrapedItemRow,
+        snippet: str,
+        matched_text: str,
+        evidence: dict[str, Any],
+    ) -> WatchlistContentAlertRow | None:
+        """Only the insert winner may notify. Reject retired or edited snapshots at write time."""
+        dedupe_key = f"watchlist_content_alert:{rule.watchlist_id}:{rule.id}:{item.id}"
+        row = self.backend.execute(
+            """
+            INSERT INTO watchlist_content_alerts (
+                user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
+                severity, status, title, snippet, matched_text, evidence_json, dedupe_key, created_at
+            )
+            SELECT r.user_id, r.watchlist_id, r.id, i.id, i.run_id, i.job_id, i.source_id,
+                   r.severity, 'unread', i.title, ?, ?, ?, ?, ?
+            FROM watchlist_content_alert_rules r
+            JOIN watchlists w ON w.id = r.watchlist_id AND w.user_id = r.user_id
+            JOIN scrape_jobs j ON j.user_id = r.user_id AND j.id = ?
+            JOIN scraped_items i ON i.job_id = j.id AND i.id = ?
+            JOIN sources s ON s.id = i.source_id AND s.user_id = r.user_id
+            WHERE r.user_id = ? AND r.watchlist_id = ? AND r.id = ?
+              AND r.enabled = ? AND r.updated_at = ? AND w.deleted_at IS NULL
+              AND i.source_id = ? AND i.run_id = ?
+            ON CONFLICT (dedupe_key) DO NOTHING
+            RETURNING id, user_id, watchlist_id, rule_id, item_id, run_id, job_id, source_id,
+                      severity, status, title, snippet, matched_text, evidence_json,
+                      dedupe_key, created_at, read_at, dismissed_at
+            """,
+            (
+                snippet,
+                matched_text,
+                self._json_dict_or_none(evidence, field_name="evidence"),
+                dedupe_key,
+                _utcnow_iso(),
+                item.job_id,
+                item.id,
+                self.user_id,
+                rule.watchlist_id,
+                rule.id,
+                1,
+                rule.updated_at,
+                item.source_id,
+                item.run_id,
+            ),
+        ).first
+        return WatchlistContentAlertRow(**row) if row else None
 
     def create_content_alert(
         self,
@@ -6392,12 +6459,19 @@ class WatchlistsDatabase:
     # RSS item-level dedup helpers
     # ------------------------
     def has_seen_item(self, source_id: int, item_key: str) -> bool:
-        source_id = self._ensure_source_owner(source_id)
+        """Check the dedupe key and owner together without reloading source tags."""
         row = self.backend.execute(
-            "SELECT 1 FROM source_seen_items WHERE source_id = ? AND item_key = ?",
-            (source_id, item_key),
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM source_seen_items WHERE source_id = s.id AND item_key = ?
+            ) AS seen
+            FROM sources s WHERE s.id = ? AND s.user_id = ?
+            """,
+            (item_key, int(source_id), self.user_id),
         ).first
-        return bool(row)
+        if not row:
+            raise KeyError("source_not_found")
+        return bool(row["seen"])
 
     def mark_seen_item(
         self,
@@ -6408,37 +6482,22 @@ class WatchlistsDatabase:
         last_modified: str | None = None,
         seen_at: str | None = None,
     ) -> None:
-        source_id = self._ensure_source_owner(source_id)
+        """Scope the upsert itself to the owner instead of reading the source again."""
         ts = seen_at or _utcnow_iso()
-        # SQLite upsert pattern; backend handles SQL transparently in SQLite/Postgres where available
-        try:
-            self.backend.execute(
-                """
-                INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(source_id, item_key) DO UPDATE SET
-                    etag = COALESCE(excluded.etag, source_seen_items.etag),
-                    last_modified = COALESCE(excluded.last_modified, source_seen_items.last_modified),
-                    last_seen_at = excluded.last_seen_at
-                """,
-                (source_id, item_key, etag, last_modified, ts, ts),
-            )
-        except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
-            # Fallback for engines without ON CONFLICT support
-            row = self.backend.execute(
-                "SELECT 1 FROM source_seen_items WHERE source_id = ? AND item_key = ?",
-                (source_id, item_key),
-            ).first
-            if row:
-                self.backend.execute(
-                    "UPDATE source_seen_items SET etag = COALESCE(?, etag), last_modified = COALESCE(?, last_modified), last_seen_at = ? WHERE source_id = ? AND item_key = ?",
-                    (etag, last_modified, ts, source_id, item_key),
-                )
-            else:
-                self.backend.execute(
-                    "INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (source_id, item_key, etag, last_modified, ts, ts),
-                )
+        row = self.backend.execute(
+            """
+            INSERT INTO source_seen_items (source_id, item_key, etag, last_modified, first_seen_at, last_seen_at)
+            SELECT id, ?, ?, ?, ?, ? FROM sources WHERE id = ? AND user_id = ?
+            ON CONFLICT(source_id, item_key) DO UPDATE SET
+                etag = COALESCE(excluded.etag, source_seen_items.etag),
+                last_modified = COALESCE(excluded.last_modified, source_seen_items.last_modified),
+                last_seen_at = excluded.last_seen_at
+            RETURNING source_id
+            """,
+            (item_key, etag, last_modified, ts, ts, int(source_id), self.user_id),
+        ).first
+        if not row:
+            raise KeyError("source_not_found")
 
     def list_seen_item_keys(self, source_id: int, *, limit: int | None = None) -> list[str]:
         source_id = self._ensure_source_owner(source_id)
