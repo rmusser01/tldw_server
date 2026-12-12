@@ -1,7 +1,7 @@
 # DeepSeek Web Search Provider & Canonical Backend Search Engine Registry
 
 - **Status:** Approved for implementation planning on 2026-12-09
-- **Backlog:** `TASK-16146`
+- **Backlog:** `TASK-16360`
 - **Baseline:** `origin/dev` at `7298ce5032`
 - **ADR Check:** **ADR required: yes** — proposed `Docs/ADR/152-canonical-backend-search-engine-registry.md` (branch-local number verified against `origin/dev` and open PRs; verify again before merge). This change introduces a single canonical backend search-engine capability registry shared across REST, MCP, Deep Research, Workflows, and `Utils`, and establishes the `WebSearchValidationError` vs server-config error boundary, while following [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) and [ADR-090](../../ADR/090-configured-searx-egress-policy.md) unchanged (and staying compatible with proposed [ADR-148](../../ADR/148-reviewed-outbound-destinations-and-privacy-modes.md)).
 

@@ -4,7 +4,7 @@
 **Date:** 2026-12-09
 **Backfilled from:** not backfilled
 **Decision owner:** Project maintainer and design review
-**Related task:** TASK-16146
+**Related task:** TASK-16360
 **Related spec/plan:** `Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.md`, `Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md`
 
 ## Decision

@@ -1,4 +1,4 @@
-"""Search-engine configuration helpers routed through ``config_sections`` (TASK-16146)."""
+"""Search-engine configuration helpers routed through ``config_sections`` (TASK-16360)."""
 
 from __future__ import annotations
 
