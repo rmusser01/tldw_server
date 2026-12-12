@@ -857,6 +857,37 @@ def test_a_direct_chat_delete_whose_tombstones_sync_could_not_record_is_publishe
     assert _outbox(chacha_db) == []
 
 
+def test_a_direct_chat_delete_whose_chat_record_cannot_be_written_keeps_the_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """The chat step and its record are one transaction: if the record cannot be written, the chat stays.
+
+    Its messages were deleted by the step before, which committed (see the
+    two-transaction test below).
+    """
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    real = chacha_db.sync_outbox.enqueue
+
+    def chat_record_fails(conn, **kwargs):
+        if kwargs["domain"] == "chat.conversation":
+            raise CharactersRAGDBError("outbox is unavailable")
+        return real(conn, **kwargs)
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", chat_record_fails)
+
+    refused = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert refused.status_code == 500, refused.text
+    assert refused.json()["detail"] == "Failed to delete chat session"
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is not None
+    assert _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == [("chat.message", "tombstone", LEGACY_QUESTION, "applied")]
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+
+
 def _outbox_seq(db: CharactersRAGDB) -> dict[tuple[str, str], int]:
     """Each outbox row's sequence, keyed by domain and id."""
     rows = db.execute_query(

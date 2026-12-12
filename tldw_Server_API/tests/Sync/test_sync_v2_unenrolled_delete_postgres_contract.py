@@ -25,9 +25,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
-from tldw_Server_API.app.core.Notes.trash_purge import NotePurgeResult, purge_trashed_note
+from tldw_Server_API.app.core.Notes.trash_purge import NotePurgeResult, empty_trash, purge_trashed_note
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.outbox import SyncOutboxDrainResult
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
@@ -381,6 +381,152 @@ def test_postgres_stranded_delete_recovers_when_it_is_retried(
     assert retried.status_code == 204, retried.text
     assert _is_deleted(chacha_db, LEGACY_QUESTION)
     assert _blocker(sync_service) is None
+
+
+# ---------------------------------------------------------------------------
+# The outbox record and its delete, under forced row-level security (Wave 12 review c6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def rls_stack(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    pg_restricted_backend,
+) -> Iterator[tuple[TestClient, CharactersRAGDB, SyncV2Service]]:
+    """The routes with the owner's database on PostgreSQL as a role without BYPASSRLS.
+
+    The forced owner policies on the rows and on ``sync_outbox`` apply to every
+    statement, so the delete and its outbox record are checked as a deployment
+    runs them, not as the superuser the other tests use.
+    """
+    chacha_db = CharactersRAGDB(":memory:", client_id=USER, owner_user_id=USER, backend=pg_restricted_backend)
+    projection_db = CharactersRAGDB(":memory:", client_id=USER, owner_user_id=USER, backend=pg_restricted_backend)
+    try:
+        forced = chacha_db.execute_query(
+            "SELECT relname FROM pg_class WHERE relforcerowsecurity AND relname IN "
+            "('sync_outbox', 'messages', 'conversations', 'notes') ORDER BY relname"
+        ).fetchall()
+        assert [row["relname"] for row in forced] == ["conversations", "messages", "notes", "sync_outbox"]
+        sync_service = _active_profile(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db"), projection_db)
+        yield _client(monkeypatch, chacha_db, sync_service), chacha_db, sync_service
+    finally:
+        for database in (projection_db, chacha_db):
+            database.close_all_connections()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [CharactersRAGDBError("outbox is unavailable"), InputError("A chat.message outbox row needs its conversation_id.")],
+    ids=["database_error", "input_error"],
+)
+def test_postgres_rls_a_direct_message_delete_rolls_back_when_its_outbox_record_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+    rls_stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+    error: Exception,
+) -> None:
+    client, chacha_db, sync_service = rls_stack
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+
+    def failing_enqueue(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", failing_enqueue)
+
+    refused = _delete_message(client, chacha_db, LEGACY_QUESTION)
+
+    assert refused.status_code == 500, refused.text
+    assert refused.json()["detail"] == "Failed to delete message"
+    assert not _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == []
+    assert _outbox(chacha_db) == []
+
+
+def test_postgres_rls_a_direct_message_delete_while_blocked_records_a_tombstone_the_drain_publishes(
+    rls_stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    """The owner policy lets the owner's session write and settle its own record."""
+    client, chacha_db, sync_service = rls_stack
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    _block_dataset(sync_service)
+    before = _log(sync_service)
+
+    deleted = _delete_message(client, chacha_db, LEGACY_QUESTION)
+
+    assert deleted.status_code == 204, deleted.text
+    assert _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _log(sync_service) == before
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+
+    _resolve_blocker(sync_service)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+
+    assert _log(sync_service)[-1] == ("chat.message", "tombstone", LEGACY_QUESTION, "applied")
+    assert _outbox(chacha_db) == []
+
+
+def test_postgres_rls_a_direct_chat_delete_whose_chat_record_cannot_be_written_keeps_the_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    rls_stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    """The chat step and its record are one transaction; the messages step before it committed."""
+    client, chacha_db, sync_service = rls_stack
+    _legacy_chat(chacha_db, messages=(LEGACY_QUESTION,))
+    real = chacha_db.sync_outbox.enqueue
+
+    def chat_record_fails(conn, **kwargs):
+        if kwargs["domain"] == "chat.conversation":
+            raise CharactersRAGDBError("outbox is unavailable")
+        return real(conn, **kwargs)
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", chat_record_fails)
+
+    refused = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert refused.status_code == 500, refused.text
+    assert refused.json()["detail"] == "Failed to delete chat session"
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is not None
+    assert _is_deleted(chacha_db, LEGACY_QUESTION)
+    assert _outbox(chacha_db) == [("chat.message", LEGACY_QUESTION, "tombstone", "pending")]
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", real)
+    retried = _delete_chat(client, chacha_db, LEGACY_CHAT)
+
+    assert retried.status_code == 204, retried.text
+    assert chacha_db.get_conversation_by_id(LEGACY_CHAT) is None
+    assert _outbox(chacha_db) == [
+        ("chat.message", LEGACY_QUESTION, "tombstone", "pending"),
+        ("chat.conversation", LEGACY_CHAT, "tombstone", "pending"),
+    ]
+
+
+def test_postgres_rls_empty_trash_leaves_a_note_whose_outbox_record_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+    rls_stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    """Each note's purge and its record are one transaction, and one note's failure stops no other."""
+    _client, chacha_db, sync_service = rls_stack
+    for note_id in ("a-note", "b-note"):
+        _trash_outside_sync(chacha_db, note_id)
+    _block_dataset(sync_service)
+    real = chacha_db.sync_outbox.enqueue
+    attempted: list[str] = []
+
+    def first_record_fails(conn, **kwargs):
+        attempted.append(str(kwargs["object_id"]))
+        if len(attempted) == 1:
+            raise CharactersRAGDBError("outbox is unavailable")
+        return real(conn, **kwargs)
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", first_record_fails)
+
+    result = empty_trash(chacha_db, user_id=USER, sync_service=sync_service)
+
+    failed, other = attempted
+    assert (result.purged_ids, result.queued_ids, result.failed_ids) == ([other], [other], [failed])
+    assert bool(chacha_db.get_note_by_id(failed, include_deleted=True)["deleted"]) is True
+    assert chacha_db.get_note_by_id(other, include_deleted=True) is None
+    assert _outbox(chacha_db) == [("notes.note", other, "tombstone", "pending")]
 
 
 # ---------------------------------------------------------------------------

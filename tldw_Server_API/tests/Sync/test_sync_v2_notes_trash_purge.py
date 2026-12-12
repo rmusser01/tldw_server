@@ -758,6 +758,59 @@ def test_empty_trash_under_a_blocked_dataset_says_which_deletions_wait_for_sync(
     assert len(_outbox(chacha_db)) == 2
 
 
+@pytest.mark.parametrize("blocked", [False, True], ids=["unblocked", "blocked"])
+def test_empty_trash_leaves_a_note_whose_outbox_record_cannot_be_written_and_purges_the_others(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    blocked: bool,
+) -> None:
+    """Each note's purge and its outbox record are one transaction, and one note's failure stops no other."""
+    for note_id in ("a-note", "b-note"):
+        _trashed_outside_sync(chacha_db, note_id)
+    if blocked:
+        _block_dataset(sync_service)
+    before = _log(sync_service)
+    real = chacha_db.sync_outbox.enqueue
+    attempted: list[str] = []
+
+    def first_record_fails(conn, **kwargs):
+        attempted.append(str(kwargs["object_id"]))
+        if len(attempted) == 1:
+            raise CharactersRAGDBError("outbox is unavailable")
+        return real(conn, **kwargs)
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", first_record_fails)
+
+    emptied = notes_client.post("/api/v1/notes/trash/empty")
+
+    assert emptied.status_code == 200, emptied.text
+    body = emptied.json()
+    assert (body["purged_count"], body["skipped_count"], body["failed_count"]) == (1, 0, 1)
+    assert body["message"].endswith("1 note(s) could not be deleted; try again.")
+    failed, other = attempted
+    # The failed note's purge rolled back with its record: it is still in Trash, and Sync was not told.
+    assert bool(chacha_db.get_note_by_id(failed, include_deleted=True)["deleted"]) is True
+    assert _note_entries(sync_service, failed) == []
+    assert chacha_db.get_note_by_id(other, include_deleted=True) is None
+    assert _outbox(chacha_db) == [(NOTE, other, "tombstone", "pending")]
+    if blocked:
+        assert body["sync_tombstone_published"] is False
+        assert _log(sync_service) == before
+    else:
+        assert body["sync_tombstone_published"] is True
+        assert _note_entries(sync_service, other) == [(NOTE, "tombstone", other, "applied")]
+
+    monkeypatch.setattr(chacha_db.sync_outbox, "enqueue", real)
+    again = notes_client.post("/api/v1/notes/trash/empty")
+
+    assert again.status_code == 200, again.text
+    assert (again.json()["purged_count"], again.json()["failed_count"]) == (1, 0)
+    assert chacha_db.get_note_by_id(failed, include_deleted=True) is None
+    assert sorted(row[1] for row in _outbox(chacha_db)) == ["a-note", "b-note"]
+
+
 @pytest.mark.parametrize("failure", ["append", "fence"])
 @pytest.mark.parametrize("case", ["never_seen", "live_in_the_log"])
 def test_a_purge_whose_tombstone_sync_could_not_record_is_published_by_the_next_drain(
