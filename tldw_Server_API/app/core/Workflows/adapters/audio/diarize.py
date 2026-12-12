@@ -5,18 +5,20 @@ This module includes the diarization adapter for speaker identification.
 
 from __future__ import annotations
 
-import asyncio
 import os
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import TranscriptionCancelled
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     resolve_workflow_file_path,
     resolve_workflow_file_uri,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.audio._config import AudioDiarizeConfig
+from tldw_Server_API.app.core.Workflows.adapters.audio._inference import cancellation_requested, run_inference
 
 
 @registry.register(
@@ -44,7 +46,7 @@ async def run_audio_diarize_adapter(config: dict[str, Any], context: dict[str, A
     """
     from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    if await cancellation_requested(context):
         return {"__status__": "cancelled"}
 
     audio_path = config.get("audio_path")
@@ -74,22 +76,28 @@ async def run_audio_diarize_adapter(config: dict[str, Any], context: dict[str, A
     min_speakers = int(config.get("min_speakers", 1))
     max_speakers = int(config.get("max_speakers", 10))
 
-    try:
+    def identify(cancel_check: Callable[[], bool]) -> dict[str, Any]:
         # Try to use pyannote for diarization
         try:
             import torch
             from pyannote.audio import Pipeline
 
+            if cancel_check():
+                return {"__status__": "cancelled"}
             # Load diarization pipeline
             pipeline = Pipeline.from_pretrained(
                 "pyannote/speaker-diarization-3.1",
                 use_auth_token=os.getenv("HF_TOKEN"),
             )
 
+            if cancel_check():
+                return {"__status__": "cancelled"}
             # Move to GPU if available
             if torch.cuda.is_available():
                 pipeline.to(torch.device("cuda"))
 
+            if cancel_check():
+                return {"__status__": "cancelled"}
             # Run diarization
             if num_speakers:
                 diarization = pipeline(str(audio_path), num_speakers=num_speakers)
@@ -104,6 +112,8 @@ async def run_audio_diarize_adapter(config: dict[str, Any], context: dict[str, A
             segments = []
             speakers = set()
             for turn, _, speaker in diarization.itertracks(yield_label=True):
+                if cancel_check():
+                    return {"__status__": "cancelled"}
                 segments.append(
                     {
                         "start": turn.start,
@@ -131,11 +141,9 @@ async def run_audio_diarize_adapter(config: dict[str, Any], context: dict[str, A
                     transcribe_audio_with_whisper,
                 )
 
-                result = await asyncio.to_thread(
-                    transcribe_audio_with_whisper,
-                    str(audio_path),
-                    diarize=True,
-                )
+                if cancel_check():
+                    return {"__status__": "cancelled"}
+                result = transcribe_audio_with_whisper(str(audio_path), diarize=True, cancel_check=cancel_check)
 
                 if isinstance(result, dict) and result.get("segments"):
                     segments = []
@@ -158,6 +166,8 @@ async def run_audio_diarize_adapter(config: dict[str, Any], context: dict[str, A
                         "total_duration": result.get("duration", 0),
                     }
 
+            except TranscriptionCancelled:
+                return {"__status__": "cancelled"}
             except Exception:
                 logger.debug("Whisper diarization fallback failed")
 
@@ -168,6 +178,10 @@ async def run_audio_diarize_adapter(config: dict[str, Any], context: dict[str, A
                 "message": "Install pyannote-audio for speaker diarization",
             }
 
+    try:
+        return await run_inference(config, context, identify)
+    except TimeoutError:
+        raise
     except Exception:
-        logger.exception("Audio diarize adapter error")
+        logger.warning("Audio diarize adapter error")
         return {"error": "diarization_error", "segments": [], "speakers": []}
