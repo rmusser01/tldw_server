@@ -43,6 +43,9 @@ class _FakePostgresConnection:
     def __exit__(self, exc_type, exc, tb) -> bool:
         return False
 
+    def transaction(self):
+        return self
+
     def cursor(self) -> _FakePostgresCursor:
         return self._cursor
 
