@@ -45,6 +45,12 @@ default_chunk_options_from_lib = {
     'tokenizer_name_or_path': 'gpt2'
 }
 # Dependencies for user-specific database access
+import tldw_Server_API.app.core.Chunking as _Chunking
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.chunking_schema import (
@@ -57,6 +63,7 @@ from tldw_Server_API.app.api.v1.schemas.chunking_schema import (
     MethodSpecificOptions,
     build_chunking_options_schema,
 )
+from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import resolve_stored_template
 from tldw_Server_API.app.api.v1.schemas.media_request_models import PdfEngine
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
@@ -80,12 +87,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCallCredentials,
     ProviderCredentialRuntime,
 )
-import tldw_Server_API.app.core.Chunking as _Chunking
-import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 
 #
 #######################################################################################################################
@@ -223,6 +224,175 @@ def _get_owned_chunking_template(media_db: Any, current_user: User, name: str) -
     return media_db.get_chunking_template(name=name, owner_user_id=owner_user_id)
 
 
+async def _process_stored_template(
+    template_data: dict[str, Any],
+    request_data: ChunkingTextRequest,
+    options: ChunkingOptionsRequest,
+    current_user: User,
+    http_request: Request,
+) -> ChunkingResponse:
+    """Apply one owned template, binding provider setup and response to the same options."""
+    from tldw_Server_API.app.core.Chunking.templates import TemplateProcessor
+
+    overrides = options.model_dump(exclude_unset=True, exclude_none=True, exclude={"template_name"})
+    template_obj, effective_options = resolve_stored_template(template_data, overrides)
+    applied = ChunkingOptionsRequest.model_validate({**effective_options, "template_name": template_obj.name})
+
+    configured_chunker = None
+    credential_runtime = None
+    provider_credentials = None
+    provider_usage_tracker: dict[str, bool] | None = None
+    current_chunking_method = effective_options.get("method")
+    if current_chunking_method == "rolling_summarize":
+        server_configs = await asyncio.to_thread(_byok_helpers.load_server_config_snapshot)
+        if not server_configs:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Server configuration error, cannot perform LLM-dependent chunking.",
+            )
+        requested_llm_options = effective_options.get("llm_options_for_internal_steps", {}) or {}
+        default_summarization_provider = server_configs.get("llm_api_settings", {}).get("default_api", "openai")
+        summarization_provider = requested_llm_options.get("provider") or default_summarization_provider
+        provider_specific_config_key = f"{summarization_provider}_api"
+        api_details_from_server_config = server_configs.get(provider_specific_config_key, {})
+        final_model_for_step = api_details_from_server_config.get(
+            "model_for_summarization"
+        ) or api_details_from_server_config.get("model")
+        provider_key = (summarization_provider or "").strip().lower()
+        if not final_model_for_step:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Configuration error: Missing model for {summarization_provider}.",
+            )
+        credential_runtime, provider_credentials = await _resolve_chunking_credentials(
+            summarization_provider,
+            model=final_model_for_step,
+            app_config_snapshot=server_configs,
+            current_user=current_user,
+            request=http_request,
+        )
+        try:
+            api_key_value = provider_credentials.api_key
+            if provider_requires_api_key(provider_key) and not provider_auth_is_resolved(
+                provider_key,
+                api_key=api_key_value,
+                app_config=provider_credentials.app_config,
+                credentials_resolved=provider_credentials.credentials_resolved,
+            ):
+                await await_owned_worker(credential_runtime.close())
+                credential_runtime = None
+                _raise_missing_chunking_key(provider_key)
+            client_suggested_system_prompt = requested_llm_options.get("system_prompt_for_step")
+            method_default_system_prompt = effective_options.get("summarize_system_prompt")
+            final_system_prompt_for_step = client_suggested_system_prompt or method_default_system_prompt
+            final_max_tokens_for_step = requested_llm_options.get("max_tokens_per_step") or int(
+                api_details_from_server_config.get("max_tokens_for_summarization_step", 1024)
+            )
+            provider_usage_tracker = {}
+            llm_api_config_to_use = {
+                "api_name": summarization_provider,
+                "model": final_model_for_step,
+                "api_key": api_key_value,
+                "temp": requested_llm_options.get("temperature"),
+                "system_message": final_system_prompt_for_step,
+                "max_tokens": final_max_tokens_for_step,
+                "app_config": provider_credentials.app_config,
+                "credentials_resolved": provider_credentials.credentials_resolved,
+                "provider_credentials": provider_credentials,
+                LLM_USAGE_TRACKER_KEY: provider_usage_tracker,
+            }
+            configured_chunker = Chunker(
+                llm_call_func=_Summarization_General_Lib.analyze, llm_config=llm_api_config_to_use
+            )
+        except BaseException as exc:
+            if credential_runtime is not None:
+                await await_owned_worker(credential_runtime.close())
+                credential_runtime = None
+            if not isinstance(exc, Exception):
+                raise
+            logger.error(
+                "Rolling template setup failed ({})",
+                type(exc).__name__,
+            )
+            _raise_sanitized_chunking_error(
+                exc,
+                internal_detail="An internal error occurred during text chunking",
+            )
+
+    # Process via TemplateProcessor (with optional configured chunker)
+    try:
+        processor = TemplateProcessor(chunker=configured_chunker)
+
+        def _process_template_sync() -> list[Any]:
+            return processor.process_template(
+                text=request_data.text_content,
+                template=template_obj,
+                **effective_options,
+            )
+
+        async def _process_template_and_mark() -> list[Any]:
+            if credential_runtime is not None:
+                results = await await_bounded_sync_call(
+                    _process_template_sync,
+                    pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
+                    exhaustion_message=_CHUNKING_SYNC_CAPACITY_MESSAGE,
+                )
+            else:
+                results = await asyncio.to_thread(_process_template_sync)
+            if credential_runtime is not None and provider_credentials is not None:
+                if not (
+                    provider_usage_tracker
+                    and provider_usage_tracker.get(
+                        LLM_USAGE_SUCCEEDED_KEY,
+                        False,
+                    )
+                ):
+                    raise ProcessingError(
+                        "Rolling summarization did not produce verified provider output.",
+                        stage="summarization",
+                        operation="provider_response",
+                    )
+                await credential_runtime.mark_used(provider_credentials)
+            return results
+
+        if credential_runtime is not None:
+            chunks = await await_owned_worker(_process_template_and_mark())
+        else:
+            chunks = await _process_template_and_mark()
+    finally:
+        if credential_runtime is not None:
+            await await_owned_worker(credential_runtime.close())
+
+    total = len(chunks)
+    chunked_responses = []
+    for idx, chunk in enumerate(chunks):
+        meta = {
+            "chunk_index": idx,
+            "total_chunks": total,
+            "chunk_method": effective_options["method"],
+            "max_size": effective_options.get("max_size"),
+            "overlap": effective_options.get("overlap"),
+            "language": effective_options.get("language"),
+            "relative_position": 0.0 if total <= 1 else idx / (total - 1),
+            "template_applied": template_obj.name,
+            "template_version": template_data.get("version", 1),
+        }
+        if isinstance(chunk, dict):
+            processor_metadata = chunk.get("metadata")
+            if isinstance(processor_metadata, dict):
+                meta = {**processor_metadata, **meta}
+            chunk_text = chunk["text"]
+        else:
+            chunk_text = chunk
+        chunked_responses.append(ChunkedContentResponse(text=chunk_text, metadata=meta))
+
+    return ChunkingResponse(
+        chunks=chunked_responses,
+        original_file_name=request_data.file_name,
+        applied_options=applied,
+    )
+
+
 # --- FastAPI Router ---
 chunking_router = APIRouter()
 
@@ -264,259 +434,34 @@ async def process_text_for_chunking_json(
     """
     logger.info(f"Received chunking request for '{request_data.file_name}'. Method: {request_data.options.method if request_data.options else 'default from library'}.")
 
-    # Check if a template was specified
-    template_used = False
     if request_data.options and request_data.options.template_name:
-        # Import necessary modules for template support
-        import json
-
-        from tldw_Server_API.app.core.Chunking.templates import ChunkingTemplate, TemplateProcessor, TemplateStage
-
-        template_loaded = False
         try:
-            # Use the injected user-specific database instance
-            # Get template from database
             template_data = _get_owned_chunking_template(media_db, current_user, request_data.options.template_name)
-            if template_data:
-                logger.info(f"Using chunking template: {request_data.options.template_name}")
-                template_used = True
-
-                # Parse template JSON and prepare options
-                template_config = json.loads(template_data['template_json'])
-
-                # Start with template's chunking config
-                effective_options = template_config.get('chunking', {}).get('config', {}).copy()
-                effective_options['method'] = template_config.get('chunking', {}).get('method', 'words')
-
-                # Allow explicit request options to override template defaults
-                request_options_dict = request_data.options.model_dump(exclude_unset=True)
-                # Remove template_name from override options
-                request_options_dict.pop('template_name', None)
-                effective_options.update(request_options_dict)
-
-                logger.debug(f"Template-based effective options: {effective_options}")
-
-                # Build Template object (DB schema -> stages)
-                stages = []
-                if 'preprocessing' in template_config:
-                    stages.append(TemplateStage(
-                        name='preprocess',
-                        operations=template_config['preprocessing'],
-                        enabled=True
-                    ))
-                stages.append(TemplateStage(
-                    name='chunk',
-                    operations=[template_config['chunking']],
-                    enabled=True
-                ))
-                if 'postprocessing' in template_config:
-                    stages.append(TemplateStage(
-                        name='postprocess',
-                        operations=template_config['postprocessing'],
-                        enabled=True
-                    ))
-
-                template_obj = ChunkingTemplate(
-                    name=template_data['name'],
-                    description=template_data['description'] or "",
-                    base_method=template_config['chunking']['method'],
-                    stages=stages,
-                    default_options=template_config['chunking'].get('config', {}),
-                    metadata={'tags': template_data['tags']}
+            if template_data is not None:
+                return await _process_stored_template(
+                    template_data, request_data, request_data.options, current_user, http_request
                 )
-                template_loaded = True
-
-                # If template uses LLM-heavy methods, prepare a configured Chunker
-                configured_chunker = None
-                credential_runtime_tmp = None
-                provider_credentials_tmp = None
-                provider_usage_tracker_tmp: dict[str, bool] | None = None
-                current_chunking_method_tmp = effective_options.get('method')
-                if current_chunking_method_tmp == 'rolling_summarize':
-                    # Reuse the same provider/model selection logic from below
-                    server_configs = await asyncio.to_thread(_byok_helpers.load_server_config_snapshot)
-                    if not server_configs:
-                        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                                            detail="Server configuration error, cannot perform LLM-dependent chunking.")
-                    requested_llm_options = effective_options.get('llm_options_for_internal_steps', {}) or {}
-                    default_summarization_provider = server_configs.get('llm_api_settings', {}).get('default_api', 'openai')
-                    summarization_provider = requested_llm_options.get('provider') or default_summarization_provider
-                    provider_specific_config_key = f"{summarization_provider}_api"
-                    api_details_from_server_config = server_configs.get(provider_specific_config_key, {})
-                    final_model_for_step = api_details_from_server_config.get('model_for_summarization') or api_details_from_server_config.get('model')
-                    provider_key = (summarization_provider or "").strip().lower()
-                    if not final_model_for_step:
-                        raise HTTPException(
-                            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                            detail=f"Configuration error: Missing model for {summarization_provider}.",
-                        )
-                    credential_runtime_tmp, provider_credentials_tmp = (
-                        await _resolve_chunking_credentials(
-                            summarization_provider,
-                            model=final_model_for_step,
-                            app_config_snapshot=server_configs,
-                            current_user=current_user,
-                            request=http_request,
-                        )
-                    )
-                    try:
-                        api_key_value = provider_credentials_tmp.api_key
-                        if provider_requires_api_key(provider_key) and not provider_auth_is_resolved(
-                            provider_key,
-                            api_key=api_key_value,
-                            app_config=provider_credentials_tmp.app_config,
-                            credentials_resolved=provider_credentials_tmp.credentials_resolved,
-                        ):
-                            await await_owned_worker(credential_runtime_tmp.close())
-                            credential_runtime_tmp = None
-                            _raise_missing_chunking_key(provider_key)
-                        client_suggested_system_prompt = requested_llm_options.get('system_prompt_for_step')
-                        method_default_system_prompt = effective_options.get('summarize_system_prompt')
-                        final_system_prompt_for_step = client_suggested_system_prompt or method_default_system_prompt
-                        final_max_tokens_for_step = requested_llm_options.get('max_tokens_per_step') or int(api_details_from_server_config.get('max_tokens_for_summarization_step', 1024))
-                        provider_usage_tracker_tmp = {}
-                        llm_api_config_to_use_tmp = {
-                            "api_name": summarization_provider,
-                            "model": final_model_for_step,
-                            "api_key": api_key_value,
-                            "temp": requested_llm_options.get('temperature'),
-                            "system_message": final_system_prompt_for_step,
-                            "max_tokens": final_max_tokens_for_step,
-                            "app_config": provider_credentials_tmp.app_config,
-                            "credentials_resolved": provider_credentials_tmp.credentials_resolved,
-                            "provider_credentials": provider_credentials_tmp,
-                            LLM_USAGE_TRACKER_KEY: provider_usage_tracker_tmp,
-                        }
-                        configured_chunker = Chunker(llm_call_func=_Summarization_General_Lib.analyze, llm_config=llm_api_config_to_use_tmp)
-                    except BaseException as exc:
-                        if credential_runtime_tmp is not None:
-                            await await_owned_worker(credential_runtime_tmp.close())
-                            credential_runtime_tmp = None
-                        if not isinstance(exc, Exception):
-                            raise
-                        logger.error(
-                            "Rolling template setup failed ({})",
-                            type(exc).__name__,
-                        )
-                        _raise_sanitized_chunking_error(
-                            exc,
-                            internal_detail="An internal error occurred during text chunking",
-                        )
-
-                # Process via TemplateProcessor (with optional configured chunker)
-                try:
-                    processor = TemplateProcessor(chunker=configured_chunker)
-
-                    def _process_template_sync() -> list[Any]:
-                        return processor.process_template(
-                            text=request_data.text_content,
-                            template=template_obj,
-                            **{
-                                key: value
-                                for key, value in effective_options.items()
-                                if key != "method"
-                            },
-                        )
-
-                    async def _process_template_and_mark() -> list[Any]:
-                        if credential_runtime_tmp is not None:
-                            results = await await_bounded_sync_call(
-                                _process_template_sync,
-                                pool=_bounded_daemon.SYNC_ADAPTER_CALL_POOL,
-                                exhaustion_message=_CHUNKING_SYNC_CAPACITY_MESSAGE,
-                            )
-                        else:
-                            results = await asyncio.to_thread(_process_template_sync)
-                        if (
-                            credential_runtime_tmp is not None
-                            and provider_credentials_tmp is not None
-                        ):
-                            if not (
-                                provider_usage_tracker_tmp
-                                and provider_usage_tracker_tmp.get(
-                                    LLM_USAGE_SUCCEEDED_KEY,
-                                    False,
-                                )
-                            ):
-                                raise ProcessingError(
-                                    "Rolling summarization did not produce verified provider output.",
-                                    stage="summarization",
-                                    operation="provider_response",
-                                )
-                            await credential_runtime_tmp.mark_used(provider_credentials_tmp)
-                        return results
-
-                    if credential_runtime_tmp is not None:
-                        chunks = await await_owned_worker(_process_template_and_mark())
-                    else:
-                        chunks = await _process_template_and_mark()
-                finally:
-                    if credential_runtime_tmp is not None:
-                        await await_owned_worker(credential_runtime_tmp.close())
-
-                # Build minimal metadata for response
-                total = len(chunks)
-                chunked_responses = []
-                for idx, chunk in enumerate(chunks):
-                    meta = {
-                        "chunk_index": idx,
-                        "total_chunks": total,
-                        "chunk_method": template_obj.base_method,
-                        "max_size": effective_options.get('max_size'),
-                        "overlap": effective_options.get('overlap'),
-                        "language": effective_options.get('language'),
-                        "relative_position": 0.0 if total <= 1 else idx/(total-1),
-                        "template_applied": template_obj.name,
-                        "template_version": template_data.get('version', 1),
-                    }
-                    if isinstance(chunk, dict):
-                        processor_metadata = chunk.get("metadata")
-                        if isinstance(processor_metadata, dict):
-                            meta = {**processor_metadata, **meta}
-                        chunk_text = chunk.get("text", "")
-                    else:
-                        chunk_text = chunk
-                    chunked_responses.append(
-                        ChunkedContentResponse(text=chunk_text, metadata=meta)
-                    )
-
-                # Applied options include template_name for clarity
-                applied_opts = dict(effective_options)
-                applied_opts['template_name'] = request_data.options.template_name
-                return ChunkingResponse(
-                    chunks=chunked_responses,
-                    original_file_name=request_data.file_name,
-                    applied_options=ChunkingOptionsRequest(**applied_opts)
-                )
-            else:
-                logger.warning(f"Template '{request_data.options.template_name}' not found, falling back to regular options")
         except HTTPException:
             raise
         except Exception as exc:
-            logger.error("Error loading chunking template ({})", type(exc).__name__)
-            if template_loaded:
-                _raise_sanitized_chunking_error(
-                    exc,
-                    internal_detail="An internal error occurred during text chunking",
-                )
-            template_used = False
-            # Malformed or unavailable templates fall back to request options.
+            logger.error("Error processing chunking template ({})", type(exc).__name__)
+            _raise_sanitized_chunking_error(
+                exc,
+                internal_detail="An internal error occurred during text chunking",
+            )
+        # Only an absent or invisible name falls back to ordinary processing.
+        logger.warning("Chunking template not found, using regular options")
 
-    if not template_used:
-        # Prepare effective chunking options (original logic)
-        effective_options = default_chunk_options_from_lib.copy()
-        if request_data.options:
-            request_options_dict = request_data.options.model_dump(exclude_unset=True) # Only use fields explicitly set by client
-            # Special handling for nested llm_options
-            if 'llm_options_for_internal_steps' in request_options_dict and request_options_dict['llm_options_for_internal_steps'] is not None:
-                # If llm_options are provided, update them carefully
-                # Assuming direct update is fine if Pydantic model is structured well
-                pass # Pydantic's model_dump should handle this nesting.
-            effective_options.update(request_options_dict)
-            logger.debug(f"Request options provided: {request_options_dict}")
-        else: # No options provided in request, log that we are using library defaults
-            logger.debug(f"No request options provided. Using default library options: {effective_options}")
+    effective_options = default_chunk_options_from_lib.copy()
+    if request_data.options:
+        effective_options.update(request_data.options.model_dump(exclude_unset=True))
 
+    if request_data.options and request_data.options.template_name:
+        # The ordinary defaults now fill the fields deferred by named-template validation.
+        try:
+            ChunkingOptionsRequest.model_validate(effective_options)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid fallback chunking options.") from None
 
     # Type conversions for max_size and overlap are now better handled by Pydantic model's field_validators
     # Ensure required integer options are indeed integers if they came from dict update
@@ -531,7 +476,6 @@ async def process_text_for_chunking_json(
                         detail=f"Option '{key_to_check}' must be an integer.",
                     )
                 )
-
 
     # Filename-based language hint if language not set/empty
     try:
@@ -683,7 +627,6 @@ async def process_text_for_chunking_json(
                 exc,
                 internal_detail="An internal error occurred during text chunking",
             )
-
 
     # --- Perform Chunking ---
     processing_options = effective_options

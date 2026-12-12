@@ -557,8 +557,14 @@ If you see `fallback` and missing methods, review the DI wiring at `tldw_Server_
 - Classifier location: `classifier` may be top-level or under `chunking.config`. Both are supported for matching and validation.
 - Hierarchical options: `hierarchical` and `hierarchical_template` must be provided under `chunking.config` (top-level keys are ignored by the validator).
 - Preprocessing and postprocessing accept `{operation, config}` and the older `{type, params}` form. Both use the operations listed for their stage above. Unknown methods, unknown operations, and malformed options are rejected before saving. Previously saved templates using either form continue to apply.
-- Apply overrides: You can override `method`, `max_size`, `overlap`, and other config via `override_options` on apply; these merge over template defaults.
-- Response shape: Use `include_metadata=true` to receive `{text, metadata}` objects instead of a plain list of strings.
+- On `/apply`, set explicit chunking options in `override_options`. Values take precedence in this order, highest first — explicit request values, direct chunk-stage fields, legacy `params`, then `config`. Omitted values keep the template setting. Zero overlap and `hierarchical: false` are explicit overrides, even when the template defines hierarchy boundaries.
+- `metadata.applied_options` reports the selected method, size, overlap, hierarchy mode and selected public method settings. The response omits arbitrary custom fields. Both response modes use the same processing path. The default returns text strings and `include_metadata=true` returns `{text, metadata}` objects.
+
+### Interpreting template metadata
+
+`filter_empty` retains the surviving records and their original hierarchy. A merge, added overlap, prefix or other text rewrite has no reliable single source span. Its metadata sets `offsets_valid` to false and both offsets to null. The ordered `source_chunks` list contains the original chunk metadata, including section paths and source ranges where available. A filter or merge can therefore leave gaps in the original indices.
+
+Preprocessing fields such as `detected_language` accompany each result. If preprocessing changed the input, `offset_reference` is `preprocessed` and the chunk ranges refer to text entering the chunking stage. The first surviving record carries the document-wide `sections` list once. Later records refer to it via `sections_chunk_index: 0`. Section positions refer to the text at the extraction step.
 
 ## Integration with Existing Chunking API
 
@@ -576,10 +582,9 @@ curl -X POST "http://localhost:8000/api/v1/chunking/chunk_text" \
   }'
 ```
 
-When a template is specified:
-1. Template settings are loaded first
-2. Any additional options override template defaults
-3. Text is processed according to the combined configuration
+On `/chunk_text`, the explicitly supplied fields of `options` override the named template. The selected method governs provider setup, processing and the response. If an inherited overlap exceeds a requested smaller size, the overlap drops to one less than the size. Each result carries `template_applied`, `template_version` and zero-based output indices.
+
+An absent or inaccessible name uses ordinary chunking on `/chunk_text` and returns 404 on `/apply`. Once a template is found, a processing error ends the request. The server never starts a second chunking pass. For `/chunk_text`, invalid saved configurations and rejected provider output return 400, missing credentials or an unavailable user database return 503, and unexpected storage failures return 500. An administrator policy denial returns 403.
 
 ## Error Handling
 

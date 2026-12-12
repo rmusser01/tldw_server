@@ -7,6 +7,7 @@ and postprocessing stages.
 
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -97,6 +98,71 @@ class ChunkingTemplate:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def resolve_chunk_options(
+    operation: dict[str, Any],
+    overrides: dict[str, Any],
+    *,
+    method: str,
+    defaults: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply explicit request values last, including zero and False."""
+    options = {
+        "method": method,
+        "max_size": 400,
+        **(defaults or {}),
+        **(operation.get("config") or {}),
+        **(operation.get("params") or {}),
+        **{k: v for k, v in operation.items() if k not in {"config", "params"}},
+        **{k: v for k, v in overrides.items() if v is not None},
+    }
+    # Preserve the chunker's clamp when the default overlap exceeds a small window.
+    maximum = options["max_size"] = int(options["max_size"])
+    overlap = int(options.get("overlap", 50))
+    if maximum <= 0 or overlap < 0:
+        raise ValueError("Invalid template size or overlap")
+    if "overlap" not in options or ("max_size" in overrides and "overlap" not in overrides):
+        overlap = min(overlap, maximum - 1)
+    options["overlap"] = overlap
+    # A saved strategy-native alias must not shadow its public request spelling.
+    for public, native in (
+        ("json_chunkable_data_key", "chunkable_key"),
+        ("semantic_similarity_threshold", "similarity_threshold"),
+        ("tokenizer_name_or_path", "tokenizer_name"),
+        ("proposition_min_proposition_length", "min_proposition_length"),
+        ("proposition_aggressiveness", "aggressiveness"),
+        ("proposition_engine", "engine"),
+        ("proposition_prompt_profile", "prompt_profile"),
+    ):
+        if public in overrides and native in options:
+            options[native] = options[public]
+        elif native in overrides and public in options:
+            options[public] = options[native]
+    options["hierarchical"] = _coerce_bool_option(
+        options.get("hierarchical"), default=bool(options.get("hierarchical_template"))
+    )
+    return options
+
+
+def _transformed_chunk(text: str, inputs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep original, ordered source metadata without claiming a contiguous output span."""
+    if len(inputs) == 1 and text == inputs[0]["text"]:
+        return inputs[0]
+    sources = {}
+    for row in inputs:
+        metadata = row["metadata"]
+        for source in metadata.get("source_chunks", [metadata]):
+            sources[id(source)] = source
+    return {
+        "text": text,
+        "metadata": {
+            "offsets_valid": False,
+            "start_offset": None,
+            "end_offset": None,
+            "source_chunks": list(sources.values()),
+        },
+    }
+
+
 class TemplateProcessor:
     """Processes text through template-defined chunking pipelines."""
 
@@ -165,20 +231,27 @@ class TemplateProcessor:
             if stage.name == "preprocess":
                 data = self._run_preprocess_stage(data, stage, final_options)
             elif stage.name == "chunk":
-                data = self._run_chunk_stage(data, stage, final_options, template.base_method)
+                data = self._run_chunk_stage(data, stage, options, template)
             elif stage.name == "postprocess":
                 data = self._run_postprocess_stage(data, stage, final_options)
             else:
                 logger.warning(f"Unknown stage: {stage.name}")
 
-        # Ensure standardized shape: List[Dict{text, metadata}]
-        out_chunks: list[dict[str, Any]] = []
-        for ch in data.get("chunks", []) or []:
-            if isinstance(ch, dict) and 'text' in ch:
-                out_chunks.append(ch)
-            elif isinstance(ch, str):
-                out_chunks.append({'text': ch, 'metadata': {}})
-        return out_chunks
+        # Section lists are document-wide. Emit them once even for very large hierarchies.
+        document = data["metadata"]
+        sections = document.pop("sections", None)
+        if data["text"] != text:
+            document["offset_reference"] = "preprocessed"
+        chunks = data["chunks"]
+        for index, row in enumerate(chunks):
+            metadata = {**document, **row["metadata"]}
+            if sections is not None:
+                if index == 0:
+                    metadata["sections"] = sections
+                else:
+                    metadata["sections_chunk_index"] = 0
+            row["metadata"] = metadata
+        return chunks
 
     def _run_preprocess_stage(self,
                              data: dict[str, Any],
@@ -211,141 +284,73 @@ class TemplateProcessor:
         data["text"] = text
         return data
 
-    def _run_chunk_stage(self,
-                        data: dict[str, Any],
-                        stage: TemplateStage,
-                        options: dict[str, Any],
-                        base_method: str) -> dict[str, Any]:
-        """Run chunking operation.
-
-        Supports both {"method", "params"} and {"method", "config"} schemas.
-        """
-        text = data["text"]
-
-        # Get chunking parameters
-        if not stage.operations:
-            chunk_ops = {}
-        else:
-            if len(stage.operations) > 1:
-                logger.warning("Chunk stage defines multiple operations; only the first will be applied")
-            chunk_ops = stage.operations[0]
-        method = chunk_ops.get("method", base_method)
-        # Allow runtime override of method (apply-time)
-        if isinstance(options.get('method'), str):
-            method = options['method']  # override template/base method
-
-        # Options can be top-level or nested under "config"
-        nested_cfg = dict(chunk_ops.get("config", {}) or {})
-        # max_size and overlap may be provided in either place; prefer explicit top-level first
-        max_size = chunk_ops.get("max_size", nested_cfg.get("max_size", options.get("max_size", 400)))
-        overlap = chunk_ops.get("overlap", nested_cfg.get("overlap", options.get("overlap", 50)))
-
-        # Additional params may be under "params" or "config"
-        extra_params_src = chunk_ops.get("params")
-        extra_params = dict(extra_params_src) if isinstance(extra_params_src, dict) else dict(nested_cfg)
-        # Determine language override precedence
-        language_override = None
-        for candidate in (
-            options.get('language'),
-            chunk_ops.get('language') if isinstance(chunk_ops, dict) else None,
-            nested_cfg.get('language'),
-            extra_params.get('language') if isinstance(extra_params, dict) else None,
-        ):
-            if isinstance(candidate, str) and candidate:
-                language_override = candidate
-                break
-        # Avoid passing duplicates for standard args
-        if isinstance(extra_params, dict):
-            for k in ("max_size", "overlap", "method", "language"):
-                if k in extra_params:
-                    extra_params = {kk: vv for kk, vv in extra_params.items() if kk != k}
-        method_options = dict(extra_params or {})
-        for k in ("hierarchical", "hierarchical_template"):
-            method_options.pop(k, None)
-
-        # Perform chunking (supports hierarchical via config and overrides)
+    def _run_chunk_stage(
+        self,
+        data: dict[str, Any],
+        stage: TemplateStage,
+        options: dict[str, Any],
+        template: ChunkingTemplate,
+    ) -> dict[str, Any]:
+        """Run the selected strategy once with the same settings on either output path."""
+        if len(stage.operations) > 1:
+            logger.warning("Chunk stage defines multiple operations; only the first will be applied")
+        settings = resolve_chunk_options(
+            stage.operations[0] if stage.operations else {},
+            options,
+            method=template.base_method,
+            defaults=template.default_options,
+        )
+        standard = {key: settings.pop(key, None) for key in ("method", "max_size", "overlap", "language")}
+        hierarchy = settings.pop("hierarchical_template", None)
+        hierarchical = settings.pop("hierarchical")
+        # Provider hooks belong to the configured Chunker, never to persisted or client options.
+        for key in ("classifier", "llm_config", "llm_call_func", "llm_options_for_internal_steps"):
+            settings.pop(key, None)
         chunker = self._get_chunker()
-        hierarchical = False
-        hier_template = None
-        try:
-            cfg = chunk_ops.get('config', {}) if isinstance(chunk_ops, dict) else {}
-            hierarchical = (
-                _coerce_bool_option(options.get('hierarchical'), False) or
-                _coerce_bool_option(cfg.get('hierarchical'), False) or
-                _coerce_bool_option((extra_params or {}).get('hierarchical'), False)
-            )
-            hier_template = (
-                options.get('hierarchical_template') or
-                cfg.get('hierarchical_template') or
-                (extra_params or {}).get('hierarchical_template')
-            )
-        except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
-            hierarchical = False
-            hier_template = None
-
-        if hierarchical or hier_template:
+        if hierarchical:
             chunks = chunker.chunk_text_hierarchical_flat(
-                text=text,
-                method=method,
-                max_size=max_size,
-                overlap=overlap,
-                language=language_override,
-                template=hier_template if isinstance(hier_template, dict) else None,
-                method_options=method_options,
+                text=data["text"],
+                **standard,
+                template=hierarchy,
+                method_options=settings,
             )
-            data["chunks"] = chunks
         else:
-            chunks = chunker.chunk_text(
-                text=text,
-                method=method,
-                max_size=max_size,
-                overlap=overlap,
-                language=language_override,
-                **(extra_params or {})
-            )
-            # Normalize to dict structure
-            norm = [{'text': c, 'metadata': {}} if isinstance(c, str) else c for c in (chunks or [])]
-            data["chunks"] = norm
+            chunks = chunker.chunk_text(text=data["text"], **standard, **settings)
+        data["chunks"] = [{"text": item, "metadata": {}} if isinstance(item, str) else item for item in chunks]
         return data
 
-    def _run_postprocess_stage(self,
-                              data: dict[str, Any],
-                              stage: TemplateStage,
-                              options: dict[str, Any]) -> dict[str, Any]:
-        """Run postprocessing operations on chunks.
-
-        Supports both {"type", "params"} and {"operation", "config"} schemas.
-        """
-        # If there are no postprocessing operations, preserve existing
-        # chunk structures (including any metadata) and return early.
-        # This avoids unnecessarily stripping hierarchical metadata when
-        # a template declares an empty postprocessing block.
-        if not stage.operations:
-            return data
-
-        chunks = data.get("chunks", [])
-        # Normalize to a list of strings for postprocessors which operate on text
-        texts: list[str] = []
-        for c in (chunks or []):
-            if isinstance(c, dict) and 'text' in c:
-                texts.append(str(c.get('text', '')))
-            else:
-                texts.append(str(c))
-
+    def _run_postprocess_stage(
+        self, data: dict[str, Any], stage: TemplateStage, options: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Preserve records through filtering and retain input provenance on transformations."""
+        rows = data["chunks"]
         for operation in stage.operations:
             operation = normalize_stage_operation(operation)
-            op_name = operation.get("operation")
-            op_options = {**options, **operation["config"]}
-
-            if op_name in self._operations:
-                logger.debug(f"Running postprocessing: {op_name}")
-                texts = self._operations[op_name](texts, op_options)
+            name = operation.get("operation")
+            process = self._operations.get(name)
+            if process is None:
+                logger.warning(f"Unknown operation: {name}")
+                continue
+            config = {**options, **operation["config"]}
+            if process == self._filter_empty:
+                rows = self._filter_empty(rows, config)
+            elif process == self._merge_small:
+                rows = [
+                    _transformed_chunk(text, rows[start:stop])
+                    for start, stop, text in self._merge_groups([row["text"] for row in rows], config)
+                ]
             else:
-                logger.warning(f"Unknown operation: {op_name}")
-
-        # Keep postprocess output as simple strings; the final normalization in process_template
-        # will wrap them with minimal metadata for consistency.
-        data["chunks"] = texts
+                # Custom operations retain their original list-of-strings interface.
+                texts = process([row["text"] for row in rows], config)
+                if len(texts) != len(rows):
+                    rows = [{"text": text, "metadata": {"offsets_valid": False}} for text in texts]
+                    continue
+                overlap = process == self._add_overlap and config.get("size", 50) > 0
+                rows = [
+                    _transformed_chunk(text, rows[i - 1 : i + 1] if overlap and i else [rows[i]])
+                    for i, text in enumerate(texts)
+                ]
+        data["chunks"] = rows
         return data
 
     # Built-in preprocessing operations
@@ -476,34 +481,30 @@ class TemplateProcessor:
 
         return enhanced_chunks
 
-    def _filter_empty(self, chunks: list[str], options: dict[str, Any]) -> list[str]:
+    def _filter_empty(self, chunks: list[Any], options: dict[str, Any]) -> list[Any]:
         """Filter out empty or too-small chunks."""
         min_length = options.get("min_length", 10)
-        return [chunk for chunk in chunks if len(chunk.strip()) >= min_length]
+        return [row for row in chunks if len((row["text"] if isinstance(row, dict) else row).strip()) >= min_length]
+
+    def _merge_groups(self, chunks: list[str], options: dict[str, Any]) -> Iterator[tuple[int, int, str]]:
+        """Yield input ranges alongside the text assembled for each merge."""
+        min_size = options.get("min_size", 100)
+        separator = options.get("separator", "\n\n")
+        start = 0
+        size = 0
+        for index, text in enumerate(chunks):
+            if size and size >= min_size:
+                yield start, index, separator.join(chunks[start:index])
+                size = 0
+            if not size:
+                start = index
+            size += len(text) + (len(separator) if size else 0)
+        if size:
+            yield start, len(chunks), separator.join(chunks[start:])
 
     def _merge_small(self, chunks: list[str], options: dict[str, Any]) -> list[str]:
         """Merge small chunks together."""
-        min_size = options.get("min_size", 100)
-        separator = options.get("separator", "\n\n")
-
-        merged_chunks = []
-        current_chunk = ""
-
-        for chunk in chunks:
-            if not current_chunk:
-                current_chunk = chunk
-            elif len(current_chunk) < min_size:
-                # Keep merging if current chunk is still too small
-                current_chunk = current_chunk + separator + chunk
-            else:
-                # Current chunk is large enough, save it and start new one
-                merged_chunks.append(current_chunk)
-                current_chunk = chunk
-
-        if current_chunk:
-            merged_chunks.append(current_chunk)
-
-        return merged_chunks
+        return [text for _, _, text in self._merge_groups(chunks, options)]
 
     def _add_metadata(self, chunks: list[str], options: dict[str, Any]) -> list[str]:
         """Add metadata to chunks."""
