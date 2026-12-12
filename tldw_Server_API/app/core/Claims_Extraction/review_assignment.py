@@ -4,6 +4,9 @@ import json
 from typing import Any
 from urllib.parse import urlparse
 
+from loguru import logger
+
+
 def _normalize_predicate_values(value: Any) -> list[str]:
     """Normalize predicate values into a lowercased list of strings."""
     if value is None:
@@ -131,13 +134,14 @@ def resolve_claim_review_assignment(
         return None, None
     rules = db.list_claim_review_rules(str(user_id), active_only=True)
     for rule in rules:
-        raw_predicate = rule.get("predicate_json")
         try:
-            predicate = json.loads(raw_predicate) if raw_predicate else {}
-        except Exception:
-            predicate = {}
+            predicate = json.loads(rule.get("predicate_json"))
+        except (ValueError, TypeError, RecursionError):
+            predicate = None
         if not isinstance(predicate, dict):
-            predicate = {}
+            # Only a stored empty object is an intentional catch-all.
+            logger.warning("Skipping claim review rule {rule_id} with invalid predicate", rule_id=rule.get("id"))
+            continue
         if not _claim_review_rule_matches(predicate, context):
             continue
         reviewer_id = rule.get("reviewer_id")

@@ -46,6 +46,7 @@ All paths under `tldw_Server_API/` unless noted.
 
 | Case | Behavior |
 | --- | --- |
+| Malformed or non-object review predicate | Ingestion logs the rule ID and tries the next active rule in priority order. An explicit `{}` remains a catch-all. |
 | LLM extractor throttle/budget exhausted | Fallback metrics + heuristic extraction (or empty under strict budget) |
 | Malformed model JSON | Lenient parser recovers fenced/partial JSON; strict raises loudly |
 | NLI model unavailable | Warn once; hybrid degrades to the LLM judge |
