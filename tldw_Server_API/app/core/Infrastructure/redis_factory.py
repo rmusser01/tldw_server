@@ -1004,6 +1004,11 @@ class InMemoryAsyncPipeline:
         self._ops.append(("expire", (key, seconds)))
         return self
 
+    def hgetall(self, key: str):
+        """Queue a sidecar read in the same order as the stream entries."""
+        self._ops.append(("hgetall", (key,)))
+        return self
+
     async def execute(self):
         results = []
         for name, args in self._ops:
