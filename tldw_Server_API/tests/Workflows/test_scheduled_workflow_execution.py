@@ -443,7 +443,11 @@ async def test_no_virtual_key_in_scheduler_storage(
     sink = logger.add(messages.append, format="{message} {extra}")
     try:
         sid, submission = await queued_workflow(service, owned_db, inputs={"marker": "a" * 2048})
-        task = Task(**submission)
+        # Scheduler.submit also accepts admission controls that never enter Task.
+        task = Task(
+            handler=submission["handler"], payload=submission["payload"],
+            queue_name=submission["queue_name"], metadata=submission["metadata"],
+        )
         await backend.enqueue(task)
         persisted = await backend.get_task(task.id)
         blobs = PayloadService(backend, config)
