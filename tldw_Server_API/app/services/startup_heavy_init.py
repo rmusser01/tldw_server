@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING, Any, Callable
 from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.services.startup_rollback import (
+    acquiring_startup_resource,
+    on_startup_failure,
+    own_startup_task,
+)
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
@@ -49,7 +54,7 @@ async def start_heavy_initializations(
         if bg_tasks is None:
             bg_tasks = {}
             app.state.bg_tasks = bg_tasks
-        bg_tasks["deferred_startup"] = asyncio.create_task(
+        deferred_task = asyncio.create_task(
             run_heavy_initializations(
                 app,
                 handles=handles,
@@ -57,6 +62,9 @@ async def start_heavy_initializations(
                 deferred=True,
             )
         )
+        bg_tasks["deferred_startup"] = deferred_task
+        own_startup_task(deferred_task, initializes_resources=True)
+        on_startup_failure(bg_tasks.pop, "deferred_startup", None)
     else:
         await run_heavy_initializations(
             app,
@@ -122,6 +130,7 @@ async def _init_local_llm_manager(
             logger.debug("Local LLM inference manager skipped (llm/llamacpp routes disabled)")
             return
 
+        from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
         from tldw_Server_API.app.core.Local_LLM import LLMInferenceManager, LLMManagerConfig
 
         _llama_cfg = _llamacpp_handler_config()
@@ -129,8 +138,12 @@ async def _init_local_llm_manager(
         if _llama_cfg:
             cfg_kwargs["llamacpp"] = _llama_cfg
 
-        manager = await asyncio.to_thread(LLMInferenceManager, LLMManagerConfig(**cfg_kwargs))
+        manager = await await_owned_worker(
+            asyncio.to_thread(LLMInferenceManager, LLMManagerConfig(**cfg_kwargs)),
+            on_cancel_result=lambda constructed: asyncio.to_thread(constructed.cleanup_on_exit),
+        )
         app.state.llm_manager = manager
+        on_startup_failure(_release_local_manager, app, manager)
         await _init_llamacpp_runtime_reconciler(app, manager, deferred=deferred)
         try:
             from tldw_Server_API.app.api.v1.endpoints import llamacpp as _llamacpp_module
@@ -161,6 +174,7 @@ async def _init_llamacpp_runtime_reconciler(app: Any, manager: Any, *, deferred:
 
         reconciler = reconciler_module.LlamaCppRuntimeReconciler(supervisor)
         app.state.llamacpp_runtime_reconciler = reconciler
+        on_startup_failure(lambda: reconciler.shutdown())
         await reconciler.reconcile_startup()
         logger.info(
             ("Deferred startup: " if deferred else "App Startup: ")
@@ -178,6 +192,8 @@ async def _init_mcp_server(app: Any, *, deferred: bool) -> Any | None:
         from tldw_Server_API.app.core.MCP_unified import get_mcp_server
 
         mcp_server = get_mcp_server()
+        if not getattr(mcp_server, "initialized", False):
+            on_startup_failure(_release_mcp_server, mcp_server)
         if not deferred:
             logger.info("App Startup: Initializing MCP Unified server...")
         await mcp_server.initialize()
@@ -195,16 +211,46 @@ async def _init_mcp_server(app: Any, *, deferred: bool) -> Any | None:
         return None
 
 
+async def _release_mcp_server(server: Any) -> None:
+    from tldw_Server_API.app.core.Utils.app_services import app_services
+
+    try:
+        await server.shutdown()
+        await server.wait_for_shutdown_completion()
+    finally:
+        services = app_services()
+        if services.mcp_server is server:
+            services.mcp_server = None
+
+
+async def _release_local_manager(app: Any, manager: Any) -> None:
+    import sys
+
+    llamacpp = sys.modules.get("tldw_Server_API.app.api.v1.endpoints.llamacpp")
+    if llamacpp is not None and getattr(llamacpp, "llm_manager", None) is manager:
+        llamacpp.llm_manager = None
+    if getattr(app.state, "llm_manager", None) is manager:
+        app.state.llm_manager = None
+        app.state.llamacpp_runtime_reconciler = None
+    await asyncio.to_thread(manager.cleanup_on_exit)
+
+
 async def _init_provider_manager(*, deferred: bool) -> Any | None:
     try:
-        from tldw_Server_API.app.core.Chat.provider_manager import initialize_provider_manager
+        from tldw_Server_API.app.core.Chat.provider_manager import (
+            get_provider_manager,
+            initialize_provider_manager,
+            release_provider_manager,
+        )
         from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
 
         providers = get_registry().list_providers()
+        previous = get_provider_manager()
         provider_manager = initialize_provider_manager(
             providers, primary_provider=providers[0] if providers else None
         )
-        await provider_manager.start_health_checks()
+        async with acquiring_startup_resource(release_provider_manager, provider_manager, previous):
+            await provider_manager.start_health_checks()
         if deferred:
             logger.info(f"Deferred startup: Provider manager ready ({len(providers)} providers)")
         else:
@@ -220,7 +266,11 @@ async def _init_provider_manager(*, deferred: bool) -> Any | None:
 
 async def _init_request_queue(*, deferred: bool) -> Any | None:
     try:
-        from tldw_Server_API.app.core.Chat.request_queue import initialize_request_queue
+        from tldw_Server_API.app.core.Chat.request_queue import (
+            get_request_queue,
+            initialize_request_queue,
+            release_request_queue,
+        )
         from tldw_Server_API.app.core.config import chat_queued_execution_enabled, load_comprehensive_config
 
         cfg = load_comprehensive_config()
@@ -228,13 +278,15 @@ async def _init_request_queue(*, deferred: bool) -> Any | None:
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
         if chat_queued_execution_enabled(cfg):
+            previous = get_request_queue()
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
                 max_concurrent=int(chat_cfg.get("max_concurrent_requests", 10)),
                 global_rate_limit=int(chat_cfg.get("rate_limit_per_minute", 60)),
                 per_client_rate_limit=int(chat_cfg.get("rate_limit_per_conversation_per_minute", 20)),
             )
-            await request_queue.start(num_workers=4)
+            async with acquiring_startup_resource(release_request_queue, request_queue, previous):
+                await request_queue.start(num_workers=4)
             if deferred:
                 logger.info("Deferred startup: Request queue online")
             else:
@@ -289,11 +341,14 @@ async def _init_rate_limiter(*, deferred: bool) -> None:
 
 async def _init_tts_service(*, deferred: bool) -> None:
     try:
-        from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
-        from tldw_Server_API.app.core.TTS.voice_manager import init_voice_manager
+        from tldw_Server_API.app.core.TTS import tts_service_v2, voice_manager
 
-        await get_tts_service_v2()
-        await init_voice_manager()
+        previous = tts_service_v2._service_instance
+        service = await tts_service_v2.get_tts_service_v2()
+        if service is not previous:
+            on_startup_failure(tts_service_v2.close_tts_service_v2)
+        if await voice_manager.init_voice_manager():
+            on_startup_failure(voice_manager.shutdown_voice_manager)
         logger.info(
             ("Deferred startup: " if deferred else "App Startup: ")
             + "TTS service "

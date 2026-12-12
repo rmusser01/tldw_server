@@ -169,11 +169,21 @@ def _warm_lazy_evaluations_managers(**kwargs) -> None:
 
 
 def _initialize_startup_telemetry(**kwargs) -> None:
+    from tldw_Server_API.app.core.Metrics import telemetry
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
     from tldw_Server_API.app.services.startup_telemetry import (
         initialize_startup_telemetry,
     )
 
-    initialize_startup_telemetry(**kwargs)
+    previous = telemetry._telemetry_manager
+    manager = initialize_startup_telemetry(**kwargs)
+    if manager is not None and manager is not previous:
+        def release_telemetry() -> None:
+            if telemetry._telemetry_manager is manager:
+                telemetry.shutdown_telemetry()
+                telemetry._telemetry_manager = previous
+
+        on_startup_failure(release_telemetry)
 
 
 def _initialize_startup_sentry(**kwargs) -> None:

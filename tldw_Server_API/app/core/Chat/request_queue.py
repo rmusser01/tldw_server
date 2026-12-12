@@ -1322,10 +1322,21 @@ class RateLimitedQueue(RequestQueue):
 
 # Global queue instance
 _request_queue: Optional[RateLimitedQueue] = None
+_request_queue_lock = threading.Lock()
 
 def get_request_queue() -> Optional[RateLimitedQueue]:
     """Get the global request queue instance."""
     return _request_queue
+
+
+async def release_request_queue(queue: RateLimitedQueue, previous: Optional[RateLimitedQueue]) -> None:
+    """Roll back one startup replacement without displacing a later queue."""
+    global _request_queue
+    with _request_queue_lock:
+        if _request_queue is queue:
+            _request_queue = previous
+    await queue.stop()
+
 
 def initialize_request_queue(
     max_queue_size: int = 100,
@@ -1346,10 +1357,12 @@ def initialize_request_queue(
         The initialized queue
     """
     global _request_queue
-    _request_queue = RateLimitedQueue(
+    queue = RateLimitedQueue(
         max_queue_size=max_queue_size,
         max_concurrent=max_concurrent,
         global_rate_limit=global_rate_limit,
         per_client_rate_limit=per_client_rate_limit
     )
-    return _request_queue
+    with _request_queue_lock:
+        _request_queue = queue
+    return queue

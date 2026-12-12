@@ -29,14 +29,24 @@ def warm_lazy_evaluations_managers(
 def _warm_evaluations_connection_manager() -> None:
     from tldw_Server_API.app.core.Evaluations.connection_pool import (
         get_connection_manager,
+        shutdown_evaluations_pool_if_initialized,
     )
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
+    already_open = get_connection_manager.cache_info().currsize
     get_connection_manager()
+    if not already_open:
+        on_startup_failure(shutdown_evaluations_pool_if_initialized)
 
 
 def _warm_evaluations_webhook_manager() -> None:
     from tldw_Server_API.app.core.Evaluations.webhook_manager import (
         get_webhook_manager,
+        shutdown_webhook_manager_if_initialized,
     )
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
+    already_open = get_webhook_manager.cache_info().currsize
     get_webhook_manager()
+    if not already_open:
+        on_startup_failure(shutdown_webhook_manager_if_initialized)

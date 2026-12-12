@@ -18,6 +18,7 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
     validate_worker_spec_graph,
 )
 from tldw_Server_API.app.services.lifecycle_workers import ManagedWorker, ShutdownPhase
+from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
 
 class LifecycleWorkerEngine:
@@ -37,10 +38,11 @@ class LifecycleWorkerEngine:
         try:
             for spec in self._startup_order(graph, enabled_names):
                 await self._start_one(context, session, spec)
-        except Exception:
-            await self._cleanup_started_handles(session)
+            session.publish_inventory()
+        except (Exception, asyncio.CancelledError):
+            if not on_startup_failure(self._cleanup_started_handles, session):
+                await self._cleanup_started_handles(session)
             raise
-        session.publish_inventory()
         return session
 
     async def stop_phase(
@@ -143,7 +145,13 @@ class LifecycleWorkerEngine:
                 spec.factory(context, stop_event),
                 name=spec.task_name,
             )
-            await asyncio.sleep(0)
+            try:
+                await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                stop_event.set()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
             if task.done():
                 if task.cancelled():
                     raise RuntimeError(f"Worker {spec.name!r} startup task was cancelled")
