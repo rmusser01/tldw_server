@@ -305,4 +305,3 @@ def test_a_provider_failure_leaves_the_question_for_the_next_drain(
     assert _later_drain(chat_db, sync_service) == SyncOutboxDrainResult(published=1)
     assert [item.object_id for item in other.pull()] == [question_id]
     assert _server_turn(device, conversation_id) == _server_turn(chat_db, conversation_id)
-
