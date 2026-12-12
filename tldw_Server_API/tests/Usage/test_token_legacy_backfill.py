@@ -60,40 +60,86 @@ async def _backfill(day: str | None = None) -> None:
     await tracker.backfill_legacy_tokens_to_ledger(entity_scope="user", entity_value="7", day_utc=day)
 
 
-@pytest.mark.parametrize("failure", ["unavailable", "total", "summary", "write", "cancel"])
-async def test_retry_restores_actual_cap_headroom(
-    ledger: ResourceDailyLedger, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    """Failed attempts cannot cache a partial ledger as migrated."""
+async def _assert_recovered_cap(ledger: ResourceDailyLedger) -> None:
+    """Check the partial charge, then the durable balance and real admission decision."""
     day = START.date().isoformat()
-    with monkeypatch.context() as patch:
-        if failure == "unavailable":
-            patch.setattr(tracker, "_get_tokens_daily_ledger", AsyncMock(return_value=None))
-        elif failure == "total":
-            patch.setattr(ledger, "total_for_day", AsyncMock(side_effect=TransactionError("read")))
-        elif failure == "summary":
-            fetch = ledger.db_pool.fetchval
-
-            async def unavailable(query, *args):
-                if "llm_usage_log" in query:
-                    raise OSError("temporary failure")
-                return await fetch(query, *args)
-
-            patch.setattr(ledger.db_pool, "fetchval", unavailable)
-        else:
-            error = asyncio.CancelledError() if failure == "cancel" else OSError("failed commit")
-            patch.setattr(ledger, "add", AsyncMock(side_effect=error))
-        if failure == "cancel":
-            with pytest.raises(asyncio.CancelledError):
-                await _backfill()
-        else:
-            await _backfill()
+    assert not tracker._token_backfills.completed
     assert await ledger.total_for_day("user", "7", "tokens", day) == 2
     await _backfill()
     await _backfill()
     assert await ledger.total_for_day("user", "7", "tokens", day) == 9
     denied = await ledger.consume_if_within_cap(LedgerEntry("user", "7", "tokens", 2, "new", START), daily_cap=10)
     assert not denied.allowed and denied.used == 9
+
+
+@pytest.mark.parametrize("source", ["summary", "total"])
+async def test_retry_restores_actual_cap_headroom(ledger: ResourceDailyLedger, source: str) -> None:
+    """Force an actual SQLite SUM overflow in only the selected reader."""
+    maximum = 2**63 - 1
+    if source == "summary":
+        await ledger.db_pool.execute(
+            "INSERT INTO llm_usage_log (ts, user_id, total_tokens) VALUES (?, 7, ?)", START.isoformat(), maximum
+        )
+        restore = "DELETE FROM llm_usage_log WHERE user_id = 7 AND total_tokens = ?"
+    else:
+        await ledger.add(LedgerEntry("user", "7", "tokens", maximum, "overflow", START))
+        restore = "DELETE FROM resource_daily_ledger WHERE op_id = 'overflow' AND units = ?"
+    try:
+        await _backfill()
+    finally:
+        await ledger.db_pool.execute(restore, maximum)
+    await _assert_recovered_cap(ledger)
+
+
+async def test_retry_after_failed_write(ledger: ResourceDailyLedger, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lose the write only after both real daily totals have been read."""
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger.db_pool, "execute", AsyncMock(side_effect=OSError("failed commit")))
+        await _backfill()
+    await _assert_recovered_cap(ledger)
+
+
+async def test_retry_after_unavailable_ledger(ledger: ResourceDailyLedger, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An absent optional ledger cannot mark migration complete."""
+    with monkeypatch.context() as patch:
+        patch.setattr(tracker, "_get_tokens_daily_ledger", AsyncMock(return_value=None))
+        await _backfill()
+    await _assert_recovered_cap(ledger)
+
+
+async def test_retry_after_authnz_transaction_error(
+    ledger: ResourceDailyLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The AuthNZ failure type must also leave admission retryable."""
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "total_for_day", AsyncMock(side_effect=TransactionError("read")))
+        await _backfill()
+    await _assert_recovered_cap(ledger)
+
+
+async def test_retry_after_cancelled_charge(ledger: ResourceDailyLedger, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancel the actual request task before the charge reaches storage."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    add = ledger.add
+
+    async def blocked_charge(entry: LedgerEntry) -> bool:
+        entered.set()
+        await release.wait()
+        return await add(entry)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "add", blocked_charge)
+        request = asyncio.create_task(_backfill())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        finally:
+            release.set()
+            await asyncio.gather(request, return_exceptions=True)
+    await _assert_recovered_cap(ledger)
 
 
 async def test_concurrent_historical_backfill_and_eviction(ledger: ResourceDailyLedger) -> None:
@@ -164,6 +210,10 @@ async def test_commit_acknowledgement_failure_rechecks_durable_charge(
 
 async def test_rollover_retry_is_bounded(ledger: ResourceDailyLedger, monkeypatch: pytest.MonkeyPatch) -> None:
     """An unstable system clock cannot keep an admission retrying indefinitely."""
+    await ledger.db_pool.execute(
+        "INSERT INTO llm_usage_log (ts, user_id, total_tokens) VALUES (?, 7, 6)",
+        (START + timedelta(days=2)).isoformat(),
+    )
     total = ledger.total_for_day
     days = []
 
@@ -176,3 +226,8 @@ async def test_rollover_retry_is_bounded(ledger: ResourceDailyLedger, monkeypatc
     monkeypatch.setattr(ledger, "total_for_day", advance)
     await _backfill()
     assert days == ["2026-10-03", "2026-10-04"]
+    assert await total("user", "7", "tokens", "2026-10-03") == 9
+    assert await total("user", "7", "tokens", "2026-10-04") == 4
+    assert await total("user", "7", "tokens", "2026-10-05") == 0
+    await _backfill()
+    assert await total("user", "7", "tokens", "2026-10-05") == 6
