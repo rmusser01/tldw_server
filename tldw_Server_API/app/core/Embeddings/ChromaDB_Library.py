@@ -1619,6 +1619,20 @@ class ChromaDBManager:
                 raise RuntimeError(f"Unexpected error during ChromaDB storage: {e}") from e
         return target_collection
 
+    def embed_search_query(self, query: str, model_id: str | None, timeout: float | None = None) -> list[float]:
+        """Embed once for one or more queries against the same user's collection."""
+        if not model_id:
+            raise ValueError("Embedding model ID not specified for vector search.")
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        embedding = create_embedding(
+            text=query, user_app_config=self.user_embedding_config, model_id_override=model_id, **kwargs
+        )
+        if not embedding:
+            raise ValueError("Failed to generate query embedding")
+        if not isinstance(embedding, list) or not all(isinstance(x, (float, int)) for x in embedding):
+            raise TypeError("Query embedding is malformed")
+        return embedding
+
     def vector_search(self, query: str, collection_name: Optional[str] = None, k: int = 10,
                       embedding_model_id_override: Optional[str] = None,
                       where_filter: Optional[dict[str, Any]] = None,
@@ -1633,10 +1647,6 @@ class ChromaDBManager:
         target_collection = self.get_or_create_collection(collection_name)
 
         query_embedding_model_id = embedding_model_id_override or self.default_embedding_model_id
-        if not query_embedding_model_id:
-            logger.error(
-                f"User '{self.user_id}': No embedding model ID (default or override) for vector search. Cannot generate query embedding.")
-            raise ValueError("Embedding model ID not specified for vector search.")
 
         # The default value must also conform to List[ChromaIncludeLiteral]
         effective_include_fields: list[ChromaIncludeLiteral]
@@ -1652,33 +1662,12 @@ class ChromaDBManager:
                     f"using model_id '{query_embedding_model_id}'. k={k}, Filter: {where_filter is not None}."
                 )
 
-                embedding_kwargs = {} if embedding_timeout is None else {"timeout": embedding_timeout}
-                query_embedding_single: list[float] = create_embedding(
-                    text=query,
-                    user_app_config=self.user_embedding_config,  # Pass the main app_config
-                    model_id_override=query_embedding_model_id,
-                    **embedding_kwargs,
-                )
-
-                if not query_embedding_single or not isinstance(query_embedding_single, list) or \
-                        not all(isinstance(x, (float, int)) for x in query_embedding_single):
-                    logger.error(
-                        f"User '{self.user_id}': create_embedding did not return a valid List[float] for query '{query[:50]}...'. Got: {type(query_embedding_single)}")
-                    if not query_embedding_single:
-                        raise ValueError(f"Failed to generate query embedding for query: {query[:50]}...")
-                    raise TypeError(f"Query embedding is malformed: {query_embedding_single}")
-
-                query_embedding_list_for_chroma: list[list[float]] = [query_embedding_single]
-
-                if not query_embedding_list_for_chroma or not query_embedding_list_for_chroma[0]:
-                    logger.error(
-                        f"User '{self.user_id}': Failed to prepare a valid query embedding list for '{query[:50]}...'.")
-                    return []
+                query_embedding_list_for_chroma = [self.embed_search_query(query, query_embedding_model_id, embedding_timeout)]
 
                 results: QueryResult = target_collection.query(
                     query_embeddings=query_embedding_list_for_chroma,
                     n_results=k,
-                    where=self._clean_metadata(where_filter) if where_filter else None,
+                    where=where_filter or None,
                     include=effective_include_fields  # Pass the correctly typed list
                 )
 
@@ -2020,11 +2009,10 @@ class ChromaDBManager:
                         f"User '{self.user_id}': One or more embedding vectors in query_embeddings is empty.")
                     raise ValueError("All embedding vectors in query_embeddings must be non-empty.")
 
-                cleaned_where_clause = self._clean_metadata(where_clause) if where_clause else None
                 return target_collection.query(
                     query_embeddings=query_embeddings,
                     n_results=n_results,
-                    where=cleaned_where_clause,
+                    where=where_clause or None,
                     include=effective_include_fields  # Pass the correctly typed list
                 )
             # Use the more specific ChromaError imports if they work for your version
@@ -2043,7 +2031,7 @@ class ChromaDBManager:
                             return target_collection.query(
                                 query_embeddings=query_embeddings,
                                 n_results=n_results,
-                                where=cleaned_where_clause,
+                                where=where_clause or None,
                                 include=effective_include_fields
                             )
                         except ChromaError as retry_error:
@@ -2295,6 +2283,20 @@ class _InMemoryCollection:
                 self._meta.pop(id_, None)
         return None
 
+    @staticmethod
+    def _matches_where(metadata: dict[str, Any], where: dict[str, Any] | None) -> bool:
+        """Evaluate equality, conjunction and membership in the local test collection."""
+        for key, value in (where or {}).items():
+            if key == "$and":
+                if not all(_InMemoryCollection._matches_where(metadata, clause) for clause in value):
+                    return False
+            elif isinstance(value, dict) and "$in" in value:
+                if metadata.get(key) not in value["$in"]:
+                    return False
+            elif metadata.get(key) != value:
+                return False
+        return True
+
     def get(self, ids: Optional[list[str]] = None, where: Optional[dict[str, Any]] = None, limit: Optional[int] = None, offset: Optional[int] = None, include: Optional[list[str]] = None) -> dict[str, Any]:
         self._ensure_active()
         # Mirror Chroma's default behavior: include documents and metadatas when include is not specified
@@ -2303,9 +2305,7 @@ class _InMemoryCollection:
         keys = []
         keys = [k for k in ids if k in self._docs] if ids else list(self._docs.keys())
         if where:
-            def match(m: dict[str, Any]) -> bool:
-                return all(m.get(k) == v for k, v in where.items())
-            keys = [k for k in keys if match(self._meta.get(k, {}))]
+            keys = [k for k in keys if self._matches_where(self._meta.get(k, {}), where)]
         if offset is not None and offset > 0:
             try:
                 keys = keys[offset:]
@@ -2330,13 +2330,9 @@ class _InMemoryCollection:
         if include is None:
             include = ["documents", "metadatas", "distances"]
         q = query_embeddings[0] if query_embeddings else []
-        def match(m: dict[str, Any]) -> bool:
-            if not where:
-                return True
-            return all(m.get(k) == v for k, v in where.items())
         items = []
         for k in self._docs:
-            if not match(self._meta.get(k, {})):
+            if not self._matches_where(self._meta.get(k, {}), where):
                 continue
             v = self._embs.get(k, [])
             # Simple cosine-like (fallback to euclidean if zero vector)

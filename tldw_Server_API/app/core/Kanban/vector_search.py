@@ -389,6 +389,51 @@ class KanbanVectorSearch:
             logger.warning(f"Failed to remove card {card_id} from index for user {self.user_id}: {e}")
             return False
 
+    @staticmethod
+    def _where(board_id: int | None, priority: str | None, card_ids: list[int] | None = None) -> dict[str, Any] | None:
+        """Build a native Chroma predicate with one top-level operator."""
+        clauses = []
+        if board_id is not None:
+            clauses.append({"board_id": board_id})
+        if priority:
+            clauses.append({"priority": priority})
+        if card_ids is not None:
+            clauses.append({"card_id": {"$in": card_ids}})
+        if len(clauses) > 1:
+            return {"$and": clauses}
+        return clauses[0] if clauses else None
+
+    def embed_query(self, query: str) -> list[float]:
+        """Prepare one query embedding for the entire ranked search."""
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import REQUEST_TIMEOUT
+
+        return self._manager.embed_search_query(query, self._manager.default_embedding_model_id, REQUEST_TIMEOUT)
+
+    def score_card_ids(
+        self,
+        embedding: list[float],
+        card_ids: list[int],
+        board_id: int | None,
+        priority: str | None,
+    ) -> dict[int, float]:
+        """Score the indexed subset of a bounded group of live card IDs."""
+        result = self._manager.query_collection_with_precomputed_embeddings(
+            [embedding],
+            n_results=len(card_ids),
+            where_clause=self._where(board_id, priority, card_ids),
+            collection_name=self._collection_name,
+            include_fields=["metadatas", "distances"],
+        )
+        return {
+            metadata["card_id"]: 1 / (1 + max(0.0, distance))
+            for metadata, distance in zip(result["metadatas"][0], result["distances"][0], strict=True)
+        }
+
+    def count_indexed_cards(self, card_ids: list[int], board_id: int | None, priority: str | None) -> int:
+        """Count indexed candidates without calculating distances after the ranking bound is met."""
+        collection = self._manager.get_or_create_collection(self._collection_name)
+        return len(collection.get(where=self._where(board_id, priority, card_ids), include=[])["ids"])
+
     def search(
         self,
         query: str,
@@ -422,21 +467,12 @@ class KanbanVectorSearch:
         try:
             from tldw_Server_API.app.core.Embeddings.provider_runtime import REQUEST_TIMEOUT
 
-            # Build where filter
-            where_filter: dict[str, Any] | None = None
-            if board_id or priority:
-                where_filter = {}
-                if board_id:
-                    where_filter["board_id"] = board_id
-                if priority:
-                    where_filter["priority"] = priority
-
             # Use the manager's vector search
             results = manager.vector_search(
                 query=query,
                 collection_name=self._collection_name,
                 k=limit,
-                where_filter=where_filter,
+                where_filter=self._where(board_id, priority),
                 include_fields=["metadatas", "distances"],
                 embedding_timeout=REQUEST_TIMEOUT,  # a search request waits as long as any embeddings request
             )
