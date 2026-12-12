@@ -30,18 +30,18 @@ Every unversioned completion sets the variable before its first write, so a
 value can never carry into another request's saves, even where a caller runs
 the app in its own task (an in-process ASGI transport).
 
-After the request's last save, :func:`drain_after_completion_save` publishes the
-owner's pending rows at once (the non-stream reply and the tool loop, or the
-stream finalizer), so another device sees the turn on its next pull. It is the
-drain a device's push or pull starts (``SyncOutboxRequestDrainer`` in Sync v2
-``outbox_drainer.py``), with the same settings: it claims the owner in this
-process, drains at most ``SYNC_V2_OUTBOX_DRAIN_BATCH`` rows, and the reply waits
-for it at most ``SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC``. A drain still running
-then finishes in the background and releases the owner when it ends. An owner
-another drain holds is left to that drain, without waiting. Nothing it raises
-reaches the reply. Rows it leaves (a blocked dataset, a busy fence, a failed
-provider call that never reached it) stay pending for the device's next push or
-pull and the periodic sweep.
+After the request's last save, :func:`drain_after_completion_save` starts
+publishing the owner's pending rows (the non-stream reply and the tool loop, or
+the stream finalizer), so another device sees the turn on its next pull. It is
+the drain a device's push or pull starts (``SyncOutboxRequestDrainer`` in Sync
+v2 ``outbox_drainer.py``), with the same settings: it claims the owner in this
+process and drains at most ``SYNC_V2_OUTBOX_DRAIN_BATCH`` rows. But the reply
+never waits for it: the drain runs on the drainer's own pool, and the reply,
+its tool results and the stream's ``[DONE]`` go out at once. The drain releases
+the owner when it ends. An owner another drain holds is left to that drain.
+Nothing it raises reaches the reply. Rows it leaves (a blocked dataset, a busy
+fence, a failed provider call that never reached it) stay pending for the
+device's next push or pull and the periodic sweep.
 """
 
 from __future__ import annotations
@@ -54,12 +54,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.config_sections.sync_outbox import (
-    SyncOutboxDrainConfig,
-    load_sync_outbox_drain_config,
-)
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
 
 
 @dataclass(frozen=True)
@@ -142,42 +137,29 @@ async def arm_completion_save(
 
 
 async def drain_after_completion_save(db: Any) -> None:
-    """Publish the request's outbox rows after its last save: best effort, bounded, never failing the reply.
+    """Start publishing the request's outbox rows after its last save, and return at once.
+
+    Best effort and never failing the reply (decision 20). The drain runs on
+    the request drainer's own pool, in an independent ChaCha operation (the
+    request's operation shares one connection between its threads, and a drain
+    left running must not use it), with its pending-row check. So the reply
+    neither waits for the drain nor holds a thread of the default executor,
+    which the message saves use, while it runs.
 
     Nothing is drained when the request is not armed, its profile lookup
     failed (a drain given no service would drop the rows), the owner has
-    nothing pending, or another drain in this process holds the owner. The
-    reply waits for one indexed read and at most
-    ``SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`` for the drain.
+    nothing pending, or another drain in this process holds the owner.
     """
     arming = current_sync_outbox_arming.get()
     if arming is None or arming.sync_service is None or db is None:
         return
-    config = load_sync_outbox_drain_config()
     try:
-        await asyncio.to_thread(_drain_owner_outbox, db, arming, config)
-    except CharactersRAGDBError as exc:
-        logger.warning(
-            "Sync outbox: the inline drain for owner {} could not read the outbox ({}).",
-            arming.owner_id,
-            type(exc).__name__,
-        )
+        from tldw_Server_API.app.core.Sync.v2.outbox_drainer import SyncOutboxRequestDrainer  # loads only when armed
+
+        config = load_sync_outbox_drain_config()
+        drainer = SyncOutboxRequestDrainer(db, limit=config.batch_size, wait_sec=config.request_wait_sec)
+        drainer.start(arming.sync_service, user_id=arming.owner_id)
     except Exception as exc:  # noqa: BLE001 - Sync never fails the reply (decision 20)
-        logger.warning("Sync outbox: the inline drain for owner {} failed ({}).", arming.owner_id, type(exc).__name__)
-
-
-def _drain_owner_outbox(db: Any, arming: SyncOutboxArming, config: SyncOutboxDrainConfig) -> None:
-    """Drain the owner's outbox as a device's push or pull does: claimed, bounded, in operations of its own.
-
-    The drainer claims the owner, runs the drain on its own small thread pool in
-    an independent ChaCha operation, waits at most ``config.request_wait_sec``,
-    and releases the owner when the drain ends, also after that wait. Its
-    pending-row check runs here, in an independent operation too: the
-    request's operation shares one connection between its threads, and a read
-    there would leave PostgreSQL's implicit transaction open on it.
-    """
-    from tldw_Server_API.app.core.Sync.v2.outbox_drainer import SyncOutboxRequestDrainer  # loads only when armed
-
-    drainer = SyncOutboxRequestDrainer(db, limit=config.batch_size, wait_sec=config.request_wait_sec)
-    with chacha_operation(independent=True):
-        drainer(arming.sync_service, user_id=arming.owner_id)
+        logger.warning(
+            "Sync outbox: the inline drain for owner {} could not start ({}).", arming.owner_id, type(exc).__name__
+        )

@@ -42,6 +42,10 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import 
     REPLY,
     _complete,
     _conversation_id,
+    wait_for_inline_drain,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import (
+    _inline_drain_settled as _inline_drain_settled,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import provider as provider
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import sync_profile as sync_profile
@@ -140,7 +144,7 @@ class _Device:
 
 
 def _send(client: TestClient, *, stream: bool, content: str = "hello", **body: Any) -> str:
-    """One saving completion with a system prompt; returns the chat it was saved in."""
+    """One saving completion with a system prompt; returns the chat it was saved in, once its inline drain ended."""
     response = _complete(
         client,
         stream=stream,
@@ -148,6 +152,7 @@ def _send(client: TestClient, *, stream: bool, content: str = "hello", **body: A
         **body,
     )
     assert response.status_code == 200, response.text
+    wait_for_inline_drain()
     if not stream:
         assert response.json()["choices"][0]["message"]["content"] == REPLY
     return _conversation_id(response)

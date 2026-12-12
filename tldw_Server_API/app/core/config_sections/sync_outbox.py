@@ -33,9 +33,10 @@ class SyncOutboxDrainConfig:
             sweep, and the most rows a drain after a completion's last save or
             at the start of a device's push or pull looks at.
         request_wait_sec: ``SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC``, 0 to 30:
-            how long a device's push or pull, or a completion's reply, waits for
-            its drain before going on. A drain still running then finishes in
-            the background.
+            how long a device's push or pull waits for its drain before going
+            on. A drain still running then finishes in the background, still
+            holding the projection fence, which a push's own projection may
+            queue behind. A completion's reply never waits for its drain.
         stale_warn_sec: ``SYNC_V2_OUTBOX_STALE_WARN_SEC``, at least 60: a row
             still pending this long after it was saved is logged once as a warning.
     """

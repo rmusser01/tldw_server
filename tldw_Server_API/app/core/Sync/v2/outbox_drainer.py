@@ -12,13 +12,14 @@ Every drain goes through :func:`drain_owner_outbox`, which also ends the
 drain's open read on PostgreSQL (see there). The drain at a push or pull is
 :class:`SyncOutboxRequestDrainer`, which the Sync service factory gives every
 service it builds; the inline drain after a completion's last save
-(``core/Chat/sync_outbox_arming.py``) uses it too, with the same settings.
+(``core/Chat/sync_outbox_arming.py``) uses it too, with the same settings, but
+starts it with :meth:`SyncOutboxRequestDrainer.start` and never waits for it.
 """
 
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -89,8 +90,7 @@ class SyncOutboxRequestDrainer:
 
     ``SyncV2Service.push`` and ``pull`` call it first, for the owner's default
     personal dataset only, so the device receives what the owner saved outside
-    the log in that same exchange. It never fails or holds up the exchange
-    (Q8):
+    the log in that same exchange. It never fails the exchange (Q8):
 
     * An owner with nothing pending costs one indexed read, on the caller's thread.
     * Otherwise it claims the owner and drains up to ``limit`` rows on a small
@@ -99,8 +99,17 @@ class SyncOutboxRequestDrainer:
       fence, a slow database) finishes in the background, and the device gets
       the rows on a later pull. A drain already running for the owner in this
       process is left to finish them.
+    * Waiting first matters: the device then receives the rows in this
+      exchange, and a push's own envelopes are projected after them. But
+      ``wait_sec`` bounds only that wait. A drain past it still holds the
+      dataset's projection fence, and the push's projection queues behind it;
+      on PostgreSQL for up to the fence's 10-second lock timeout, after which
+      the push answers a retryable ``sync_projection_busy``.
     * A drain that fails is logged; its rows wait for the next drain. The
       reads on the caller's thread can raise; the service logs that and goes on.
+
+    The drain after a completion's last save is :meth:`start`: the same drain,
+    started without waiting.
 
     Attributes:
         db: The owner's ChaChaNotes handle, the one the service's materializers use.
@@ -117,14 +126,9 @@ class SyncOutboxRequestDrainer:
         owner_id = str(user_id)
         if not self.db.sync_outbox.has_pending(owner_id):
             return
-        if not try_claim_owner_drain(owner_id):
-            logger.debug("Sync outbox: owner {} is already being drained; this exchange does not wait.", owner_id)
+        future = self._submit(service, owner_id, check_pending=False)
+        if future is None:
             return
-        try:
-            future = _REQUEST_DRAIN_EXECUTOR.submit(self._drain, service, owner_id)
-        except BaseException:
-            release_owner_drain(owner_id)
-            raise
         try:
             future.result(timeout=self.wait_sec)
         except TimeoutError:
@@ -134,14 +138,37 @@ class SyncOutboxRequestDrainer:
                 self.wait_sec,
             )
 
-    def _drain(self, service: SyncV2Service, owner_id: str) -> None:
+    def start(self, service: SyncV2Service, *, user_id: str) -> bool:
+        """Start a drain of the owner in the background and return at once; ``False`` if another drain holds the owner.
+
+        For the reply after a completion's last save, which must not wait for a
+        drain or hold a thread meanwhile. Nothing is read on the caller's
+        thread: claiming the owner is an in-memory step, and the pending-row
+        check runs with the drain on the pool. The claim is released when the
+        drain ends, also when it fails.
+        """
+        return self._submit(service, str(user_id), check_pending=True) is not None
+
+    def _submit(self, service: SyncV2Service, owner_id: str, *, check_pending: bool) -> Future[None] | None:
+        if not try_claim_owner_drain(owner_id):
+            logger.debug("Sync outbox: owner {} is already being drained; this drain is left to it.", owner_id)
+            return None
+        try:
+            return _REQUEST_DRAIN_EXECUTOR.submit(self._drain, service, owner_id, check_pending)
+        except BaseException:
+            release_owner_drain(owner_id)
+            raise
+
+    def _drain(self, service: SyncV2Service, owner_id: str, check_pending: bool) -> None:
         try:
             with chacha_operation(independent=True):
+                if check_pending and not self.db.sync_outbox.has_pending(owner_id):
+                    return
                 result = drain_owner_outbox(self.db, owner_id=owner_id, sync_service=service, limit=self.limit)
-            logger.debug("Sync outbox: owner {} drained before a device exchange: {}", owner_id, result)
-        except Exception as exc:  # noqa: BLE001 - Q8: a drain never fails the exchange; the rows wait
+            logger.debug("Sync outbox: owner {} drained: {}", owner_id, result)
+        except Exception as exc:  # noqa: BLE001 - Q8: a drain never fails a save or an exchange; the rows wait
             logger.bind(error_type=type(exc).__name__).warning(
-                "Sync outbox: the drain before a device exchange failed for owner {}; the rows wait for the next drain.",
+                "Sync outbox: a drain failed for owner {}; the rows wait for the next drain.",
                 owner_id,
             )
         finally:

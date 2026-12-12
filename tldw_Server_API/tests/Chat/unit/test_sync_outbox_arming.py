@@ -2,16 +2,19 @@
 
 ``arm_completion_save`` decides once per request, before the first write, and
 sets ``current_sync_outbox_arming`` for the writers. ``drain_after_completion_save``
-publishes the request's rows after its last save, best effort and bounded. The
-end-to-end behaviour is in ``tests/Sync/test_sync_v2_unversioned_completion_save.py``
-and ``tests/Sync/test_sync_v2_completion_outbox_end_to_end.py``.
+starts the drain of the request's rows after its last save, in the background:
+the reply never waits for it. The end-to-end behaviour is in
+``tests/Sync/test_sync_v2_unversioned_completion_save.py`` and
+``tests/Sync/test_sync_v2_completion_outbox_end_to_end.py``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -149,7 +152,7 @@ async def test_a_database_bound_to_the_owner_is_armed() -> None:
 
 
 class _FakeDrain:
-    """Stands in for ``drain_sync_outbox``; records each call and what ChaCha operation it ran in."""
+    """Stands in for ``drain_sync_outbox``; records each call, its thread and what ChaCha operation it ran in."""
 
     def __init__(self, result: object = "drained", error: BaseException | None = None) -> None:
         self.result, self.error = result, error
@@ -160,8 +163,8 @@ class _FakeDrain:
     def __call__(self, db: Any, *, user_id: str, sync_service: Any, limit: int) -> object:
         with chacha_operation() as operation:  # joins whatever operation the drain runs in
             self.calls.append({"db": db, "user_id": user_id, "sync_service": sync_service, "limit": limit,
-                               "operation": operation})
-        self.release.wait(5)
+                               "operation": operation, "thread": threading.current_thread().name})
+        self.release.wait(10)
         if self.error is not None:
             raise self.error
         return self.result
@@ -197,57 +200,114 @@ def drain(monkeypatch: pytest.MonkeyPatch) -> Iterator[_FakeDrain]:
 
 def _wait_until_released(owner_id: str) -> None:
     """Wait for a drain left running to finish and release the owner; fail if it never does."""
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + 15
     while not try_claim_owner_drain(owner_id):
         assert time.monotonic() < deadline, f"owner {owner_id} is still claimed"
         time.sleep(0.01)
     release_owner_drain(owner_id)
 
 
+async def _drained(db: Any) -> None:
+    """Start the inline drain, then wait for it to end (the reply itself does not wait)."""
+    await drain_after_completion_save(db)
+    _wait_until_released("7")
+
+
 async def test_an_armed_save_drains_its_owner_with_the_service_the_arming_found(drain: _FakeDrain) -> None:
     service, db = object(), _OwnerDb()
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=service))
 
-    await drain_after_completion_save(db)
+    await _drained(db)
 
     [call] = drain.calls
     assert (call["db"], call["user_id"], call["sync_service"]) == (db, "7", service)
     assert call["limit"] == load_sync_outbox_drain_config().batch_size
 
 
-async def test_the_inline_drain_takes_its_bound_from_the_drain_settings(
+async def test_the_inline_drain_takes_its_rows_bound_from_the_drain_settings(
     drain: _FakeDrain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``SYNC_V2_OUTBOX_DRAIN_BATCH`` bounds its rows; ``..._REQUEST_WAIT_SEC`` how long the reply waits."""
+    """``SYNC_V2_OUTBOX_DRAIN_BATCH`` bounds its rows."""
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_BATCH", "7")
-    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "0.05")
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+
+    await _drained(_OwnerDb())
+
+    [call] = drain.calls
+    assert call["limit"] == 7
+
+
+async def test_the_reply_never_waits_for_its_drain(drain: _FakeDrain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drain is started and left to run: not even ``..._REQUEST_WAIT_SEC``, a push's or pull's bound, holds the reply."""
+    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "5")
     drain.release.clear()
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
     started = time.monotonic()
 
     await drain_after_completion_save(_OwnerDb())
 
-    assert time.monotonic() - started < 2
-    [call] = drain.calls
-    assert call["limit"] == 7
+    assert time.monotonic() - started < 1
+    assert not try_claim_owner_drain("7"), "the drain still running holds the owner"
+    drain.release.set()
+    _wait_until_released("7")
+    assert len(drain.calls) == 1
+    assert drain.calls[0]["thread"].startswith("sync-outbox-drain")
+
+
+async def test_the_inline_drain_holds_no_default_executor_thread(
+    drain: _FakeDrain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Message saves run on the default executor; a drain the reply started must not take one of its threads."""
+    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "5")
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    drain.release.clear()
+    loop = asyncio.get_running_loop()
+    default_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="default-executor")
+    loop.set_default_executor(default_executor)
+    try:
+        reply = asyncio.create_task(drain_after_completion_save(_OwnerDb()))
+        deadline = time.monotonic() + 5
+        while not drain.calls:
+            assert time.monotonic() < deadline, "the drain never started"
+            await asyncio.sleep(0.01)
+        # The drain is held at its gate: the default executor's one thread is still free.
+        assert await asyncio.wait_for(loop.run_in_executor(None, lambda: "free"), timeout=1) == "free"
+        drain.release.set()
+        await reply
+        _wait_until_released("7")
+    finally:
+        drain.release.set()
+        default_executor.shutdown(wait=False, cancel_futures=True)
 
 
 async def test_an_unarmed_request_drains_nothing(drain: _FakeDrain) -> None:
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=None))
-    await drain_after_completion_save(_OwnerDb())
+    await _drained(_OwnerDb())
     assert drain.calls == []
 
 
 async def test_a_failed_lookup_is_not_drained_inline(drain: _FakeDrain) -> None:
     """A drain given no service would drop the rows; with no answer from the lookup, the sweep decides."""
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(error=RuntimeError("store down")))
-    await drain_after_completion_save(_OwnerDb())
+    await _drained(_OwnerDb())
     assert drain.calls == []
 
 
 async def test_an_owner_with_nothing_pending_is_not_drained(drain: _FakeDrain) -> None:
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
-    await drain_after_completion_save(_OwnerDb(pending=False))
+    await _drained(_OwnerDb(pending=False))
+    assert drain.calls == []
+
+
+async def test_a_drain_settings_error_never_fails_the_reply(drain: _FakeDrain, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading the settings is part of the drain: if it raises, the reply still goes out."""
+
+    def broken_settings() -> Any:
+        raise RuntimeError("settings unreadable")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.sync_outbox_arming.load_sync_outbox_drain_config", broken_settings)
+    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
+    await _drained(_OwnerDb())
     assert drain.calls == []
 
 
@@ -265,7 +325,7 @@ async def test_an_owner_another_drain_holds_is_neither_drained_nor_waited_for(dr
         release_owner_drain("7")
 
     drain.release.set()
-    await drain_after_completion_save(_OwnerDb())  # once the owner is free, the same call drains
+    await _drained(_OwnerDb())  # once the owner is free, the same call drains
     assert len(drain.calls) == 1
 
 
@@ -275,29 +335,11 @@ async def test_the_owner_is_released_after_its_drain(drain: _FakeDrain, error: B
     drain.error = error
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
 
-    await drain_after_completion_save(_OwnerDb())
+    await _drained(_OwnerDb())
 
     assert len(drain.calls) == 1
     assert try_claim_owner_drain("7"), "the owner is still claimed"
     release_owner_drain("7")
-
-
-async def test_a_slow_drain_is_left_behind_after_the_wait_and_releases_the_owner_when_it_ends(
-    drain: _FakeDrain, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A busy fence can make a drain wait for seconds; the reply does not wait past the bound."""
-    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "0.05")
-    drain.release.clear()
-    await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
-    started = time.monotonic()
-
-    await drain_after_completion_save(_OwnerDb())
-
-    assert time.monotonic() - started < 2
-    assert len(drain.calls) == 1
-    assert not try_claim_owner_drain("7"), "the drain still running holds the owner"
-    drain.release.set()
-    _wait_until_released("7")
 
 
 async def test_a_failing_outbox_read_never_fails_the_reply(drain: _FakeDrain) -> None:
@@ -308,7 +350,7 @@ async def test_a_failing_outbox_read_never_fails_the_reply(drain: _FakeDrain) ->
     db = _OwnerDb()
     db.sync_outbox = _Unreadable(True)
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
-    await drain_after_completion_save(db)
+    await _drained(db)
     assert drain.calls == []
 
 
@@ -316,6 +358,6 @@ async def test_the_drain_runs_in_a_chacha_operation_of_its_own(drain: _FakeDrain
     """The request's operation shares one connection between its threads; a drain left behind must not use it."""
     await arm_completion_save(**_SAVE, lookup_active_profile=_Lookup(result=object()))
     with chacha_operation(independent=True) as request_operation:
-        await drain_after_completion_save(_OwnerDb())
+        await _drained(_OwnerDb())
     [call] = drain.calls
     assert call["operation"] is not request_operation

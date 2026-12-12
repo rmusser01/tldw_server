@@ -17,6 +17,8 @@ and the drain decides.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,12 +34,33 @@ from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Chat.tool_auto_exec import ToolExecutionBatchResult, ToolExecutionRecord
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
+from tldw_Server_API.app.core.Sync.v2.outbox_drainer import release_owner_drain, try_claim_owner_drain
 
 pytestmark = pytest.mark.integration
 
 # The single-user principal; the ChaChaNotes tenant (and the PostgreSQL RLS user) is the same id.
 OWNER = "1"
 REPLY = "Saved reply"
+
+
+def wait_for_inline_drain(owner_id: str = OWNER, timeout: float = 30.0) -> None:
+    """Wait until no drain of the owner runs in this process.
+
+    The reply starts its inline drain and goes out without waiting for it; the
+    drain holds the owner's claim until it ends.
+    """
+    deadline = time.monotonic() + timeout
+    while not try_claim_owner_drain(owner_id):
+        assert time.monotonic() < deadline, f"a drain of owner {owner_id} is still running"
+        time.sleep(0.02)
+    release_owner_drain(owner_id)
+
+
+@pytest.fixture(autouse=True)
+def _inline_drain_settled() -> Iterator[None]:
+    """A drain a test's reply left running ends before the test's databases close."""
+    yield
+    wait_for_inline_drain()
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -393,12 +416,45 @@ def inline_drains(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return seen
 
 
+@pytest.fixture
+def slow_drain(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+    """An inline drain held at a gate, as a busy projection fence holds one; a push or pull would wait 10 s for it."""
+    state = SimpleNamespace(gate=threading.Event(), started=threading.Event())
+
+    def drain(_db: CharactersRAGDB, *, user_id: str, sync_service: object, limit: int) -> None:
+        state.started.set()
+        state.gate.wait(60)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.outbox_drainer.drain_sync_outbox", drain)
+    monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "10")
+    yield state
+    state.gate.set()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_slow_drain_never_delays_the_reply(client, chat_db, slow_drain, stream: bool) -> None:
+    """The inline drain runs after the reply: the non-stream body and the stream's ``[DONE]`` do not wait for it."""
+    began = time.monotonic()
+    response = _complete(client, stream=stream)
+    elapsed = time.monotonic() - began
+
+    assert response.status_code == 200, response.text
+    if stream:
+        assert response.text.rstrip().endswith("data: [DONE]")
+    else:
+        assert response.json()["choices"][0]["message"]["content"] == REPLY
+    assert slow_drain.started.wait(10), "the inline drain never started"
+    assert not slow_drain.gate.is_set()
+    assert elapsed < 8, f"the reply waited {elapsed:.1f}s for its drain"
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_the_inline_drain_runs_once_after_the_last_save(
     client, chat_db, sync_profile, inline_drains, stream: bool
 ) -> None:
     response = _complete(client, stream=stream)
     assert response.status_code == 200, response.text
+    wait_for_inline_drain()
     conversation_id = _conversation_id(response)
 
     [drain] = inline_drains
@@ -427,6 +483,7 @@ def test_the_inline_drain_follows_the_tool_rows_and_the_tool_loop_reply(
 
     response = _complete(client, "find my notes", stream=stream)
     assert response.status_code == 200, response.text
+    wait_for_inline_drain()
 
     [drain] = inline_drains
     assert drain["outbox"] == _outbox(chat_db)
