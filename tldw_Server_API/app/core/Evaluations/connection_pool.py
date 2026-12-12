@@ -14,6 +14,7 @@ import weakref
 from collections import deque
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from threading import Condition, Lock
 from typing import Any, Optional
@@ -645,16 +646,18 @@ class EvaluationsConnectionManager:
 
 
 _manager_lock = Lock()
-_manager: Optional[EvaluationsConnectionManager] = None
+
+
+@lru_cache(maxsize=1)
+def _cached_manager() -> EvaluationsConnectionManager:
+    """Cache only a successfully constructed pool. The caller holds the lifecycle lock."""
+    return EvaluationsConnectionManager()
 
 
 def get_connection_manager() -> EvaluationsConnectionManager:
     """Build one compatibility pool on first use, even on concurrent cold calls."""
-    global _manager
     with _manager_lock:
-        if _manager is None:
-            _manager = EvaluationsConnectionManager()
-        return _manager
+        return _cached_manager()
 
 
 # Backwards-compatibility: allow tests to patch this symbol directly.
@@ -689,13 +692,12 @@ def get_connection_stats() -> ConnectionStats:
 
 def shutdown_evaluations_pool_if_initialized() -> None:
     """Close only an existing manager, without retrying failed initialization."""
-    global _manager
     with _manager_lock:
-        if _manager is None:
+        if not _cached_manager.cache_info().currsize:
             return
         try:
-            _manager.shutdown()
+            _cached_manager().shutdown()
         except Exception as shutdown_error:
             logger.debug("Connection manager shutdown encountered non-fatal error", exc_info=shutdown_error)
         finally:
-            _manager = None
+            _cached_manager.cache_clear()
