@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 # 3rd-party Libraries
 from loguru import logger
 
-from tldw_Server_API.app.core.config_paths import resolve_config_file
+from tldw_Server_API.app.core.config_paths import resolve_config_file, resolve_module_yaml
 from tldw_Server_API.app.core.config_sections.auth import (
     api_key_env,
     load_auth_config,
@@ -822,29 +822,18 @@ def load_tts_config() -> dict[str, Any]:
     Returns:
         Dictionary containing TTS configuration
     """
-    current_file_path = Path(__file__).resolve()
-    candidate_paths = [
-        current_file_path.parent / 'TTS' / 'tts_providers_config.yaml',
-        current_file_path.parent.parent / 'Config_Files' / 'tts_providers_config.yaml',
-        Path.cwd() / 'tldw_Server_API' / 'Config_Files' / 'tts_providers_config.yaml',
-    ]
-    tts_config_path = None
-    for p in candidate_paths:
-        if p.exists():
-            tts_config_path = p
-            break
-    if tts_config_path is None:
-        tts_config_path = candidate_paths[0]
-
+    tts_config_path = resolve_module_yaml("tts")
     _log_info(f"Loading TTS configuration from: {tts_config_path}")
 
-    if not tts_config_path.exists():
+    if tts_config_path is None or not tts_config_path.is_file():
         _log_warning(f"TTS config file not found at {tts_config_path}, using defaults")
         return _get_default_tts_config()
 
     try:
         with open(tts_config_path, encoding='utf-8') as f:
             tts_config = yaml.safe_load(f)
+        if not isinstance(tts_config, dict):
+            raise ValueError("Expected a mapping in the TTS configuration")
 
         # Validate and process the configuration
         processed_config = _process_tts_config(tts_config)
@@ -852,7 +841,7 @@ def load_tts_config() -> dict[str, Any]:
         return processed_config
 
     except _CONFIG_NONCRITICAL_EXCEPTIONS as e:
-        _log_error(f"Error loading TTS configuration: {e}")
+        _log_error(f"Error loading TTS configuration at {tts_config_path}: {type(e).__name__}")
         _log_info("Falling back to default TTS configuration")
         return _get_default_tts_config()
 
