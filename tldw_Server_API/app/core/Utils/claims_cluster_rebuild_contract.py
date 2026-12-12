@@ -28,10 +28,15 @@ class ClusterRebuildSettings:
     similarity_threshold: float | None
     algorithm_version: int
 
+    @staticmethod
+    def current_algorithm(method: str) -> int:
+        """Select the algorithm for new admissions without reinterpreting queued jobs."""
+        return 2 if method == "embeddings" else 1
+
     def __post_init__(self) -> None:
         """Validate supported versions and normalize semantically ignored values."""
         _integer(self.version, 1, 1, "version")
-        _integer(self.algorithm_version, 1, 1, "algorithm_version")
+        _integer(self.algorithm_version, 1, self.current_algorithm(self.method), "algorithm_version")
         _integer(self.min_size, 1, 1000, "min_size")
         if self.method not in ("exact", "embeddings"):
             raise ValueError("method must be exact or embeddings")

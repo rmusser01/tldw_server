@@ -28,10 +28,24 @@ means visible queued work, never local fallback. Reuse the existing
 
 Retries permit integers 0..100; limits permit integers 1..the listed hard maximum,
 not booleans. Lower limits fail safely, never silently truncate. Limits bound
-input/work, not hard RSS or deadlines. Payload/algorithm versions are 1;
-`min_size` is an integer 1..1000; embedding threshold is finite 0..1; exact
-threshold is null and semantically ignored. Jobs stores no claim text, vectors,
-paths, credentials or notification bodies.
+input/work, not hard RSS or deadlines. The payload version remains 1.
+`min_size` is an integer from 1 to 1000. Exact clustering uses algorithm 1
+and ignores the threshold. Jobs stores no claim text, vectors, paths,
+credentials or notification bodies.
+
+### Embedding algorithm rollout
+
+Upgrade all Claims workers before enabling updated API producers. Older
+workers reject algorithm 2. Drain version 2 work before rolling workers back.
+The algorithm is part of the admission fingerprint, so a new request can
+conflict with a retained version 1 request key or active rebuild.
+
+New embedding rebuilds use algorithm 2. Like synchronous rebuilds, they
+accept cosine similarity equal to the configured threshold (0 through 1),
+prefer the first eligible centroid on a tie, and apply a shared embedding to
+every matching claim row. Skipped counts refer to claim rows. Already
+admitted algorithm 1 jobs keep strict threshold comparison and the last
+source row for a shared embedding ID.
 
 One active rebuild per owner spans queues and methods. Equivalent effective
 settings reuse it; conflicting active settings or retained keys return 409 with

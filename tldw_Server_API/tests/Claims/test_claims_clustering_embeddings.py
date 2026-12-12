@@ -2,6 +2,8 @@ import os
 import shutil
 import tempfile
 
+import pytest
+
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
 from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_embedding_id
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -214,3 +216,58 @@ def test_rebuild_claim_clusters_embeddings_without_embeddings(monkeypatch):
             shutil.rmtree(base_dir, ignore_errors=True)
         except Exception:
             _ = None
+
+
+@pytest.mark.parametrize("batch_size", [1, 200])
+@pytest.mark.parametrize("missing", [False, True])
+def test_rebuild_counts_rows_and_fetches_shared_vector_once(tmp_path, monkeypatch, batch_size, missing):
+    """Preserve each claim UUID even when two claims address the same Chroma record."""
+    from tldw_Server_API.app.core.Claims_Extraction import claims_clustering
+
+    db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="1")
+    try:
+        media_id, _, _ = db.add_media_with_keywords(
+            title="Doc", media_type="text", content="Same. Same. Other.", keywords=None
+        )
+        db.upsert_claims(
+            [
+                {
+                    "media_id": media_id,
+                    "chunk_index": 0,
+                    "claim_text": text,
+                    "extractor": "heuristic",
+                    "extractor_version": "v1",
+                    "chunk_hash": "hash1",
+                }
+                for text in ("Same.", "Same.", "Other.")
+            ]
+        )
+        rows = db.list_claims(media_id=media_id)
+        assert len({row["uuid"] for row in rows}) == 3
+        shared_id = claim_embedding_id(media_id, 0, "Same.")
+        other_id = claim_embedding_id(media_id, 0, "Other.")
+        vectors = {other_id: [0.0, 1.0]}
+        if not missing:
+            vectors[shared_id] = [1.0, 0.0]
+        requests = []
+
+        class Collection(_StubCollection):
+            def get(self, ids, include):
+                requests.extend(ids)
+                if len(set(ids)) != len(ids):
+                    raise ValueError("Repeated embedding ID")
+                return super().get(ids[::-1], include)
+
+        monkeypatch.setattr(claims_clustering, "ChromaDBManager", _stub_manager_for(Collection(vectors)))
+        monkeypatch.setitem(claims_clustering.settings, "USER_DB_BASE_DIR", str(tmp_path))
+        monkeypatch.setitem(claims_clustering.settings, "CLAIMS_CLUSTER_BATCH_SIZE", batch_size)
+        result = rebuild_claim_clusters_embeddings(db=db, user_id="1", min_size=1, similarity_threshold=1.0)
+
+        assert sorted(requests) == sorted([shared_id, other_id])
+        assert result["claims_skipped"] == (2 if missing else 0)
+        expected = {row["uuid"] for row in rows if not missing or row["claim_text"] == "Other."}
+        members = [row for row in db.list_claims(media_id=media_id) if row["claim_cluster_id"] is not None]
+        assert {row["uuid"] for row in members} == expected
+        assert result["clusters_created"] == (1 if missing else 2)
+    finally:
+        db.close_connection()
