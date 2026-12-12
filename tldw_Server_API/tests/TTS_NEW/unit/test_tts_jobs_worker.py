@@ -233,8 +233,7 @@ async def test_tts_jobs_worker_output_failure_after_synthesis_is_terminal(
             raise OSError(sentinel)
 
         monkeypatch.setattr(
-            type(tmp_path),
-            "write_bytes",
+            "tldw_Server_API.app.core.TTS.tts_job_output.os.link",
             _fail_write,
         )
 

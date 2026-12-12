@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -59,6 +60,8 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
 from tldw_Server_API.app.core.TTS.gateway_preflight import gateway_route_provenance
 from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError, is_retryable_error
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.TTS.tts_job_output import SpeechLeaseLost, SpeechOutput, SpeechWriteError
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.utils import (
     build_tts_segments_payload,
@@ -520,165 +523,15 @@ def _build_voice_info(request: OpenAISpeechRequest, metadata: dict[str, Any]) ->
     return voice_info or None
 
 
-async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
-    if job.get("progress_message") == TTS_PROVIDER_DISPATCH_STARTED:
-        raise _tts_replay_blocked()
-
-    raw_payload = job.get("payload")
-    if raw_payload is None:
-        payload: dict[str, Any] = {}
-    elif isinstance(raw_payload, dict):
-        payload = raw_payload
-    else:
-        raise TTSJobError(
-            "invalid job payload",
-            retryable=False,
-            failure_code="invalid_job_payload",
-        )
-    job_type = str(job.get("job_type") or payload.get("job_type") or "").strip().lower()
-    if job_type and job_type != TTS_JOB_TYPE:
-        raise TTSJobError(f"unsupported job_type: {job_type}", retryable=False)
-
-    raw_speech_payload = payload.get("speech_request")
-    if not isinstance(raw_speech_payload, dict):
-        raise TTSJobError("missing speech_request payload", retryable=False)
-    if contains_tts_credential_fields(raw_speech_payload):
-        raise TTSJobError(
-            "credential fields are not allowed in speech_request",
-            retryable=False,
-        )
-
-    # Keep the durable payload immutable while applying worker-only safety policy.
-    speech_payload = dict(raw_speech_payload)
-    speech_payload["stream"] = False
-    request_failure: TTSJobError | None = None
-    try:
-        request = OpenAISpeechRequest(**speech_payload)
-    except Exception:  # noqa: BLE001 - validation detail can contain rejected input
-        request_failure = TTSJobError(
-            "invalid speech_request",
-            retryable=False,
-            failure_code="invalid_speech_request",
-        )
-    if request_failure is not None:
-        raise request_failure
-    worker_extra_params = (
-        dict(request.extra_params)
-        if isinstance(request.extra_params, dict)
-        else {}
-    )
-    worker_extra_params["segment_retry_max"] = 1
-    request.extra_params = worker_extra_params
-
-    explicit_backend = request.backend is not None
-    user_id = _resolve_user_id(job, {} if explicit_backend else payload)
-    provider_hint = (
-        None
-        if explicit_backend
-        else _infer_tts_provider_from_model(request.model) or payload.get("provider_hint")
-    )
-    try:
-        owner_user_id = int(user_id)
-    except (TypeError, ValueError):
-        raise TTSJobError("invalid user_id", retryable=False) from None
-    if owner_user_id <= 0:
-        raise TTSJobError("invalid user_id", retryable=False)
-
-    credential_scope = (
-        None
-        if explicit_backend
-        else _parse_tts_job_credential_scope(
-            payload,
-            owner_user_id=owner_user_id,
-        )
-    )
-    scoped_team_ids: list[int] = []
-    scoped_org_ids: list[int] = []
-    trusted_base_url = False
-    credential_resolver = None
-    if credential_scope is not None:
-        await _ensure_tts_job_owner_active(owner_user_id)
-        scoped_team_ids, scoped_org_ids = await _revalidate_tts_job_credential_scope(
-            credential_scope
-        )
-        if credential_scope["trusted_base_url_requested"]:
-            trusted_base_url = await _current_tts_job_base_url_trust(owner_user_id)
-            if not trusted_base_url:
-                raise _credential_scope_failure()
-
-        async def _scoped_credential_resolver(provider: str, **kwargs: Any) -> Any:
-            resolver_kwargs = dict(kwargs)
-            resolver_kwargs.pop("team_ids", None)
-            resolver_kwargs.pop("org_ids", None)
-            resolver_kwargs.pop("trusted_base_url_override", None)
-            return await resolve_byok_credentials(
-                provider,
-                **resolver_kwargs,
-                team_ids=scoped_team_ids,
-                org_ids=scoped_org_ids,
-                trusted_base_url_override=trusted_base_url,
-                required_source=credential_scope["credential_source"],
-            )
-
-        credential_resolver = _scoped_credential_resolver
-
-    if explicit_backend:
-        await _ensure_tts_job_owner_active(owner_user_id)
-        user_id_int = owner_user_id
-        provider_overrides = None
-        credential_resolution = None
-    else:
-        credential_failure: TTSJobError | None = None
-        try:
-            resolution_kwargs: dict[str, Any] = {
-                "provider_hint": provider_hint,
-                "model": request.model,
-                "current_user": SimpleNamespace(id=owner_user_id),
-                "request": SimpleNamespace(state=SimpleNamespace()),
-            }
-            if credential_resolver is not None:
-                resolution_kwargs["credential_resolver"] = credential_resolver
-            user_id_int, provider_overrides, credential_resolution = await _resolve_tts_byok(
-                **resolution_kwargs,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - credential boundary must fail closed
-            logger.bind(error_type=type(exc).__name__).warning(
-                "TTS job credential resolution failed"
-            )
-            credential_failure = _bounded_tts_credential_failure(exc)
-        if credential_failure is not None:
-            raise credential_failure
-        if user_id_int != owner_user_id:
-            raise TTSJobError("resolved user_id does not match job owner", retryable=False)
-    if not explicit_backend and credential_scope is not None:
-        resolved_source = (
-            getattr(credential_resolution, "source", None)
-            if credential_resolution is not None
-            else "none"
-        )
-        if resolved_source != credential_scope["credential_source"]:
-            raise _credential_scope_failure()
-        if resolved_source in {"user", "team", "org"}:
-            credential_fields = getattr(
-                credential_resolution,
-                "credential_fields",
-                None,
-            )
-            if not isinstance(credential_fields, dict):
-                raise _credential_scope_failure()
-            raw_base_url = credential_fields.get("base_url")
-            has_base_url = isinstance(raw_base_url, str) and bool(raw_base_url.strip())
-            if has_base_url != credential_scope["trusted_base_url_requested"]:
-                raise _credential_scope_failure()
-
-    jm = JobManager()
-    tts_service = await get_tts_service_v2()
-    job_id = int(job.get("id") or 0)
-    request_id = str(job.get("request_id") or payload.get("request_id") or "")
-    start_ts = asyncio.get_event_loop().time()
-
+def _history_recorder(
+    request: OpenAISpeechRequest,
+    user_id: str,
+    provider_hint: str | None,
+    job_id: int,
+    request_id: str,
+    start_ts: float,
+) -> tuple[bool, Any, Any]:
+    """Prepare best-effort history only for the worker creating an output."""
     history_cfg = _tts_history_config()
     history_enabled = history_cfg.get("enabled", False)
     history_db: Any | None = _open_media_db_for_history(user_id) if history_enabled else None
@@ -787,6 +640,239 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
                 request_id or "unknown",
             )
 
+    return history_enabled, history_db, _record_history
+
+
+def _write_failure() -> TTSJobError:
+    return TTSJobError("write_failed", retryable=False, failure_code="tts_output_persistence_failed")
+
+
+async def _publish_speech(
+    output: SpeechOutput,
+    jm: JobManager,
+    on_created: Callable[[int], None],
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Finish history even if the worker is cancelled while committing an output."""
+    def record(outcome: tuple[dict[str, Any] | None, bool]) -> None:
+        result, created = outcome
+        if created and result is not None:
+            on_created(result["output_id"])
+
+    try:
+        outcome = await await_owned_worker(
+            asyncio.to_thread(output.publish, jm, CollectionsDatabase.for_user, metadata),
+            on_cancel_result=record,
+        )
+    except SpeechLeaseLost:
+        failure = TTSJobError(
+            "TTS dispatch lease is no longer active", retryable=False, failure_code="tts_dispatch_lease_lost"
+        )
+    except Exception as exc:  # noqa: BLE001 - never leak storage or driver details to Jobs
+        logger.bind(error_type=type(exc).__name__).error("TTS jobs worker output persistence failed")
+        failure = _write_failure()
+    else:
+        result, _ = outcome
+        if result is None:
+            raise _tts_replay_blocked()
+        record(outcome)
+        return result
+    raise failure
+
+
+def _close_history(history_db: Any) -> None:
+    if history_db is not None:
+        try:
+            history_db.close_connection()
+        except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
+            logger.bind(error_type=type(exc).__name__).debug("TTS jobs worker failed to close history database")
+
+
+async def _already_dispatched(jm: JobManager, job: dict[str, Any]) -> bool:
+    """A retained acquisition snapshot can predate the durable dispatch marker."""
+    if job.get("progress_message") == TTS_PROVIDER_DISPATCH_STARTED:
+        return True
+    if not job.get("uuid"):
+        return False
+    current = await asyncio.to_thread(jm.get_job, int(job["id"]))
+    if not current or current.get("uuid") != job["uuid"] or str(current.get("owner_user_id")) != str(job["owner_user_id"]):
+        raise _tts_replay_blocked()
+    return current.get("progress_message") == TTS_PROVIDER_DISPATCH_STARTED
+
+
+async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
+    raw_payload = job.get("payload")
+    if raw_payload is None:
+        payload: dict[str, Any] = {}
+    elif isinstance(raw_payload, dict):
+        payload = raw_payload
+    else:
+        raise TTSJobError(
+            "invalid job payload",
+            retryable=False,
+            failure_code="invalid_job_payload",
+        )
+    job_type = str(job.get("job_type") or payload.get("job_type") or "").strip().lower()
+    if job_type and job_type != TTS_JOB_TYPE:
+        raise TTSJobError(f"unsupported job_type: {job_type}", retryable=False)
+
+    raw_speech_payload = payload.get("speech_request")
+    if not isinstance(raw_speech_payload, dict):
+        raise TTSJobError("missing speech_request payload", retryable=False)
+    if contains_tts_credential_fields(raw_speech_payload):
+        raise TTSJobError(
+            "credential fields are not allowed in speech_request",
+            retryable=False,
+        )
+
+    # Keep the durable payload immutable while applying worker-only safety policy.
+    speech_payload = dict(raw_speech_payload)
+    speech_payload["stream"] = False
+    request_failure: TTSJobError | None = None
+    try:
+        request = OpenAISpeechRequest(**speech_payload)
+    except Exception:  # noqa: BLE001 - validation detail can contain rejected input
+        request_failure = TTSJobError(
+            "invalid speech_request",
+            retryable=False,
+            failure_code="invalid_speech_request",
+        )
+    if request_failure is not None:
+        raise request_failure
+    worker_extra_params = (
+        dict(request.extra_params)
+        if isinstance(request.extra_params, dict)
+        else {}
+    )
+    worker_extra_params["segment_retry_max"] = 1
+    request.extra_params = worker_extra_params
+
+    explicit_backend = request.backend is not None
+    user_id = _resolve_user_id(job, {} if explicit_backend else payload)
+    provider_hint = (
+        None
+        if explicit_backend
+        else _infer_tts_provider_from_model(request.model) or payload.get("provider_hint")
+    )
+    try:
+        owner_user_id = int(user_id)
+    except (TypeError, ValueError):
+        raise TTSJobError("invalid user_id", retryable=False) from None
+    if owner_user_id <= 0:
+        raise TTSJobError("invalid user_id", retryable=False)
+
+    output = SpeechOutput(job, user_id, request.response_format)
+    jm = JobManager()
+    request_id = str(job.get("request_id") or payload.get("request_id") or "")
+    if await _already_dispatched(jm, job):
+        def record_recovered(output_id: int) -> None:
+            _, history_db, record = _history_recorder(
+                request, user_id, provider_hint, output.job_id, request_id, asyncio.get_running_loop().time()
+            )
+            try:
+                record("success", output_id=output_id, artifact_ids=[f"output:{output_id}"])
+            finally:
+                _close_history(history_db)
+
+        return await _publish_speech(output, jm, record_recovered)
+
+    credential_scope = (
+        None
+        if explicit_backend
+        else _parse_tts_job_credential_scope(
+            payload,
+            owner_user_id=owner_user_id,
+        )
+    )
+    scoped_team_ids: list[int] = []
+    scoped_org_ids: list[int] = []
+    trusted_base_url = False
+    credential_resolver = None
+    if credential_scope is not None:
+        await _ensure_tts_job_owner_active(owner_user_id)
+        scoped_team_ids, scoped_org_ids = await _revalidate_tts_job_credential_scope(
+            credential_scope
+        )
+        if credential_scope["trusted_base_url_requested"]:
+            trusted_base_url = await _current_tts_job_base_url_trust(owner_user_id)
+            if not trusted_base_url:
+                raise _credential_scope_failure()
+
+        async def _scoped_credential_resolver(provider: str, **kwargs: Any) -> Any:
+            resolver_kwargs = dict(kwargs)
+            resolver_kwargs.pop("team_ids", None)
+            resolver_kwargs.pop("org_ids", None)
+            resolver_kwargs.pop("trusted_base_url_override", None)
+            return await resolve_byok_credentials(
+                provider,
+                **resolver_kwargs,
+                team_ids=scoped_team_ids,
+                org_ids=scoped_org_ids,
+                trusted_base_url_override=trusted_base_url,
+                required_source=credential_scope["credential_source"],
+            )
+
+        credential_resolver = _scoped_credential_resolver
+
+    if explicit_backend:
+        await _ensure_tts_job_owner_active(owner_user_id)
+        user_id_int = owner_user_id
+        provider_overrides = None
+        credential_resolution = None
+    else:
+        credential_failure: TTSJobError | None = None
+        try:
+            resolution_kwargs: dict[str, Any] = {
+                "provider_hint": provider_hint,
+                "model": request.model,
+                "current_user": SimpleNamespace(id=owner_user_id),
+                "request": SimpleNamespace(state=SimpleNamespace()),
+            }
+            if credential_resolver is not None:
+                resolution_kwargs["credential_resolver"] = credential_resolver
+            user_id_int, provider_overrides, credential_resolution = await _resolve_tts_byok(
+                **resolution_kwargs,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - credential boundary must fail closed
+            logger.bind(error_type=type(exc).__name__).warning(
+                "TTS job credential resolution failed"
+            )
+            credential_failure = _bounded_tts_credential_failure(exc)
+        if credential_failure is not None:
+            raise credential_failure
+        if user_id_int != owner_user_id:
+            raise TTSJobError("resolved user_id does not match job owner", retryable=False)
+    if not explicit_backend and credential_scope is not None:
+        resolved_source = (
+            getattr(credential_resolution, "source", None)
+            if credential_resolution is not None
+            else "none"
+        )
+        if resolved_source != credential_scope["credential_source"]:
+            raise _credential_scope_failure()
+        if resolved_source in {"user", "team", "org"}:
+            credential_fields = getattr(
+                credential_resolution,
+                "credential_fields",
+                None,
+            )
+            if not isinstance(credential_fields, dict):
+                raise _credential_scope_failure()
+            raw_base_url = credential_fields.get("base_url")
+            has_base_url = isinstance(raw_base_url, str) and bool(raw_base_url.strip())
+            if has_base_url != credential_scope["trusted_base_url_requested"]:
+                raise _credential_scope_failure()
+
+    tts_service = await get_tts_service_v2()
+    job_id = output.job_id
+    start_ts = asyncio.get_event_loop().time()
+
+    history_enabled, history_db, _record_history = _history_recorder(
+        request, user_id, provider_hint, job_id, request_id, start_ts
+    )
+
     def _emit_progress(percent: float, message: str, eta_seconds: float | None = None) -> None:
         if job_id <= 0:
             return
@@ -818,7 +904,6 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
                 provider_overrides=provider_overrides,
                 user_id=user_id_int,
             )
-            audio_bytes = bytearray()
             credentials_marked_used = False
             last_update = start_ts
             expected_chars_per_sec = 15.0
@@ -832,7 +917,7 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
             try:
                 async for chunk in speech_iter:
                     if chunk:
-                        audio_bytes.extend(chunk)
+                        await output.write(chunk)
                         if credential_resolution is not None and not credentials_marked_used:
                             credentials_marked_used = True
                             await _mark_tts_credentials_used(credential_resolution)
@@ -845,6 +930,8 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
                         last_update = now
             finally:
                 await _close_tts_speech_iter(speech_iter)
+        except SpeechWriteError:
+            safe_failure = _write_failure()
         except TTSError as exc:
             safe_failure = _bounded_tts_job_failure(exc)
         except Exception as exc:  # noqa: BLE001 - adapter boundary is sanitized below
@@ -856,82 +943,44 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
                 _record_history("failed", error_message=str(safe_failure))
             raise safe_failure
 
-        if not audio_bytes:
+        if not output.size:
             if history_enabled:
                 _record_history("failed", error_message="empty_audio")
             raise TTSJobError("empty_audio", retryable=False)
 
         _emit_progress(85.0, "tts_synthesis_complete")
-        filename = f"tts_job_{job.get('id')}.{request.response_format}"
-
         _emit_progress(92.0, "tts_writing_output")
-        output_failure: TTSJobError | None = None
-        try:
-            outputs_dir = DatabasePaths.get_user_outputs_dir(user_id)
-            with CollectionsDatabase.for_user(user_id=user_id) as cdb:
-                safe_name = cdb.resolve_output_storage_path(filename)
-                output_path = outputs_dir / safe_name
-                output_path.write_bytes(bytes(audio_bytes))
-                request_metadata = getattr(request, "_tts_metadata", None)
-                if not isinstance(request_metadata, dict):
-                    request_metadata = {}
-                route = gateway_route_provenance(
-                    requested_backend=request.backend,
-                    requested_model=request.model,
-                    metadata=request_metadata,
-                )
-                metadata = {
-                    "artifact_type": "tts_audio",
-                    "provider": route.get("actual_backend", provider_hint),
-                    "model": route.get("actual_model", request.model),
-                    "voice": request_metadata.get("voice") or request.voice,
-                    "format": request.response_format,
-                    **route,
-                }
-                row = cdb.create_output_artifact(
-                    type_="tts_audio",
-                    title=f"TTS Job {job.get('id')}",
-                    format_=request.response_format,
-                    storage_path=safe_name,
-                    metadata_json=json.dumps(metadata),
-                    job_id=int(job.get("id")),
-                )
-        except Exception as exc:  # noqa: BLE001 - persistence boundary is sanitized below
-            logger.bind(error_type=type(exc).__name__).error(
-                "TTS jobs worker output persistence failed"
-            )
-            if history_enabled:
-                _record_history("failed", error_message="write_failed")
-            output_failure = TTSJobError(
-                "write_failed",
-                retryable=False,
-                failure_code="tts_output_persistence_failed",
-            )
-        if output_failure is not None:
-            raise output_failure
-
-        if history_enabled:
-            artifact_ids: list[Any] | None = None
-            if getattr(row, "id", None) is not None:
-                artifact_ids = [f"output:{int(row.id)}"]
-            _record_history("success", output_id=row.id, artifact_ids=artifact_ids)
-
-        _emit_progress(100.0, "tts_completed", eta_seconds=0.0)
-        return {
-            "output_id": row.id,
-            "storage_path": row.storage_path,
-            "format": row.format,
-            "bytes": len(audio_bytes),
+        request_metadata = getattr(request, "_tts_metadata", None)
+        if not isinstance(request_metadata, dict):
+            request_metadata = {}
+        route = gateway_route_provenance(
+            requested_backend=request.backend,
+            requested_model=request.model,
+            metadata=request_metadata,
+        )
+        metadata = {
+            "artifact_type": "tts_audio",
+            "provider": route.get("actual_backend", provider_hint),
+            "model": route.get("actual_model", request.model),
+            "voice": request_metadata.get("voice") or request.voice,
+            "format": request.response_format,
             **route,
         }
+        def record_created(output_id: int) -> None:
+            _record_history("success", output_id=output_id, artifact_ids=[f"output:{output_id}"])
+
+        try:
+            result = await _publish_speech(output, jm, record_created, metadata)
+        except TTSJobError:
+            if history_enabled:
+                _record_history("failed", error_message="write_failed")
+            raise
+
+        _emit_progress(100.0, "tts_completed", eta_seconds=0.0)
+        return result
     finally:
-        if history_db is not None:
-            try:
-                history_db.close_connection()
-            except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
-                logger.bind(error_type=type(exc).__name__).debug(
-                    "TTS jobs worker failed to close history database"
-                )
+        _close_history(history_db)
+        await output.aclose()
 
 
 async def run_tts_jobs_worker(stop_event: asyncio.Event | None = None) -> None:

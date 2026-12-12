@@ -2001,3 +2001,92 @@ async def test_overlapping_chapter_stretches_clean_up_only_their_own_stage(tmp_p
     assert len(set(stages)) == 2
     assert list(tmp_path.iterdir()) == [chapter]
     assert chapter.read_bytes() == b"finished conversion"
+
+
+class _ChapterSpeech:
+    """Track writes before yielding another chunk, including metadata finalized at EOF."""
+
+    def __init__(self, directory: Path, mode: str):
+        self.directory = directory
+        self.mode = mode
+        self.sizes = []
+        self.closed = False
+
+    async def generate_speech(self, request, **kwargs):
+        try:
+            if self.mode == "empty":
+                return
+            for index in range(128):
+                yield bytes([index]) * 8192
+                self.sizes.append([p.stat().st_size for p in self.directory.glob(".tts-*/audio")])
+                if self.mode == "cancel":
+                    raise asyncio.CancelledError
+            request._tts_metadata = {"alignment": _alignment_payload_for(request.input)}
+        finally:
+            self.closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "cancel", "empty", "disk_error"])
+async def test_chapter_spools_each_provider_chunk_before_requesting_more(
+    user_base_dir,
+    jobs_db_path,
+    monkeypatch,
+    mode,
+):
+    from tldw_Server_API.app.core.TTS.tts_job_output import AudioSpool, SpeechWriteError
+
+    directory = DatabasePaths.get_user_outputs_dir(1)
+    provider = _ChapterSpeech(directory, mode)
+
+    async def get_service():
+        return provider
+
+    append = AudioSpool.append
+
+    def fail_write(self, data):
+        if self.size:
+            raise SpeechWriteError
+        append(self, data)
+
+    monkeypatch.setattr(audiobook_jobs_worker, "get_tts_service_v2", get_service)
+    if mode == "disk_error":
+        monkeypatch.setattr(AudioSpool, "append", fail_write)
+    manager = JobManager()
+    job = manager.create_job(
+        domain="audiobooks",
+        queue="default",
+        job_type="audiobook_generate",
+        payload=_build_job_payload("abk_stream"),
+        owner_user_id="1",
+    )
+    acquired = manager.acquire_next_job(
+        domain="audiobooks",
+        queue="default",
+        lease_seconds=60,
+        worker_id="reader",
+    )
+    pending = audiobook_jobs_worker.process_audiobook_job(acquired, job_manager=manager, worker_id="reader")
+    if mode == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    else:
+        await pending
+
+    assert provider.closed
+    assert not list(directory.glob(".tts-*"))
+    rows, _ = CollectionsDatabase(1).list_output_artifacts(job_id=job["id"], limit=20, offset=0)
+    if mode != "success":
+        assert provider.sizes == ([] if mode == "empty" else [[8192]])
+        assert not rows
+        assert not list(directory.glob("*_audio.mp3"))
+        return
+
+    assert manager.get_job(job["id"])["status"] == "completed"
+    assert provider.sizes == [[i * 8192] for i in range(1, 129)]
+    (audio,) = [row for row in rows if row.type == "audiobook_audio"]
+    assert audio.storage_path.endswith("_c0_audio.mp3")
+    assert (directory / audio.storage_path).read_bytes() == b"".join(bytes([i]) * 8192 for i in range(128))
+    (alignment,) = [row for row in rows if row.type == "audiobook_alignment"]
+    words = json.loads((directory / alignment.storage_path).read_text())["words"]
+    assert [(w["word"], w["start_ms"]) for w in words] == [("Hello", 0), ("world.", 500)]
