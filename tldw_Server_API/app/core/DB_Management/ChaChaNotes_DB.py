@@ -6079,21 +6079,25 @@ class CharactersRAGDB:
         params.append(owner_user_id)
 
         if query_text:
-            # FTS match instead of a LOWER(...) LIKE scan over every note row.
-            # Backend split mirrors count_notes_matching: PostgreSQL has no
-            # notes_fts table/rowid — it matches the notes_fts_tsv column.
+            # FTS match instead of a LOWER(...) LIKE scan over every note row, with the
+            # notes search box rules. PostgreSQL has no notes_fts table/rowid — it
+            # matches the notes_fts_tsv column.
+            from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
+                postgres_note_search_tsquery,
+                sqlite_note_search_match,
+            )
+
             if self.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(query_text, 'postgresql')
+                tsquery = postgres_note_search_tsquery(query_text)
                 if not tsquery:
                     where_clauses.append("1 = 0")
                 else:
                     where_clauses.append(f"{note_alias}.notes_fts_tsv @@ to_tsquery('english', ?)")
                     params.append(tsquery)
             else:
-                safe_literal = query_text.replace('"', '""')
                 joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
                 where_clauses.append("notes_fts MATCH ?")
-                params.append(f'"{safe_literal}"')
+                params.append(sqlite_note_search_match(query_text))
 
         if sources:
             joins.append(f"JOIN conversations c ON c.id = {note_alias}.conversation_id")
