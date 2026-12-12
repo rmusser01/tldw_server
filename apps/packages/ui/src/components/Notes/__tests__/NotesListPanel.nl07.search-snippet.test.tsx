@@ -64,20 +64,71 @@ describe("NotesListPanel search snippet (NL-07)", () => {
         title: "Vector stores",
         content: "Intro line about databases.\nLater we compare FAISS and others.",
         snippet: [
-          { text: "…Later we compare ", match: false },
+          { text: "…Later we compare **", match: false },
           { text: "FAISS", match: true },
-          { text: " and others.", match: false }
+          { text: "** and `SQLite`.", match: false }
         ]
       }
     ])
 
     const snippet = screen.getByTestId("notes-search-snippet")
-    expect(snippet).toHaveTextContent("…Later we compare FAISS and others.")
+    expect(snippet).toHaveTextContent("…Later we compare FAISS and SQLite.")
     expect(within(snippet).getByText("FAISS", { selector: "mark" })).toBeInTheDocument()
     expect(screen.queryByText(/Intro line about databases/)).not.toBeInTheDocument()
     // The row's description points at the snippet.
     const row = screen.getByTestId("notes-open-button-n1")
     expect(row.getAttribute("aria-describedby")).toContain(snippet.id)
+  })
+
+  it("keeps the selected occurrence when two rendered words are identical", () => {
+    render(
+      <NoteSearchSnippet
+        segments={[
+          { text: "Try **FAISS** before using ", match: false },
+          { text: "FAISS", match: true },
+          { text: " again.", match: false }
+        ]}
+      />
+    )
+
+    const snippet = screen.getByTestId("notes-search-snippet")
+    const match = within(snippet).getByText("FAISS", { selector: "mark" })
+    expect(snippet).toHaveTextContent("Try FAISS before using FAISS again.")
+    expect(match.previousSibling?.textContent).toBe("Try FAISS before using ")
+  })
+
+  it("formats table separators around the matched cell", () => {
+    render(
+      <NoteSearchSnippet
+        segments={[
+          { text: "| **", match: false },
+          { text: "FAISS", match: true },
+          { text: "** | `SQLite` |", match: false }
+        ]}
+      />
+    )
+
+    const snippet = screen.getByTestId("notes-search-snippet")
+    expect(snippet).toHaveTextContent("FAISS · SQLite")
+    expect(within(snippet).getByText("FAISS", { selector: "mark" })).toBeInTheDocument()
+  })
+
+  it.each([
+    { label: "an identical link label", prefix: "Read [FAISS](https://example.test/", term: "FAISS" },
+    { label: "a literal escape placeholder", prefix: "Read [\ue045](https://example.test/", term: "E" }
+  ])("retains the matched destination next to $label", ({ prefix, term }) => {
+    render(
+      <NoteSearchSnippet
+        segments={[
+          { text: prefix, match: false },
+          { text: term, match: true },
+          { text: ").", match: false }
+        ]}
+      />
+    )
+
+    const match = screen.getByText(term, { selector: "mark" })
+    expect(match.previousSibling?.textContent).toBe(prefix)
   })
 
   it("keeps the first-line preview when there is no snippet", () => {
