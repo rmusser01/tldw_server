@@ -5,14 +5,27 @@ from typing import Any
 import pytest
 
 from tldw_Server_API.app.core.RAG.rag_service import batch_activity
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+async def test_batch_history_belongs_to_the_active_service_container() -> None:
+    """A fresh service container gets its own registry and restores the previous one."""
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    original = batch_activity.get_batch_activity()
+    async with fresh_app_services():
+        isolated = batch_activity.get_batch_activity()
+        assert isolated is not original
+        assert batch_activity.get_batch_activity() is isolated
+    assert batch_activity.get_batch_activity() is original
 
 
 async def test_process_reset_drops_inherited_activity(monkeypatch: pytest.MonkeyPatch) -> None:
     """Simulate the prefork hook without starting another interpreter in the test runner."""
     parent = batch_activity.BatchActivity()
-    monkeypatch.setattr(batch_activity, "_activity", parent)
+    monkeypatch.setattr(app_services(), "rag_batch_activity", parent)
 
     async def execute(**kwargs: Any) -> list[Any]:
         assert parent.snapshot()["active_jobs"] == ["running"]

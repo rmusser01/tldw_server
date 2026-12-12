@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.RAG.rag_service import batch_activity
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -27,7 +28,7 @@ _JOBS = f"{_BATCH}/jobs"
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
     """Use real route permissions and checkpoint writes with isolated local resources."""
-    monkeypatch.setattr(batch_activity, "_activity", batch_activity.BatchActivity())
+    monkeypatch.setattr(app_services(), "rag_batch_activity", batch_activity.BatchActivity())
     monkeypatch.setenv("TEST_MODE", "1")
     monkeypatch.setenv("RAG_BATCH_DISABLE_CLUSTERING", "1")
     monkeypatch.setattr(CheckpointManager, "DEFAULT_CHECKPOINT_DIR", str(tmp_path / "checkpoints"))
