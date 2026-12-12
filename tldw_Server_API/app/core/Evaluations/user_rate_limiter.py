@@ -33,6 +33,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthDatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import provision_config_generations
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.Evaluations.config_manager import (
     get_rate_limit_config,
@@ -296,6 +297,7 @@ class UserRateLimiter:
                 )
             """)
 
+            provision_config_generations(conn)
             # Rate limit tracking table
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS rate_limit_tracking (
