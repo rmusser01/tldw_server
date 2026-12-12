@@ -166,11 +166,14 @@ const collectClosedMermaidFenceSources = (
   return sources
 }
 
+export type MarkdownVariant = "message" | "document" | "compact"
+
 function MarkdownContent({
+  variant = "message",
   message,
   className = "prose break-words dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark",
   searchQuery,
-  codeBlockVariant = "default",
+  codeBlockVariant = variant === "compact" ? "compact" : "default",
   allowExternalImages,
   richTextModeOverride,
   headingAnchorIds,
@@ -179,6 +182,7 @@ function MarkdownContent({
   enableMermaidArtifactActions = false,
   artifactContextId,
 }: {
+  variant?: MarkdownVariant
   message: string
   className?: string
   searchQuery?: string
@@ -249,10 +253,10 @@ function MarkdownContent({
   const richTextMode = React.useMemo(
     () =>
       normalizeChatRichTextMode(
-        richTextModeOverride ?? chatRichTextModeRaw,
+        richTextModeOverride ?? (variant === "document" ? "safe_markdown" : chatRichTextModeRaw),
         DEFAULT_CHAT_SETTINGS.chatRichTextMode
       ),
-    [chatRichTextModeRaw, richTextModeOverride]
+    [chatRichTextModeRaw, richTextModeOverride, variant]
   )
   const richTextStyleVars = React.useMemo(
     () =>
