@@ -54,6 +54,13 @@ describe("resolveInstructionsSave", () => {
     expect(resolveInstructionsSave({ text: "Be very brief.", templateId: null, libraryId: "p1" }, brief))
       .toEqual({ selectedSystemPrompt: "p1", systemPrompt: "Be very brief.", systemPromptTemplateId: null })
   })
+  it("saves a staged server prompt as a request to copy it", () => {
+    const serverPrompt = { id: 7, title: "Server rules", text: "Follow the house style." }
+    expect(resolveInstructionsSave({ text: "Follow the house style.", templateId: null, libraryId: null, serverPrompt }, null))
+      .toEqual({ selectedSystemPrompt: null, systemPrompt: "", systemPromptTemplateId: null, serverPromptId: 7 })
+    expect(resolveInstructionsSave({ text: "Follow it loosely.", templateId: null, libraryId: null, serverPrompt }, null))
+      .toEqual({ selectedSystemPrompt: null, systemPrompt: "Follow it loosely.", systemPromptTemplateId: null, serverPromptId: 7 })
+  })
   it("keeps the template id on an edited template", () => {
     expect(resolveInstructionsSave({ text: "Cite sources. Be terse.", templateId: "research", libraryId: null }, null))
       .toEqual({ selectedSystemPrompt: null, systemPrompt: "Cite sources. Be terse.", systemPromptTemplateId: "research" })

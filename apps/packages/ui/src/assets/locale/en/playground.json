@@ -1958,6 +1958,10 @@
     "use": "Use",
     "libraryEmpty": "No saved instructions yet. Save a system prompt on the Prompts page.",
     "noMatches": "No instructions match your search.",
-    "improve": "Improve instructions"
+    "improve": "Improve instructions",
+    "onServer": "On the server",
+    "serverNoInstructions": "This prompt has no instructions text",
+    "serverLoadFailed": "Couldn't load this prompt from the server.",
+    "saveFailed": "Couldn't save the instructions. Try again."
   }
 }

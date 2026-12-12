@@ -5289,6 +5289,18 @@
   "instructions_libraryEmpty": {
     "message": "No saved instructions yet. Save a system prompt on the Prompts page."
   },
+  "instructions_onServer": {
+    "message": "On the server"
+  },
+  "instructions_serverNoInstructions": {
+    "message": "This prompt has no instructions text"
+  },
+  "instructions_serverLoadFailed": {
+    "message": "Couldn't load this prompt from the server."
+  },
+  "instructions_saveFailed": {
+    "message": "Couldn't save the instructions. Try again."
+  },
   "instructions_noMatches": {
     "message": "No instructions match your search."
   },

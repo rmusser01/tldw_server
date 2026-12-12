@@ -1,8 +1,11 @@
+import { useQueryClient } from "@tanstack/react-query"
 import React from "react"
 
-import { getPromptById } from "@/db/dexie/helpers"
+import { getPromptById, upsertServerLibraryPromptCopy } from "@/db/dexie/helpers"
 import type { Prompt } from "@/db/dexie/types"
+import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority"
 import { recordPromptUseServer } from "@/services/prompts-api"
+import { getServerPromptDetail } from "@/services/server-prompt-library"
 import { systemPromptForNonRagOption } from "@/services/tldw-server"
 import { useStoreChatModelSettings } from "@/store/model"
 import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
@@ -12,6 +15,7 @@ import {
   type InstructionsOpenDetail
 } from "@/utils/instructions-events"
 import { InstructionsImprove, type InstructionsImproveProps } from "./InstructionsImprove"
+import { InstructionsServerLibrary } from "./InstructionsServerLibrary"
 import { InstructionsSheet } from "./InstructionsSheet"
 import {
   promptSystemText,
@@ -66,7 +70,8 @@ type PlaygroundInstructionsProps = {
   setSelectedSystemPrompt: (id: string | undefined) => void
   promptLibrary: Prompt[]
   formattingGuideOn: boolean
-  improve: Omit<InstructionsImproveProps, "text" | "setText" | "bodyTarget">
+  /** Omit to leave Improve out of the sheet. */
+  improve?: Omit<InstructionsImproveProps, "text" | "setText" | "bodyTarget">
 }
 
 /** The /chat Instructions sheet: opened by OPEN_INSTRUCTIONS_EVENT. */
@@ -99,6 +104,8 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
   const setSystemPrompt = useStoreChatModelSettings((state) => state.setSystemPrompt)
   const updateSettings = useStoreChatModelSettings((state) => state.updateSettings)
   const sources = useInstructionsSources(selectedSystemPrompt || "")
+  const ownerId = usePromptLocalAuthority().ownerId
+  const queryClient = useQueryClient()
   const libraryPrompts = React.useMemo(
     () =>
       promptLibrary.filter(
@@ -108,9 +115,17 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
       ),
     [promptLibrary]
   )
-  const onSave = (write: InstructionsWrite) => {
-    const nextLibraryId = write.selectedSystemPrompt ?? undefined
-    if (nextLibraryId && nextLibraryId !== selectedSystemPrompt) {
+  const onSave = async (write: InstructionsWrite) => {
+    let nextLibraryId = write.selectedSystemPrompt ?? undefined
+    if (write.serverPromptId !== undefined) {
+      // A server prompt becomes a local copy only now, so Cancel leaves nothing behind.
+      const detail = await getServerPromptDetail(write.serverPromptId, ownerId)
+      nextLibraryId = (await upsertServerLibraryPromptCopy(detail, ownerId)).id
+      for (const key of ["playgroundStartupPromptLibrary", "getAllPromptsForSelect", "fetchAllPrompts"]) {
+        void queryClient.invalidateQueries({ queryKey: [key] })
+      }
+      void recordPromptUseServer(write.serverPromptId)
+    } else if (nextLibraryId && nextLibraryId !== selectedSystemPrompt) {
       const serverId = promptLibrary.find((prompt) => prompt.id === nextLibraryId)?.serverLibraryId
       if (typeof serverId === "number" && serverId > 0) void recordPromptUseServer(serverId)
     }
@@ -134,7 +149,15 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
       defaultText={sources.defaultText}
       formattingGuideOn={formattingGuideOn}
       onSave={onSave}
-      renderImprove={(draft) => <InstructionsImprove {...draft} {...improve} />}
+      renderImprove={improve ? (draft) => <InstructionsImprove {...draft} {...improve} /> : undefined}
+      renderServerLibrary={({ search, beginUse }) => (
+        <InstructionsServerLibrary
+          search={search}
+          localPrompts={promptLibrary}
+          expectedOwnerId={ownerId}
+          beginUse={beginUse}
+        />
+      )}
     />
   )
 }

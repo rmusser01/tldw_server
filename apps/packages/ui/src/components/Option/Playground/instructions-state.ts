@@ -22,16 +22,22 @@ export type InstructionsSummary = {
   defaultSentFirst: boolean
 }
 
+/** A server prompt picked in the sheet; Save copies it into the local library. */
+export type ServerInstructionsPick = { serverPromptId: number; title: string; systemText: string }
+
 export type InstructionsDraft = {
   text: string
   templateId: string | null
   libraryId: string | null
+  serverPrompt?: { id: number; title: string; text: string }
 }
 
 export type InstructionsWrite = {
   selectedSystemPrompt: string | null
   systemPrompt: string
   systemPromptTemplateId: string | null
+  /** Copy this server prompt on Save and select the copy. */
+  serverPromptId?: number
 }
 
 // Mirrors normalChatMode: the default is sent only when no library prompt
@@ -74,6 +80,17 @@ export function resolveInstructionsSave(
 ): InstructionsWrite {
   if (!draft.text.trim()) {
     return { selectedSystemPrompt: null, systemPrompt: "", systemPromptTemplateId: null }
+  }
+  if (draft.serverPrompt) {
+    return {
+      selectedSystemPrompt: null,
+      systemPrompt: normalizeSystemPromptOverrideValue({
+        draft: draft.text,
+        templateContent: draft.serverPrompt.text
+      }),
+      systemPromptTemplateId: null,
+      serverPromptId: draft.serverPrompt.id
+    }
   }
   if (draft.libraryId && library) {
     return {

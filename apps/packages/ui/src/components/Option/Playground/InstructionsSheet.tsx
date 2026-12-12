@@ -12,7 +12,8 @@ import {
   resolveInstructionsSave,
   type InstructionsDraft,
   type InstructionsPromptRef,
-  type InstructionsWrite
+  type InstructionsWrite,
+  type ServerInstructionsPick
 } from "./instructions-state"
 import { PROMPT_TEMPLATES, getPromptTemplateById } from "./SystemPromptTemplates"
 
@@ -33,6 +34,14 @@ export type InstructionsSheetProps = {
     text: string
     setText: (next: string) => void
     bodyTarget: HTMLElement | null
+  }) => React.ReactNode
+  /**
+   * Rendered under My library. Call `beginUse` when a Use starts; the stager
+   * it returns is void once the draft has changed since.
+   */
+  renderServerLibrary?: (args: {
+    search: string
+    beginUse: () => (picked: ServerInstructionsPick) => void
   }) => React.ReactNode
 }
 
@@ -73,7 +82,8 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
   defaultText,
   formattingGuideOn,
   onSave,
-  renderImprove
+  renderImprove,
+  renderServerLibrary
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
   const notification = useAntdNotification()
@@ -81,6 +91,12 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
   const [search, setSearch] = React.useState("")
   const [tab, setTab] = React.useState(current.libraryId ? "library" : "templates")
   const [assistBody, setAssistBody] = React.useState<HTMLDivElement | null>(null)
+  // Bumped by every draft change, so a slow server Use cannot overwrite a later choice or typing.
+  const draftRevision = React.useRef(0)
+  const changeDraft = React.useCallback((next: InstructionsDraft) => {
+    draftRevision.current += 1
+    setDraft(next)
+  }, [])
 
   const libraryRefFor = React.useCallback(
     (id: string | null): InstructionsPromptRef | null => {
@@ -91,6 +107,10 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     },
     [current.libraryId, library, libraryPrompts]
   )
+  const refFor = (next: InstructionsDraft): InstructionsPromptRef | null =>
+    next.serverPrompt
+      ? { id: `server:${next.serverPrompt.id}`, title: next.serverPrompt.title, content: next.serverPrompt.text }
+      : libraryRefFor(next.libraryId)
 
   // The draft starts once the selected library prompt has resolved, so the
   // box never shows a blank that Save would then write.
@@ -109,14 +129,26 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     ? describeInstructions({
         typedText: draft.text,
         template: getPromptTemplateById(draft.templateId),
-        library: libraryRefFor(draft.libraryId),
+        library: refFor(draft),
         defaultText
       })
     : null
-  const setText = React.useCallback(
-    (text: string) => setDraft((prev) => (prev ? { ...prev, text } : prev)),
-    []
-  )
+  const setText = React.useCallback((text: string) => {
+    draftRevision.current += 1
+    setDraft((prev) => (prev ? { ...prev, text } : prev))
+  }, [])
+  const beginUse = () => {
+    const revision = ++draftRevision.current
+    return ({ serverPromptId, title, systemText }: ServerInstructionsPick) => {
+      if (draftRevision.current !== revision) return
+      changeDraft({
+        text: systemText,
+        templateId: null,
+        libraryId: null,
+        serverPrompt: { id: serverPromptId, title, text: systemText }
+      })
+    }
+  }
 
   const query = search.trim().toLowerCase()
   const templateRows: Row[] = PROMPT_TEMPLATES.filter(
@@ -130,7 +162,7 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     title: entry.title,
     description: entry.description,
     inUse: summary?.kind === "template" && draft?.templateId === entry.id,
-    onUse: () => setDraft({ text: entry.content, templateId: entry.id, libraryId: null })
+    onUse: () => changeDraft({ text: entry.content, templateId: entry.id, libraryId: null })
   }))
   const libraryRows: Row[] = libraryPrompts
     .filter((prompt) => matchesLocalPromptSearch(prompt, search))
@@ -140,12 +172,19 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
       description: promptSystemText(prompt).split("\n")[0] ?? "",
       inUse: summary?.kind === "library" && draft?.libraryId === prompt.id,
       onUse: () =>
-        setDraft({ text: promptSystemText(prompt), templateId: null, libraryId: prompt.id })
+        changeDraft({ text: promptSystemText(prompt), templateId: null, libraryId: prompt.id })
     }))
 
   const handleSave = async () => {
     if (!draft) return
-    await onSave(resolveInstructionsSave(draft, libraryRefFor(draft.libraryId)))
+    try {
+      await onSave(resolveInstructionsSave(draft, refFor(draft)))
+    } catch {
+      notification.error({
+        message: t("playground:instructions.saveFailed", "Couldn't save the instructions. Try again.")
+      })
+      return
+    }
     if (hasUnresolvedTemplateTokens(draft.text)) {
       notification.warning({
         message: t("option:promptSelect.templateVariablesTitle", {
@@ -254,16 +293,19 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
               key: "library",
               label: t("playground:instructions.tabLibrary", { defaultValue: "My library · {{n}}", n: libraryRows.length }),
               children: (
-                <RowList
-                  rows={libraryRows}
-                  empty={
-                    libraryPrompts.length === 0
-                      ? t("playground:instructions.libraryEmpty", "No saved instructions yet. Save a system prompt on the Prompts page.")
-                      : t("playground:instructions.noMatches", "No instructions match your search.")
-                  }
-                  useLabel={useLabel}
-                  inUseLabel={inUseLabel}
-                />
+                <>
+                  <RowList
+                    rows={libraryRows}
+                    empty={
+                      libraryPrompts.length === 0
+                        ? t("playground:instructions.libraryEmpty", "No saved instructions yet. Save a system prompt on the Prompts page.")
+                        : t("playground:instructions.noMatches", "No instructions match your search.")
+                    }
+                    useLabel={useLabel}
+                    inUseLabel={inUseLabel}
+                  />
+                  {renderServerLibrary?.({ search, beginUse })}
+                </>
               )
             }
           ]}
