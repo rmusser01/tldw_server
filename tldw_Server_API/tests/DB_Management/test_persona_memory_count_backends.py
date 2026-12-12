@@ -60,3 +60,21 @@ def test_count_keeps_owner_persona_and_type_boundaries(count_db):
     assert count_db.count_persona_memory_entries(user_id="1", persona_id=first, memory_type="fact") == 1
     assert count_db.count_persona_memory_entries(user_id="2", persona_id=first) == 0
     assert count_db.count_persona_memory_entries(user_id="2") == 1
+
+
+def test_memory_count_with_named_only_rows(tmp_path, monkeypatch):
+    """An aggregate should work with name-only rows independent of driver labels."""
+    db = CharactersRAGDB(tmp_path / "memory-mapping.db", client_id="1")
+    try:
+        persona = db.create_persona_profile({"user_id": "1", "name": "Wren"})
+        add(db, persona)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                db.get_connection(),
+                "row_factory",
+                lambda cursor, row: dict(zip((col[0] for col in cursor.description), row, strict=True)),
+            )
+            assert db.count_persona_memory_entries(user_id="1", persona_id=persona) == 1
+            assert db.count_persona_memory_entries(user_id="2", persona_id=persona) == 0
+    finally:
+        db.close_all_connections()

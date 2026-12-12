@@ -1590,7 +1590,7 @@ class ConversationStore:
         normalized_workspace_id = self._ctx.normalize_nullable_text(workspace_id)
         normalized_scope, normalized_workspace_id = self._normalize_scope(scope_type, normalized_workspace_id)
         query = (
-            f"SELECT COUNT(1) FROM conversations WHERE client_id = ? AND character_id = ? AND {deleted_clause} "  # nosec B608
+            f"SELECT COUNT(1) AS cnt FROM conversations WHERE client_id = ? AND character_id = ? AND {deleted_clause} "  # nosec B608
             "AND scope_type = ?"
         )
         params: list[Any] = [client_id, character_id, normalized_scope]
@@ -1600,12 +1600,7 @@ class ConversationStore:
         try:
             cursor = self._ctx.execute_query(query, tuple(params))
             row = cursor.fetchone()
-            if row is None:
-                return 0
-            try:
-                return int(row[0])
-            except (TypeError, KeyError, IndexError):
-                return int(row.get("COUNT(1)") or row.get("count") or 0)
+            return int(row["cnt"]) if row is not None else 0
         except CharactersRAGDBError as exc:
             logger.error(
                 f"Database error counting conversations for client_id {client_id} and character_id {character_id}: {exc}"
