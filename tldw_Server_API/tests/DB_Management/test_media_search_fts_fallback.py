@@ -5,6 +5,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import MediaSearchRepository
@@ -257,3 +258,36 @@ def test_fts_boolean_query_and_ranking_do_not_use_literal_like_fallback(search_d
     assert ([row["id"] for row in rows], total) == ([1], 1)
     assert "relevance_score" in rows[0]
     assert not any(" LIKE " in sql for sql in statements)
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["fts", "literal-fallback"])
+def test_private_search_logs_only_bounded_operation_details(search_db, fallback: bool) -> None:
+    """Even SQLite's FTS syntax error can contain a private token."""
+    repo, connection, add, db = search_db
+    db.db_path_str = "/privatecanarypath/media.db"
+    term = "privatecanaryterm-privatecanarycolumn" if fallback else "privatecanaryterm"
+    add(7, term, title="privatecanarytitle")
+    add(8, term, title="privatecanaryforeign", owner=2)
+    connection.execute("INSERT INTO Keywords(id, keyword, uuid) VALUES(1, 'privatecanarytag', 'kw-1')")
+    connection.executemany("INSERT INTO MediaKeywords VALUES(?,1)", [(7,), (8,)])
+
+    output: list[str] = []
+    sink = logger.add(output.append, level="DEBUG", format="{level} {message} {extra}", diagnose=True)
+    try:
+        rows, total = repo.search(
+            term,
+            media_types=["document", "privatecanarytype"],
+            must_have_keywords=["privatecanarytag"],
+            media_ids_filter=[7, 8, "privatecanaryuuid"],
+            boost_fields={"title": "privatecanaryboost", "content": "-Infinity"},
+            sort_by="relevance",
+        )
+    finally:
+        logger.remove(sink)
+
+    assert (total, [(row["id"], row["title"]) for row in rows]) == (1, [(7, "privatecanarytitle")])
+    logs = "".join(output)
+    assert "match_count=1" in logs and "result_count=1" in logs
+    assert ("Media search FTS fallback" in logs) is fallback
+    assert "privatecanary" not in logs.lower() and "-Infinity" not in logs
+    assert "SELECT " not in logs

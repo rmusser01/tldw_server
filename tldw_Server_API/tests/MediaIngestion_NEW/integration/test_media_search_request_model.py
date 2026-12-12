@@ -4,6 +4,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import listing as listing_endpoint
 from tldw_Server_API.app.core.config import API_V1_PREFIX
@@ -48,6 +49,11 @@ class _ErroringEmailSearchMediaDB(_FakeMediaDB):
         raise self._search_exc
 
 
+def _search_user() -> User:
+    """Supply the ordinary caller required by the search route in these isolated apps."""
+    return User(id=1, username="reader", email="reader@example.com", is_active=True, is_admin=False)
+
+
 @pytest.fixture()
 def media_search_client(monkeypatch):
     monkeypatch.setenv("TEST_MODE", "true")
@@ -57,6 +63,7 @@ def media_search_client(monkeypatch):
     _FakeMediaDB.legacy_search_calls = 0
     app = FastAPI()
     app.include_router(listing_endpoint.router, prefix=f"{API_V1_PREFIX}/media")
+    app.dependency_overrides[get_request_user] = _search_user
     app.dependency_overrides[get_media_db_for_user] = lambda: _FakeMediaDB()
     with TestClient(app) as client:
         yield client
@@ -70,6 +77,7 @@ def media_search_client_factory(monkeypatch):
     def _build(db):
         app = FastAPI()
         app.include_router(listing_endpoint.router, prefix=f"{API_V1_PREFIX}/media")
+        app.dependency_overrides[get_request_user] = _search_user
         app.dependency_overrides[get_media_db_for_user] = lambda: db
         return TestClient(app), app
 

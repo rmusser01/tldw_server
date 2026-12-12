@@ -189,20 +189,10 @@ class MediaSearchRepository:
             try:
                 parsed_value = float(raw_value)
             except (TypeError, ValueError):
-                logger.debug(
-                    "Invalid boost_fields value for '{}': {}. Using default {}.",
-                    field_name,
-                    raw_value,
-                    default_value,
-                )
+                logger.debug("Invalid media search boost for {}. Using default.", field_name)
                 return default_value
             if not isfinite(parsed_value):
-                logger.debug(
-                    "Non-finite boost_fields value for '{}': {}. Using default {}.",
-                    field_name,
-                    raw_value,
-                    default_value,
-                )
+                logger.debug("Non-finite media search boost for {}. Using default.", field_name)
                 return default_value
             return max(0.05, min(50.0, parsed_value))
 
@@ -437,7 +427,7 @@ class MediaSearchRepository:
             where = "WHERE " + " AND ".join(where_conditions)
             bindings = (*source_params, *where_params)
             count_sql = f"SELECT COUNT(DISTINCT m.id) AS total {source} {where}"
-            logger.debug("Search Count SQL ({}): {}", db.db_path_str, count_sql)
+            logger.debug("Media search started (backend={}, full_text={})", backend_type.value, bool(query))
             row = db.execute_query(count_sql, bindings).fetchone()
             if isinstance(row, dict):
                 total = int(next(iter(row.values()), 0) or 0)
@@ -451,7 +441,6 @@ class MediaSearchRepository:
                 f"SELECT DISTINCT {', '.join(select_parts)} {source} {metadata_join} {where} "
                 f"ORDER BY {page_order} LIMIT ? OFFSET ?"
             )
-            logger.debug("Search Results SQL ({}): {}", db.db_path_str, page_sql)
             cursor = db.execute_query(page_sql, (*select_params, *bindings, results_per_page, offset))
             results = []
             for db_row in cursor.fetchall():
