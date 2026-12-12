@@ -87,6 +87,23 @@ Notes:
 
 See: [Media Ingest Jobs API](Media_Ingest_Jobs_API.md)
 
+#### Processing code files
+
+`POST /api/v1/media/process-code` accepts multipart files and URLs. It returns
+the source text and optional chunks without persisting them. Choose
+`chunk_method=code` (structure-aware, measured in characters) or
+`chunk_method=lines` (one-based, inclusive line numbers). The default chunk size
+is 4,000. Set a positive `chunk_size` and an overlap from zero through
+`chunk_size - 1`. Omitted overlap defaults to the smaller of 200 and
+`chunk_size - 1`. Invalid settings return HTTP 422 before file processing.
+
+Each file can return up to 16,384 chunks and 64 MiB of UTF-8 chunk text,
+counting repeated content and newlines. Line mode and line fallback check
+both limits before copying any windows. Over-budget files return an item
+error in an HTTP 207 batch. Other files still run and successful results
+appear first in input order. To reduce output, decrease overlap, increase
+chunk size, or use `perform_chunking=false` for source text alone.
+
 #### Slides / Presentation Studio - `/api/v1/slides`
 
 Slides now back both generated presentations and the Presentation Studio editor surfaces.

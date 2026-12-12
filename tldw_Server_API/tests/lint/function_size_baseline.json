@@ -109,11 +109,6 @@
     "params": 8,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.media.process_code:process_code_endpoint": {
-    "lines": 317,
-    "params": 4,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.media.process_documents:process_documents_endpoint": {
     "lines": 528,
     "params": 7,

@@ -1,7 +1,35 @@
 from __future__ import annotations
 
+import re
+from dataclasses import asdict
+from itertools import islice
 from pathlib import Path
 from typing import Any
+
+from loguru import logger
+
+MAX_CODE_CHUNKS = 16_384
+MAX_CODE_CHUNK_BYTES = 64 * 1024 * 1024
+_LINE_BREAKS = str.maketrans({ord(sep): "\n" for sep in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"})
+
+
+class CodeChunkLimitError(ValueError):
+    """The file's projected chunk count or aggregate text exceeds its budget."""
+
+
+def _validate_window(size: int, overlap: int) -> None:
+    """Require a positive stride independently of the HTTP form."""
+    if size <= 0 or not 0 <= overlap < size:
+        raise ValueError("Expected a positive chunk size and 0 <= overlap < chunk size")
+
+
+def _check_output_limit(count: int, byte_count: int) -> None:
+    """Bound both metadata-bearing records and repeated UTF-8 chunk text."""
+    if count > MAX_CODE_CHUNKS or byte_count > MAX_CODE_CHUNK_BYTES:
+        raise CodeChunkLimitError(
+            f"Code chunk output exceeds the per-file limit of {MAX_CODE_CHUNKS} chunks or "
+            f"{MAX_CODE_CHUNK_BYTES} UTF-8 bytes."
+        )
 
 
 def detect_code_language(filename: str) -> str:
@@ -45,42 +73,41 @@ def detect_code_language(filename: str) -> str:
 
 
 def read_text_safe(path: Path) -> str:
-    """
-    Read text from a file path using UTF-8 with a Latin-1 fallback.
-
-    Mirrors the previous endpoint-local `_read_text_safe` behavior.
-    """
+    """Decode a single read, retaining the text reader's universal newline behavior."""
+    data = path.read_bytes()
     try:
-        return path.read_text(encoding="utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return path.read_text(encoding="latin-1")
+        text = data.decode("latin-1")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def chunk_code_lines(
-    text: str,
-    lines_per_chunk: int,
-    overlap: int,
-    language: str,
+def _line_offsets(source: bytes, total: int, starts: range, size: int) -> dict[int, int]:
+    """Index only chunk boundaries, even when one window spans millions of blank lines."""
+    needed = set(starts)
+    needed.update(start + size for start in starts if start + size < total)
+    needed.discard(0)
+    # Give the final line a virtual newline if the original lacks one. Every
+    # chunk then ends one byte before its exclusive end-line offset.
+    offsets = {0: 0, total: len(source) + int(not source.endswith(b"\n"))}
+    breaks = re.finditer(b"\n", source)
+    previous = 0
+    for line in sorted(needed):
+        offsets[line] = next(islice(breaks, line - previous - 1, None)).end()
+        previous = line
+    return offsets
+
+
+def _materialize_line_chunks(
+    source: bytes, starts: range, offsets: dict[int, int], size: int, total: int, language: str
 ) -> list[dict[str, Any]]:
-    """
-    Simple line-based chunking used as a fallback for code processing.
-
-    Mirrors the previous endpoint-local `_chunk_code_lines` behavior.
-    """
-    lines = text.splitlines()
-    chunks: list[dict[str, Any]] = []
-    if lines_per_chunk <= 0:
-        return chunks
-
-    step = max(1, lines_per_chunk - max(0, overlap))
-    start = 0
-    total = len(lines)
-    while start < total:
-        end = min(total, start + lines_per_chunk)
-        chunk_text = "\n".join(lines[start:end])
+    """Decode exactly the preflighted ranges with one-based inclusive line metadata."""
+    chunks = []
+    for start in starts:
+        end = min(total, start + size)
         chunks.append(
             {
-                "text": chunk_text,
+                "text": source[offsets[start] : offsets[end] - 1].decode("utf-8"),
                 "metadata": {
                     "language": language,
                     "start_line": start + 1,
@@ -90,10 +117,96 @@ def chunk_code_lines(
                 },
             }
         )
-        if end == total:
-            break
-        start += step
     return chunks
 
 
-__all__ = ["detect_code_language", "read_text_safe", "chunk_code_lines"]
+def chunk_code_lines(
+    text: str,
+    lines_per_chunk: int,
+    overlap: int,
+    language: str,
+) -> list[dict[str, Any]]:
+    """Preflight exact line-window count and UTF-8 bytes before copying any windows."""
+    _validate_window(lines_per_chunk, overlap)
+    if not text:
+        return []
+    # Match "\n".join(text.splitlines()) without allocating an object per line.
+    source = text.replace("\r\n", "\n").translate(_LINE_BREAKS).encode("utf-8")
+    total = source.count(b"\n") + int(not source.endswith(b"\n"))
+    step = lines_per_chunk - overlap
+    count = 1 + (max(0, total - lines_per_chunk) + step - 1) // step
+    _check_output_limit(count, 0)
+    starts = range(0, count * step, step)
+    offsets = _line_offsets(source, total, starts, lines_per_chunk)
+    projected = sum(offsets[min(total, start + lines_per_chunk)] - 1 - offsets[start] for start in starts)
+    _check_output_limit(count, projected)
+    return _materialize_line_chunks(source, starts, offsets, lines_per_chunk, total, language)
+
+
+def _structure_metadata(chunk: Any, language: str, index: int, total: int) -> dict[str, Any]:
+    """Expose declaration spans and preserve the structure-aware response fields."""
+    metadata = asdict(chunk.metadata)
+    metadata.update(metadata.pop("options", {}) or {})
+    metadata.setdefault("chunk_method", "code")
+    metadata.setdefault("language", language)
+    if metadata.get("start_line") is None or metadata.get("end_line") is None:
+        try:
+            blocks = metadata.get("blocks") or []
+            for key, bound in (("start_line", min), ("end_line", max)):
+                values = [block[key] for block in blocks if isinstance(block, dict) and block.get(key) is not None]
+                if values:
+                    metadata[key] = int(bound(values))
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            logger.debug("Failed to derive code chunk line bounds")
+    metadata.update(chunk_index=index, total_chunks=total)
+    return metadata
+
+
+def _chunk_code_structure(text: str, size: int, overlap: int, language: str) -> list[dict[str, Any]]:
+    """Use the public structural chunker, retaining its source ranges and block metadata."""
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker, ChunkerConfig
+
+    _validate_window(size, overlap)
+    # Structural cores pack disjoint source spans up to size, then prefix
+    # overlap. Reject an impossible minimum before invoking the parser.
+    _check_output_limit((len(text) + size - 1) // size, len(text.encode("utf-8")))
+    chunker = Chunker(config=ChunkerConfig(default_method="code", default_max_size=size, default_overlap=overlap))
+    results = chunker.chunk_text_with_metadata(text, method="code", max_size=size, overlap=overlap, language=language)
+    total = len(results)
+    _check_output_limit(total, sum(len(chunk.text.encode("utf-8")) for chunk in results))
+    return [
+        {"text": chunk.text, "metadata": _structure_metadata(chunk, language, index, total)}
+        for index, chunk in enumerate(results, start=1)
+    ]
+
+
+def chunk_code(
+    text: str, method: str, size: int, overlap: int, language: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Apply the same bounded line policy to explicit and fallback chunking."""
+    if method == "lines":
+        return chunk_code_lines(text, size, overlap, language), None
+    if method != "code":
+        raise ValueError("Expected 'code' or 'lines' chunk method")
+    from tldw_Server_API.app.core.Chunking import ChunkingError
+
+    try:
+        return _chunk_code_structure(text, size, overlap, language), None
+    except CodeChunkLimitError:
+        raise
+    except (
+        ArithmeticError,
+        AttributeError,
+        ChunkingError,
+        ImportError,
+        LookupError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ):
+        warning = "Structure-aware code chunker failed; fell back to line chunking."
+        return chunk_code_lines(text, size, overlap, language), warning
+
+
+__all__ = ["CodeChunkLimitError", "detect_code_language", "read_text_safe", "chunk_code_lines", "chunk_code"]

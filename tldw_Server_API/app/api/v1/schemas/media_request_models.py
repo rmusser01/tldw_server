@@ -145,21 +145,24 @@ class ProcessCodeForm(BaseModel):
 
     urls: Optional[list[str]] = None
     perform_chunking: bool = True
-    # Supports 'code' (structure-aware) and 'lines' (simple line windowing)
-    chunk_method: Optional[str] = Field(
-        default="code",
-        description="Chunk method for code: 'code' or 'lines'",
-    )
-    # For 'code' method, interpreted as max characters per chunk; for 'lines', interpreted as lines per chunk
-    chunk_size: int = Field(
-        default=4000,
-        description="Chunk size: chars for 'code', lines for 'lines'",
-    )
-    # Overlap is in characters for 'code' and in lines for 'lines'
-    chunk_overlap: int = Field(
-        default=200,
-        description="Overlap: chars for 'code', lines for 'lines'",
-    )
+    chunk_method: Literal["code", "lines"] = "code"
+    chunk_size: int = Field(default=4000, gt=0, description="Characters for code, lines for lines")
+    chunk_overlap: int = Field(default=200, ge=0, description="Must be smaller than the chunk size")
+
+    @field_validator("chunk_method", mode="before")
+    @classmethod
+    def normalize_method(cls, method: Any) -> Any:
+        """Keep the previous case-insensitive spelling of supported methods."""
+        return method.strip().lower() if isinstance(method, str) else method
+
+    @model_validator(mode="after")
+    def validate_window(self) -> "ProcessCodeForm":
+        """Preserve the one-unit step for small sizes only when overlap was omitted."""
+        if "chunk_overlap" not in self.model_fields_set:
+            self.chunk_overlap = min(self.chunk_overlap, self.chunk_size - 1)
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
 
 
 class MetadataFilter(BaseModel):
