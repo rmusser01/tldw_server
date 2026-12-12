@@ -1,5 +1,5 @@
 ---
-id: TASK-16003
+id: TASK-16366
 title: Use shared typography in the Chat load-failure panel
 status: Done
 labels:
@@ -32,6 +32,8 @@ Verification. The regression assertion failed on the old classes. Chromium repro
 WebUI typecheck and scoped pre-commit passed. The shared UI typecheck reproduced exactly the 12 diagnostics on dev. No documentation changes were needed for the existing recovery flow.
 Opened draft PR #4183 against dev. Publication verification repeated 28 focused Vitest tests and 96 Chromium layout and contrast cases successfully.
 Renumbered because PRs #3763 and #4200 also list TASK-15979.
+Renumbered from TASK-16003 during review of #4183 to avoid a task collision on dev under ADR-084.
+Rebased #4183 onto a5128547dd. Preserved the shared button styles and verified Retry, Open another chat and technical details. 114 tests passed with a temporary single-React configuration. ESLint reported three existing warnings. No Python files changed. TASK-16003 became TASK-16366.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
