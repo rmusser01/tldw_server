@@ -1,7 +1,7 @@
 ---
 id: TASK-16341
 title: Match moodboard smart-rule note text with the notes search box rules
-status: In Progress
+status: Done
 labels:
 - notes
 - moodboards
@@ -31,14 +31,15 @@ _build_moodboard_smart_rule_sql_parts uses the TASK-16338 builders. New test_b4_
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Moodboard smart-rule note text uses the TASK-16338 builders on both backends. Covered by a new test_b4_stage56 test (word order, word forms, typed prefix, exact quotes); moodboard DB and API tests pass; bandit shows no new findings in ChaChaNotes_DB.py.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

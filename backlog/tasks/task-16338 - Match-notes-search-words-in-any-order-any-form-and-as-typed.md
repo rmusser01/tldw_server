@@ -1,7 +1,7 @@
 ---
 id: TASK-16338
 title: Match notes search words in any order, any form, and as typed
-status: In Progress
+status: Done
 labels:
 - notes
 - search
@@ -35,14 +35,15 @@ Verification on dev worktree (Python 3.12): ChaChaNotesDB/test_note_search_relev
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Notes search, totals, tag-filtered search and snippets share one query parser (note_search_phrases): every word in any order, the last as a prefix, quoted text exact. SQLite notes_fts uses porter unicode61, and existing databases rebuild the index from live notes once on open. PostgreSQL totals agree with the page. Verified in PR #4711 on Python 3.12 against SQLite and live PostgreSQL, with the graph FTS contract, RAG notes and Notes API tests; ruff and bandit show no new findings. Known limit: see TASK-16342.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

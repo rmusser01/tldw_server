@@ -1,7 +1,7 @@
 ---
 id: TASK-16339
 title: Update the stale PostgreSQL flashcard tag test double
-status: In Progress
+status: Done
 labels:
 - flashcards
 - tests
@@ -31,14 +31,15 @@ Widened the double to the flashcard branch's shapes too (SELECT id, version, del
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+test_set_flashcard_tags_postgres_uses_on_conflict's double matches transaction(*, preserve_existing=...) and both the dev and pending flashcard-branch tag-sync reads. Test-only change, so no bandit run applies. test_chacha_postgres_fts.py: 41 passed on dev and on feat/notes-ux-remediation-adr-142.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

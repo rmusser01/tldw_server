@@ -1,7 +1,7 @@
 ---
 id: TASK-16342
 title: Fall back to substring matching when the notes index matches nothing
-status: In Progress
+status: Done
 labels:
 - notes
 - search
@@ -32,14 +32,15 @@ note_search_substring_filter (every phrase as a LIKE/ILIKE substring, '_' escape
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+When the notes index matches no live note for the text, search, tag-filtered search and both totals match every word or quoted phrase as a substring on SQLite and PostgreSQL. The rule is chosen once per query, so pages and totals agree; RAG keeps its own fallback. Known limit (ponytail comment): if any note matches the index, notes only a substring would match stay out until the word is finished. Verified in PR #4711; ruff and bandit show no new findings.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
