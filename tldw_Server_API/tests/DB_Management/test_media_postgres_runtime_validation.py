@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from psycopg import sql
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
@@ -24,12 +25,37 @@ CURRENT_POLICIES = [
 ]
 
 
-def test_normal_startup_validates_fresh_postgres_policies(pg_restricted_backend, tmp_path):
+def _seed_postgres_policy_catalog(backend, *, legacy: bool):
+    """Prepare a current schema or the pre-consolidation policy shape using the owner."""
+    runtime = factory.MediaDbRuntimeConfig(
+        default_db_path=":memory:", default_config=configparser.ConfigParser(),
+        postgres_content_mode=True, backend_loader=lambda: backend,
+    )
+    db = factory.create_media_database("catalog-setup", runtime=runtime)
+    db.close_connection()
+    if not legacy:
+        return
+
+    with backend.transaction() as conn:
+        conn.execute("DROP POLICY media_visibility_access ON media")
+        conn.execute("DROP POLICY media_tombstone_update ON media")
+        for name in ("admin", "personal", "org", "team"):
+            # The schema-owner startup must retire all four legacy policy names.
+            conn.execute(sql.SQL("CREATE POLICY {} ON media USING (FALSE)").format(
+                sql.Identifier(f"media_scope_{name}")
+            ))
+
+
+@pytest.mark.parametrize("catalog", ["fresh", "current", "legacy"])
+def test_normal_startup_validates_postgres_policies(pg_restricted_backend, tmp_path, catalog):
     """The actual startup delegate must pass without pytest runtime exemptions.
 
     Since 9a9d97e2eb startup refuses a SUPERUSER/BYPASSRLS role, which the
     fixture's admin DSN is, so it connects as a role that cannot bypass RLS.
     """
+    if catalog != "fresh":
+        _seed_postgres_policy_catalog(pg_restricted_backend, legacy=catalog == "legacy")
+
     app_role = pg_restricted_backend.config
     app_dsn = (
         f"postgresql://{app_role.pg_user}:{app_role.pg_password}"
