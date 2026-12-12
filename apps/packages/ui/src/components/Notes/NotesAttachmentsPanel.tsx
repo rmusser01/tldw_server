@@ -3,6 +3,7 @@ import { Button, Input, Spin, Typography } from "antd"
 import { Paperclip, RotateCcw, Trash2, Pencil } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useUndoNotification } from "@/hooks/useUndoNotification"
 import {
   deleteCanonicalNoteAttachment,
   listCanonicalNoteAttachments,
@@ -33,6 +34,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
   onUploadAttachment,
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const { showUndoNotification } = useUndoNotification()
   const queryClient = useQueryClient()
   const [stateFilter, setStateFilter] = React.useState<CanonicalAttachmentState>("live")
   const [renamingId, setRenamingId] = React.useState<string | null>(null)
@@ -119,8 +121,19 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
     setBusyId(item.attachment_id)
     setActionError(null)
     try {
-      await deleteCanonicalNoteAttachment(noteId, item.attachment_id, item.etag)
+      const deleted = await deleteCanonicalNoteAttachment(noteId, item.attachment_id, item.etag)
       await invalidate()
+      // Undo here, not only through the Deleted filter (R2-SAF-05).
+      showUndoNotification({
+        title: t("option:notesSearch.attachmentDeletedUndoTitle", {
+          defaultValue: "Deleted {{name}}",
+          name: item.file_name,
+        }),
+        onUndo: async () => {
+          await restoreCanonicalNoteAttachment(noteId, item.attachment_id, deleted?.etag ?? deleted?.item?.etag)
+          await invalidate()
+        },
+      })
     } catch (err: any) {
       setActionError(
         err?.message ||

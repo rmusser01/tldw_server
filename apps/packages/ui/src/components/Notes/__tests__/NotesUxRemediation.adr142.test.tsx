@@ -219,6 +219,33 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(screen.getByTestId("notes-attachment-blob-pending")).toBeInTheDocument()
   })
 
+  it("offers Undo after an attachment is deleted (R2-SAF-05)", async () => {
+    const attachment = {
+      attachment_id: "att-1",
+      file_name: "diagram.png",
+      content_type: "image/png",
+      size_bytes: 2048,
+      blob_available: true,
+      etag: '"etag-1"',
+    }
+    mockBgRequest.mockImplementation(async (req: { path?: string; method?: string }) => {
+      const method = String(req.method || "GET").toUpperCase()
+      if (method === "DELETE") return { ...attachment, state: "tombstoned", deleted: true, etag: '"etag-2"' }
+      if (String(req.path || "").endsWith("/restore")) return { ...attachment, etag: '"etag-3"' }
+      return { items: [attachment] }
+    })
+    renderWithQuery(<NotesAttachmentsPanel noteId="n-1" isOnline />)
+
+    fireEvent.click(await screen.findByRole("button", { name: /Delete attachment/ }))
+    fireEvent.click(await screen.findByRole("button", { name: /Undo/ }))
+
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/notes/n-1/attachments/by-id/att-1/restore",
+      method: "POST",
+      headers: expect.objectContaining({ "If-Match": '"etag-2"' }),
+    })))
+  })
+
   it("speaks plainly about tasks that no longer match their note (R2-TSK-03)", async () => {
     mockBgRequest.mockImplementation(async (req: { path?: string; method?: string }) => {
       const path = String(req.path || "")
