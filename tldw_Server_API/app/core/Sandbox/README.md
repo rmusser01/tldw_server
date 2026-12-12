@@ -20,6 +20,18 @@
   - Expose admin-only read-only diagnostics for cross-runtime readiness and
     macOS VZ operator troubleshooting
 
+## Reconnecting to a run stream
+
+The WebSocket stream replays up to 100 recent frames from the current worker.
+Heartbeats consume sequence numbers but only appear live. The `from_seq`
+query parameter includes the requested frame if it remains in history.
+Live delivery then continues in publication order. Slow subscribers can
+lose older frames when their queues fill.
+
+Each worker retains this history for five minutes after the first `end`
+event. Explicit hub closure releases history immediately. Reconnecting
+after expiry or on a different worker may return no history.
+
 ## Runtime Model
 
 - `docker`: general-purpose default runtime with existing interactive support.
