@@ -288,7 +288,7 @@ async def run_evidence_accumulation(rcfg: RagRunConfig, state: "PipelineState") 
                 **(
                     {
                         key: accumulation_result.metadata[key]
-                        for key in ("verification_available", "failure_code")
+                        for key in ("verification_available", "failure_code", "stop_reason")
                         if key in accumulation_result.metadata
                     }
                 ),
