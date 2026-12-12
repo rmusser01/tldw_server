@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.Watchlists.fetch_controls import JobFetchSettings
 from tldw_Server_API.app.core.Watchlists.source_preview import SourcePreviewDiagnostics
 
 SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for Phase 3
@@ -532,16 +533,13 @@ class TagsListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
-class JobCreateRequest(BaseModel):
+class JobCreateRequest(JobFetchSettings):
     name: str
     description: str | None = None
     scope: dict[str, Any] = Field(default_factory=dict, description="Selection: {sources:[], groups:[], tags:[]}")
     schedule_expr: str | None = Field(None, description="Cron or interval expression; stored as provided")
     timezone: str | None = Field(None, description="Timezone for schedule; PRD default UTC")
     active: bool = True
-    max_concurrency: int | None = None
-    per_host_delay_ms: int | None = None
-    retry_policy: dict[str, Any] | None = None
     output_prefs: dict[str, Any] | None = None
     ingest_prefs: WatchlistIngestPrefs | None = Field(
         default=None,
@@ -565,16 +563,13 @@ class WatchlistSchedulePreviewResponse(BaseModel):
     next_runs: list[datetime] = Field(default_factory=list)
 
 
-class JobUpdateRequest(BaseModel):
+class JobUpdateRequest(JobFetchSettings):
     name: str | None = None
     description: str | None = None
     scope: dict[str, Any] | None = None
     schedule_expr: str | None = None
     timezone: str | None = None
     active: bool | None = None
-    max_concurrency: int | None = None
-    per_host_delay_ms: int | None = None
-    retry_policy: dict[str, Any] | None = None
     output_prefs: dict[str, Any] | None = None
     ingest_prefs: WatchlistIngestPrefs | None = Field(
         default=None,

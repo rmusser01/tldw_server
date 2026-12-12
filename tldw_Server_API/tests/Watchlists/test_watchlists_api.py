@@ -2032,3 +2032,24 @@ def test_output_without_summaries_is_not_refused_for_an_over_quota_user(client_w
     assert r.status_code == 200, r.text
     assert r.json()["run_id"] == run_id
     assert summarized == []
+
+
+def test_job_fetch_controls_are_validated_and_round_trip(client_with_user):
+    client = client_with_user
+    path = "/api/v1/watchlists/jobs"
+    options = {"max_concurrency": 2, "per_host_delay_ms": 750, "retry_policy": {"retries": 2, "backoff_seconds": 1}}
+    response = client.post(path, json={"name": "Controlled", "scope": {"tags": ["news"]}, **options})
+    assert response.status_code == 200, response.text
+    job = response.json()
+    assert {key: job[key] for key in options} == options
+    for invalid in (
+        {"max_concurrency": 0},
+        {"max_concurrency": 1000000},
+        {"per_host_delay_ms": -1},
+        {"retry_policy": {"retries": -1}},
+        {"retry_policy": {"retries": 100}},
+        {"retry_policy": {"backoff_seconds": -1}},
+        {"retry_policy": {"typo": 3}},
+    ):
+        assert client.post(path, json={"name": "Invalid", "scope": {"tags": ["news"]}, **invalid}).status_code == 422
+        assert client.patch(f"{path}/{job['id']}", json=invalid).status_code == 422

@@ -3810,7 +3810,7 @@ async def create_job(
             active=payload.active,
             max_concurrency=payload.max_concurrency,
             per_host_delay_ms=payload.per_host_delay_ms,
-            retry_policy_json=json.dumps(payload.retry_policy or {}),
+            retry_policy_json=json.dumps(payload.retry_policy.model_dump(exclude_unset=True) if payload.retry_policy else {}),
             output_prefs_json=json.dumps(output_prefs),
             job_filters_json=jf_json,
             watchlist_id=payload.watchlist_id,
