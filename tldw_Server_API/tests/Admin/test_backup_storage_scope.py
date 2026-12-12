@@ -369,7 +369,11 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
     commands = []
 
-    def tool_boundary(command, *, env, capture_output, text):
+    def tool_boundary(command, *, env, timeout_seconds, **kwargs):
+        if "--list" in command:
+            return SimpleNamespace(returncode=0, stdout="1; 1259 1 TABLE public ordinary owner\n", stderr="")
+        if command[0].endswith("psql"):
+            return SimpleNamespace(returncode=0, stdout="f\n", stderr="")
         matches = (env.get("PGSSLMODE"), env.get("PGSSLROOTCERT"), env.get("PGCONNECT_TIMEOUT"),
                    env.get("PGPASSWORD")) == ("verify-full", "/certs/root CA.pem", "4", "fixture/password")
         commands.append((command, matches))
@@ -377,7 +381,7 @@ def test_pg_tools_follow_decoded_target_and_required_ssl(storage_scope, monkeypa
             Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP synthetic tool boundary")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", tool_boundary)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool_boundary)
     snapshot = data_ops.create_backup_snapshot(dataset="authnz", user_id=None, backup_type="full", max_backups=None)
     data_ops.restore_backup_file(dataset="authnz", user_id=None, backup_path=snapshot.path)
     correct = len(commands) == 2 and all(
