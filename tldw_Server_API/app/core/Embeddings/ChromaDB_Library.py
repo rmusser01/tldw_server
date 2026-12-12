@@ -4,10 +4,11 @@
 # Imports:
 import os
 import re
+import stat
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import islice
@@ -396,14 +397,7 @@ class ChromaDBManager:
                 logger.error(f"User '{self.user_id}': client_factory failed: {e}", exc_info=True)
                 raise RuntimeError(f"Chroma client factory failed: {e}") from e
         else:
-            backend = str(chroma_client_settings_config.get("backend", "persistent")).lower()
-            # Honor explicit config, and also support CHROMADB_FORCE_STUB for tests/CI
-            _env_force_stub = env_flag_enabled("CHROMADB_FORCE_STUB")
-            use_stub = (
-                is_truthy(str(chroma_client_settings_config.get("use_in_memory_stub", "")).strip())
-                or backend == "stub"
-                or _env_force_stub
-            )
+            use_stub = _use_in_memory(chroma_client_settings_config)
             allow_stub_fallback = is_truthy(str(chroma_client_settings_config.get("allow_stub_fallback", "")).strip())
 
             if use_stub:
@@ -2209,6 +2203,61 @@ _TEST_STUB_CLIENTS: dict[str, Any] = {}
 _TEST_STUB_CLIENTS_LOCK = threading.Lock()
 _PERSISTENT_CLIENTS: dict[str, _PersistentClientState] = {}
 _STORAGE_SESSIONS: WeakValueDictionary[str, StorageSession] = WeakValueDictionary()
+
+
+def _use_in_memory(config: dict[str, Any]) -> bool:
+    """Use the same explicit in-memory settings for existing reads and new writes."""
+    return (
+        is_truthy(str(config.get("use_in_memory_stub", "")).strip())
+        or str(config.get("backend", "persistent")).lower() == "stub"
+        or env_flag_enabled("CHROMADB_FORCE_STUB")
+    )
+
+
+@contextlib.contextmanager
+def open_media_store(user_id: str, config: dict[str, Any]) -> Iterator[ChromaDBManager | None]:
+    """Use the normal recovering SDK only for a present store, with no fallback or provisioning."""
+    from tldw_Server_API.app.core.DB_Management.media_vector_publication import recover_media_publication
+
+    user_id = validate_user_id(user_id)
+    base = config["USER_DB_BASE_DIR"]
+    if not base:
+        raise ChromaStorageError("vector_configuration", retryable=False)
+    settings = config.get("chroma_client_settings", {})
+    if _use_in_memory(settings):
+        with _TEST_STUB_CLIENTS_LOCK:
+            client = _TEST_STUB_CLIENTS.get(f"{user_id}::{base}")
+        if client is None:
+            yield None
+        else:
+            with ChromaDBManager(user_id, config, client=client) as manager:
+                yield manager
+        return
+
+    path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=base)
+    try:
+        path.parent.parent.stat()
+    except FileNotFoundError:
+        yield None
+        return
+    with _storage_session_for_path(path, settings):
+        try:
+            catalog = (path / "chroma.sqlite3").lstat()
+        except FileNotFoundError:
+            # A pending publication or missing catalog in a populated store is not healthy absence.
+            recover_media_publication(path)
+            if path.is_symlink() or (path.exists() and any(path.iterdir())):
+                raise ChromaStorageError("vector_incomplete", retryable=False) from None
+            yield None
+            return
+        if not stat.S_ISREG(catalog.st_mode) or not catalog.st_size:
+            raise ChromaStorageError("vector_incomplete", retryable=False)
+        strict = {**config, "chroma_client_settings": {**settings, "allow_stub_fallback": False}}
+        with ChromaDBManager(user_id, strict) as manager:
+            # A cached facade opens lazily. Finish recovery before a collection
+            # NotFoundError can be interpreted as a healthy absence.
+            manager.client._sdk()
+            yield manager
 
 
 def _storage_session_for_path(path: Path, config: dict[str, Any]) -> StorageSession:
