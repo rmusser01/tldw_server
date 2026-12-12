@@ -2,13 +2,21 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Character, CharacterApiResponse } from "@/types/character"
 import { ChatGreetingPicker } from "../ChatGreetingPicker"
-const state = vi.hoisted(() => ({ displayName: "Viewer", loading: false, unavailable: false, retry: vi.fn() }))
+const state = vi.hoisted(() => ({ library: vi.fn(), player: vi.fn(), watchLibrary: vi.fn(), watchDraft: vi.fn(), displayName: "Viewer", loading: false, unavailable: false, retry: vi.fn() }))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string, values?: { name?: string }) => values?.name ? fallback.replace("{{name}}", values.name) : fallback }) }))
 vi.mock("@plasmohq/storage/hook", () => ({ useStorage: () => [state.displayName] }))
 vi.mock("@/hooks/useCharacterGreeting", () => ({ useCharacterGreeting: (props: { selectedCharacter: Character | null; selectedCharacterMode: string | null; serverChatId: string | null; historyId: string | null; messagesLength: number; playgroundReady: boolean }) => ({
   character: props.selectedCharacter, loading: state.loading, unavailable: state.unavailable, retry: state.retry,
   fresh: props.playgroundReady && props.selectedCharacterMode === "tracked" && !!props.selectedCharacter?.id && !props.serverChatId && !props.historyId && props.messagesLength === 0
 }) }))
+vi.mock("@/services/player-personas", () => ({
+  readPlayerLibrary: state.library,
+  watchPlayerLibrary: state.watchLibrary
+}))
+vi.mock("@/services/player-draft-pin", () => ({
+  resolveDraftPlayer: state.player,
+  watchDraftPlayer: state.watchDraft
+}))
 vi.mock("antd", () => ({ Select: ({ value, onChange, options, disabled, ...props }: { value: string; onChange: (value: string) => void; options: { value: string; label: string; title?: string }[]; disabled: boolean; "aria-label"?: string }) => <select aria-label={props["aria-label"]} value={value} onChange={event => onChange(event.target.value)} disabled={disabled}>{options.map(option => <option key={option.value} value={option.value} title={option.title}>{option.label}</option>)}</select> }))
 const card = { id: "card-1", name: "Guide", first_message: "{{user}} meets {{char}}", alternate_greetings: ["Alternate greeting"] } satisfies CharacterApiResponse
 const props = () => ({ selectedCharacter: card, selectedCharacterMode: "tracked" as const, messages: [], historyId: null, serverChatId: null, ready: true, viewKey: "fresh-1", onStartGreeting: vi.fn().mockResolvedValue(undefined), onStartWithMessage: vi.fn() })
@@ -154,4 +162,71 @@ it("retires picker activity on an input revision without changing the preview or
   expect(screen.getByRole("button", { name: "Start with your message" })).toBeEnabled()
   expect(screen.getByText("Viewer meets Guide", { selector: "div" })).toBeInTheDocument()
   await act(async () => finish())
+})
+
+describe("verified player greeting preview", () => {
+  const address = { kind: "fresh" as const, scope: { type: "global" as const }, id: "draft", temporary: false }
+  const owner = "a".repeat(64)
+  const player = { id: "rin", name: "Rin {{char}} $&", description: "Explorer" }
+  const input = () => ({
+    ...props(), draftOwnerKey: owner, draftAddress: address,
+    selectedCharacter: { ...card, alternate_greetings: ["Welcome {{you}}"] }
+  })
+  beforeEach(() => {
+    state.library.mockReset().mockResolvedValue({})
+    state.watchLibrary.mockReset().mockReturnValue(vi.fn())
+    state.watchDraft.mockReset().mockReturnValue(vi.fn())
+    state.player.mockReset().mockReturnValue({ profile: { ...player, portrait: "private" }, source: "character" })
+  })
+
+  it("uses the scoped name in all previews and keeps the raw seed intact", async () => {
+    const values = input()
+    render(<ChatGreetingPicker {...values} />)
+    expect(await screen.findByText("Rin {{char}} $& meets Guide", { selector: "div" })).toBeVisible()
+    expect(state.player).toHaveBeenCalledWith({}, owner, card.id, address)
+    expect(screen.getByText(/Character default/i)).toBeVisible()
+    fireEvent.click(screen.getByText("Alternate greetings"))
+    expect(screen.getByRole("option", { name: "Welcome Rin {{char}} $&" })).toHaveAttribute("title", "Welcome Rin {{char}} $&")
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start with this greeting" })))
+    expect(values.onStartGreeting.mock.calls[0][0].seed).toStrictEqual({
+      greetingStrategy: "default", rawText: card.first_message, playerPreview: player
+    })
+  })
+
+  it("retires a held preview after owner change and follows chat and account defaults", async () => {
+    let release!: (value: unknown) => void
+    state.library.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const values = input()
+    const view = render(<ChatGreetingPicker {...values} />)
+    expect(screen.getByRole("button", { name: "Start with this greeting" })).toBeDisabled()
+    state.player.mockImplementation((_, key) => key === owner ? { profile: player, source: "account" } : null)
+    view.rerender(<ChatGreetingPicker {...values} draftOwnerKey={"b".repeat(64)} />)
+    await act(async () => release({}))
+    expect(screen.getByText("Viewer meets Guide", { selector: "div" })).toBeVisible()
+    expect(state.watchLibrary.mock.results[0].value).toHaveBeenCalledOnce()
+    state.player.mockReturnValue({ profile: { ...player, name: "Kit" }, source: "chat" })
+    await act(async () => state.watchDraft.mock.calls.at(-1)![0]())
+    expect(screen.getByText("Kit meets Guide", { selector: "div" })).toBeVisible()
+    expect(screen.getByText(/This chat/i)).toBeVisible()
+    state.player.mockReturnValue({ profile: { ...player, name: "Alex" }, source: "account" })
+    await act(async () => state.watchLibrary.mock.calls.at(-1)![1]())
+    expect(screen.getByText("Alex meets Guide", { selector: "div" })).toBeVisible()
+    expect(screen.getByText(/Account default/i)).toBeVisible()
+  })
+
+  it("offers Retry without starting with an unverifiable identity", async () => {
+    state.library.mockRejectedValueOnce(new Error("storage"))
+    render(<ChatGreetingPicker {...input()} />)
+    const retry = await screen.findByRole("button", { name: "Retry loading player" })
+    expect(screen.getByRole("button", { name: "Start with this greeting" })).toBeDisabled()
+    await act(async () => fireEvent.click(retry))
+    expect(screen.getByRole("button", { name: "Start with this greeting" })).toBeEnabled()
+  })
+
+  it("skips personal defaults for workspaces and overlay assistants", async () => {
+    const scope = { type: "workspace" as const, workspaceId: "a" }
+    const view = render(<ChatGreetingPicker {...input()} scope={scope} draftAddress={{ ...address, scope }} />)
+    view.rerender(<ChatGreetingPicker {...input()} selectedCharacterMode="overlay" />)
+    expect(state.library).not.toHaveBeenCalled()
+  })
 })

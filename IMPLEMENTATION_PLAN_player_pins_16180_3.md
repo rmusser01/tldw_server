@@ -17,7 +17,7 @@ See Docs/Design/2026-12-11-player-persona-pins.md.
 **Goal**: Connect the role-play drawer, greeting and first send to the accepted identity.
 **Success Criteria**: Clear scope, confirmed save, cancellation and retries.
 **Tests**: Component, preview, owner change and request tests.
-**Status**: In Progress
+**Status**: Complete
 
 ## Stage 4 · Integration
 **Goal**: Verify the combined experience and document it.

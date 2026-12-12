@@ -1,7 +1,7 @@
 import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
-import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
+import { playerDisplayName, replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
 import { ChatAttachmentImage } from "./ChatAttachmentImage"
 import { canSaveAnswerAsNote, saveAnswerAsNote } from "./chat-answer-note"
 import { savedAnswerNoteToast } from "./saved-answer-note-toast"
@@ -487,7 +487,8 @@ const PlaygroundMessageImpl = (props: Props) => {
   const [assistantTextFont] = useStorage("chatAssistantTextFont", "default")
   const [userTextSize] = useStorage("chatUserTextSize", "md")
   const [assistantTextSize] = useStorage("chatAssistantTextSize", "md")
-  const [userDisplayName] = useStorage("chatUserDisplayName", "")
+  const [deviceName] = useStorage("chatUserDisplayName", "")
+  const userDisplayName = playerDisplayName(props.metadataExtra, deviceName)
   const [showCharacterPortraits] = useStorage("chatShowCharacterPortraits", true)
   const [showMoodBadge] = useChatMoodBadgePreference()
   const moodConfidenceDefault =

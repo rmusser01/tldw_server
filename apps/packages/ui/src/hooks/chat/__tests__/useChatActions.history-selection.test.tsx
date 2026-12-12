@@ -4004,6 +4004,42 @@ it.each(["capture", "bookmark"])("greeting startup rejects changed UI intent dur
   mounted.selection.unmount(); mounted.hook.unmount()
 })
 
+it.each(["message", "greeting"])("starts a tracked %s with the selected personal player and keeps private data out of recovery", async entry => {
+  const { readChatCreationRecovery } = await import("@/services/pending-chat-promotion")
+  const { chatDraftOwnerKey } = await import("@/hooks/useChatDraftOwner")
+  const { savePlayerLibrary } = await import("@/services/player-personas")
+  const { setDraftPlayer } = await import("@/services/player-draft-pin")
+  const mounted = await mountedNativeOpening()
+  const owner = declaredDraftAccount()
+  const ownerHash = chatDraftOwnerKey(owner.requestScope)
+  const address = mounted.sourceDraft!
+  const account = { id: crypto.randomUUID(), name: "Alex", description: "My account" }
+  const character = { id: crypto.randomUUID(), name: "Pat", description: "My character default" }
+  const player = { id: crypto.randomUUID(), name: "Rin {{char}}", description: "A navigator" }
+  try {
+    await savePlayerLibrary(ownerHash, {
+      profiles: [account, character, player], defaultId: account.id, characters: { "12": character.id }
+    }, owner.isCurrent)
+    setDraftPlayer(ownerHash, "12", address, player.id)
+    await act(async () => {
+      const result = await mounted.hook.result.current.onSubmit(entry === "greeting" ? {
+        message: "", image: "", greetingIsCurrent: () => true,
+        greetingSeed: { greetingStrategy: "default", rawText: "Saved opening", playerPreview: player }
+      } : { message: "Sail", image: "" })
+      expect(result).toEqual({ status: "submitted" })
+    })
+    expect(createChatMock.mock.calls[0][0].player_persona).toStrictEqual(player)
+    const attempt = await readChatCreationRecovery({ address, ownerHash })
+    expect(attempt?.state).toBe("settled")
+    expect(JSON.stringify([attempt, h1.roleplayAppend.mock.calls, h1.roleplayComplete.mock.calls])).not.toContain(player.description)
+    expect(mounted.draftStore.getState().chatDraftAddress).toMatchObject({ kind: "native", id: nativeChatId })
+  } finally {
+    setDraftPlayer(ownerHash, "12", address, null)
+    mounted.selection.unmount()
+    mounted.hook.unmount()
+  }
+})
+
 it("the actual chat submit action honors assistant-only greeting intent", async () => {
   const mounted = await mountedNativeOpening()
   let result: unknown
@@ -5204,7 +5240,8 @@ it.each(["current", "newer edit", "Cancel", "interrupted"])(
   "mounted native character edit-resend preserves originals through %s",
   async (boundary) => {
     const options = createHookOptions()
-    // The real native character capture includes backend structural role metadata.
+    // Preserve structural role metadata and the original player through edit-resend.
+    const labels = boundary === "Cancel" ? {} : { roleplayPlayerName: "Jo" }
     const decorate = (capture: any) => ({
       ...capture,
       snapshot: {
@@ -5222,7 +5259,7 @@ it.each(["current", "newer edit", "Cancel", "interrupted"])(
       },
       selected_content: capture.selected_content.map((row: any) =>
         row.id === "u-old"
-          ? { ...row, extra_metadata: { sender_role: "user" } }
+          ? { ...row, extra_metadata: { sender_role: "user", ...labels } }
           : row
       )
     })
@@ -5239,7 +5276,7 @@ it.each(["current", "newer edit", "Cancel", "interrupted"])(
         isBot: false,
         message: "old question",
         sources: [],
-        metadataExtra: { sender_role: "user" }
+        metadataExtra: { sender_role: "user", ...labels }
       },
       { id: "a1", isBot: true, name: "Assistant", message: "same answer", sources: [] }
     ] as any

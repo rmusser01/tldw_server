@@ -283,7 +283,7 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
   })
   const {
     quickChatCharacter,
-    quickChatMessages,
+    quickChatMessages, quickChatPlayer, quickChatPlayerUnavailable,
     quickChatDraft, setQuickChatDraft,
     quickChatSessionId,
     quickChatSending,
@@ -1308,6 +1308,8 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
         setQuickChatModelOverride={setQuickChatModelOverride}
         quickChatError={quickChatError}
         quickChatMessages={quickChatMessages}
+        quickChatPlayer={quickChatPlayer}
+        quickChatPlayerUnavailable={quickChatPlayerUnavailable}
         quickChatDraft={quickChatDraft}
         setQuickChatDraft={setQuickChatDraft}
         quickChatSending={quickChatSending}

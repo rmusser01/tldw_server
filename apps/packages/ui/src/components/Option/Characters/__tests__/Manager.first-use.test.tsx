@@ -205,6 +205,14 @@ vi.mock("@/hooks/useChatDraftOwner", async original => ({
 vi.mock("@/hooks/useDraftPersistence", () => ({
   useDraftPersistence: () => ({ draftReady: true, draftSaved: true, retainDraft: quickPopupFixture.retain, clearDraft: vi.fn() })
 }))
+vi.mock("@/services/player-personas", async original => ({
+  ...await original<typeof import("@/services/player-personas")>(),
+  readPlayerLibrary: async () => ({
+    profiles: [{ id: "quick-player", name: "Alex", description: "Explorer" }],
+    characters: { "101": "quick-player" }
+  }),
+  watchPlayerLibrary: () => () => {}
+}))
 vi.mock("@/services/pending-chat-promotion", async original => ({
   ...await original<typeof import("@/services/pending-chat-promotion")>(),
   listChatCreationRecovery: async () => ({ attempts: [], unavailable: false }),
@@ -4112,7 +4120,7 @@ describe("CharactersManager first-use onboarding", () => {
       id: "101",
       name: "Quick Chat Character",
       system_prompt: "Stay concise and roleplay as this character.",
-      greeting: "Hello from quick chat",
+      greeting: "Hello {{user}} from quick chat",
       description: "Quick test",
       version: 1
     }
@@ -4165,10 +4173,13 @@ describe("CharactersManager first-use onboarding", () => {
 
     expect(popupQueries.getByRole("combobox", { name: /modelLabel|^Model$/ })).toBeInTheDocument()
     await user.type(input, "How do you help?")
+    await waitFor(() => expect(popupQueries.getByText("Hello Alex from quick chat")).toBeVisible())
+    expect(popupQueries.getByText(/Character default/)).toBeVisible()
     await user.click(popupQueries.getByRole("button", { name: "Send" }))
 
     await waitFor(() => expect(quickPopupFixture.send).toHaveBeenCalledWith(expect.objectContaining({
       characterId: 101, model: "openai:mock-chat-model", message: "How do you help?", toolChoice: "none",
+      playerPreview: { id: "quick-player", name: "Alex", description: "Explorer" },
       privateDraft: expect.objectContaining({ handle: expect.objectContaining({ address: expect.objectContaining({ kind: "fresh" }) }) })
     })))
     expect(tldwClientMock.completeCharacterChatTurn).not.toHaveBeenCalled()

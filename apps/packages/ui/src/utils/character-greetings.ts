@@ -1,3 +1,5 @@
+import type { PlayerIdentity } from "@/hooks/chat/player-startup"
+
 export type CharacterGreetingFields = {
   greeting?: unknown
   first_message?: unknown
@@ -8,9 +10,13 @@ export type CharacterGreetingFields = {
 }
 
 /** Exact server creation input; display filtering must never change its raw index or text. */
-export type GreetingSeed =
+export type GreetingSeed = (
   | { greetingStrategy: "default"; rawText: string }
   | { greetingStrategy: "alternate_index"; alternateIndex: number; rawText: string }
+) & {
+  /** Local preview check only. The server receives the verified player separately. */
+  playerPreview?: PlayerIdentity | null
+}
 
 export type GreetingOption = {
   id: string

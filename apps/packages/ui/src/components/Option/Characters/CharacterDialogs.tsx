@@ -11,6 +11,7 @@ import {
   Segmented
 } from "antd"
 import type { FormInstance } from "antd"
+import { DraftPlayerStatus } from "@/components/Common/DraftPlayerStatus"
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives/Alert"
 import {
   Copy,
@@ -126,6 +127,8 @@ export type CharacterDialogsProps = {
   isServerConnected: boolean
   setQuickChatModelOverride: (v: string | null) => void
   quickChatError: string | null
+  quickChatPlayer?: React.ComponentProps<typeof DraftPlayerStatus>["player"]
+  quickChatPlayerUnavailable?: boolean
   quickChatMessages: Array<{ id: string; role: string; content: string; preview?: boolean }>
   quickChatDraft: string
   setQuickChatDraft: (v: string) => void
@@ -344,7 +347,7 @@ export const CharacterDialogs: React.FC<CharacterDialogsProps> = (props) => {
     activeQuickChatModel,
     setQuickChatModelOverride,
     quickChatError,
-    quickChatMessages,
+    quickChatMessages, quickChatPlayer, quickChatPlayerUnavailable,
     quickChatDraft,
     setQuickChatDraft,
     quickChatSending,
@@ -894,6 +897,7 @@ export const CharacterDialogs: React.FC<CharacterDialogsProps> = (props) => {
           <p className="text-xs text-text-muted">
             {t("settings:manageCharacters.quickChat.savingPolicy", { defaultValue: "Confirmed replies are saved in Conversations. If a save is unconfirmed, review it before sending again. Closing keeps the saved chat and retains your unsent draft on this browser." })}
           </p>
+          <DraftPlayerStatus player={quickChatPlayer} unavailable={quickChatPlayerUnavailable} retry={retryQuickChat} />
           {(!quickChatOwnerReady || quickChatLoading || quickChatCanRetry) && <div role="status" className="flex items-center justify-between gap-2 text-sm">
             <span>{t(quickChatOwnerReady ? (quickChatLoading ? "settings:manageCharacters.quickChat.loadingCharacter" : "settings:manageCharacters.quickChat.characterNotLoaded") : "settings:manageCharacters.quickChat.verifyingAccount", { defaultValue: quickChatOwnerReady ? (quickChatLoading ? "Loading character…" : "Character not loaded") : "Verify your account before chatting." })}</span>
             {!quickChatLoading && <Button size="small" onClick={() => void retryQuickChat()}>{t(quickChatOwnerReady ? "settings:manageCharacters.quickChat.retryCharacter" : "settings:manageCharacters.quickChat.retryAccount", { defaultValue: quickChatOwnerReady ? "Retry character" : "Retry verification" })}</Button>}

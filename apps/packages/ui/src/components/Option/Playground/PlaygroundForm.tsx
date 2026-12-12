@@ -6203,6 +6203,7 @@ export const PlaygroundForm = ({
         <ChatGreetingPicker selectedCharacter={selectedCharacter} selectedCharacterMode={getAssistantSelectionMode(activeAssistantSelection)}
           messages={messages} historyId={historyId} serverChatId={serverChatId}
           ready={draftReady && !assistantMeta?.isLoading && !temporaryChat && historySelection?.getCurrent().status === "idle" && !historySelection.getCurrent().owner}
+          draftOwnerKey={draftOwnerKey} draftAddress={greetingDraftAddress}
           scope={greetingDraftAddress?.kind === "fresh" ? greetingDraftAddress.scope : undefined}
           viewKey={String(greetingDraftRevision)}
           disabled={isSending || isPreparingDocuments || greetingStarting || Boolean(characterChatSendBlocker?.active)}
@@ -7777,6 +7778,7 @@ export const PlaygroundForm = ({
               open={rolePlaySetupOpen}
               returnFocusRef={rolePlaySetupReturnFocusRef}
               beforeState={rolePlayState}
+              trackedCharacterDraft={getAssistantSelectionMode(activeAssistantSelection) === "tracked" && messages.length === 0}
               historyId={historyId}
               serverChatId={serverChatId}
               characterId={

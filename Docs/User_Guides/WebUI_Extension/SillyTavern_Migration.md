@@ -6,6 +6,7 @@ Start with one scene you know well. Keep your original SillyTavern exports. You 
 | --- | --- | --- |
 | A character and greetings | V2 or V3 character card, PNG or JSON | **Characters**, or the empty character picker in **Chat** |
 | Lore that should activate during a scene | World Info JSON or card JSON with an embedded book | **World Books → Tools → Import JSON** |
+| Player names and descriptions | SillyTavern persona backup JSON | **Role-play setup → You play → Manage player** |
 | An existing one-to-one conversation | The chat’s JSONL export | **Characters → Bring a SillyTavern chat** |
 
 ## Bring the character
@@ -14,7 +15,18 @@ In an empty chat, open **Explore chat modes → Character chat / role-play**. If
 
 1. Choose the original card. For JSON, expand **Greetings and prompt fields** to check the opening, alternate greetings and instructions. The preview identifies embedded World Info. For PNG, the server reads the metadata when you save. Export the saved card as V3 JSON if you want to inspect it or import its embedded book.
 2. Select **Save card to library** in the empty picker. Focus returns to the saved character. Choose that character when you want to use it. Saving the card leaves your draft in place and sends no message.
-3. In role-play setup, **AI plays** names the character or AI persona. **You play** shows your role in the scene draft. A regular chat can use this role with a compatible prompt overlay. Tracked character chats use their saved character prompt. The imported transcript supplies the player name used for `{{user}}` in its saved character prompt.
+3. In **Role-play setup**, **AI plays** identifies the character or AI persona. **Scene role** describes your part in a scene draft for compatible prompt overlays.
+
+## Choose who you play
+
+Select a tracked character in a personal chat. If you selected the character inside the setup drawer, apply it first. Open **Role-play setup → You play → Manage player**. This works before the first send and in a saved character chat.
+
+1. Select **New player**, or choose a SillyTavern persona backup under **Import SillyTavern personas**. Review the names and descriptions before importing. A single JSON profile with `name` and `description` also works. Backups are limited to 2 MiB. Add separate avatar files with **Edit**. Portraits can be PNG, JPEG or WebP up to 512 KiB and 4096 pixels per side.
+2. Choose a profile. **Pin to this chat** changes the next turn. **Use for new chats with …** sets a character default. **Use as my default** applies to your other characters. A chat choice takes priority over the character default, which takes priority over your account default. Player changes save separately from the scene’s **Apply** button.
+3. Check **You play** and the greeting preview. A draft choice lasts in this tab until the first send or opening saves it. The server saves the player’s name, description and profile ID with the chat. The model receives the name and description. Reusable profiles, portraits and defaults stay on this device for the signed-in account.
+4. Reopening a chat or forking a story keeps the saved player. Imported chats keep the reviewed transcript name for `{{user}}`. To switch, pin a different profile or select **Use current default**. With no default this restores **User**. Earlier turns keep their names. Editing or removing a profile in the library leaves saved chats alone.
+
+Player pinning is available for personal tracked character chats. Plain, temporary and workspace chats do not use these defaults. A Sync v2 profile that cannot store the player will refuse creation. Clear the character and account defaults, then start a fresh chat without a pin.
 
 ## Activate the lore you want
 
