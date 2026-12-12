@@ -86,33 +86,38 @@ def apply_artifact(db, conn: Connection, uid: str, record: dict) -> None:
         if deleted:
             db.update_keywords_for_prompt(previous["id"], [])
     version = previous["version"] + 1 if previous is not None else 1
-    row = conn.execute(
-        """INSERT INTO Prompts(uuid,name,author,details,system_prompt,user_prompt,artifact_type,
-               prompt_format,prompt_schema_version,prompt_definition_json,deleted,version,last_modified,client_id)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uuid) DO UPDATE SET
-               name=excluded.name, author=excluded.author, details=excluded.details,
-               system_prompt=excluded.system_prompt, user_prompt=excluded.user_prompt,
-               artifact_type=excluded.artifact_type, prompt_format=excluded.prompt_format,
-               prompt_schema_version=excluded.prompt_schema_version, prompt_definition_json=excluded.prompt_definition_json,
-               deleted=excluded.deleted, version=excluded.version, last_modified=excluded.last_modified,
-               client_id=excluded.client_id RETURNING *""",
-        (
-            uid,
-            storage_name,
-            record["author"],
-            record["details"],
-            record["system_prompt"],
-            record["user_prompt"],
-            record["artifact_type"],
-            record["prompt_format"],
-            record["prompt_schema_version"],
-            text,
-            deleted,
-            version,
-            db._get_current_utc_timestamp_str(),
-            db.client_id,
-        ),
-    ).fetchone()
+    fields = (
+        storage_name,
+        record["author"],
+        record["details"],
+        record["system_prompt"],
+        record["user_prompt"],
+        record["artifact_type"],
+        record["prompt_format"],
+        record["prompt_schema_version"],
+        text,
+        deleted,
+        version,
+        db._get_current_utc_timestamp_str(),
+        db.client_id,
+        uid,
+    )
+    # Removing keyword links can already have marked this row dirty. SQLite's
+    # UPSERT update arm forces ABORT inside the dirty trigger's INSERT OR IGNORE.
+    if previous is None:
+        row = conn.execute(
+            """INSERT INTO Prompts(name,author,details,system_prompt,user_prompt,artifact_type,
+                   prompt_format,prompt_schema_version,prompt_definition_json,deleted,version,last_modified,client_id,uuid)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *""",
+            fields,
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """UPDATE Prompts SET name=?,author=?,details=?,system_prompt=?,user_prompt=?,artifact_type=?,
+                   prompt_format=?,prompt_schema_version=?,prompt_definition_json=?,deleted=?,version=?,
+                   last_modified=?,client_id=? WHERE uuid=? RETURNING *""",
+            fields,
+        ).fetchone()
 
     if deleted:
         keep_trash_snapshot(conn, uid, name, record["keywords"])

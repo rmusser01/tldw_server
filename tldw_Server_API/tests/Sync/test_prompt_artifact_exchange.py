@@ -270,3 +270,25 @@ def test_v7_trash_upgrade_requires_witnessed_original_fields(tmp_path, monkeypat
         exchange.put(db, *scope, unknown, str(uuid4()), None, record())
     assert db.get_prompt_by_uuid(unknown, include_deleted=True)["deleted"]
     db.close()
+
+
+def test_incoming_trash_of_keyworded_prompt_can_retry_and_restore(tmp_path):
+    db = PromptsDatabase(tmp_path / "prompts.db", "native")
+    try:
+        scope = native_scope(db)
+        native_id, uid, _ = db.add_prompt("Native", None, "Body", user_prompt="", keywords=["lime", "zest"])
+        [original] = exchange.scan(db, *scope, None, 10)["items"]
+        mutation = str(uuid4())
+        trash = {**original["record"], "deleted": True}
+        accepted = exchange.put(db, *scope, uid, mutation, original["head"], trash)
+        assert db.get_prompt_by_uuid(uid, include_deleted=True)["deleted"]
+        assert not db.fetch_keywords_for_prompt(native_id)
+        assert exchange.put(db, *scope, uid, mutation, original["head"], trash) == accepted
+        [deleted] = exchange.scan(db, *scope, None, 10)["items"]
+        assert deleted["record"] == trash and deleted["head"] == accepted["head"]
+        restored = exchange.put(db, *scope, uid, str(uuid4()), accepted["head"], original["record"])
+        assert db.get_prompt_by_uuid(uid)["id"] == native_id
+        assert sorted(db.fetch_keywords_for_prompt(native_id)) == ["lime", "zest"]
+        assert restored["head"] not in {original["head"], accepted["head"]}
+    finally:
+        db.close()
