@@ -218,7 +218,7 @@ export const SplitBriefV3: React.FC<SplitBriefV3Props> = ({
         <React.Fragment key={section.id}>
           {section.label && (
             <div
-              className={`font-mono text-[10px] text-text-subtle uppercase tracking-wider${
+              className={`font-mono text-label text-text-subtle uppercase tracking-wider${
                 idx > 0 ? " mt-1" : ""
               }`}
             >
@@ -299,7 +299,7 @@ export const SplitBriefV3: React.FC<SplitBriefV3Props> = ({
                   />
                 )}
                 {costLabel && !compact && (
-                  <span className="font-mono text-[11px] text-text-subtle">
+                  <span className="font-mono text-caption text-text-subtle">
                     · {costLabel}
                   </span>
                 )}
