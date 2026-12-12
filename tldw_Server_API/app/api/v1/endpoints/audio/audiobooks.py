@@ -76,6 +76,8 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
 
 router = APIRouter(prefix="/audiobooks", tags=["audiobooks"])
 
+_AUDIOBOOK_DOMAIN = "audiobooks"
+_AUDIOBOOK_JOB_TYPE = "audiobook_generate"
 MAX_CACHED_JOB_MANAGER_INSTANCES = 4
 _job_manager_cache: LRUCache = LRUCache(maxsize=MAX_CACHED_JOB_MANAGER_INSTANCES)
 _job_manager_lock = threading.Lock()
@@ -446,6 +448,17 @@ def _get_job_manager() -> JobManager:
         return job_manager
 
 
+def _get_owned_audiobook_job(job_id: int, user: User) -> dict[str, Any]:
+    """Resolve only generation jobs owned by this caller in the shared Jobs store."""
+    user_id = getattr(user, "id", None)
+    if user_id is None or not str(user_id).strip():
+        raise HTTPException(status_code=401, detail="unauthorized")
+    job = _get_job_manager().get_job(job_id, owner_user_id=str(user_id))
+    if not job or job.get("domain") != _AUDIOBOOK_DOMAIN or job.get("job_type") != _AUDIOBOOK_JOB_TYPE:
+        raise HTTPException(status_code=404, detail="job_not_found")
+    return job
+
+
 def _normalize_job_status(job_status: str | None) -> str:
     if not job_status:
         return "queued"
@@ -718,9 +731,9 @@ async def create_audiobook_job(
     job_manager = _get_job_manager()
     batch_group = request.queue.batch_group if request.queue is not None else None
     job = job_manager.create_job(
-        domain="audiobooks",
+        domain=_AUDIOBOOK_DOMAIN,
         queue="default",
-        job_type="audiobook_generate",
+        job_type=_AUDIOBOOK_JOB_TYPE,
         payload=payload,
         owner_user_id=str(getattr(_current_user, "id", "")),
         batch_group=batch_group,
@@ -743,17 +756,7 @@ async def get_audiobook_job_status(
     job_id: int = Path(..., ge=1, description="Audiobook job id"),
     _current_user: User = Depends(get_request_user),
 ) -> AudiobookJobStatusResponse:
-    job_manager = _get_job_manager()
-    job = job_manager.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job_not_found")
-    owner_user_id = job.get("owner_user_id") if isinstance(job, dict) else getattr(job, "owner_user_id", None)
-    user_id = getattr(_current_user, "id", None)
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="unauthorized")
-    if not owner_user_id or str(owner_user_id) != str(user_id):
-        raise HTTPException(status_code=404, detail="job_not_found")
-
+    job = _get_owned_audiobook_job(job_id, _current_user)
     job_status = _normalize_job_status(job_status=job.get("status"))
     project_id = _job_project_id(job)
 
@@ -804,17 +807,8 @@ async def get_audiobook_job_artifacts(
     limit: Annotated[int, Query(ge=1, le=2000)] = 200,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AudiobookArtifactsResponse:
-    job_manager = _get_job_manager()
-    job = job_manager.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="job_not_found")
+    job = _get_owned_audiobook_job(job_id, _current_user)
     project_id = _job_project_id(job)
-    owner_user_id = job.get("owner_user_id") if isinstance(job, dict) else getattr(job, "owner_user_id", None)
-    current_user_id = getattr(_current_user, "id", None)
-    if current_user_id is None:
-        raise HTTPException(status_code=401, detail="unauthorized")
-    if not owner_user_id or str(owner_user_id) != str(current_user_id):
-        raise HTTPException(status_code=404, detail="job_not_found")
 
     rows, total = collections_db.list_output_artifacts(job_id=int(job_id), limit=limit, offset=offset)
     artifacts: list[ArtifactInfo] = []
