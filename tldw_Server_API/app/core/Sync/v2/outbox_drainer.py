@@ -36,10 +36,9 @@ if TYPE_CHECKING:
 _claims_lock = threading.Lock()
 _claimed_owners: set[str] = set()
 
-# Drains started at a push or pull run here, so the exchange can stop waiting for one.
-_REQUEST_DRAIN_THREADS = 4
-_executor_lock = threading.Lock()
-_executor: ThreadPoolExecutor | None = None
+# The drains a request starts (a push, a pull, a completion's reply) run here, so the request can
+# stop waiting for one. Built at import, which starts no thread; the pool starts them as drains come.
+_REQUEST_DRAIN_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sync-outbox-drain")
 
 
 def try_claim_owner_drain(owner_id: str) -> bool:
@@ -122,7 +121,7 @@ class SyncOutboxRequestDrainer:
             logger.debug("Sync outbox: owner {} is already being drained; this exchange does not wait.", owner_id)
             return
         try:
-            future = _request_drain_executor().submit(self._drain, service, owner_id)
+            future = _REQUEST_DRAIN_EXECUTOR.submit(self._drain, service, owner_id)
         except BaseException:
             release_owner_drain(owner_id)
             raise
@@ -147,14 +146,6 @@ class SyncOutboxRequestDrainer:
             )
         finally:
             release_owner_drain(owner_id)
-
-
-def _request_drain_executor() -> ThreadPoolExecutor:
-    global _executor
-    with _executor_lock:
-        if _executor is None:
-            _executor = ThreadPoolExecutor(max_workers=_REQUEST_DRAIN_THREADS, thread_name_prefix="sync-outbox-drain")
-        return _executor
 
 
 __all__ = ["SyncOutboxRequestDrainer", "drain_owner_outbox", "release_owner_drain", "try_claim_owner_drain"]

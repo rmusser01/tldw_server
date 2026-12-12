@@ -1353,6 +1353,23 @@ def _safe_pull_boundary(
     return max((envelope.server_sequence for envelope in safe), default=default)
 
 
+def _reject_every_envelope(
+    dataset_id: str,
+    envelopes: Sequence[SyncEnvelopeCreate],
+    *,
+    error_code: str,
+    message: str,
+) -> SyncPushResult:
+    """A push result that refuses every envelope of the batch with one error."""
+    return SyncPushResult(
+        dataset_id=dataset_id,
+        rejected=[
+            SyncPushRejected(client_envelope_id=envelope.client_envelope_id, error_code=error_code, message=message)
+            for envelope in envelopes
+        ],
+    )
+
+
 def _is_default_personal_dataset(dataset: SyncDataset) -> bool:
     """Whether this is the owner's Chatbook default personal dataset, where server-origin writes go."""
     return (
@@ -4655,30 +4672,20 @@ class SyncV2Service:
         # The top-level cursor is a client dataset checkpoint; object conflict checks use envelope bases.
         _ = base_server_cursor
         if device_id == _SERVER_ORIGIN_DEVICE_ID:
-            return SyncPushResult(
-                dataset_id=dataset_id,
-                rejected=[
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="reserved_device_id",
-                        message="Sync device identifier is reserved for server use",
-                    )
-                    for envelope in envelopes
-                ],
+            return _reject_every_envelope(
+                dataset_id,
+                envelopes,
+                error_code="reserved_device_id",
+                message="Sync device identifier is reserved for server use",
             )
         try:
             dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
         except SyncStoreError:
-            return SyncPushResult(
-                dataset_id=dataset_id,
-                rejected=[
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="dataset_not_found_or_forbidden",
-                        message="Sync dataset was not found or is not accessible",
-                    )
-                    for envelope in envelopes
-                ],
+            return _reject_every_envelope(
+                dataset_id,
+                envelopes,
+                error_code="dataset_not_found_or_forbidden",
+                message="Sync dataset was not found or is not accessible",
             )
 
         verified_exchange = (
