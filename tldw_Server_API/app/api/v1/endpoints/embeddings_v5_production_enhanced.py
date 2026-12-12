@@ -1019,7 +1019,7 @@ def _redact_obj(obj: Any, depth: int = 0) -> Any:
                 out[key] = _REDACTED
             elif name in {"nested", "metadata"} and isinstance(value, (dict, list)):
                 out[key] = _redact_obj(value, depth + 1)
-            elif name in _DLQ_DIAGNOSTICS or name == "plain":
+            elif name in _DLQ_DIAGNOSTICS:
                 out[key] = _redact_obj(value, depth + 1) if isinstance(value, (str, int, bool)) else _REDACTED
         return out
     if isinstance(obj, list):

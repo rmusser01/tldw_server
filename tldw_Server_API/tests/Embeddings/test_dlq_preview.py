@@ -36,6 +36,7 @@ def test_http_preview_projects_diagnostics_only(encoding, admin_user, redis_clie
     secret = str(uuid4())
     payload = {
         "Authorization": secret,
+        "plain": secret,
         "provider_api_key": secret,
         "nested": [{"headers": {"X-Api-Key": secret}}],
         "metadata": {"nested": {"nested": {"nested": {"nested": {"nested": {"token": secret}}}}}},
