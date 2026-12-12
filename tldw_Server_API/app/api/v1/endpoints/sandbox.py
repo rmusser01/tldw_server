@@ -2299,7 +2299,7 @@ async def admin_macos_diagnostics(
     _current_user: User = Depends(get_request_user),
 ) -> SandboxAdminMacOSDiagnosticsResponse:
     """Return detailed macOS sandbox diagnostics for admin troubleshooting."""
-    payload = dict(_sandbox_default.sandbox_service.macos_diagnostics())
+    payload = dict(await asyncio.to_thread(_sandbox_default.sandbox_service.macos_diagnostics))
     payload["startup_warning_summary"] = _sandbox_startup_warning_summary(request)
 
     return SandboxAdminMacOSDiagnosticsResponse.model_validate(payload)

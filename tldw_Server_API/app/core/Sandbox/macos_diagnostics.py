@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.testing import is_truthy
 
-from .image_store import ImageStoreValidationError, SandboxImageStore
+from .image_store import ImageStoreValidationError, RunCloneManifest, SandboxImageStore
 from .macos_virtualization.helper_client import (
     MacOSVirtualizationHelperClient,
     MacOSVirtualizationHelperFailure,
@@ -604,6 +605,47 @@ def _image_store_template_item(record: Any) -> dict[str, object]:
     }
 
 
+class _ReconciliationIndex:
+    """Index unique VZ identities and reserve template fallback for one-to-one legacy matches."""
+
+    def __init__(self, reconciliation: dict[str, Any] | None, manifests: list[RunCloneManifest]) -> None:
+        self.active_run_ids: set[str] = set()
+        self.by_run: dict[str, dict[str, object] | None] = {}
+        self._by_path: dict[str, dict[str, object] | None] = {}
+        self._legacy: dict[str, dict[str, object] | None] = {}
+        template_counts = Counter(manifest.template_id for manifest in manifests)
+
+        for item in (reconciliation or {}).get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            run_id = str(item.get("run_id") or "").strip()
+            path = str(item.get("run_manifest_path") or "").strip()
+            if run_id:
+                self.by_run[run_id] = None if run_id in self.by_run else item
+                if str(item.get("vm_id") or "").strip():
+                    self.active_run_ids.add(run_id)
+            if path:
+                self._by_path[path] = None if path in self._by_path else item
+
+            # Even identified rows count against uniqueness, but only legacy rows may fall back.
+            templates = {
+                str(item.get(key) or "").strip()
+                for key in ("template_id", "helper_template_id", "persisted_template_id")
+            }
+            templates.discard("")
+            for template in templates:
+                eligible = not run_id and not path and len(templates) == 1 and template_counts[template] == 1
+                self._legacy[template] = item if eligible and template not in self._legacy else None
+
+    def match(self, manifest: RunCloneManifest, path: str) -> dict[str, object] | None:
+        """Prefer an exact manifest path, then run ID, leaving ambiguous identities unknown."""
+        if path in self._by_path:
+            return self._by_path[path]
+        if manifest.run_id in self.by_run:
+            return self.by_run[manifest.run_id]
+        return self._legacy.get(manifest.template_id)
+
+
 def probe_image_store(reconciliation: dict[str, object] | None = None) -> dict[str, object]:
     """Report read-only image-store state plus correlation to reconciliation items."""
 
@@ -657,54 +699,18 @@ def probe_image_store(reconciliation: dict[str, object] | None = None) -> dict[s
             "reasons": [f"image_store_unavailable: {exc}"],
         }
 
-    reconciliation_items = [
-        dict(item) for item in list((reconciliation or {}).get("items") or []) if isinstance(item, dict)
-    ]
-    active_run_ids = {
-        str(item.get("run_id") or "").strip()
-        for item in reconciliation_items
-        if str(item.get("vm_id") or "").strip() and str(item.get("run_id") or "").strip()
-    }
-    active_run_ids.discard("")
-
     template_records = store.list_templates()
     manifests = store.list_run_clone_manifests()
-    gc_plan = store.plan_garbage_collection(active_run_ids=active_run_ids)
+    index = _ReconciliationIndex(reconciliation, manifests)
+    gc_plan = store.plan_garbage_collection(active_run_ids=index.active_run_ids)
     templates = [_image_store_template_item(record) for record in template_records]
     gc_by_run_id = {candidate.run_id: candidate for candidate in gc_plan.run_candidates}
     unmatched_gc_run_ids = set(gc_by_run_id)
 
-    def _match_reconciliation(
-        *,
-        run_manifest_path: str | None,
-        run_id: str,
-        template_id: str | None,
-    ) -> dict[str, object] | None:
-        if run_manifest_path:
-            for item in reconciliation_items:
-                if str(item.get("run_manifest_path") or "").strip() == run_manifest_path:
-                    return item
-        for item in reconciliation_items:
-            if str(item.get("run_id") or "").strip() == run_id:
-                return item
-        if template_id:
-            for item in reconciliation_items:
-                if template_id in {
-                    str(item.get("template_id") or "").strip(),
-                    str(item.get("helper_template_id") or "").strip(),
-                    str(item.get("persisted_template_id") or "").strip(),
-                }:
-                    return item
-        return None
-
     items: list[dict[str, object]] = []
     for manifest in manifests:
         manifest_path = str(Path(root_text) / "runs" / manifest.run_id / "manifest.json")
-        match = _match_reconciliation(
-            run_manifest_path=manifest_path,
-            run_id=manifest.run_id,
-            template_id=manifest.template_id,
-        )
+        match = index.match(manifest, manifest_path)
         candidate = gc_by_run_id.get(manifest.run_id)
         if candidate is not None:
             unmatched_gc_run_ids.discard(manifest.run_id)
@@ -724,7 +730,7 @@ def probe_image_store(reconciliation: dict[str, object] | None = None) -> dict[s
 
     for run_id in sorted(unmatched_gc_run_ids):
         candidate = gc_by_run_id[run_id]
-        match = _match_reconciliation(run_manifest_path=None, run_id=run_id, template_id=candidate.template_id)
+        match = index.by_run.get(run_id)
         items.append(
             {
                 "run_id": run_id,
