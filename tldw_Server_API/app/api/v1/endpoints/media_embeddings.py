@@ -9,7 +9,7 @@
 import asyncio
 from typing import Annotated, Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi import status as http_status
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings import media_vector_pages
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
 
@@ -157,11 +158,12 @@ async def get_embeddings_status(
     media_id: int,
     db: Annotated[Any, Depends(get_media_db_for_user)],
     current_user: Annotated[User, Depends(get_request_user)],
+    response: Response = None,
 ) -> EmbeddingsStatusResponse:
-    """Check if embeddings exist for a media item"""
+    """Read X-Embeddings-Status to distinguish ready, empty, absent and unavailable results."""
     try:
         # Check if media exists
-        media_item = get_media_by_id(db, media_id)
+        media_item = await asyncio.to_thread(get_media_by_id, db, media_id)
         if not media_item:
             raise HTTPException(
                 status_code=http_status.HTTP_404_NOT_FOUND,
@@ -173,36 +175,21 @@ async def get_embeddings_status(
             current_user,
             error_status=http_status.HTTP_400_BAD_REQUEST,
         )
-        manager = _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=_media_embeddings._user_embedding_config())
-        collection_name = f"user_{user_id}_media_embeddings"
-
-        has_embeddings = False
-        embedding_count: Optional[int] = None
-        embedding_model: Optional[str] = None
-        last_generated: Optional[str] = None
-
         try:
-            collection = manager.get_or_create_collection(collection_name)
-            # Try a filtered get to see if any vectors exist for this media_id
-            data = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=100000)
-            ids = (data or {}).get("ids") or []
-            has_embeddings = len(ids) > 0
-            if has_embeddings:
-                embedding_count = len(ids)
-                # Try to infer embedding model from first metadata
-                md_list = (data or {}).get("metadatas") or []
-                if md_list:
-                    first_md = md_list[0]
-                    embedding_model = first_md.get("embedding_model") if isinstance(first_md, dict) else None
-        except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+            state, count, model = await asyncio.to_thread(media_vector_pages.status, user_id, media_id)
+        except media_vector_pages.VectorUnavailable:
             logger.warning("ChromaDB status check failed")
-
+            state, count, model = "unavailable", 0, None
+        if response is not None:
+            response.headers["X-Embeddings-Status"] = state
+            response.headers["Cache-Control"] = "no-store"
+            if state == "unavailable":
+                response.headers["Retry-After"] = "1"
         return EmbeddingsStatusResponse(
             media_id=media_id,
-            has_embeddings=has_embeddings,
-            embedding_count=embedding_count,
-            embedding_model=embedding_model,
-            last_generated=last_generated,
+            has_embeddings=count > 0,
+            embedding_count=count or None,
+            embedding_model=model,
         )
 
     except HTTPException:
@@ -524,28 +511,12 @@ async def search_embeddings(
     return EmbeddingsSearchResponse(results=results, count=len(results))
 
 
-def _delete_stored_embeddings(media_id: int, user_id: str) -> None:
-    """Delete the media vectors while acquiring the owner's Chroma lock off the request loop."""
-    manager = _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=_media_embeddings._user_embedding_config())
-    collection_name = f"user_{user_id}_media_embeddings"
-    collection = manager.get_or_create_collection(collection_name)
+def _delete_stored_embeddings(media_id: int, user_id: str, current_user: User) -> None:
+    """Retire stale cache entries even after a partial native deletion."""
     try:
-        # Use where-based delete if supported
-        collection.delete(where={"media_id": str(media_id)})
-    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        # Fall back to fetching IDs then deleting by ids
-        logger.warning("Where-delete failed for media embeddings, falling back to id delete")
-        data = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=100000)
-        ids = (data or {}).get("ids") or []
-        if ids:
-            collection.delete(ids=ids)
-    try:
-        remaining = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=1)
-        remaining_ids = (remaining or {}).get("ids") or []
-        if remaining_ids:
-            collection.delete(ids=remaining_ids)
-    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        logger.warning("Failed to verify embeddings delete")
+        media_vector_pages.delete(user_id, media_id)
+    finally:
+        _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
 
 
 @router.delete(
@@ -560,7 +531,7 @@ async def delete_embeddings(
     """Delete embeddings for a media item"""
     try:
         # Check if media exists
-        media_item = get_media_by_id(db, media_id)
+        media_item = await asyncio.to_thread(get_media_by_id, db, media_id)
         if not media_item:
             raise HTTPException(
                 status_code=http_status.HTTP_404_NOT_FOUND,
@@ -572,8 +543,17 @@ async def delete_embeddings(
             current_user,
             error_status=http_status.HTTP_400_BAD_REQUEST,
         )
-        await asyncio.to_thread(_delete_stored_embeddings, media_id, user_id)
-        _rag_cache.invalidate_rag_caches(current_user, media_id=media_id)
+        try:
+            await _media_embeddings._publish_off_loop(
+                _delete_stored_embeddings, media_id=media_id, user_id=user_id, current_user=current_user,
+            )
+        except media_vector_pages.VectorUnavailable:
+            logger.warning("Failed to verify embeddings delete")
+            raise HTTPException(
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Embedding deletion could not be confirmed. Retry the request.",
+                headers={"Retry-After": "1"},
+            ) from None
 
         return {
             "status": "success",
