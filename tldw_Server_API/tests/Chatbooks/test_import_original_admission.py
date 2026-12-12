@@ -1327,6 +1327,28 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
     assert metadata["source_chat_id"] == ("12.5" if numeric_source else "source-chat-a")
     chat_fields = {key: metadata[key] for key in ("source_chat_id", "source_message_id", "hydration_job_id")}
     vector_meta = {"media_id": str(media_id), "title": "Library vector"}
+    with_chunks = case.startswith("metadata_embedded_chunks_")
+    if with_chunks:
+        case = case.replace("metadata_embedded_chunks_", "metadata_embedded_")
+        media = media_db.get_media_by_id(media_id)
+        texts = ["Library text", "Second library chunk"] if case == "metadata_embedded_retry" else ["Library text"]
+        media_db.update_media_reprocess_state(
+            media_id, chunking_status="completed", reset_vector_processing=True,
+            source_revision=(media["uuid"], media["version"]),
+            replacement_chunks=[
+                {"chunk_index": index, "chunk_text": text, "metadata": {"rating": 5, **chat_fields}}
+                for index, text in enumerate(texts)
+            ],
+        )
+
+        def read_chunks():
+            with media_db.read_transaction() as conn:
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM UnvectorizedMediaChunks WHERE media_id=? ORDER BY id", (media_id,),
+                )]
+
+        original_chunks = read_chunks()
+        assert [chunk["chunk_text"] for chunk in original_chunks] == texts
     config = {
         "USER_DB_BASE_DIR": str(DatabasePaths.get_user_db_base_dir()),
         "chroma_client_settings": {"backend": "persistent", "anonymized_telemetry": False},
@@ -1510,6 +1532,19 @@ async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_
             }
 
         version = get_document_version(media_db, media_id)
+        if with_chunks:
+            events = media_db.get_sync_log_entries()
+            for before, after in zip(original_chunks, read_chunks(), strict=True):
+                journal = [event for event in events if event["entity_uuid"] == before["uuid"]]
+                if case in untouched:
+                    assert before == after
+                    assert len(journal) == 1 and journal[0]["payload"]["metadata"] == before["metadata"]
+                    continue
+                assert json.loads(after["metadata"]) == {"rating": 5}
+                assert after == {**before, "metadata": after["metadata"], "version": 2,
+                                 "last_modified": after["last_modified"]}
+                assert [(event["operation"], event["version"]) for event in journal] == [("create", 1), ("update", 2)]
+                assert all(event["payload"]["metadata"] == after["metadata"] for event in journal)
         if case in untouched:
             assert version == prior
         if case == "metadata_embedded_pending":
@@ -1691,6 +1726,8 @@ async def test_evolved_openwebui_hydration_metadata_cleanup(
     "metadata_embedded_tombstone", "metadata_embedded_retry", "metadata_embedded_uncertain",
     "metadata_embedded_foreign_writer",
     "metadata_embedded_numeric", "metadata_embedded_ambiguous",
+    "metadata_embedded_chunks_copied", "metadata_embedded_chunks_retry",
+    "metadata_embedded_chunks_jobs", "metadata_embedded_chunks_pending",
 ])
 async def test_embedding_backed_openwebui_hydration_metadata_cleanup(
     sqlite_receipt_setup, jobs_manager, case, tmp_path, monkeypatch,

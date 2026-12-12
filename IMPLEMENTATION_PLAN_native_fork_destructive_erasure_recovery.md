@@ -795,6 +795,8 @@ Verification passed eight alias and 22 adjacent SQLite recovery cases, plus five
 
 Duplicate journal keys also block preparation. Earlier proofs that leave a chunk copy unresolved still require qualification under their original closed epoch.
 
+**Embedding-backed text chunks.** Use the same exact live chunk proof after verifying the owner's published generation. Apply the metadata-only MediaDB revision, then verify the expected Chroma projection under the existing guard. Exercise inline and Jobs publication, pending publication, and recovery after a lost Chroma acknowledgement. Preserve chunk text, files, and vectors. ADR-152 and ADR-167 cover the existing settlement boundaries. No new ADR is required.
+
 ADR required: no. ADR-020, ADR-050, ADR-080 and ADR-152 govern the existing owner, store, and verified settlement boundaries. This uses the existing MediaDB metadata transaction and proof.
 
 Verification on dev `1e2b3a44c3` passed 11 edited and reprocessed cases, 39 adjacent SQLite cases, and five configured PostgreSQL cases. The current chunk cases preserve text, offsets, heading structure, and original bytes on success and retry. An unlinked event, ambiguous journal, or changed heading projection keeps erasure pending. Scoped Ruff, Bandit, and repository guards passed. Independent rereview cleared P1 and P2.

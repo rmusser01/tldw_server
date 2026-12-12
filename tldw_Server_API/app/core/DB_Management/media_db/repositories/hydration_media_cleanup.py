@@ -521,7 +521,7 @@ def prepare_retained_hydration_metadata(
         state = _edited_hydration_state(conn, owner, media_id, identities, storage_path, embedded=embedding is not None)
         provenance = _edited_hydration_origin(state, owner, identities, creation_digest)
         through = state.history[-1]["change_id"]
-        cleaned = _sanitize_edited_hydration(state, owner, provenance, clean_chunks=embedding is None)
+        cleaned = _sanitize_edited_hydration(state, owner, provenance)
         return RetainedHydrationMetadataProof(
             cleaned.digest(through), provenance, state.digest(through), through, embedding,
         )
@@ -612,7 +612,7 @@ def _require_edited_media_history(
             file_creations += 1
         if entity == "UnvectorizedMediaChunks":
             payload = json.loads(event["payload"], object_pairs_hook=_metadata_object)
-            if operation == "update" and not embedded and event["version"] == 2 and isinstance(payload, dict):
+            if operation == "update" and event["version"] == 2 and isinstance(payload, dict):
                 if payload.keys() == {"metadata", "media_uuid"} and payload["media_uuid"] == media["uuid"]:
                     continue
                 raise ValueError(RETAINED)
@@ -891,11 +891,10 @@ def _strip_edited_metadata(raw: str | None, provenance: set[str]) -> str | None:
 
 def _sanitize_edited_hydration(
     state: _EditedHydrationState, owner: str, provenance: tuple[str, ...],
-    *, clean_chunks: bool,
 ) -> _EditedHydrationState:
     """Plan exact metadata rewrites while preserving independently edited values."""
     keys = set(provenance)
-    chunk_uuids = {chunk["uuid"] for chunk in state.chunks} if clean_chunks else set()
+    chunk_uuids = {chunk["uuid"] for chunk in state.chunks}
     history = []
     documents = []
     for event in state.history:
@@ -927,7 +926,7 @@ def _sanitize_edited_hydration(
     chunks = []
     for chunk in state.chunks:
         before = chunk["metadata"]
-        cleaned = _strip_edited_metadata(before, keys) if clean_chunks else before
+        cleaned = _strip_edited_metadata(before, keys)
         if cleaned is not None and cleaned != before:
             if chunk["version"] != 1 or chunk_section_path(json.loads(cleaned)) != chunk_section_path(json.loads(before)):
                 raise ValueError(RETAINED)
@@ -957,7 +956,7 @@ def _settle_edited_hydration_metadata(
         return
     if verify or digest != proof.before or _edited_hydration_origin(state, owner, identities, creation_digest) != proof.provenance:
         raise ValueError(_INCOMPLETE)
-    cleaned = _sanitize_edited_hydration(state, owner, proof.provenance, clean_chunks=proof.embedding is None)
+    cleaned = _sanitize_edited_hydration(state, owner, proof.provenance)
     if cleaned.digest(proof.through) != proof.history:
         raise ValueError(_INCOMPLETE)
 
