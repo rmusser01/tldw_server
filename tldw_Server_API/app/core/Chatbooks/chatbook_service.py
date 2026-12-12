@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -6824,22 +6824,25 @@ class ChatbookService:
         incoming_messages: list[dict[str, Any]],
         conflict_resolution: ConflictResolution,
         status: ImportJob,
-    ) -> tuple[str, str | None, str]:
+        claimed_local_ids: Set[str] = frozenset(),
+    ) -> tuple[str, str | None, str, str | None]:
         """Resolve id divergence and title conflicts before creating/updating a conversation.
 
         A chat that carries an id conflicts with the local chat of that id (decision
         42). Imported chats get new local ids, so when no local chat has the id, a live
         local chat with the same title and the same messages is taken to be an earlier
-        import of it and conflicts too. A same-title chat with other messages is a
-        different chat and imports beside it. Title matching alone is kept for chats
-        without an id (``canonical_id`` empty).
+        import of it and conflicts too, unless it is in ``claimed_local_ids``: the
+        chats this import has already written or matched. A same-title chat with other
+        messages is a different chat and imports beside it. Title matching alone is
+        kept for chats without an id (``canonical_id`` empty).
 
-        Returns ``(disposition, overwrite_target_id, resolved_conv_name)`` where
-        ``disposition`` is ``"proceed"`` or ``"skip"``.
+        Returns ``(disposition, overwrite_target_id, resolved_conv_name, matched_local_id)``
+        where ``disposition`` is ``"proceed"`` or ``"skip"`` and ``matched_local_id`` is
+        the local chat matched by id or as an earlier import, if any.
         """
         if not canonical_id:
             existing = self._get_conversation_by_name(conv_name)
-            return self._title_conflict_disposition(bool(existing), conv_name, conflict_resolution, status)
+            return (*self._title_conflict_disposition(bool(existing), conv_name, conflict_resolution, status), None)
 
         existing_by_id = None
         try:
@@ -6850,53 +6853,73 @@ class ChatbookService:
             existing_by_id = None
 
         if existing_by_id is not None:
-            existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
-            enriched_existing_msgs: list[dict[str, Any]] = []
-            for em in (existing_msgs or []):
-                item = dict(em)
-                mid = item.get("id")
-                if mid and hasattr(self.db, "get_message_metadata"):
-                    try:
-                        meta = self.db.get_message_metadata(mid) or {}
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                        meta = {}
-                    if meta.get("tool_calls"):
-                        item["tool_calls"] = meta["tool_calls"]
-                    if meta.get("extra"):
-                        item["extra_metadata"] = meta["extra"]
-                enriched_existing_msgs.append(item)
-            existing_hash = self._compute_conversation_content_hash(
-                existing_by_id.get("title") or "", enriched_existing_msgs
+            return (
+                *self._id_conflict_disposition(
+                    canonical_id, existing_by_id, conv_name, incoming_hash, conflict_resolution, status
+                ),
+                canonical_id,
             )
-            if existing_hash != incoming_hash:
-                if conflict_resolution == ConflictResolution.SKIP:
-                    status.skipped_items += 1
-                    status.warnings.append(
-                        f"Divergent content detected for canonical conversation ID {canonical_id}; skipped."
-                    )
-                    return "skip", None, conv_name
-                if conflict_resolution == ConflictResolution.RENAME:
-                    conv_name = self._generate_unique_name(conv_name, "conversation")
-                    status.warnings.append(
-                        f"Divergent content detected for canonical conversation ID {canonical_id}; imported as duplicate branch '{conv_name}'."
-                    )
-                    return "proceed", None, conv_name
-                status.warnings.append(
-                    f"Divergent content detected for canonical conversation ID {canonical_id}; overwriting existing conversation per overwrite policy."
-                )
-                return "proceed", canonical_id, conv_name
-            if conflict_resolution == ConflictResolution.SKIP:
-                status.skipped_items += 1
-                return "skip", None, conv_name
-            if conflict_resolution == ConflictResolution.RENAME:
-                conv_name = self._generate_unique_name(conv_name, "conversation")
-                return "proceed", None, conv_name
-            return "proceed", canonical_id, conv_name
 
         # No local chat has this id. A same-title chat is a different chat unless it
         # holds the same messages: then it is an earlier import of this one.
-        earlier_import = self._find_earlier_conversation_import(conv_name, incoming_messages)
-        return self._title_conflict_disposition(earlier_import is not None, conv_name, conflict_resolution, status)
+        earlier_import = self._find_earlier_conversation_import(conv_name, incoming_messages, claimed_local_ids)
+        return (
+            *self._title_conflict_disposition(earlier_import is not None, conv_name, conflict_resolution, status),
+            earlier_import,
+        )
+
+    def _id_conflict_disposition(
+        self,
+        canonical_id: str,
+        existing_by_id: dict[str, Any],
+        conv_name: str,
+        incoming_hash: str,
+        conflict_resolution: ConflictResolution,
+        status: ImportJob,
+    ) -> tuple[str, str | None, str]:
+        """Apply the conflict policy to a chat whose id a local chat has, warning on divergence."""
+        existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
+        enriched_existing_msgs: list[dict[str, Any]] = []
+        for em in (existing_msgs or []):
+            item = dict(em)
+            mid = item.get("id")
+            if mid and hasattr(self.db, "get_message_metadata"):
+                try:
+                    meta = self.db.get_message_metadata(mid) or {}
+                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+                    meta = {}
+                if meta.get("tool_calls"):
+                    item["tool_calls"] = meta["tool_calls"]
+                if meta.get("extra"):
+                    item["extra_metadata"] = meta["extra"]
+            enriched_existing_msgs.append(item)
+        existing_hash = self._compute_conversation_content_hash(
+            existing_by_id.get("title") or "", enriched_existing_msgs
+        )
+        if existing_hash != incoming_hash:
+            if conflict_resolution == ConflictResolution.SKIP:
+                status.skipped_items += 1
+                status.warnings.append(
+                    f"Divergent content detected for canonical conversation ID {canonical_id}; skipped."
+                )
+                return "skip", None, conv_name
+            if conflict_resolution == ConflictResolution.RENAME:
+                conv_name = self._generate_unique_name(conv_name, "conversation")
+                status.warnings.append(
+                    f"Divergent content detected for canonical conversation ID {canonical_id}; imported as duplicate branch '{conv_name}'."
+                )
+                return "proceed", None, conv_name
+            status.warnings.append(
+                f"Divergent content detected for canonical conversation ID {canonical_id}; overwriting existing conversation per overwrite policy."
+            )
+            return "proceed", canonical_id, conv_name
+        if conflict_resolution == ConflictResolution.SKIP:
+            status.skipped_items += 1
+            return "skip", None, conv_name
+        if conflict_resolution == ConflictResolution.RENAME:
+            conv_name = self._generate_unique_name(conv_name, "conversation")
+            return "proceed", None, conv_name
+        return "proceed", canonical_id, conv_name
 
     def _title_conflict_disposition(
         self,
@@ -6919,15 +6942,19 @@ class ChatbookService:
         return str(role or "user").strip().lower(), str(content if content is not None else "").rstrip()
 
     def _find_earlier_conversation_import(
-        self, title: str, messages: list[dict[str, Any]]
+        self, title: str, messages: list[dict[str, Any]], exclude_ids: Set[str] = frozenset()
     ) -> str | None:
         """Return the owner's live chat that is an earlier import of an archive chat, if any.
 
         A candidate has exactly ``title`` and, in stored order, the same messages as
         the archive lists: the same role and text, after ``_message_turn``. Ids,
-        parents, timestamps, attachments and metadata are not compared. Only the
-        ``_REIMPORT_CANDIDATE_LIMIT`` most recently modified candidates are read; an
-        earlier import older than those is not found and the chat imports as new.
+        parents, timestamps, attachments and metadata are not compared, so chats in
+        ``exclude_ids`` are never candidates: the import passes the chats it has
+        written or matched, so it never takes a chat it just wrote for an earlier
+        import of another archive chat, and one local chat stands for one archive chat
+        at most. Only the ``_REIMPORT_CANDIDATE_LIMIT`` most recently modified other
+        candidates are read; an earlier import older than those is not found and the
+        chat imports as new.
         An archive chat with no messages never matches: it carries nothing to tell
         it from another empty chat with the title.
         """
@@ -6946,10 +6973,10 @@ class ChatbookService:
             cursor = self.db.execute_query(
                 "SELECT id FROM conversations WHERE title = ? AND client_id = ? AND deleted = FALSE "
                 "ORDER BY last_modified DESC, id DESC LIMIT ?",
-                (title, str(self.db.client_id), _REIMPORT_CANDIDATE_LIMIT),
+                (title, str(self.db.client_id), _REIMPORT_CANDIDATE_LIMIT + len(exclude_ids)),
             )
-            candidate_ids = [str(row["id"]) for row in cursor.fetchall()]
-            for candidate_id in candidate_ids:
+            candidate_ids = [str(row["id"]) for row in cursor.fetchall() if str(row["id"]) not in exclude_ids]
+            for candidate_id in candidate_ids[:_REIMPORT_CANDIDATE_LIMIT]:
                 # One message more than the archive has is enough to tell a longer chat apart.
                 rows = self.db.message_store.get_messages_for_conversation(candidate_id, limit=len(turns) + 1)
                 if [self._message_turn(row.get("sender"), row.get("content")) for row in rows] == turns:
@@ -7174,6 +7201,10 @@ class ChatbookService:
         local_conv_map: dict[str, str] = conversation_id_map if conversation_id_map is not None else {}
         local_msg_map: dict[tuple[str, str], str] = message_id_map if message_id_map is not None else {}
         pending_lineage: list[dict[str, str | None]] = []
+        # Local chats this run has written or matched to an archive chat: none of them is
+        # an earlier import of another archive chat. Exports key each chat by its id, so a
+        # local chat whose id is an archive key belongs to that archive chat (decision 42).
+        claimed_local_ids: set[str] = set(local_conv_map.values()) | {str(key) for key in conversation_ids}
         manifest_version = getattr(manifest, "version", None)
         use_canonical_id_conflict = manifest_version in (
             ChatbookVersion.V1_1,
@@ -7247,14 +7278,19 @@ class ChatbookService:
                 chat_id = str(conv_data.get("id") or "").strip() or (
                     canonical_id if use_canonical_id_conflict else ""
                 )
-                disposition, overwrite_target_id, conv_name = self._resolve_conversation_import_conflict(
-                    conv_name=conv_name,
-                    canonical_id=chat_id,
-                    incoming_hash=incoming_hash,
-                    incoming_messages=messages,
-                    conflict_resolution=conflict_resolution,
-                    status=status,
+                disposition, overwrite_target_id, conv_name, matched_local_id = (
+                    self._resolve_conversation_import_conflict(
+                        conv_name=conv_name,
+                        canonical_id=chat_id,
+                        incoming_hash=incoming_hash,
+                        incoming_messages=messages,
+                        conflict_resolution=conflict_resolution,
+                        status=status,
+                        claimed_local_ids=claimed_local_ids,
+                    )
                 )
+                if matched_local_id:
+                    claimed_local_ids.add(matched_local_id)
                 if disposition == "skip":
                     continue
 
@@ -7384,6 +7420,7 @@ class ChatbookService:
 
                 if new_conv_id:
                     status.successful_items += 1
+                    claimed_local_ids.add(new_conv_id)
                     local_conv_map[str(conv_id)] = new_conv_id
                     if canonical_id and canonical_id != str(conv_id):
                         local_conv_map[canonical_id] = new_conv_id
