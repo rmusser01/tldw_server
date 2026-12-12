@@ -8,6 +8,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.DB_Management import federated_grants
 
 
 def _normalize_grant_kind(grant_kind: str) -> str:
@@ -33,6 +34,8 @@ class FederatedManagedGrantRepo:
     async def ensure_tables(self) -> None:
         try:
             if getattr(self.db_pool, "pool", None) is not None:
+                if await federated_grants.ownership_table_exists(self.db_pool):
+                    return
                 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
                     ensure_identity_federation_tables_pg,
                 )
@@ -106,62 +109,20 @@ class FederatedManagedGrantRepo:
         user_id: int,
         grant_kind: str,
         target_ref: str,
+        conn: Any | None = None,
     ) -> dict[str, Any]:
-        normalized_kind = _normalize_grant_kind(grant_kind)
-        normalized_target_ref = _normalize_target_ref(target_ref)
-
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(
-                    """
-                    INSERT INTO federated_managed_grants (
-                        identity_provider_id, user_id, grant_kind, target_ref
-                    )
-                    VALUES ($1, $2, $3, $4)
-                    ON CONFLICT (identity_provider_id, user_id, grant_kind, target_ref) DO UPDATE SET
-                        updated_at = CURRENT_TIMESTAMP
-                    RETURNING id, identity_provider_id, user_id, grant_kind, target_ref, created_at, updated_at
-                    """,
-                    int(identity_provider_id),
-                    int(user_id),
-                    normalized_kind,
-                    normalized_target_ref,
-                )
-                return self._normalize_row(row) if row else {}
-
-            await self.db_pool.execute(
-                """
-                INSERT INTO federated_managed_grants (
-                    identity_provider_id, user_id, grant_kind, target_ref
-                )
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(identity_provider_id, user_id, grant_kind, target_ref) DO UPDATE SET
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (
-                    int(identity_provider_id),
-                    int(user_id),
-                    normalized_kind,
-                    normalized_target_ref,
-                ),
-            )
-            row = await self.db_pool.fetchone(
-                """
-                SELECT id, identity_provider_id, user_id, grant_kind, target_ref, created_at, updated_at
-                FROM federated_managed_grants
-                WHERE identity_provider_id = ? AND user_id = ? AND grant_kind = ? AND target_ref = ?
-                """,
-                (
-                    int(identity_provider_id),
-                    int(user_id),
-                    normalized_kind,
-                    normalized_target_ref,
-                ),
-            )
-            return self._normalize_row(row) if row else {}
-        except Exception as exc:
-            logger.error(f"FederatedManagedGrantRepo.upsert_grant failed: {exc}")
-            raise
+        """Record provenance in the supplied transaction, or a standalone one."""
+        args = (
+            self.db_pool.pool is not None,
+            int(identity_provider_id),
+            int(user_id),
+            _normalize_grant_kind(grant_kind),
+            _normalize_target_ref(target_ref),
+        )
+        if conn is not None:
+            return self._normalize_row(await federated_grants.record_owner(conn, *args))
+        async with self.db_pool.transaction() as owned:
+            return self._normalize_row(await federated_grants.record_owner(owned, *args))
 
     async def delete_grant(
         self,
@@ -170,54 +131,17 @@ class FederatedManagedGrantRepo:
         user_id: int,
         grant_kind: str,
         target_ref: str,
+        conn: Any | None = None,
     ) -> bool:
-        normalized_kind = _normalize_grant_kind(grant_kind)
-        normalized_target_ref = _normalize_target_ref(target_ref)
-
-        try:
-            if getattr(self.db_pool, "pool", None) is not None:
-                row = await self.db_pool.fetchone(
-                    """
-                    DELETE FROM federated_managed_grants
-                    WHERE identity_provider_id = $1 AND user_id = $2 AND grant_kind = $3 AND target_ref = $4
-                    RETURNING id
-                    """,
-                    int(identity_provider_id),
-                    int(user_id),
-                    normalized_kind,
-                    normalized_target_ref,
-                )
-                return row is not None
-
-            cursor = await self.db_pool.execute(
-                """
-                DELETE FROM federated_managed_grants
-                WHERE identity_provider_id = ? AND user_id = ? AND grant_kind = ? AND target_ref = ?
-                """,
-                (
-                    int(identity_provider_id),
-                    int(user_id),
-                    normalized_kind,
-                    normalized_target_ref,
-                ),
-            )
-            try:
-                return bool((cursor.rowcount or 0) > 0)
-            except AttributeError:
-                row = await self.db_pool.fetchone(
-                    """
-                    SELECT 1
-                    FROM federated_managed_grants
-                    WHERE identity_provider_id = ? AND user_id = ? AND grant_kind = ? AND target_ref = ?
-                    """,
-                    (
-                        int(identity_provider_id),
-                        int(user_id),
-                        normalized_kind,
-                        normalized_target_ref,
-                    ),
-                )
-                return row is None
-        except Exception as exc:
-            logger.error(f"FederatedManagedGrantRepo.delete_grant failed: {exc}")
-            raise
+        """Delete provenance atomically with a revocation when a caller supplies a connection."""
+        args = (
+            self.db_pool.pool is not None,
+            int(identity_provider_id),
+            int(user_id),
+            _normalize_grant_kind(grant_kind),
+            _normalize_target_ref(target_ref),
+        )
+        if conn is not None:
+            return await federated_grants.release_owner(conn, *args)
+        async with self.db_pool.transaction() as owned:
+            return await federated_grants.release_owner(owned, *args)
