@@ -110,3 +110,10 @@ def mcp_dns_rebinding(monkeypatch, mcp_http_egress):
     monkeypatch.setattr(egress, "_resolve_host_ips", lambda _host, **_kwargs: ["127.0.0.1"])
     for name in ("TESTING", "TEST_MODE", "TLDW_TEST_MODE"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def isolated_session_capacity(tmp_path, monkeypatch):
+    """Exercise reservation persistence without touching the host's ACP session file."""
+    monkeypatch.setenv("ACP_SESSIONS_DB_PATH", str(tmp_path / "sessions.db"))
+    monkeypatch.setenv("ACP_MAX_CONCURRENT_SESSIONS_PER_USER", "5")

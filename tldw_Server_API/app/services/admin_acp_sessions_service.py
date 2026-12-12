@@ -12,6 +12,7 @@ import asyncio
 import copy
 import fnmatch
 from collections.abc import Callable, Coroutine
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -21,6 +22,10 @@ from weakref import WeakValueDictionary
 from anyio import CancelScope
 from loguru import logger
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import (
+    SessionAdmissionUnavailable,
+    reserve_session_slots,
+)
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
 
@@ -515,6 +520,15 @@ class ACPSessionStore:
             "audit_events_purged": int(audit_events_purged),
         }
 
+    def reserve_slots(self, user_id: int, slots: int = 1) -> AbstractAsyncContextManager[str]:
+        """Reserve durable capacity before calling a runner."""
+        return reserve_session_slots(self._db, user_id, slots)
+
+    async def require_pending_slot(self, user_id: int, token: str) -> None:
+        """Check that a delayed reviewer still owns a slot before allocating it."""
+        if not await asyncio.to_thread(self._db.renew_session_slots, user_id, token):
+            raise SessionAdmissionUnavailable("Reservation expired")
+
     @_storage_worker()
     def check_session_quota(self, user_id: int) -> dict[str, Any] | None:
         """Check if user can create a new session. Returns None if ok, or error dict."""
@@ -564,8 +578,10 @@ class ACPSessionStore:
         auto_terminate_at_budget: bool = False,
         *,
         enforce_quota: bool = False,
+        reservation_id: str | None = None,
     ) -> SessionRecord:
         d = self._db.register_session(
+            reservation_id=reservation_id,
             session_id=session_id,
             user_id=user_id,
             agent_type=agent_type,
@@ -858,10 +874,13 @@ class ACPSessionStore:
         message_index: int,
         user_id: int,
         name: str | None = None,
+        reservation_id: str | None = None,
     ) -> SessionRecord | None:
         """Fork a session, copying messages up to message_index."""
         async with self._session_lock(source_session_id):
-            return await self._fork_session(source_session_id, new_session_id, message_index, user_id, name)
+            return await self._fork_session(
+                source_session_id, new_session_id, message_index, user_id, name, reservation_id=reservation_id,
+            )
 
     @_storage_worker(creates_session=True)
     def _fork_session(
@@ -871,10 +890,11 @@ class ACPSessionStore:
         message_index: int,
         user_id: int,
         name: str | None = None,
+        reservation_id: str | None = None,
     ) -> SessionRecord | None:
         """Fork a session, copying messages up to message_index."""
         with self._db.fork_session_transaction(
-            source_session_id, new_session_id, message_index, user_id, name,
+            source_session_id, new_session_id, message_index, user_id, name, reservation_id,
         ) as child:
             if child is None:
                 return None

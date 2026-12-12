@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from threading import Barrier
 from types import SimpleNamespace
 from typing import Any
@@ -445,7 +446,10 @@ class _CanonicalWorkspaceDB:
 
 
 class _NoopSessionStore:
-    async def check_session_quota(self, _user_id):
+    def reserve_slots(self, _user_id, _slots):
+        return nullcontext("test-slot")
+
+    async def require_pending_slot(self, _user_id, _token):
         return None
 
     async def register_session(self, **_kwargs):
@@ -1565,17 +1569,13 @@ async def test_dispatch_run_sanitizes_register_session_warning(monkeypatch, tmp_
     )
 
     try:
-        result = await orch_mod.dispatch_run(
-            task.id,
-            orch_mod.RunDispatchRequest(),
-            user=_TestUser(),
-        )
+        with pytest.raises(HTTPException) as failure:
+            await orch_mod.dispatch_run(task.id, orch_mod.RunDispatchRequest(), user=_TestUser())
 
-        assert result["task_id"] == task.id
-        assert result["status"] == TaskStatus.COMPLETE
-        runs = db.list_runs(task.id)
-        assert runs[0].status.value == "completed"
-        assert runs[0].result_summary == "Implemented dispatch work"
+        assert failure.value.status_code == 502
+        assert "acp-store.db" not in str(failure.value.detail)
+        assert db.get_task(task.id).status == TaskStatus.TRIAGE
+        assert db.list_runs(task.id)[0].status.value == "failed"
         fake_logger.warning.assert_called_once_with("Failed to register orchestration ACP session")
     finally:
         db.close()

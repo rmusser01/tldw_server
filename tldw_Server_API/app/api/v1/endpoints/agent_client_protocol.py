@@ -31,6 +31,7 @@ from pydantic import ValidationError
 
 import tldw_Server_API.app.core.Agent_Client_Protocol.runner_client as _runner_client
 import tldw_Server_API.app.core.Streaming.streams as _streams
+from tldw_Server_API.app.api.v1.API_Deps.acp_admission import admit_acp_sessions
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACP_COMPATIBILITY_DOCS_URL,
@@ -2996,20 +2997,14 @@ async def acp_session_new(
     Optionally specify a session name, agent type, tags, and MCP server configs.
     """
     _assert_workspace_admission_open(user, payload.workspace_id)
-    # Quota check: max concurrent sessions per user
-    try:
-        store = await get_acp_session_store()
-        quota_error = await store.check_session_quota(int(user.id))
-        if quota_error:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=quota_error,
-            )
-    except HTTPException:
-        raise
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("Session quota check failed (non-blocking): {}", exc)
+    async with admit_acp_sessions(get_acp_session_store, int(user.id)) as (store, token):
+        return await _create_admitted_session(payload, user, store, token)
 
+
+async def _create_admitted_session(
+    payload: ACPSessionNewRequest, user: User, store: ACPSessionStore, token: str,
+) -> ACPSessionNewResponse:
+    """Allocate the runner only after obtaining durable capacity."""
     # Generate session name if not provided
     session_name = payload.name or _generate_session_name(payload.cwd)
     runtime_policy_service = get_acp_runtime_policy_service()
@@ -3023,6 +3018,7 @@ async def acp_session_new(
 
     try:
         client = await get_runner_client()
+        await store.require_pending_slot(int(user.id), token)
         create_session_params = set(inspect.signature(client.create_session).parameters.keys())
         create_session_kwargs: dict[str, Any] = {}
         if payload.agent_type is not None and "agent_type" in create_session_params:
@@ -3050,53 +3046,52 @@ async def acp_session_new(
             detail="Failed to create ACP session",
         ) from exc
 
-    sandbox_meta = None
     try:
-        if hasattr(client, "get_session_metadata"):
-            try:
-                sandbox_meta = await client.get_session_metadata(session_id, user_id=user.id)
-            except TypeError:
-                sandbox_meta = await client.get_session_metadata(session_id)
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         sandbox_meta = None
-
-    resolved_agent_type = payload.agent_type
-    if resolved_agent_type is None:
         try:
-            _, default_agent = await _get_available_agents()
-            resolved_agent_type = default_agent
+            if hasattr(client, "get_session_metadata"):
+                try:
+                    sandbox_meta = await client.get_session_metadata(session_id, user_id=user.id)
+                except TypeError:
+                    sandbox_meta = await client.get_session_metadata(session_id)
         except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            resolved_agent_type = "custom"
-    resolved_persona_id = payload.persona_id
-    resolved_workspace_id = payload.workspace_id
-    resolved_workspace_group_id = payload.workspace_group_id
-    resolved_scope_snapshot_id = payload.scope_snapshot_id
-    resolved_sandbox_session_id = None
-    resolved_sandbox_run_id = None
-    if sandbox_meta:
-        resolved_persona_id = resolved_persona_id or sandbox_meta.get("persona_id")
-        resolved_workspace_id = resolved_workspace_id or sandbox_meta.get("workspace_id")
-        resolved_workspace_group_id = resolved_workspace_group_id or sandbox_meta.get("workspace_group_id")
-        resolved_scope_snapshot_id = resolved_scope_snapshot_id or sandbox_meta.get("scope_snapshot_id")
-        resolved_sandbox_session_id = sandbox_meta.get("sandbox_session_id")
-        resolved_sandbox_run_id = sandbox_meta.get("sandbox_run_id")
+            sandbox_meta = None
 
-    # Resolve model from agent registry for cost tracking
-    resolved_model: str | None = None
-    try:
-        from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import get_agent_registry
-        _reg = get_agent_registry()
-        _agent_entry = _reg.get_entry(resolved_agent_type or "custom")
-        if _agent_entry is not None:
-            resolved_model = _agent_entry.model or _agent_entry.mcp_llm_model
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        pass
+        resolved_agent_type = payload.agent_type
+        if resolved_agent_type is None:
+            try:
+                _, default_agent = await _get_available_agents()
+                resolved_agent_type = default_agent
+            except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                resolved_agent_type = "custom"
+        resolved_persona_id = payload.persona_id
+        resolved_workspace_id = payload.workspace_id
+        resolved_workspace_group_id = payload.workspace_group_id
+        resolved_scope_snapshot_id = payload.scope_snapshot_id
+        resolved_sandbox_session_id = None
+        resolved_sandbox_run_id = None
+        if sandbox_meta:
+            resolved_persona_id = resolved_persona_id or sandbox_meta.get("persona_id")
+            resolved_workspace_id = resolved_workspace_id or sandbox_meta.get("workspace_id")
+            resolved_workspace_group_id = resolved_workspace_group_id or sandbox_meta.get("workspace_group_id")
+            resolved_scope_snapshot_id = resolved_scope_snapshot_id or sandbox_meta.get("scope_snapshot_id")
+            resolved_sandbox_session_id = sandbox_meta.get("sandbox_session_id")
+            resolved_sandbox_run_id = sandbox_meta.get("sandbox_run_id")
 
-    # Persist session metadata and emit SSE event
-    persisted_record = None
-    try:
-        store = await get_acp_session_store()
+        # Resolve model from agent registry for cost tracking
+        resolved_model: str | None = None
+        try:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.agent_registry import get_agent_registry
+            _reg = get_agent_registry()
+            _agent_entry = _reg.get_entry(resolved_agent_type or "custom")
+            if _agent_entry is not None:
+                resolved_model = _agent_entry.model or _agent_entry.mcp_llm_model
+        except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            pass
+
+        # Convert the reservation to a session before emitting any event.
         persisted_record = await store.register_session(
+            reservation_id=token,
             session_id=session_id,
             user_id=int(user.id),
             agent_type=resolved_agent_type or "custom",
@@ -3112,41 +3107,60 @@ async def acp_session_new(
             sandbox_run_id=resolved_sandbox_run_id,
             model=resolved_model,
         )
-        if persisted_record is not None:
-            try:
-                persisted_record = await _build_initial_runtime_policy_snapshot(
-                    session_store=store,
-                    session_record=persisted_record,
-                    user_id=int(user.id),
-                    runtime_policy_service=runtime_policy_service,
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Failed to build initial ACP runtime policy snapshot for {}: {}",
-                    session_id,
-                    exc,
-                )
-                persisted_record = await store.update_policy_snapshot_state(
-                    session_id,
-                    policy_snapshot_version=None,
-                    policy_snapshot_fingerprint=None,
-                    policy_snapshot_refreshed_at=None,
-                    policy_summary=None,
-                    policy_provenance_summary=None,
-                    policy_refresh_error=str(exc),
-                )
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        logger.warning("Failed to persist ACP session metadata for {}", session_id)
+    except (Exception, asyncio.CancelledError) as exc:
+        try:
+            await asyncio.shield(client.close_session(session_id))
+        except Exception:
+            logger.warning("Failed to close unregistered ACP session")
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise HTTPException(status_code=503, detail="Failed to register ACP session") from exc
+
     try:
-        from tldw_Server_API.app.api.v1.endpoints.admin.admin_events_stream import emit_admin_event
-        await emit_admin_event("acp_session_created", {
-            "session_id": session_id,
-            "user_id": int(user.id),
-            "agent_type": resolved_agent_type or "custom",
-            "name": session_name,
-        }, category="acp")
-    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        pass
+        try:
+            if persisted_record is not None:
+                try:
+                    persisted_record = await _build_initial_runtime_policy_snapshot(
+                        session_store=store,
+                        session_record=persisted_record,
+                        user_id=int(user.id),
+                        runtime_policy_service=runtime_policy_service,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to build initial ACP runtime policy snapshot for {}: {}",
+                        session_id,
+                        exc,
+                    )
+                    persisted_record = await store.update_policy_snapshot_state(
+                        session_id,
+                        policy_snapshot_version=None,
+                        policy_snapshot_fingerprint=None,
+                        policy_snapshot_refreshed_at=None,
+                        policy_summary=None,
+                        policy_provenance_summary=None,
+                        policy_refresh_error=str(exc),
+                    )
+        except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            logger.warning("Failed to persist ACP session metadata for {}", session_id)
+        try:
+            from tldw_Server_API.app.api.v1.endpoints.admin.admin_events_stream import emit_admin_event
+            await emit_admin_event("acp_session_created", {
+                "session_id": session_id,
+                "user_id": int(user.id),
+                "agent_type": resolved_agent_type or "custom",
+                "name": session_name,
+            }, category="acp")
+        except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+            pass
+    except asyncio.CancelledError:
+        # The caller never received the new ID. Keep counting it if the runner refuses to close.
+        try:
+            await asyncio.shield(client.close_session(session_id))
+            await asyncio.shield(store.close_session(session_id))
+        except Exception:
+            logger.warning("Unable to retire cancelled ACP session")
+        raise
     _acp_record_audit_event(
         action="session_created",
         user_id=int(user.id),
@@ -4181,6 +4195,16 @@ async def acp_session_fork(
     ):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="fork_not_resumable")
 
+    async with admit_acp_sessions(get_acp_session_store, int(user.id)) as (store, token):
+        return await _fork_admitted_session(client, store, source, payload, user, token)
+
+
+async def _fork_admitted_session(
+    client: Any, store: ACPSessionStore, source: SessionRecord, payload: ACPSessionForkRequest,
+    user: User, token: str,
+) -> ACPSessionForkResponse:
+    """Bind a fork's reservation in the transaction that copies the transcript."""
+    session_id = source.session_id
     create_session_params = set(inspect.signature(client.create_session).parameters.keys())
     create_session_kwargs: dict[str, Any] = {}
     if source.agent_type and "agent_type" in create_session_params:
@@ -4212,6 +4236,7 @@ async def acp_session_fork(
 
     try:
         forked = await store.fork_session(
+            reservation_id=token,
             source_session_id=session_id,
             new_session_id=new_session_id,
             message_index=payload.message_index,
