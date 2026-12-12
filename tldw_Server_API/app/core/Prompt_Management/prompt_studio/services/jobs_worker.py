@@ -336,6 +336,7 @@ def _build_worker_config(*, worker_id: str, queue: str) -> WorkerConfig:
         domain=_PROMPT_STUDIO_DOMAIN,
         queue=queue,
         worker_id=worker_id,
+        guard_reject_delay_seconds=2,
         lease_seconds=lease_seconds,
         renew_jitter_seconds=renew_jitter_seconds,
         renew_threshold_seconds=renew_threshold_seconds,

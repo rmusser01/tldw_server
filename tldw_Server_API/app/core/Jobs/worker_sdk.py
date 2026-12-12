@@ -292,6 +292,7 @@ class WorkerConfig:
     completion_callback_timeout_seconds: float = 30.0
     completion_callback_max_detached_tasks: int = 32
     bind_completion_token: bool = False
+    guard_reject_delay_seconds: int = 0
 
 
 class WorkerSDK:
@@ -939,6 +940,7 @@ class WorkerSDK:
                                 lease_id=lease_id_str,
                                 reason="guard_reject",
                                 enforce=enforce,
+                                delay_seconds=self.cfg.guard_reject_delay_seconds,
                             )
                         except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as exc:
                             logger.debug("Release job failed for {}: {}", job_id, exc)

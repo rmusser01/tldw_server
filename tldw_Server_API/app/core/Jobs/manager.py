@@ -9471,12 +9471,19 @@ class JobManager:
         lease_id: str | None = None,
         reason: str | None = None,
         enforce: bool | None = None,
+        delay_seconds: int = 0,
     ) -> bool:
-        """Release a processing job back to queued without retry penalties."""
+        """Release without consuming a retry; a delay requires the current live lease."""
+        if delay_seconds:
+            enforce = True
         if enforce is None:
             enforce = self._should_enforce_ack()
         if enforce and (not worker_id or not lease_id):
             return False
+        command = ReleaseJobCommand(
+            job_id=int(job_id), enforce=bool(enforce), worker_id=worker_id,
+            lease_id=lease_id, reason=reason, delay_seconds=delay_seconds,
+        )
         released_job: dict[str, Any] | None = None
         conn = self._connect()
         try:
@@ -9484,13 +9491,7 @@ class JobManager:
                 result = _postgres_release_job(
                     conn,
                     self._pg_cursor,
-                    command=ReleaseJobCommand(
-                        job_id=int(job_id),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        reason=reason,
-                    ),
+                    command=command,
                     clock=self._clock.now_utc,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 )
@@ -9504,13 +9505,7 @@ class JobManager:
             else:
                 result = _sqlite_release_job(
                     conn,
-                    command=ReleaseJobCommand(
-                        job_id=int(job_id),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        reason=reason,
-                    ),
+                    command=command,
                     clock=self._clock.now_utc,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 )

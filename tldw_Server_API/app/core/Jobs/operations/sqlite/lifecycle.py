@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import (
@@ -106,24 +106,21 @@ _RENEW_SQL_VARIANTS = {
 }
 
 _RELEASE_SQL = (
-    "UPDATE jobs SET status = 'queued', available_at = NULL, leased_until = NULL, "
+    "UPDATE jobs SET status = 'queued', available_at = ?, leased_until = NULL, "
     "worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
     "completion_token = NULL, updated_at = DATETIME('now') "
     "WHERE id = ? AND status = 'processing'"
 )
-
 _RELEASE_ENFORCED_SQL = (
-    "UPDATE jobs SET status = 'queued', available_at = NULL, leased_until = NULL, "
-    "worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
-    "completion_token = NULL, updated_at = DATETIME('now') "
-    "WHERE id = ? AND status = 'processing' AND worker_id = ? AND lease_id = ?"
+    _RELEASE_SQL + " AND worker_id = ? AND lease_id = ?"
+    " AND (? = 0 OR JULIANDAY(leased_until) > JULIANDAY(?))"
 )
 
 _RELEASE_COUNTER_SQL = (
     "INSERT INTO job_counters(domain, queue, job_type, ready_count, scheduled_count, "
-    "processing_count, quarantined_count) VALUES(?, ?, ?, 1, 0, 0, 0) "
+    "processing_count, quarantined_count) VALUES(?, ?, ?, ?, ?, 0, 0) "
     "ON CONFLICT(domain, queue, job_type) DO UPDATE SET "
-    "ready_count = ready_count + 1, "
+    "ready_count = ready_count + excluded.ready_count, scheduled_count = scheduled_count + excluded.scheduled_count, "
     "processing_count = CASE WHEN processing_count > 0 THEN processing_count - 1 ELSE 0 END, "
     "updated_at = DATETIME('now')"
 )
@@ -410,7 +407,7 @@ def release_job(
     counters_enabled: bool,
     clock: Callable[[], datetime] | None = None,
 ) -> LifecycleResult:
-    """Release one processing SQLite job back to the ready queue."""
+    """Release one processing SQLite job back to the queue at its next eligible time."""
 
     from ..resource import resource_mutation
 
@@ -442,13 +439,18 @@ def release_job(
         ):
             return LifecycleResult.no_transition(NoTransitionReason.STALE_LEASE, row=current)
 
+        now_sql = available_at = None
+        if command.delay_seconds:
+            now = clock() if clock is not None else datetime.now(timezone.utc)
+            now_sql = _sqlite_timestamp(now)
+            available_at = _sqlite_timestamp(now + timedelta(seconds=command.delay_seconds))
         if command.enforce:
             changed = conn.execute(
                 _RELEASE_ENFORCED_SQL,
-                (command.job_id, command.worker_id, command.lease_id),
+                (available_at, command.job_id, command.worker_id, command.lease_id, command.delay_seconds, now_sql),
             )
         else:
-            changed = conn.execute(_RELEASE_SQL, (command.job_id,))
+            changed = conn.execute(_RELEASE_SQL, (available_at, command.job_id))
         if changed.rowcount != 1:
             return _classify_lifecycle_no_transition(
                 conn,
@@ -460,7 +462,10 @@ def release_job(
         if counters_enabled:
             conn.execute(
                 _RELEASE_COUNTER_SQL,
-                (current["domain"], current["queue"], current["job_type"]),
+                (
+                    current["domain"], current["queue"], current["job_type"],
+                    int(available_at is None), int(available_at is not None),
+                ),
             )
         row = conn.execute(
             (

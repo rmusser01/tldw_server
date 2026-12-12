@@ -137,30 +137,27 @@ _RENEW_SQL_VARIANTS = {
     ),
 }
 
-_RELEASE_SQL = (
-    "UPDATE jobs SET status = 'queued', available_at = NULL, leased_until = NULL, "
-    "worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
-    "completion_token = NULL, updated_at = NOW() "
-    "WHERE id = %s AND status = 'processing' "
-    "RETURNING id, domain, queue, job_type, status, available_at, leased_until, "
+_RELEASE_UPDATE = (
+    "UPDATE jobs SET status = 'queued', available_at = clock_timestamp() + %s * INTERVAL '1 second', "
+    "leased_until = NULL, worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
+    "completion_token = NULL, updated_at = NOW() WHERE id = %s AND status = 'processing'"
+)
+_RELEASE_RETURNING = (
+    " RETURNING id, domain, queue, job_type, status, available_at, leased_until, "
     "worker_id, lease_id, acquired_at, started_at, completion_token, updated_at"
 )
-
+_RELEASE_SQL = _RELEASE_UPDATE + _RELEASE_RETURNING
 _RELEASE_ENFORCED_SQL = (
-    "UPDATE jobs SET status = 'queued', available_at = NULL, leased_until = NULL, "
-    "worker_id = NULL, lease_id = NULL, acquired_at = NULL, started_at = NULL, "
-    "completion_token = NULL, updated_at = NOW() "
-    "WHERE id = %s AND status = 'processing' AND worker_id = %s AND lease_id = %s "
-    "RETURNING id, domain, queue, job_type, status, available_at, leased_until, "
-    "worker_id, lease_id, acquired_at, started_at, completion_token, updated_at"
+    _RELEASE_UPDATE + " AND worker_id = %s AND lease_id = %s"
+    " AND (%s = 0 OR leased_until > clock_timestamp())" + _RELEASE_RETURNING
 )
 
 _RELEASE_COUNTER_SQL = (
     "INSERT INTO job_counters(domain, queue, job_type, ready_count, scheduled_count, "
-    "processing_count, quarantined_count) VALUES(%s, %s, %s, 1, 0, 0, 0) "
+    "processing_count, quarantined_count) VALUES(%s, %s, %s, %s, %s, 0, 0) "
     "ON CONFLICT (domain, queue, job_type) DO UPDATE SET "
-    "ready_count = job_counters.ready_count + %s, "
-    "scheduled_count = job_counters.scheduled_count + %s, "
+    "ready_count = job_counters.ready_count + EXCLUDED.ready_count, "
+    "scheduled_count = job_counters.scheduled_count + EXCLUDED.scheduled_count, "
     "processing_count = GREATEST(job_counters.processing_count - 1, 0), "
     "updated_at = NOW()"
 )
@@ -350,7 +347,7 @@ def release_job(
     counters_enabled: bool,
     clock: Callable[[], datetime] | None = None,
 ) -> LifecycleResult:
-    """Release one processing Postgres job back to the ready queue."""
+    """Release one processing Postgres job back to the queue at its next eligible time."""
 
     from ..resource import resource_mutation
 
@@ -397,13 +394,14 @@ def release_job(
                     row=current,
                 )
 
+            delay = command.delay_seconds or None
             if command.enforce:
                 cur.execute(
                     _RELEASE_ENFORCED_SQL,
-                    (command.job_id, command.worker_id, command.lease_id),
+                    (delay, command.job_id, command.worker_id, command.lease_id, command.delay_seconds),
                 )
             else:
-                cur.execute(_RELEASE_SQL, (command.job_id,))
+                cur.execute(_RELEASE_SQL, (delay, command.job_id))
             row = cur.fetchone()
             if row is None:
                 return _classify_lifecycle_no_transition(
@@ -421,8 +419,8 @@ def release_job(
                         released["domain"],
                         released["queue"],
                         released["job_type"],
-                        1,
-                        0,
+                        int(delay is None),
+                        int(delay is not None),
                     ),
                 )
             return LifecycleResult.applied(row=released)
