@@ -27,6 +27,21 @@ from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.core.exceptions import ChatConfigurationError
 from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_REFUSAL_STATUS, PROVIDER_STREAM_ERROR_MESSAGES
+from tldw_Server_API.app.core.Logging.access_log_middleware import redact_access_log_path
+
+
+def _image_sensitive_path(path: str) -> bool:
+    # MCP envelopes can hold image arguments before trusted tool classification.
+    if any(
+        path == prefix or path.startswith(prefix + "/")
+        for prefix in ("/api/v1/mcp/tools/execute", "/api/v1/mcp/request", "/api/v1/mcp/ws")
+    ):
+        return True
+    return path in {
+        "/api/v1/research/image-sources",
+        "/api/v1/research/image-similar",
+        "/api/v1/research/image-identify",
+    } or path.startswith("/api/v1/research/image-staging/")
 
 
 def _get_request_id(request: Request) -> str:
@@ -61,16 +76,21 @@ async def global_unhandled_exception_handler(
         return await client_disconnect_handler(request, exc)
 
     request_id = _get_request_id(request)
-    logger.opt(exception=exc).error(
-        "Unhandled exception on {method} {path} (request_id={rid}): {exc}",
-        method=request.method,
-        path=request.url.path,
-        rid=request_id,
-        exc=exc,
-    )
+    sensitive = _image_sensitive_path(request.url.path)
+    if sensitive:
+        # No traceback: diagnostic locals can contain image data or bearer URLs.
+        logger.error("Unhandled image request exception")
+    else:
+        logger.opt(exception=exc).error(
+            "Unhandled exception on {method} {path} (request_id={rid}): {exc}",
+            method=request.method,
+            path=request.url.path,
+            rid=request_id,
+            exc=exc,
+        )
     return JSONResponse(
         status_code=500,
-        headers={"X-Request-ID": request_id},
+        headers={"X-Request-ID": request_id, **({"Cache-Control": "no-store"} if sensitive else {})},
         content={
             "error": {
                 "code": "internal_server_error",
@@ -87,15 +107,22 @@ async def client_disconnect_handler(
 ) -> JSONResponse:
     """Handler for client disconnect exceptions."""
     request_id = _get_request_id(request)
-    logger.debug(
-        "Client disconnected during {method} {path} (request_id={rid})",
-        method=request.method,
-        path=request.url.path,
-        rid=request_id,
-    )
+    sensitive = _image_sensitive_path(request.url.path)
+    if sensitive:
+        logger.debug("Client disconnected during image-capable request")
+    else:
+        logger.debug(
+            "Client disconnected during {method} {path} (request_id={rid})",
+            method=request.method,
+            path=redact_access_log_path(request.url.path),
+            rid=request_id,
+        )
     return JSONResponse(
         status_code=499,
-        headers={"X-Request-ID": request_id},
+        headers={
+            "X-Request-ID": request_id,
+            **({"Cache-Control": "no-store"} if sensitive else {}),
+        },
         content={
             "error": {
                 "code": "client_disconnected",

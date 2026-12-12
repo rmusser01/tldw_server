@@ -23,6 +23,9 @@ async def initialize_auth_runtime_services(
         await _warn_if_plan_limits_unenforced()
         _warn_if_llm_quotas_defeated()
         _validate_auth_rg_startup_guards(app)
+        from tldw_Server_API.app.services.startup_image_search import initialize_image_search
+
+        await initialize_image_search(app, db_pool)
         await _get_session_manager()  # warms the container's session_manager slot
         logger.info("App Startup: Session manager initialized")
 

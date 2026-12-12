@@ -303,6 +303,7 @@ class MediaItemProcessResult(BaseModel):
     error: Optional[str] = Field(None, description="Error message if status is 'Error'.")
     warnings: Optional[list[str]] = Field(None, description="List of warnings if status is 'Warning' or non-critical issues occurred.")
     # --- Persistence Specific (Null for /process-* endpoints) ---
+    original_file_id: int | None = Field(None, description="Numeric MediaFiles row ID for a durable original image.")
     db_id: Optional[int] = Field(None, description="Database ID if persisted, null otherwise.", json_schema_extra={"example": 456})
     db_message: Optional[str] = Field(None, description="Message related to database interaction.", json_schema_extra={"example": "Media added to database."})
     # --- General Message ---

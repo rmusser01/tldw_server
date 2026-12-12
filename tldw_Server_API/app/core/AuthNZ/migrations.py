@@ -6592,7 +6592,15 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
+        Migration(114, "Create transient image staging", migration_114_image_staging),
     ]
+
+
+def migration_114_image_staging(conn: sqlite3.Connection) -> None:
+    """Create the transient image staging tables in the AuthNZ database."""
+    from tldw_Server_API.app.core.DB_Management.image_search_staging import create_sqlite_staging_schema
+
+    create_sqlite_staging_schema(conn)
 
 
 def migration_113_mcp_permission_profile_revisions(conn: sqlite3.Connection) -> None:

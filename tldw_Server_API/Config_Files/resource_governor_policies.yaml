@@ -17,6 +17,15 @@ templates:
     fail_mode: fallback_memory  # acceptable local over-admission during outages
 
 policies:
+  image_search.requests:
+    requests: {rpm: 10, burst: 1.0}
+    scopes: [entity]
+    fail_mode: fail_closed
+  image_search.backend:
+    streams: {max_concurrent: 3, ttl_sec: 90}
+    scopes: [entity]
+    fail_mode: fail_closed
+
   # Core defaults for endpoints without explicit module-level policies.
   core.default: *core_policy
 

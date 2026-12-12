@@ -723,7 +723,7 @@ NetworkErrorClassification = Literal["timeout"]
 
 
 class NetworkError(Exception):
-    """Raised for sanitized transport failures, optionally with an HTTP status."""
+    """Raised for sanitized transport failures with optional outcome metadata."""
 
     def __init__(
         self,
@@ -731,6 +731,7 @@ class NetworkError(Exception):
         *,
         status_code: int | None = None,
         classification: NetworkErrorClassification | None = None,
+        request_not_sent: bool = False,
     ) -> None:
         if status_code is not None:
             if type(status_code) is not int:
@@ -739,8 +740,11 @@ class NetworkError(Exception):
                 raise ValueError("status_code must be a valid HTTP status")
         if classification not in (None, "timeout"):
             raise ValueError("Unsupported network error classification")
+        if type(request_not_sent) is not bool:
+            raise TypeError("request_not_sent must be a boolean")
         self.status_code = status_code
         self.classification = classification
+        self.request_not_sent = request_not_sent
         super().__init__(message)
 
 

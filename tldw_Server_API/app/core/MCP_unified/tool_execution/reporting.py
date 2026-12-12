@@ -22,7 +22,7 @@ from mcp_unified.tool_use_reporting.recorder import record_tool_use_safely
 from mcp_unified.tool_use_reporting.sanitization import sanitize_reason_code
 
 from ..protocol_types import GovernanceDeniedError, RequestContext
-from .hooks import ToolExecutionHooks
+from .hooks import ToolExecutionHooks, is_image_search_call
 
 
 def _safe_exception_family(exc: BaseException) -> str:
@@ -409,7 +409,8 @@ class ToolExecutionReporter:
         reason_code: str | None = None,
     ) -> None:
         """Emit a best-effort structured audit log for a completed tool execution."""
-
+        if is_image_search_call(tool_name, module_id):
+            arguments_hash = None
         try:
             error_type = _safe_exception_family(error) if error is not None else None
             safe_reason_code = sanitize_reason_code(reason_code)

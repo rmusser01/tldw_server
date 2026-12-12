@@ -3873,6 +3873,8 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
     intended as a bootstrap guardrail for Postgres deployments that have
     not yet run dedicated migrations for these tables.
     """
+    from tldw_Server_API.app.core.DB_Management.image_search_staging import create_postgres_staging_schema
+
     db_pool = pool or await get_db_pool()
     if getattr(db_pool, "pool", None) is None:
         return False
@@ -3885,6 +3887,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
             )
             for statement in native_quota_schema_statements(postgres=True):
                 await conn.execute(statement)
+            await create_postgres_staging_schema(conn)
             await ensure_postgres_session_last_activity(conn)
             await _ensure_users_email_change_columns(conn)
             await _ensure_account_lock_columns(conn)

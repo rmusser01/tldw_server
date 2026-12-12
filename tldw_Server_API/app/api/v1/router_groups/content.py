@@ -95,6 +95,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
     # RAG health and research discovery endpoints
     for discovery_spec in (
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.image_search",
+            log_name="image_search",
+            prefix=f"{API_V1_PREFIX}/research",
+            tags=("image-search",),
+            route_key="research",
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.rag_health",
             log_name="rag_health",
             tags=("rag-health",),

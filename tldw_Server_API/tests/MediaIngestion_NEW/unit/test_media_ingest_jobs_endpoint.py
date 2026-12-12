@@ -42,6 +42,18 @@ def media_ingest_jobs_client(monkeypatch, tmp_path):
         yield client
 
 
+def test_image_uploads_use_the_original_retention_endpoint(media_ingest_jobs_client):
+    response = media_ingest_jobs_client.post(
+        "/api/v1/media/ingest/jobs",
+        headers={"X-API-KEY": "test-api-key-12345"},
+        data={"media_type": "image", "keep_original_file": "true", "perform_analysis": "false"},
+        files={"files": ("original.png", b"image", "image/png")},
+    )
+
+    assert response.status_code == 422
+    assert "/api/v1/media/add" in response.json()["detail"]
+
+
 def test_submit_media_ingest_jobs_creates_one_job_per_item(
     media_ingest_jobs_client,
     monkeypatch,

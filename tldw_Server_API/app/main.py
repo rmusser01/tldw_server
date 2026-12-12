@@ -1290,32 +1290,36 @@ async def lifespan(app: FastAPI):
     from tldw_Server_API.app.services.lifespan_startup_sequence import (
         run_lifespan_startup_sequence,
     )
+    from tldw_Server_API.app.services.startup_image_search import close_image_search
 
-    startup_sequence_handles = await run_lifespan_startup_sequence(
-        app=app,
-        worker_runtime=worker_runtime,
-        module_file=__file__,
-        logger=logger,
-        readiness_state=READINESS_STATE,
-        shared_is_truthy=_shared_is_truthy,
-        route_enabled=route_enabled,
-        get_mcp_config=get_mcp_config,
-        validate_mcp_config=validate_mcp_config,
-        test_mode=_shared_is_explicit_pytest_runtime(),
-        run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
-        register_owned_job_poller=_register_owned_job_poller,
-        replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
-        startup_api_key_log_value=_startup_api_key_log_value,
-        startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
-        import_exceptions=_IMPORT_EXCEPTIONS,
-    )
+    try:
+        startup_sequence_handles = await run_lifespan_startup_sequence(
+            app=app,
+            worker_runtime=worker_runtime,
+            module_file=__file__,
+            logger=logger,
+            readiness_state=READINESS_STATE,
+            shared_is_truthy=_shared_is_truthy,
+            route_enabled=route_enabled,
+            get_mcp_config=get_mcp_config,
+            validate_mcp_config=validate_mcp_config,
+            test_mode=_shared_is_explicit_pytest_runtime(),
+            run_pg_rls_auto_ensure=_run_pg_rls_auto_ensure,
+            register_owned_job_poller=_register_owned_job_poller,
+            replace_owned_job_poller_inventory=_replace_owned_job_poller_inventory,
+            startup_api_key_log_value=_startup_api_key_log_value,
+            startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
+            import_exceptions=_IMPORT_EXCEPTIONS,
+        )
+        _run_startup_config_validation()
+    except BaseException:
+        await close_image_search(app)
+        raise
     heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
 
     # Note: Audit service now uses dependency injection
     # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
     logger.info("App Startup: Audit service available via dependency injection")
-
-    _run_startup_config_validation()
 
     try:
         from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot

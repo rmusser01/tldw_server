@@ -9,7 +9,7 @@ import hmac
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -45,6 +45,7 @@ from .canonical import (
     decode_canonical_json_object_or_none,
 )
 from .dependencies import ToolExecutionDependencies
+from .hooks import is_image_search_call
 from .models import (
     CanonicalJsonSnapshot,
     IdempotencyExecutionPolicy,
@@ -150,6 +151,109 @@ class ToolExecutionSecurity:
             for name, callback in callbacks.items()
             if callable(callback)
         }
+
+    def make_url_permission_check(
+        self,
+        *,
+        user_id: str | None,
+        session_id: str | None,
+        server_auth_scope: AuthenticatedExecutionScope | None = None,
+        policy_enabled: bool,
+        policy_targets: Mapping[str, Any] | None = None,
+    ) -> Callable[[str, str], Awaitable[str]] | None:
+        """Capture authenticated ingress scope and re-resolve policy for every URL.
+
+        This factory is called by server ingress, never with request JSON. The
+        resulting callable stays outside serializable transport metadata.
+        """
+        from mcp_unified.profiles.permission_rules import compile_permission_rules, evaluate_permission_rule_decision
+        from mcp_unified.profiles.subjects import extract_permission_rule_subjects
+
+        if not user_id:
+            return None
+        ingress_metadata: dict[str, Any] = {"mcp_policy_context_enabled": bool(policy_enabled)}
+        for key in ("group_id", "persona_id"):
+            target = (policy_targets or {}).get(key)
+            if type(target) in {str, int} and str(target).strip():
+                ingress_metadata[key] = target
+        trusted_context = RequestContext(
+            request_id="url-policy",
+            user_id=str(user_id),
+            session_id=session_id,
+            metadata=ingress_metadata,
+            server_auth_scope=server_auth_scope,
+        )
+        metadata = self._image_policy_metadata(trusted_context)
+
+        async def check_url(tool_name: str, url: str) -> str:
+            if tool_name not in {"web.image_sources", "web.image_similar", "web.image_identify"}:
+                return "deny"
+            try:
+                subjects = extract_permission_rule_subjects(tool_name, {"image_url": url})
+                policy = await self.dependencies.effective_policy_resolver.resolve_for_context(
+                    user_id=str(user_id),
+                    metadata=dict(metadata),
+                )
+                if not isinstance(policy, dict) or policy.get("resolution_error"):
+                    return "deny"
+                if not policy.get("enabled"):
+                    return "allow"
+                document = policy.get("resolved_policy_document")
+                if not isinstance(document, dict):
+                    return "deny"
+                rules = compile_permission_rules(document)
+                outcome = "allow"
+                for subject, value, argv in subjects:
+                    if subject != "domain":
+                        continue
+                    decision = evaluate_permission_rule_decision(rules, subject_type=subject, value=value, argv=argv)
+                    if not decision.matched_rules:
+                        continue
+                    if decision.outcome == "deny":
+                        return "deny"
+                    if decision.outcome == "ask":
+                        outcome = "ask"
+                if outcome != "ask":
+                    return outcome
+                if not policy.get("approval_policy_id") and not policy.get("approval_mode"):
+                    return "ask"
+                canonical = json.dumps(
+                    {
+                        "document": document,
+                        "sources": policy.get("sources"),
+                        "scope": metadata,
+                        "session_id": session_id,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                scope = {
+                    "domain_policy_fingerprint": hashlib.sha256(canonical.encode()).hexdigest(),
+                    "selected_assignment_id": policy.get("selected_assignment_id"),
+                }
+                approval = await self.dependencies.approval_evaluator.evaluate_tool_call(
+                    effective_policy=policy,
+                    tool_name=tool_name,
+                    tool_args={"url": url},
+                    context=trusted_context,
+                    tool_def=None,
+                    is_write=False,
+                    within_effective_policy=True,
+                    force_approval=True,
+                    approval_reason="domain_permission_required",
+                    scope_payload=scope,
+                )
+                return (
+                    "allow"
+                    if approval.get("status") == "allow" and approval.get("reason") == "active_approval"
+                    else "ask"
+                )
+            except Exception:  # noqa: BLE001 - arbitrary policy/store failures must deny without exposing URLs.
+                # Policy/store errors never grant access or expose source URLs.
+                return "deny"
+
+        return check_url
 
     def _prepare_callback(self, name: str, default: Callable[..., Any]) -> Callable[..., Any]:
         """Return a late-bound compatibility callback or the extracted default."""
@@ -385,6 +489,57 @@ class ToolExecutionSecurity:
         if not has_named_permission:
             return False
         return api_key_allows_fn(context, is_write=is_write)
+
+    async def _image_context_policy(
+        self, context: RequestContext, tool_name: str, *, is_write: bool = False
+    ) -> tuple[bool, dict[str, Any] | None]:
+        if not await self.has_tool_permission(context, tool_name, is_write=is_write):
+            return False, None
+        if not self.is_tool_allowed_by_context(tool_name, {}, context):
+            return False, None
+        policy = await self._resolve_effective_tool_policy(context, image_scope=True)
+        return self._is_tool_allowed_by_effective_policy(tool_name, {}, policy), policy
+
+    async def image_context_allowed(self, context: RequestContext, tool_name: str, *, is_write: bool = False) -> bool:
+        """Permission-only discovery check; never create or consume approvals."""
+        allowed, policy = await self._image_context_policy(context, tool_name, is_write=is_write)
+        return allowed and self.image_tool_rule(tool_name, policy) != "deny"
+
+    async def image_search_preflight(self, context: RequestContext, tool_name: str, arguments: dict[str, Any]) -> None:
+        """REST-only whole-call authority without requiring an enabled MCP surface."""
+        from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
+
+        allowed, policy = await self._image_context_policy(context, tool_name)
+        if not allowed:
+            raise ImageSearchError("permission_denied", "Image search operation is not permitted")
+        definition = {
+            "name": tool_name,
+            "metadata": {
+                "category": "web",
+                "readOnlyHint": True,
+                "uses_network": True,
+                "sensitive_image_arguments": True,
+            },
+        }
+        approval = await self._evaluate_runtime_approval(
+            effective_policy=policy,
+            tool_name=tool_name,
+            tool_args=arguments,
+            context=context,
+            tool_def=definition,
+            is_write=False,
+            within_effective_policy=True,
+        )
+        if approval.get("status") == "approval_required":
+            raise ImageSearchError("permission_required", "Image approval is unavailable")
+        if approval.get("status") != "allow":
+            raise ImageSearchError("permission_denied", "Image search operation is not permitted")
+        try:
+            await self._run_governance_preflight(
+                tool_name=tool_name, tool_args=arguments, tool_def=definition, context=context
+            )
+        except PermissionError:
+            raise ImageSearchError("permission_denied", "Image search operation is not permitted") from None
 
     def extract_allowed_tools(self, context: RequestContext) -> list[str] | None:
         """Extract allowed-tools list from request context metadata."""
@@ -626,6 +781,11 @@ class ToolExecutionSecurity:
         """
         if not isinstance(tool_args, dict):
             return tool_args
+        if getattr(module, "_SENSITIVE_IMAGE_ARGUMENTS", False) is True:
+            try:
+                return module.sanitize_input(tool_args)
+            except self._noncritical_exceptions:
+                raise InvalidParamsException("Invalid image search arguments") from None
         hardened_args = self.strip_forbidden_tool_argument_overrides(tool_args)
         # Duck-typed modules (fakes, federation shims) may not inherit the hook.
         declared = getattr(module, "verbatim_argument_keys", None)
@@ -1150,19 +1310,37 @@ class ToolExecutionSecurity:
             # Be forgiving on schema format errors
             return
 
-    async def _resolve_effective_tool_policy(self, context: RequestContext) -> dict[str, Any] | None:
+    @staticmethod
+    def _image_policy_metadata(context: RequestContext) -> dict[str, Any]:
+        """Project authenticated active scope into the host's policy resolver fields."""
+        metadata = dict(context.metadata)
+        scope = context.server_auth_scope
+        if scope is not None:
+            for key, active_id in (("org", scope.active_org_id), ("team", scope.active_team_id)):
+                metadata.pop(f"{key}_ids", None)
+                if active_id is None:
+                    metadata.pop(f"{key}_id", None)
+                else:
+                    metadata[f"{key}_id"] = active_id
+        return metadata
+
+    async def _resolve_effective_tool_policy(
+        self, context: RequestContext, *, image_scope: bool = False
+    ) -> dict[str, Any] | None:
         metadata = getattr(context, "metadata", None)
         if not isinstance(metadata, dict):
             return None
         if not _is_truthy(metadata.get("mcp_policy_context_enabled")):
             return None
-        cached = metadata.get("_mcp_effective_tool_policy")
+        scoped_image = image_scope and context.server_auth_scope is not None
+        cache_key = "_mcp_effective_image_policy" if scoped_image else "_mcp_effective_tool_policy"
+        cached = metadata.get(cache_key)
         if isinstance(cached, dict):
             return cached
         try:
             policy = await self.dependencies.effective_policy_resolver.resolve_for_context(
                 user_id=context.user_id,
-                metadata=metadata,
+                metadata=self._image_policy_metadata(context) if scoped_image else metadata,
             )
         except self._noncritical_exceptions as exc:
             logger.warning(
@@ -1178,7 +1356,7 @@ class ToolExecutionSecurity:
                 "resolution_error": "policy_resolution_failed",
             }
         if policy is not None:
-            metadata["_mcp_effective_tool_policy"] = policy
+            metadata[cache_key] = policy
         return policy
 
     def _is_tool_allowed_by_effective_policy(
@@ -1210,6 +1388,21 @@ class ToolExecutionSecurity:
             return True
         return any(matcher(tool_name, tool_args, pattern) for pattern in allowed_tools)
 
+    @staticmethod
+    def image_tool_rule(tool_name: str, policy: dict[str, Any] | None) -> str:
+        """Evaluate the image tool subject once, independently of its acquisition source."""
+        from mcp_unified.profiles.permission_rules import compile_permission_rules, evaluate_permission_rule_decision
+
+        if not policy or not policy.get("enabled"):
+            return "allow"
+        document = policy.get("resolved_policy_document") or policy.get("policy_document") or {}
+        try:
+            rules = compile_permission_rules(document)
+            decision = evaluate_permission_rule_decision(rules, subject_type="tool", value=tool_name)
+        except (TypeError, ValueError):
+            return "deny"
+        return decision.outcome if decision.matched_rules else "allow"
+
     async def _evaluate_runtime_approval(
         self,
         *,
@@ -1229,8 +1422,16 @@ class ToolExecutionSecurity:
             return {"status": "allow", "reason": "policy_disabled"}
         if str(policy.get("resolution_error") or "").strip():
             return {"status": "deny", "reason": "policy_unavailable"}
+        tool_rule = (
+            self.image_tool_rule(tool_name, policy) if is_image_search_call(tool_name, tool_def=tool_def) else "allow"
+        )
+        if tool_rule == "deny":
+            return {"status": "deny", "reason": "tool_permission_denied"}
+        if tool_rule == "ask":
+            force_approval = True
+            approval_reason = "tool_permission_required"
         try:
-            return await self.dependencies.approval_evaluator.evaluate_tool_call(
+            approval = await self.dependencies.approval_evaluator.evaluate_tool_call(
                 effective_policy=policy,
                 tool_name=tool_name,
                 tool_args=tool_args,
@@ -1242,12 +1443,17 @@ class ToolExecutionSecurity:
                 approval_reason=approval_reason,
                 scope_payload=scope_payload,
             )
+            if tool_rule == "ask" and approval.get("status") != "deny" and not (
+                approval.get("status") == "allow" and approval.get("reason") == "active_approval"
+            ):
+                return {"status": "approval_required", "approval": {"reason": "image_approval_unavailable"}}
+            return approval
         except self._noncritical_exceptions as exc:
             logger.debug(
                 "Failed to evaluate MCP Hub runtime approval error_type={error_type}",
                 error_type=_safe_exception_family(exc),
             )
-            if policy.get("approval_policy_id") is not None or policy.get("approval_mode"):
+            if tool_rule == "ask" or policy.get("approval_policy_id") is not None or policy.get("approval_mode"):
                 return {"status": "deny", "reason": "approval_unavailable"}
             return {"status": "allow" if within_effective_policy else "deny", "reason": "approval_not_configured"}
 
@@ -1717,11 +1923,26 @@ class ToolExecutionSecurity:
             return None
 
         try:
+            image_sensitive = is_image_search_call(tool_name, tool_def=tool_def)
+            if image_sensitive:
+                metadata = self._image_policy_metadata(context)
             decision = await service.validate_change(
                 surface="mcp_tool",
-                summary=(governance_summary or self._governance_summary)(tool_name, tool_args),
+                summary=(
+                    "Image search operation"
+                    if image_sensitive
+                    else (governance_summary or self._governance_summary)(tool_name, tool_args)
+                ),
                 category=category,
-                metadata=metadata,
+                metadata=(
+                    {
+                        key: metadata[key]
+                        for key in ("org_id", "team_id", "persona_id", "workspace_id")
+                        if key in metadata
+                    }
+                    if image_sensitive
+                    else metadata
+                ),
             )
             payload = (serialize_governance_decision or self._serialize_governance_decision)(decision)
             payload.setdefault("rollout_mode", rollout_mode)
@@ -1961,7 +2182,12 @@ class ToolExecutionSecurity:
             "resolve_effective_tool_policy",
             self._resolve_effective_tool_policy,
         )
-        effective_policy = await resolve_effective_tool_policy(context)
+        if context.server_auth_scope is not None and is_image_search_call(
+            tool_name, self.module_registry.get_module_id_for_tool(tool_name)
+        ):
+            effective_policy = await self._resolve_effective_tool_policy(context, image_scope=True)
+        else:
+            effective_policy = await resolve_effective_tool_policy(context)
 
         is_tool_allowed_by_effective_policy = self._prepare_callback(
             "is_tool_allowed_by_effective_policy",

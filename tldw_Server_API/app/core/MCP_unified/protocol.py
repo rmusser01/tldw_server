@@ -91,7 +91,12 @@ from .protocol_types import (
     _TrustedCompatClaimsSentinel as _TrustedCompatClaimsSentinel,
 )
 from .tool_execution import ToolExecutionCoordinator, ToolExecutionDependencies, ToolExecutionReporter
-from .tool_execution.hooks import ToolExecutionHooks
+from .tool_execution.hooks import (
+    ToolExecutionHooks,
+    is_image_search_call,
+    is_image_search_request,
+    safe_image_exception,
+)
 from .tool_execution.idempotency import IdempotencyManager, RedisError
 from .tool_execution.models import PreparedExecutionPolicy
 from .tool_execution.runtime import ToolExecutionRuntime
@@ -1287,6 +1292,7 @@ class MCPProtocol:
             return responses if responses else None
 
         raw_request_has_id = _mcp_request_has_id(request)
+        image_sensitive = is_image_search_request(request, self.module_registry)
 
         # Parse single request if dict
         if isinstance(request, dict):
@@ -1296,8 +1302,8 @@ class MCPProtocol:
                 req_id = _safe_jsonrpc_id(request.get("id")) if isinstance(request, dict) else None
                 return self._error_response(
                     ErrorCode.INVALID_REQUEST,
-                    f"Invalid request format: {str(e)}",
-                    req_id
+                    "Invalid image request format" if image_sensitive else f"Invalid request format: {str(e)}",
+                    req_id,
                 )
 
         is_notification = isinstance(request, MCPRequest) and request.id is None and not raw_request_has_id
@@ -1472,12 +1478,18 @@ class MCPProtocol:
                     result = await handler(request.params or {}, context)
                     span.set_attribute("mcp.status", "success")
                 except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as _span_e:
+                    if image_sensitive:
+                        span.set_attribute("mcp.status", "failure")
+                        raise safe_image_exception(_span_e) from None
                     sanitized = self._sanitize_exception_for_telemetry(_span_e)
                     span.set_attribute("mcp.status", "failure")
                     span.set_attribute("mcp.error_type", sanitized.__class__.__name__)
                     span.set_attribute("mcp.error_message", str(sanitized)[:200])
                     raise
                 except Exception as _span_e:
+                    if image_sensitive:
+                        span.set_attribute("mcp.status", "failure")
+                        raise safe_image_exception(_span_e) from None
                     sanitized = self._sanitize_exception_for_telemetry(_span_e)
                     span.set_attribute("mcp.status", "failure")
                     span.set_attribute("mcp.error_type", sanitized.__class__.__name__)
@@ -1522,13 +1534,17 @@ class MCPProtocol:
             # Notification: do not return a response
             if is_notification:
                 return None
-            return self._error_response(ErrorCode.INVALID_PARAMS, str(ive), request.id if isinstance(request, MCPRequest) else None)
+            return self._error_response(
+                ErrorCode.INVALID_PARAMS,
+                "Invalid image search arguments" if image_sensitive else str(ive),
+                request.id if isinstance(request, MCPRequest) else None,
+            )
         except PermissionError as perr:
             # Map policy/permission errors to AUTHORIZATION_ERROR
             if is_notification:
                 return None
             # Redact any secrets in message (defensive)
-            msg = self._mask_secrets(str(perr))
+            msg = "Image search permission denied" if image_sensitive else self._mask_secrets(str(perr))
             error_data = None
             if isinstance(perr, GovernanceDeniedError):
                 error_data = {"governance": dict(perr.governance or {})}
@@ -1542,8 +1558,8 @@ class MCPProtocol:
             )
         except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
             # Log error
-            masked = self._mask_secrets(str(e))
-            secret_redacted = bool(getattr(e, "_mcp_masked_secret", False)) or masked != str(e)
+            masked = "Image search failed" if image_sensitive else self._mask_secrets(str(e))
+            secret_redacted = image_sensitive or bool(getattr(e, "_mcp_masked_secret", False)) or masked != str(e)
             if secret_redacted:
                 log.error(  # noqa: TRY400 - avoid logging sanitized exception traceback.
                     f"MCP request failed: method={request.method}, error={masked}",
@@ -1576,8 +1592,8 @@ class MCPProtocol:
                 request.id if isinstance(request, MCPRequest) else None,
             )
         except Exception as e:
-            masked = self._mask_secrets(str(e))
-            secret_redacted = bool(getattr(e, "_mcp_masked_secret", False)) or masked != str(e)
+            masked = "Image search failed" if image_sensitive else self._mask_secrets(str(e))
+            secret_redacted = image_sensitive or bool(getattr(e, "_mcp_masked_secret", False)) or masked != str(e)
             if secret_redacted:
                 log.error(  # noqa: TRY400 - avoid logging sanitized exception traceback.
                     f"MCP request failed: method={request.method}, error={masked}",
@@ -2174,6 +2190,12 @@ class MCPProtocol:
                     if not await self._has_module_permission(context, module_id):
                         continue
                     module_tools = await module.get_tools()
+                    module_discovery_policy = discovery_policy
+                    if module_id == "image_search" and context.server_auth_scope is not None:
+                        image_policy = await self._tool_execution_security._resolve_effective_tool_policy(
+                            context, image_scope=True
+                        )
+                        module_discovery_policy = self._tool_discovery_policy(image_policy)
 
                     for tool in module_tools:
                         tool_copy = tool.copy()
@@ -2214,8 +2236,12 @@ class MCPProtocol:
                             else False
                         )
                         tool_copy["canExecute"] = can_execute and self._is_tool_allowed_by_effective_policy(
-                            name, None, discovery_policy
+                            name, None, module_discovery_policy
                         )
+                        if tool_copy["canExecute"] and is_image_search_call(name, module_id, tool_copy):
+                            tool_copy["canExecute"] = (
+                                self._tool_execution_security.image_tool_rule(name, module_discovery_policy) != "deny"
+                            )
                         tools.append(tool_copy)
                 except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
                     context.logger.exception(f"Error getting tools from module {module_id}: {e}")
@@ -2512,7 +2538,11 @@ class MCPProtocol:
                         module_tool_names[module_id] = cached_names
                     if not cached_names.intersection(catalog_filter):
                         continue
-                module_resources = await module.get_resources()
+                module_resources = (
+                    await module.get_resources_for_context(context)
+                    if module_id == "image_search"
+                    else await module.get_resources()
+                )
 
                 for resource in module_resources:
                     uri = resource.get("uri") if isinstance(resource, dict) else None

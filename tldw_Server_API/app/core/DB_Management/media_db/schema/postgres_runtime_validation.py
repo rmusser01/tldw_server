@@ -7,7 +7,10 @@ from typing import Any
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
-from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
+from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import (
+    postgres_fts_catalog_is_current,
+    postgres_fts_vector_expression,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
     _EXPECTED_MEDIA_COLUMNS,
@@ -471,12 +474,14 @@ def validate_postgres_owner_reopen(db: Any, conn: Any) -> None:
     ).scalar
     if pending:
         raise SchemaError("PostgreSQL scoped fields require schema-owner backfill")
+    ident = backend.escape_identifier
     for alias, table, columns in _FTS:
-        ident = backend.escape_identifier
-        text = " || ' ' || ".join(f"coalesce({ident(column)}, '')" for column in columns)
+        field = f"{alias}_tsv"
+        expected = postgres_fts_vector_expression(backend, field, columns)
+        # The fixed catalog names are escaped by the backend.
         stale = backend.execute(
-            f"SELECT EXISTS(SELECT 1 FROM {ident(table)} WHERE {ident(alias + '_tsv')} "
-            f"IS DISTINCT FROM to_tsvector('english', {text}))",  # nosec B608 -- Fixed schema table/columns are escaped by the actual backend.
+            f"SELECT EXISTS(SELECT 1 FROM {ident(table)} WHERE {ident(field)} "
+            f"IS DISTINCT FROM {expected})",  # nosec B608
             connection=conn,
         ).scalar
         if stale:

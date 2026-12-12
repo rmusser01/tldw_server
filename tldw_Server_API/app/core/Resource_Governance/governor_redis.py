@@ -69,6 +69,24 @@ class _FallbackToMemory(Exception):
     """Signal that Redis operations failed and fallback_memory should be used."""
 
 
+class _StrictAtomicUnavailable(Exception):
+    """A strict caller could not confirm shared Redis capacity."""
+
+
+def _valid_reservation_reply(reply: object) -> bool:
+    """Check the Lua reply before using it as evidence of admission or denial."""
+    if not isinstance(reply, (list, tuple)) or len(reply) != 2:
+        return False
+    allowed, retry_after = reply
+    return (
+        type(allowed) is int
+        and allowed in (0, 1)
+        and type(retry_after) is int
+        and retry_after >= 0
+        and (allowed == 0 or retry_after == 0)
+    )
+
+
 # RG's Redis client waits at most this long to connect, and for each reply (TASK-13882). It is
 # redis-py 8's default, set here so older releases the redis>=4.5.0 pin allows wait no longer.
 # socket_timeout and socket_connect_timeout options in REDIS_URL override it.
@@ -682,7 +700,9 @@ class RedisResourceGovernor(ResourceGovernor):
             except _RG_NONCRITICAL_EXCEPTIONS:
                 pass
 
-    async def _allow_requests_sliding_check_only(self, *, key: str, limit: int, window: int, units: int, now: float, fail_mode: str) -> tuple[bool, int, int]:
+    async def _allow_requests_sliding_check_only(
+        self, *, key: str, limit: int, window: int, units: int, now: float, fail_mode: str, strict_atomic: bool = False,
+    ) -> tuple[bool, int, int]:
         """Non-mutating check: returns (allowed, retry_after, current_count)."""
         try:
             count = await self._purge_and_count(key=key, now=now, window=window)
@@ -728,14 +748,20 @@ class RedisResourceGovernor(ResourceGovernor):
                         else:
                             ra = window
                     except _RG_NONCRITICAL_EXCEPTIONS:
+                        if strict_atomic:
+                            raise _StrictAtomicUnavailable from None
                         ra = window
             except _RG_NONCRITICAL_EXCEPTIONS:
                 # Fallback to conservative window; a lost script (NOSCRIPT after a restart) loads again next time
                 ra = window
                 self._tokens_lua_sha = None
+                if strict_atomic:
+                    raise _StrictAtomicUnavailable from None
             return False, int(ra), count
         except _RG_NONCRITICAL_EXCEPTIONS as exc:
             log_redis_failure(self._keys.ns, exc)
+            if strict_atomic:
+                raise _StrictAtomicUnavailable from None
             if fail_mode == "fallback_memory":
                 raise _FallbackToMemory from None
             if fail_mode == "fail_open":
@@ -984,6 +1010,7 @@ class RedisResourceGovernor(ResourceGovernor):
     async def check(self, req: RGRequest) -> RGDecision:
         # Use native logic for both real Redis and in-memory stub.
         policy_id = req.tags.get("policy_id") or "default"
+        strict_atomic = req.tags.get("strict_atomic") == "true"
         pol = self._get_policy(policy_id)
         daily_req = req  # Daily quotas charge original units; relief applies only to minute windows.
         req = dataclasses.replace(req, categories=clamp_token_units(pol, req.categories, capacity_includes_burst=False))
@@ -999,6 +1026,8 @@ class RedisResourceGovernor(ResourceGovernor):
                 is_stub = await self._is_stub_client()
                 if self._force_stub_rate():
                     is_stub = True
+                if strict_atomic and is_stub:
+                    raise _StrictAtomicUnavailable
                 with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                     logger.debug(
                         "RG check init: policy_id={pid} entity={ent} client={cls} is_stub={is_stub}",
@@ -1008,6 +1037,8 @@ class RedisResourceGovernor(ResourceGovernor):
                         is_stub=is_stub,
                     )
             except _RG_NONCRITICAL_EXCEPTIONS:
+                if strict_atomic:
+                    raise _StrictAtomicUnavailable from None
                 is_stub = True
                 client = None
 
@@ -1094,7 +1125,8 @@ class RedisResourceGovernor(ResourceGovernor):
                         for sc, ev in self._scope_pairs(pol, entity_scope, entity_value):
                             key = self._keys.win(policy_id, category, sc, ev)
                             ok, ra, _cnt = await self._allow_requests_sliding_check_only(
-                                key=key, limit=limit, window=window, units=units, now=now, fail_mode=cat_fail
+                                key=key, limit=limit, window=window, units=units, now=now, fail_mode=cat_fail,
+                                strict_atomic=strict_atomic,
                             )
                             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                                 logger.debug(
@@ -1172,7 +1204,8 @@ class RedisResourceGovernor(ResourceGovernor):
                         for sc, ev in self._scope_pairs(pol, entity_scope, entity_value):
                             key = self._keys.win(policy_id, category, sc, ev)
                             ok, ra, _cnt = await self._allow_requests_sliding_check_only(
-                                key=key, limit=limit_m, window=window, units=units_m, now=now, fail_mode=cat_fail
+                                key=key, limit=limit_m, window=window, units=units_m, now=now, fail_mode=cat_fail,
+                                strict_atomic=strict_atomic,
                             )
                             counts.append(int(_cnt))
                             allowed = allowed and ok
@@ -1228,6 +1261,8 @@ class RedisResourceGovernor(ResourceGovernor):
                                 active_real = int(await client.zcard(key))
                             except _RG_NONCRITICAL_EXCEPTIONS as exc:
                                 log_redis_failure(self._keys.ns, exc)
+                                if strict_atomic:
+                                    raise _StrictAtomicUnavailable from None
                                 if cat_fail == "fallback_memory":
                                     raise _FallbackToMemory from exc
                                 active_real = 0
@@ -1346,6 +1381,8 @@ class RedisResourceGovernor(ResourceGovernor):
                 details["smoothing_stub"] = True
             return RGDecision(allowed=overall_allowed, retry_after=(retry_after_overall or None), details=details)
 
+        except _StrictAtomicUnavailable:
+            return RGDecision(False, None, {"policy_id": policy_id, "reason": "unavailable"})
         except _FallbackToMemory:
             if fallback_allowed and self._stub_delegate is not None:
                 dec = await self._stub_delegate.check(daily_req)
@@ -1358,6 +1395,11 @@ class RedisResourceGovernor(ResourceGovernor):
             return RGDecision(allowed=True, retry_after=None, details={"policy_id": policy_id, "categories": {}})
 
     async def reserve(self, req: RGRequest, op_id: str | None = None) -> tuple[RGDecision, str | None]:
+        # Image search requires a confirmed shared reservation for each separate charge and lease.
+        strict_atomic = req.tags.get("strict_atomic") == "true"
+        unavailable = RGDecision(False, None, {"reason": "unavailable"})
+        if strict_atomic and (self._force_stub_rate() or not await self._is_real_redis()):
+            return unavailable, None
         # Use native logic for both real Redis and in-memory stub.
         self._maybe_evict_idle(self._time())
         client = await self._client_get()
@@ -1556,6 +1598,8 @@ class RedisResourceGovernor(ResourceGovernor):
             await self._maybe_test_purge_leases(policy_id=policy_id, now=self._time())
 
         dec = await self.check(req)
+        if strict_atomic and (dec.details or {}).get("fallback_memory"):
+            return unavailable, None
         if (dec.details or {}).get("fallback_memory") and self._stub_delegate is not None:
             dec_f, handle_f = await self._stub_delegate.reserve(req, op_id=op_id)
             if handle_f:
@@ -1739,6 +1783,8 @@ class RedisResourceGovernor(ResourceGovernor):
                     if sha:
                         client = await self._client_get()
                         res = await client.evalsha(sha, len(keys), *keys, now_f, len(keys), *argv)
+                        if strict_atomic and not _valid_reservation_reply(res):
+                            raise ValueError("Invalid Redis reservation reply")
                         ok = bool(res and int(res[0]) == 1)
                         if ok:
                             used_lua = True
@@ -1764,7 +1810,9 @@ class RedisResourceGovernor(ResourceGovernor):
             for _category, _sc, _ev, win_key, members in tmp_members:
                 with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                     await client.zrem(win_key, *members)
-        if not used_lua:
+        if not used_lua and not (strict_atomic and add_failed):
+            if strict_atomic and any(category in ("requests", "tokens") for category in req.categories):
+                return unavailable, None
             if await self._is_stub_client():
                 # Pre-check across all scopes/categories
                 for category, cfg in req.categories.items():
@@ -2001,6 +2049,8 @@ class RedisResourceGovernor(ResourceGovernor):
                         sha = await self._ensure_concurrency_reserve_lua()
                         if sha:
                             res = await client.evalsha(sha, len(keys), *keys, float(now), len(keys), *argv)
+                            if strict_atomic and not _valid_reservation_reply(res):
+                                raise ValueError("Invalid Redis reservation reply")
                             ok = bool(res and int(res[0]) == 1)
                             if ok:
                                 used_concurrency_lua = True
@@ -2024,6 +2074,8 @@ class RedisResourceGovernor(ResourceGovernor):
                                 await client.zrem(self._keys.lease(policy_id, category, sc, ev), *members)
 
                 if not used_concurrency_lua:
+                    if strict_atomic:
+                        return unavailable, None
                     active_by_scope: dict[tuple[str, str], int] = {}
                     for sc, ev in pairs:
                         key = self._keys.lease(policy_id, category, sc, ev)

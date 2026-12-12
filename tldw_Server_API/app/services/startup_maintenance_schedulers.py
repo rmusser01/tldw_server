@@ -9,6 +9,7 @@ import contextlib
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
@@ -57,6 +58,22 @@ def provide_maintenance_scheduler_worker_specs(
     """Return declarative specs for maintenance scheduler workers."""
 
     return (
+        WorkerSpec(
+            name="image_search_capabilities",
+            task_name="image_search_capabilities",
+            category="maintenance",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=lambda context: getattr(context.app.state, "image_search_service", None) is not None,
+            factory=_run_image_search_capabilities,
+        ),
+        WorkerSpec(
+            name="image_search_staging_sweeper",
+            task_name="image_search_staging_sweeper",
+            category="maintenance",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=lambda context: getattr(context.app.state, "image_search_staging", None) is not None,
+            factory=_run_image_search_staging_sweeper,
+        ),
         _maintenance_scheduler_spec(
             name="quality_eval_task",
             task_name="rag_quality_eval_scheduler",
@@ -82,9 +99,7 @@ def provide_maintenance_scheduler_worker_specs(
             category="maintenance",
             phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
             enabled=_env_enabled_predicate("INGESTION_SOURCES_CLEANUP_ENABLED"),
-            factory=lambda _context, stop_event: _run_ingestion_sources_cleanup_loop(
-                stop_event
-            ),
+            factory=lambda _context, stop_event: _run_ingestion_sources_cleanup_loop(stop_event),
         ),
         _maintenance_scheduler_spec(
             name="kanban_purge_scheduler",
@@ -119,6 +134,34 @@ async def _stop_kanban_retention_task(task: asyncio.Task) -> None:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
+
+
+async def _run_image_search_capabilities(context: WorkerLifecycleContext, stop_event: asyncio.Event) -> None:
+    """Use the existing worker lifecycle to refresh only expired provider facts."""
+    from tldw_Server_API.app.services.startup_image_search import refresh_image_search_capabilities
+
+    while not stop_event.is_set():
+        await refresh_image_search_capabilities(context.app)
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=60)
+        except TimeoutError:
+            continue
+
+
+async def _run_image_search_staging_sweeper(context: WorkerLifecycleContext, stop_event: asyncio.Event) -> None:
+    """Sweep at startup and each minute, independent of request cancellation."""
+    service = context.app.state.image_search_staging
+    while not stop_event.is_set():
+        try:
+            await service.sweep(datetime.now(timezone.utc))
+        except Exception:  # noqa: BLE001 - retain scheduled retries and never log private values
+            logger.warning("Image staging sweep remains pending")
+        if stop_event.is_set():
+            break
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=60)
+        except TimeoutError:
+            continue
 
 
 def _maintenance_scheduler_spec(

@@ -42,7 +42,7 @@ from .base import (
     UniqueConstraintError,
 )
 from .fts_translator import FTSQueryTranslator
-from .postgres_fts import postgres_fts_catalog_is_current, postgres_fts_trigger_body
+from .postgres_fts import postgres_fts_catalog_is_current, postgres_fts_trigger_body, postgres_fts_vector_expression
 from .query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
@@ -1200,8 +1200,7 @@ class PostgreSQLBackend(DatabaseBackend):
             field = f"{table_name}_tsv"
             table = ident(source_table)
             vector = ident(field)
-            joined = " || ' ' || ".join(f"coalesce({ident(column)}, '')" for column in columns)
-            expected = f"to_tsvector('english', {joined})"
+            expected = postgres_fts_vector_expression(self, field, columns)
             differs = f"{vector} IS DISTINCT FROM {expected}"
             with conn.cursor() as cursor:
                 if rebuild:

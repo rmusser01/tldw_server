@@ -293,6 +293,8 @@ TASK7_SERVICE_TAIL_SPEC_NAMES = {
     "outputs_purge_task",
     "kanban_activity_cleanup_scheduler",
     "ingestion_sources_cleanup",
+    "image_search_staging_sweeper",
+    "image_search_capabilities",
     "kanban_purge_scheduler",
     "files_export_gc_task",
     "notifications_prune_task",

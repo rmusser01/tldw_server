@@ -33,6 +33,7 @@ MODULE_RISK_TIERS: dict[str, tuple[str, str]] = {
     "external_federation": ("external_network", "Connect to external MCP servers."),
     "web_fetch": ("external_network", "Fetch bounded external web content."),
     "web_search": ("external_network", "Search configured external web providers."),
+    "image_search": ("external_network", "Search configured image providers with an authorized source image."),
     "web_research": ("external_network", "Compose bounded external search and fetch workflows."),
     "run_command": ("local_process", "Run configured local command families."),
     "sandbox": ("local_process", "Run code or workloads in configured sandboxes."),

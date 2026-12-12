@@ -45,6 +45,12 @@ async def start_heavy_initializations(
     """Run heavy startup inline or schedule it in the background."""
     handles = HeavyStartupHandles()
     if defer_heavy:
+        if getattr(app.state, "image_search_service", None) is not None:
+            from tldw_Server_API.app.core.MCP_unified import get_mcp_server
+
+            # Mounted MCP requests may initialize the server before deferred startup reaches it.
+            with suppress(_STARTUP_GUARD_EXCEPTIONS):
+                get_mcp_server().app_host = app
         bg_tasks = getattr(app.state, "bg_tasks", None)
         if bg_tasks is None:
             bg_tasks = {}
@@ -178,6 +184,7 @@ async def _init_mcp_server(app: Any, *, deferred: bool) -> Any | None:
         from tldw_Server_API.app.core.MCP_unified import get_mcp_server
 
         mcp_server = get_mcp_server()
+        mcp_server.app_host = app
         if not deferred:
             logger.info("App Startup: Initializing MCP Unified server...")
         await mcp_server.initialize()

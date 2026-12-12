@@ -1,4 +1,41 @@
 modules:
+  # Optional image research. Merge this entry separately if local command/file
+  # access below is not wanted. Configure a real v1 backend before enabling.
+  # See Docs/Development/REVERSE_IMAGE_SEARCH.md for policy and topology limits.
+  - id: image_search
+    enabled: false
+    name: Image Search
+    department: research
+    settings:
+      single_worker: true  # Only one serving worker/instance; otherwise use Redis.
+      private_submission: disabled
+      max_image_bytes: 3145728
+      max_image_pixels: 16000000
+      defaults: {sources: custom_local, similar: custom_local, identify: custom_local}
+      backends:
+        custom_local:
+          provider: custom_http
+          base_url: http://127.0.0.1:8090
+          credential_ref: env:CUSTOM_IMAGE_SEARCH_KEY
+          self_hosted: true
+          forwards_externally: false
+          allow_private_images: true
+          allowed_user_ids: []  # Deny until explicit user IDs/roles are granted.
+          allowed_roles: []
+          collection_scope: {kind: private, name: Shared image collection}
+          collection_credential_scoped: true  # Endpoint/key must really scope this collection.
+          operations: [sources, similar, identify]
+          max_results: 5
+          input_limits:
+            image_base64:
+              mime_types: [image/jpeg, image/png, image/webp]
+              max_image_bytes: 1048576
+              max_image_pixels: 4000000
+          options:
+            sources: {query: false, language: false}
+            similar: {query: true, language: false}
+            identify: {query: true, language: false}
+
   # Local file/workspace access. Enable only for deployments where MCP clients
   # should inspect or mutate configured local filesystem scopes.
   - id: filesystem

@@ -8,6 +8,115 @@ from typing import Any
 import pytest
 
 
+@pytest.mark.parametrize("outcome,status", [("deny", "denied"), ("ask", "approval_required")])
+def test_image_domain_policy_runtime_and_simulation(outcome, status):
+    from mcp_unified.gateway.policy_simulation import simulate_tool_call_policy
+    from mcp_unified.gateway.profile_runtime import ProfileAwareGatewayRuntime
+    from mcp_unified.gateway.runtime import GatewayPolicyDenied, GatewayRequestContext
+    from mcp_unified.profiles.store import InMemoryProfileStore
+
+    class Backend:
+        name, version = "test", "1"
+
+        async def call_tool(self, *args):
+            raise AssertionError("denied tool reached backend")
+
+    profile = _profile(
+        "images",
+        allowed_tools=["web.image_sources"],
+        permission_rules=[{"pattern": "WebFetch(blocked.example)", "outcome": outcome}],
+    )
+    arguments = {"image_url": "https://blocked.example/a.png"}
+    simulated = simulate_tool_call_policy(profile, "web.image_sources", arguments)
+    assert simulated["overall"]["status"] == status
+    runtime = ProfileAwareGatewayRuntime(
+        Backend(), profile_store=InMemoryProfileStore([profile]), default_profile_id="images"
+    )
+    with pytest.raises(GatewayPolicyDenied) as error:
+        asyncio.run(runtime.call_tool("web.image_sources", arguments, GatewayRequestContext(request_id="r")))
+    assert error.value.status == status
+    from mcp_unified.gateway.policy_explain import GatewayPolicyExplainService, PolicyExplainRequest
+
+    from tldw_Server_API.app.core.MCP_unified.tests.test_gateway_external_runtime import RecordingAuditStore
+
+    explanation = asyncio.run(
+        GatewayPolicyExplainService(
+            profile_resolver=lambda _: profile,
+            audit_store=RecordingAuditStore(),
+        ).explain_tool_call(
+            PolicyExplainRequest(profile_id="images", tool_name="web.image_sources", arguments=arguments)
+        )
+    )
+    assert explanation.runtime_status == status
+
+
+def test_image_domain_ask_requires_active_scoped_grant_and_bounds_subjects():
+    from mcp_unified.gateway.policy_simulation import simulate_tool_call_policy
+    from mcp_unified.policy_grants import InMemoryPolicyGrantStore
+
+    profile = _profile(
+        "images",
+        allowed_tools=["web.image_sources"],
+        permission_rules=[{"pattern": "WebFetch(ask.example)", "outcome": "ask"}],
+    )
+    grants = InMemoryPolicyGrantStore()
+    arguments = {"image_url": "https://ask.example/x"}
+    grants.create_grant(
+        profile_id="images",
+        grant_type="approval",
+        subject_type="domain",
+        value="ask.example",
+        session_id="s",
+        ttl_seconds=900,
+    )
+    assert (
+        simulate_tool_call_policy(profile, "web.image_sources", arguments, policy_grant_store=grants, session_id="s")[
+            "overall"
+        ]["status"]
+        == "allowed"
+    )
+    assert (
+        simulate_tool_call_policy(
+            profile, "web.image_sources", arguments, policy_grant_store=grants, session_id="other"
+        )["overall"]["status"]
+        == "approval_required"
+    )
+    oversized = simulate_tool_call_policy(
+        profile, "web.image_sources", {"image_url": "https://ask.example/" + "x" * 4096}
+    )
+    assert oversized["overall"]["status"] == "denied"
+
+
+def test_gateway_image_url_fails_before_unverified_backend_delegation():
+    from mcp_unified.gateway.profile_runtime import ProfileAwareGatewayRuntime
+    from mcp_unified.gateway.runtime import GatewayPolicyDenied, GatewayRequestContext
+    from mcp_unified.profiles.store import InMemoryProfileStore
+
+    class Backend:
+        name, version = "test", "1"
+        calls = 0
+
+        async def call_tool(self, *args):
+            self.calls += 1
+            return {}
+
+    backend = Backend()
+    profile = _profile("images", allowed_tools=["web.image_sources"])
+    runtime = ProfileAwareGatewayRuntime(
+        backend, profile_store=InMemoryProfileStore([profile]), default_profile_id="images"
+    )
+    with pytest.raises(GatewayPolicyDenied) as error:
+        asyncio.run(
+            runtime.call_tool(
+                "web.image_sources",
+                {"image_url": "https://public.example/a.png"},
+                GatewayRequestContext(request_id="r", metadata={"check_url": "allow"}),
+            )
+        )
+    assert error.value.reason_code == "unverified_url_permission_context"
+    assert backend.calls == 0
+
+
 def _profile(
     profile_id: str,
     *,

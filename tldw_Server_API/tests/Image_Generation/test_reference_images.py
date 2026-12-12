@@ -182,7 +182,7 @@ async def test_resolve_reference_image_rejects_cross_user_storage_path(media_db:
     )
     row = media_db.get_media_file(media_id, "original")
 
-    with pytest.raises(FileArtifactsValidationError, match="reference_image_invalid"):
+    with pytest.raises(FileArtifactsValidationError, match="reference_image_not_found"):
         await resolve_reference_image(media_db, user_id="777", file_id=row["id"], storage=storage)
 
 
