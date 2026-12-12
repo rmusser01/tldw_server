@@ -22,9 +22,7 @@ POSTGRES_SHARING_SCHEMA_STATEMENTS = [
             CONSTRAINT ck_shared_workspaces_scope_type
                 CHECK (share_scope_type IN ('team', 'org', 'token')),
             CONSTRAINT ck_shared_workspaces_access_level
-                CHECK (access_level IN ('view_chat', 'view_chat_add', 'full_edit')),
-            CONSTRAINT uq_shared_workspaces_scope
-                UNIQUE (workspace_id, owner_user_id, share_scope_type, share_scope_id)
+                CHECK (access_level IN ('view_chat', 'view_chat_add', 'full_edit'))
         )
         """,
         (),
@@ -117,14 +115,6 @@ POSTGRES_SHARING_SCHEMA_STATEMENTS = [
             CONSTRAINT uq_sharing_config_scope_key
                 UNIQUE (scope_type, scope_id, config_key)
         )
-        """,
-        (),
-    ),
-    (
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_sharing_config_global_key
-        ON sharing_config(scope_type, config_key)
-        WHERE scope_id IS NULL
         """,
         (),
     ),
@@ -307,11 +297,6 @@ required_constraints(table_name, constraint_name, definition_fragment) AS (
         ('shared_workspaces', 'shared_workspaces_created_by_fkey', 'foreignkey(created_by)'),
         ('shared_workspaces', 'ck_shared_workspaces_scope_type', NULL),
         ('shared_workspaces', 'ck_shared_workspaces_access_level', NULL),
-        (
-            'shared_workspaces',
-            'uq_shared_workspaces_scope',
-            'unique(workspace_id,owner_user_id,share_scope_type,share_scope_id)'
-        ),
         ('share_tokens', 'share_tokens_pkey', 'primarykey(id)'),
         ('share_tokens', 'share_tokens_token_hash_key', 'unique(token_hash)'),
         ('share_tokens', 'share_tokens_owner_user_id_fkey', 'foreignkey(owner_user_id)'),
@@ -366,6 +351,13 @@ required_indexes(
 ) AS (
     VALUES
         ('share_token_recipients', 'idx_share_token_recipients_token', 'token_id', FALSE, NULL),
+        (
+            'shared_workspaces',
+            'uq_shared_workspaces_scope',
+            'workspace_id,owner_user_id,share_scope_type,share_scope_id',
+            TRUE,
+            '((revoked_atISNULL)OR(share_scope_type=''token''::text))'
+        ),
         ('shared_workspaces', 'idx_shared_ws_owner', 'owner_user_id', FALSE, NULL),
         (
             'shared_workspaces',
@@ -390,7 +382,7 @@ required_indexes(
             'uq_sharing_config_global_key',
             'scope_type,config_key',
             TRUE,
-            'where(scope_idisnull)'
+            '(scope_idISNULL)'
         )
 ),
 index_catalog AS (
@@ -398,6 +390,8 @@ index_catalog AS (
         i.tablename,
         i.indexname,
         regexp_replace(lower(i.indexdef), '[[:space:]"]', '', 'g') AS definition,
+        -- Preserve quoted values such as 'token' when checking the predicate.
+        regexp_replace(pg_get_expr(x.indpred, x.indrelid), '[[:space:]]', '', 'g') AS predicate,
         x.indisvalid,
         x.indisready
     FROM pg_indexes i
@@ -539,19 +533,47 @@ sharing_schema_issues(issue) AS (
           AND i.indisready
           AND i.definition LIKE '%(' || r.key_fragment || ')%'
           AND (NOT r.is_unique OR i.definition LIKE 'createuniqueindex%')
-          AND (
-              (
-                  r.predicate_fragment IS NULL
-                  AND i.definition NOT LIKE '%where%'
-              )
-              OR i.definition LIKE '%' || r.predicate_fragment || '%'
-          )
+          AND i.predicate IS NOT DISTINCT FROM r.predicate_fragment
     )
 )
 SELECT DISTINCT issue
 FROM sharing_schema_issues
 ORDER BY issue
 """
+
+
+async def _upgrade_sharing_keys(connection: Any) -> None:
+    """Upgrade only the known all-history key. Keep token handles unique even after revocation."""
+    if await connection.fetchval("""
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'shared_workspaces'::regclass
+          AND conname = 'uq_shared_workspaces_scope'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (workspace_id, owner_user_id, share_scope_type, share_scope_id)'
+    """):
+        await connection.execute("ALTER TABLE shared_workspaces DROP CONSTRAINT uq_shared_workspaces_scope")
+    await connection.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_shared_workspaces_scope
+        ON shared_workspaces(workspace_id, owner_user_id, share_scope_type, share_scope_id)
+        WHERE revoked_at IS NULL OR share_scope_type = 'token'
+    """)
+    if not await connection.fetchval("SELECT to_regclass('uq_sharing_config_global_key') IS NOT NULL"):
+        await connection.execute("""
+            DELETE FROM sharing_config WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, ROW_NUMBER() OVER (
+                        PARTITION BY scope_type, config_key
+                        ORDER BY updated_at DESC NULLS LAST, id DESC
+                    ) AS position
+                    FROM sharing_config WHERE scope_id IS NULL
+                ) AS ranked WHERE position > 1
+            )
+        """)
+        await connection.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_sharing_config_global_key
+            ON sharing_config(scope_type, config_key)
+            WHERE scope_id IS NULL
+        """)
+
 
 async def apply_postgres_sharing_schema(pool: Any) -> None:
     """Apply every idempotent canonical sharing schema statement."""
@@ -563,6 +585,7 @@ async def apply_postgres_sharing_schema(pool: Any) -> None:
             )
             for sql, params in POSTGRES_SHARING_SCHEMA_STATEMENTS:
                 await connection.execute(sql, *params)
+            await _upgrade_sharing_keys(connection)
             await _repair_sharing_check(
                 connection,
                 "share_tokens",
