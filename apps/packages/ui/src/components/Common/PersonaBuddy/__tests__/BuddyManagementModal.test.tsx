@@ -88,6 +88,26 @@ const props = {
   onClose: vi.fn(),
   onApplied: vi.fn()
 }
+it("explains how to attach an avatar when the chat list is empty", async () => {
+  mocks.listChats.mockResolvedValue([])
+  mocks.listWorkspaces.mockResolvedValue({
+    items: [{ id: "ws", name: "Reading room" }]
+  })
+
+  render(<BuddyManagementModal {...props} />)
+
+  const message = await screen.findByText(
+    "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat."
+  )
+  expect(message).toHaveAttribute("role", "status")
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Scope" }), {
+    target: { value: "workspace" }
+  })
+  expect(screen.getByRole("combobox", { name: "Workspace" })).toHaveTextContent(
+    "Reading room"
+  )
+})
 it("Cancel does not attach the selected avatar or change a Persona", async () => {
   render(<BuddyManagementModal {...props} />)
   await screen.findByRole("option", { name: "Research" })
