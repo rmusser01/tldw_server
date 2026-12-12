@@ -307,6 +307,23 @@ def _project_alias_key(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
 
 
+_AUDIOBOOK_PROJECT_DDL = """
+CREATE TABLE IF NOT EXISTS audiobook_projects (
+    id {key} PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT,
+    project_id_checked_at TEXT,
+    settings_project_key TEXT,
+    title TEXT,
+    source_ref TEXT,
+    status TEXT,
+    settings_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
+"""
+
 # Reuse the partial-index predicate verbatim in the pending-owner lookup.
 _PENDING_AUDIOBOOK_PROJECT_ID = (
     "(project_id IS NULL OR project_id = '') AND settings_json IS NOT NULL AND settings_json <> '' "
@@ -1919,13 +1936,14 @@ class CollectionsDatabase:
         logs them and rebuilds. The pending-audiobook index also distinguishes a
         restored pre-upgrade snapshot that already had every required table.
         """
-        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge", "idx_audiobook_settings_id")
+        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge")
         table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
         index_placeholders = ", ".join("?" for _ in expected_indexes)
         rows = self._backend.execute(
             f"SELECT name FROM sqlite_master WHERE (type='table' AND name IN ({table_placeholders})) "  # nosec B608
             f"OR (type='index' AND name IN ({index_placeholders})) "
-            "OR (type='index' AND tbl_name='audiobook_projects' AND name='idx_audiobook_projects_pending_id')",
+            "OR (type='index' AND tbl_name='audiobook_projects' "
+            "AND name IN ('idx_audiobook_projects_pending_id', 'idx_audiobook_settings_id'))",
             (*_COLLECTIONS_REQUIRED_TABLES, *expected_indexes),
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1935,7 +1953,7 @@ class CollectionsDatabase:
         if not (
             found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
             and found.issuperset(expected_indexes)
-            and "idx_audiobook_projects_pending_id" in found
+            and {"idx_audiobook_projects_pending_id", "idx_audiobook_settings_id"} <= found
         ):
             return False
         # A warm adapter skips ensure_schema(), so it must inspect this file's
@@ -2610,21 +2628,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                settings_project_key TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="BIGSERIAL") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id BIGSERIAL PRIMARY KEY,
                 project_id BIGINT NOT NULL,
@@ -3030,21 +3034,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                settings_project_key TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="INTEGER") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id INTEGER PRIMARY KEY,
                 project_id INTEGER NOT NULL,
