@@ -145,7 +145,18 @@ class TTSRequest:
     backend: Optional[str] = None
     allow_fallback: bool = True
 
+    def local_audio_extra(self, key: str) -> Any:
+        """Use validated bytes only for the matching input. Keep wire extras unchanged."""
+        value = (self.extra_params or {}).get(key)
+        source = value.get("data_b64") if isinstance(value, dict) else value
+        cached = self._decoded_audio_extras.get(key)
+        if cached is not None and cached[0] is source:
+            return cached[1]
+        return value
+
     def __post_init__(self):
+        # Request-local state, excluded from dataclass construction and serialization.
+        self._decoded_audio_extras: dict[str, tuple[str, bytes]] = {}
         if self.supplied_fields is None:
             supplied_fields: set[str] = set()
             for name in (
