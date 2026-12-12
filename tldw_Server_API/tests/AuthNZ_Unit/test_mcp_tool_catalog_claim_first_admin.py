@@ -177,7 +177,7 @@ async def test_list_tool_catalogs_uses_membership_repo_for_team_scope(
 
     assert len(rows) == 1
     assert rows[0].id == 7
-    assert org_lookup_calls == [1]
+    assert org_lookup_calls == []
     assert team_lookup_calls == [1]
     assert service_calls == [
         {
@@ -255,3 +255,26 @@ async def test_list_tool_catalogs_membership_lookup_logs_are_sanitized(
     assert "1" not in rendered_logs
     assert "/private/" not in rendered_logs
     assert "exploded" not in rendered_logs
+
+
+@pytest.mark.asyncio
+async def test_global_catalog_discovery_does_not_load_memberships(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Authentication still runs, but the global query needs no tenant expansion."""
+    from unittest.mock import AsyncMock
+
+    orgs = AsyncMock(return_value=[])
+    teams = AsyncMock(return_value=[])
+    visible = AsyncMock(return_value=[])
+    monkeypatch.setattr(mcp_mod._orgs_teams, "list_org_memberships_for_user", orgs)
+    monkeypatch.setattr(mcp_mod._orgs_teams, "list_active_team_memberships_for_user", teams)
+    monkeypatch.setattr(mcp_mod.admin_tool_catalog_service, "list_visible_tool_catalogs", visible)
+    monkeypatch.setattr(mcp_mod, "_attach_api_key_metadata", AsyncMock(return_value={}))
+    auth = mcp_mod.McpAuthContext(
+        user=_make_token_data(roles=["user"]), principal=None, api_key_info=None, raw_api_key=None
+    )
+    await mcp_mod.list_tool_catalogs(
+        http_request=_make_request_with_principal(None), scope=" GLOBAL ", auth=auth, _guard=None, db=object()
+    )
+    assert visible.await_args.kwargs["scope_norm"] == "global"
+    orgs.assert_not_awaited()
+    teams.assert_not_awaited()
