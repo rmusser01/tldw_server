@@ -276,7 +276,11 @@ def _trash_outside_sync(chacha_db: CharactersRAGDB, note_id: str) -> int:
 def test_postgres_note_purge_publishes_an_id_only_tombstone_and_never_blocks(
     stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
 ) -> None:
-    """NL-06, decision 28 of #3101: a purged note Sync never saw is published by id; a blocked dataset takes none."""
+    """NL-06, decision 28 of #3101: a purged note Sync never saw is published by id.
+
+    A blocked dataset takes none then; since decision 35 the tombstone waits in
+    the outbox and is published once the conflict is resolved.
+    """
     _client, chacha_db, sync_service = stack
     version = _trash_outside_sync(chacha_db, "legacy-note")
 
@@ -301,6 +305,22 @@ def test_postgres_note_purge_publishes_an_id_only_tombstone_and_never_blocks(
     assert blocked == NotePurgeResult(purged=True, tombstone_published=False)
     assert chacha_db.get_note_by_id("blocked-note", include_deleted=True) is None
     assert _notes_log(sync_service) == [("tombstone", "legacy-note", "applied")]
+    # The first purge's record was published at once and is dropped; the blocked one waits.
+    assert _outbox(chacha_db) == [
+        ("notes.note", "legacy-note", "tombstone", "pending"),
+        ("notes.note", "blocked-note", "tombstone", "pending"),
+    ]
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(dropped=1, pending=1)
+
+    _resolve_blocker(sync_service)
+    assert _drain(chacha_db, sync_service) == SyncOutboxDrainResult(published=1)
+
+    assert _notes_log(sync_service) == [
+        ("tombstone", "legacy-note", "applied"),
+        ("tombstone", "blocked-note", "applied"),
+    ]
+    assert _object_state(sync_service, "notes.note", "blocked-note").deleted is True
+    assert _outbox(chacha_db) == []
 
 
 def test_postgres_chat_with_both_kinds_of_row_tombstones_only_the_published_ones(
