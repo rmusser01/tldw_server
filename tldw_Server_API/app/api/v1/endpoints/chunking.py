@@ -168,7 +168,10 @@ def _process_route_chunks(
             "max_size": meta["max_size"],
             "overlap": meta["overlap"],
         }
-        for key in ("token_count", "approximate", "paragraph_index", "paragraph_kind", "multi_level", "code_mode_used"):
+        for key in (
+            "token_count", "approximate", "paragraph_index", "paragraph_kind", "multi_level", "code_mode_used",
+            "engine", "requested_engine", "offsets_valid",
+        ):
             if meta.get(key) is not None:
                 public[key] = meta[key]
         if meta["adaptive_chunking_used"]:
