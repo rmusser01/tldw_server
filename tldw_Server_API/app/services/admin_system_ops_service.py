@@ -9,11 +9,12 @@ import os
 import secrets
 import stat
 import tempfile
-import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager, suppress
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,8 @@ from tldw_Server_API.app.core.Admin_Webhooks.producer import (
     build_incident_resolved_data,
     build_incident_updated_data,
 )
+from tldw_Server_API.app.core.exceptions import SystemOpsStoreUnavailable
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import exclusive_file_lock
 from tldw_Server_API.app.core.Utils.Utils import get_database_dir
 
 if TYPE_CHECKING:
@@ -80,22 +83,6 @@ _DIRECTORY_FSYNC_UNSUPPORTED_ERRNOS = frozenset(
     }
 )
 
-_SYSTEM_OPS_NONCRITICAL_EXCEPTIONS = (
-    AttributeError,
-    OSError,
-    RuntimeError,
-    TypeError,
-    ValueError,
-    json.JSONDecodeError,
-)
-
-try:
-    import fcntl  # type: ignore
-
-    _HAS_FCNTL = True
-except ImportError:
-    _HAS_FCNTL = False
-
 
 @contextmanager
 def _store_file_lock(
@@ -105,64 +92,19 @@ def _store_file_lock(
 ):
     active_store_path = store_path or _STORE_PATH
     lock_path = active_store_path.with_suffix(active_store_path.suffix + ".lock")
-    lock_fd = None
-    try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        start_time = time.time()
-        if _HAS_FCNTL:
-            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-            while True:
-                try:
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.time() - start_time > timeout:
-                        raise RuntimeError(f"Failed to acquire system ops lock within {timeout}s") from None
-                    time.sleep(0.05)
-        else:
-            while True:
-                try:
-                    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-                    break
-                except FileExistsError:
-                    try:
-                        lock_stat = os.stat(lock_path)
-                        if time.time() - lock_stat.st_mtime > timeout * 2:
-                            os.unlink(lock_path)
-                            continue
-                    except (OSError, FileNotFoundError):
-                        pass
-                    if time.time() - start_time > timeout:
-                        raise RuntimeError(f"Failed to acquire system ops lock within {timeout}s") from None
-                    time.sleep(0.05)
+    with exclusive_file_lock(lock_path, timeout=timeout, label="system ops"):
         yield
-    finally:
-        if lock_fd is not None:
-            if _HAS_FCNTL:
-                with suppress(_SYSTEM_OPS_NONCRITICAL_EXCEPTIONS):
-                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            with suppress(_SYSTEM_OPS_NONCRITICAL_EXCEPTIONS):
-                os.close(lock_fd)
-        if not _HAS_FCNTL:
-            with suppress(_SYSTEM_OPS_NONCRITICAL_EXCEPTIONS):
-                lock_path.unlink(missing_ok=True)
 
 
 @contextmanager
 def _locked_store(
     write: bool = False,
     *,
-    strict: bool = False,
     should_write: Callable[[], bool] | None = None,
 ):
+    """Load the same validated snapshot for reads and read-modify-write operations."""
     with _STORE_LOCK, _store_file_lock():
-        if strict or write:
-            store = _load_store_strict(_STORE_PATH)
-            defaults = _default_store()
-            for key, value in defaults.items():
-                store.setdefault(key, value)
-        else:
-            store = _load_store()
+        store = _load_store()
         yield store
         if write and (should_write is None or should_write()):
             _save_store(store)
@@ -494,7 +436,7 @@ def _read_store_strict(
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         raise ValueError("system ops store size limit is invalid")
 
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
@@ -558,32 +500,30 @@ def _load_store_strict(
     return _read_store_strict(path, max_bytes=max_bytes)[0]
 
 
-def _load_store() -> dict[str, Any]:
-    if not _STORE_PATH.exists():
-        return _default_store()
+def _load_store(path: Path | None = None) -> dict[str, Any]:
+    """Default only missing sections of a valid store, never a failed read."""
     try:
-        raw = _STORE_PATH.read_text(encoding="utf-8")
-        data = json.loads(raw) if raw.strip() else {}
-    except _SYSTEM_OPS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("System ops store unreadable: {}", exc)
-        return _default_store()
-    if not isinstance(data, dict):
-        return _default_store()
-    data.setdefault("maintenance", _default_store()["maintenance"])
-    data.setdefault("feature_flags", [])
-    data.setdefault("incidents", [])
-    data.setdefault("webhook_quarantined_events", [])
-    data.setdefault("incident_stakeholder_notification_commands", [])
-    data.setdefault("invitations", [])
-    data.setdefault("dependency_health_history", [])
-    data.setdefault("email_delivery_log", [])
-    data.setdefault("compliance_report_schedules", [])
-    data.setdefault("digest_preferences", [])
-    return data
+        data, _ = _read_store_strict(path or _STORE_PATH, allow_blank=False)
+        for key, default in _default_store().items():
+            value = data.setdefault(key, default)
+            if not isinstance(value, type(default)):
+                raise ValueError("Invalid system ops section")
+        state = data["maintenance"]
+        if type(state.get("enabled")) is not bool:
+            raise ValueError("Invalid maintenance state")
+        for key in ("allowlist_user_ids", "allowlist_emails"):
+            if not isinstance(state.get(key, []), list):
+                raise ValueError("Invalid maintenance allowlist")
+        return data
+    except (OSError, ValueError):
+        raise SystemOpsStoreUnavailable("System ops store unavailable") from None
 
 
 def _atomic_write_store(path: Path, store: dict[str, Any]) -> None:
-    publish_admin_file(path, json.dumps(store, indent=2, sort_keys=False).encode("utf-8"))
+    payload = json.dumps(store, indent=2, sort_keys=False).encode("utf-8")
+    if len(payload) > _STRICT_STORE_MAX_BYTES:
+        raise ValueError("system ops store exceeds size limit")
+    publish_admin_file(path, payload)
 
 
 def publish_admin_file(
@@ -769,6 +709,13 @@ def _normalize_feature_flag_record(value: Any) -> dict[str, Any]:
     return normalized
 
 
+@lru_cache(maxsize=1)
+def _maintenance_projection(path: Path, _version: tuple[int, ...]) -> dict[str, Any]:
+    """Cache only maintenance fields for one atomic publication, never the full store."""
+    state = _load_store(path)["maintenance"]
+    return {key: state[key] for key in _default_store()["maintenance"] if key in state}
+
+
 def get_maintenance_state(*, strict: bool = False) -> dict[str, Any]:
     """Read maintenance state, optionally refusing an unreadable or malformed snapshot."""
     if strict:
@@ -781,8 +728,17 @@ def get_maintenance_state(*, strict: bool = False) -> dict[str, Any]:
             if type(values) is not list or any(type(value) is not item_type for value in values):
                 raise ValueError("System ops maintenance allowlist is malformed")
         return state
-    with _locked_store() as store:
-        return dict(store["maintenance"])
+    # All writers publish by replacement. A concurrent reader sees a complete
+    # generation and the next stat observes the new identity, even at equal size.
+    path = _STORE_PATH
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return _default_store()["maintenance"]
+    except OSError:
+        raise SystemOpsStoreUnavailable("System ops store unavailable") from None
+    version = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_size)
+    return deepcopy(_maintenance_projection(path, version))
 
 
 def update_maintenance_state(
@@ -1074,7 +1030,7 @@ def _create_incident_store(
 ) -> None:
     """Persist one incident and its prepared marker in one locked write."""
 
-    with _locked_store(write=True, strict=preparation is not None) as store:
+    with _locked_store(write=True) as store:
         store.setdefault("incidents", []).append(incident)
         if producer is not None and preparation is not None:
             _append_pending_incident_marker(
@@ -1165,7 +1121,6 @@ def _update_incident_store(
 
     with _locked_store(
         write=True,
-        strict=preparation is not None,
         should_write=should_write,
     ) as store:
         incidents = store.get("incidents", [])
@@ -1313,7 +1268,7 @@ def _add_incident_event_store(
     """Persist one timeline event and its prepared marker atomically."""
 
     now = _now_iso()
-    with _locked_store(write=True, strict=preparation is not None) as store:
+    with _locked_store(write=True) as store:
         incidents = store.get("incidents", [])
         for index, incident in enumerate(incidents):
             if incident.get("id") != incident_id:
@@ -1452,7 +1407,7 @@ def _read_notify_command_state(
 ]:
     """Read one command replay or incident snapshot under the store lock."""
 
-    with _locked_store(strict=True) as store:
+    with _locked_store() as store:
         pending = _pending_notify_replay(
             store,
             producer=producer,
@@ -1492,7 +1447,6 @@ def _publish_notify_marker(
     published = [False]
     with _locked_store(
         write=True,
-        strict=True,
         should_write=lambda published=published: published[0],
     ) as store:
         pending = _pending_notify_replay(
@@ -1914,7 +1868,7 @@ def _read_stakeholder_notification_command(
     command_id: str,
     request_fingerprint: str,
 ) -> dict[str, Any]:
-    with _locked_store(strict=True) as store:
+    with _locked_store() as store:
         command = _find_stakeholder_notification_command(
             store,
             command_id=command_id,
@@ -1934,7 +1888,6 @@ def _claim_stakeholder_notification_recipient(
     changed = [False]
     with _locked_store(
         write=True,
-        strict=True,
         should_write=lambda changed=changed: changed[0],
     ) as store:
         command = _find_stakeholder_notification_command(
@@ -1964,7 +1917,7 @@ def _complete_stakeholder_notification_recipient(
 ) -> None:
     if status not in _STAKEHOLDER_NOTIFICATION_TERMINAL_STATUSES:
         raise ValueError("stakeholder notification terminal status is invalid")
-    with _locked_store(write=True, strict=True) as store:
+    with _locked_store(write=True) as store:
         command = _find_stakeholder_notification_command(
             store,
             command_id=command_id,
@@ -1988,7 +1941,7 @@ def _find_existing_stakeholder_notification_command(
     command_id: str,
     request_fingerprint: str,
 ) -> dict[str, Any] | None:
-    with _locked_store(strict=True) as store:
+    with _locked_store() as store:
         existing = _find_stakeholder_notification_command(
             store,
             command_id=command_id,
@@ -2014,7 +1967,6 @@ def _create_or_load_stakeholder_notification_command_sync(
     command: dict[str, Any] | None = None
     with _locked_store(
         write=True,
-        strict=True,
         should_write=lambda created=created: created[0],
     ) as store:
         command = _find_stakeholder_notification_command(
@@ -2737,7 +2689,7 @@ def _normalize_report_schedule(value: Any) -> dict[str, Any]:
 
 def list_report_schedules() -> list[dict[str, Any]]:
     """List all compliance report schedules."""
-    with _locked_store(strict=True) as store:
+    with _locked_store() as store:
         raw = list(store.get("compliance_report_schedules", []))
     schedules = []
     for item in raw:
@@ -2877,7 +2829,7 @@ def _report_schedule(store: dict[str, Any], schedule_id: str) -> dict[str, Any]:
 def list_due_report_schedule_ids() -> list[str]:
     """Find due intervals or expired workers with unfinished delivery."""
     now = _parse_iso(_now_iso())
-    with _locked_store(strict=True) as store:
+    with _locked_store() as store:
         return [
             schedule["id"] for schedule in store["compliance_report_schedules"]
             if schedule.get("enabled", True) and (

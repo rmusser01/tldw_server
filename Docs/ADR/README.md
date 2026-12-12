@@ -50,6 +50,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-014](014-evaluations-openai-compatible-schemas.md) | Accepted | Use separate request and response schemas with OpenAI-compatible response conventions. |
 | [ADR-015](015-evaluations-existing-evaluator-integration.md) | Accepted | Wrap existing evaluator modules instead of rewriting evaluator logic inside the API runner or endpoints. |
 | [ADR-016](016-acp-session-and-orchestration-persistence.md) | Accepted | Persist ACP shared operational state in `Databases/acp_sessions.db` and user orchestration state in per-user `orchestration.db` files. |
+| [ADR-301](301-operator-state-publication.md) | Proposed | Keep operator state in private atomic snapshots, coordinate writers with native locks and check the maintenance projection by file identity. |
 | [ADR-017](017-scoped-org-team-rbac-core-semantics.md) | Accepted | Use feature-flagged scoped Org/Team RBAC overlays with `require_active` default scope and denylist-filtered grants. |
 | [ADR-018](018-resource-governance-endpoint-policy-and-route-map.md) | Accepted | Use claim-first new-endpoint authorization with explicit Resource Governor applicability decisions, route-map ownership, DB/file route-map merge semantics, and request-ingress missing-policy denial. |
 | [ADR-019](019-security-request-edge-middleware.md) | Accepted | Own request-edge Security middleware in the Security module with path-scoped setup/docs/API behavior, always-installed request IDs and drain gate, and production-default security headers. |
