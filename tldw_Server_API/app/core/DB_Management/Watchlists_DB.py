@@ -6681,7 +6681,9 @@ class WatchlistsDatabase:
         since: str | None = None,
         until: str | None = None,
     ) -> dict[str, Any]:
-        """Aggregate onboarding telemetry counters, rates, and timing metrics for a window."""
+        """Summarize events in the inclusive window. Each conversion requires both stages
+        in the same session within that window. Stage counters count each stage independently.
+        """
         parsed_since = self._parse_iso_utc(since)
         parsed_until = self._parse_iso_utc(until)
         since_iso = parsed_since.isoformat() if parsed_since else None
@@ -6740,6 +6742,9 @@ class WatchlistsDatabase:
 
         opened_sessions = 0
         completed_sessions = 0
+        opened_and_completed_sessions = 0
+        completed_with_run = 0
+        completed_with_output = 0
         first_run_sessions = 0
         first_output_sessions = 0
         setup_durations: list[float] = []
@@ -6756,6 +6761,9 @@ class WatchlistsDatabase:
                 opened_sessions += 1
             if completed_at is not None:
                 completed_sessions += 1
+                opened_and_completed_sessions += opened_at is not None
+                completed_with_run += first_run_at is not None
+                completed_with_output += first_output_at is not None
             if first_run_at is not None:
                 first_run_sessions += 1
             if first_output_at is not None:
@@ -6776,15 +6784,15 @@ class WatchlistsDatabase:
 
         rates = {
             "setup_completion_rate": (
-                float(completed_sessions) / float(opened_sessions) if opened_sessions > 0 else 0.0
+                opened_and_completed_sessions / opened_sessions if opened_sessions > 0 else 0.0
             ),
             "first_run_success_rate": (
-                float(first_run_sessions) / float(completed_sessions)
+                completed_with_run / completed_sessions
                 if completed_sessions > 0
                 else 0.0
             ),
             "first_output_success_rate": (
-                float(first_output_sessions) / float(completed_sessions)
+                completed_with_output / completed_sessions
                 if completed_sessions > 0
                 else 0.0
             ),
