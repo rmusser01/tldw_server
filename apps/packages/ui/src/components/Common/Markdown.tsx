@@ -15,6 +15,11 @@ import { CodeBlock } from "./CodeBlock"
 import { CODE_BLOCK_GROUP_CLASS, CodeBlockToolbar } from "./CodeBlockToolbar"
 import { TableBlock } from "./TableBlock"
 import { ManagedMarkdownImage } from "./ManagedMarkdownImage"
+import {
+  acquireNoteAttachmentObjectUrl,
+  parseNoteAttachmentPath,
+  releaseNoteAttachmentObjectUrl
+} from "@/services/note-attachment-images"
 import { MermaidDiagramBlock } from "./MermaidDiagramBlock"
 import { preprocessLaTeX } from "@/utils/latex"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -691,7 +696,18 @@ const MARKDOWN_COMPONENTS: Components = {
     const isAllowed = !isExternal || allowExternalImages
     if (!resolvedSrc) return null
     if (managedAssetUuid) {
-      return <ManagedMarkdownImage assetUuid={managedAssetUuid} alt={alt || ""} />
+      return <ManagedMarkdownImage assetKey={managedAssetUuid} alt={alt || ""} />
+    }
+    const noteAttachmentPath = parseNoteAttachmentPath(resolvedSrc)
+    if (noteAttachmentPath) {
+      return (
+        <ManagedMarkdownImage
+          assetKey={noteAttachmentPath}
+          alt={alt || ""}
+          acquire={acquireNoteAttachmentObjectUrl}
+          release={releaseNoteAttachmentObjectUrl}
+        />
+      )
     }
     if (!isAllowed) {
       return (
