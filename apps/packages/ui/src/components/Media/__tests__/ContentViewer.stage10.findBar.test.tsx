@@ -1,7 +1,7 @@
 import React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ContentViewer,
   findInContentOffsets,
@@ -86,6 +86,69 @@ describe('ContentViewer stage 10 find helpers', () => {
     expect(getNextFindMatchIndex(0, 3, -1)).toBe(2)
     expect(getNextFindMatchIndex(2, 3, -1)).toBe(1)
     expect(getNextFindMatchIndex(1, 0, 1)).toBe(-1)
+  })
+})
+
+describe('ContentViewer find in rendered content (2026-12-11 review F7)', () => {
+  class FakeHighlight {
+    ranges: Range[]
+    constructor(...ranges: Range[]) {
+      this.ranges = ranges
+    }
+  }
+  let highlights: Map<string, FakeHighlight>
+
+  beforeEach(() => {
+    highlights = new Map()
+    vi.stubGlobal('Highlight', FakeHighlight)
+    vi.stubGlobal('CSS', Object.assign(Object.create(globalThis.CSS ?? null), { highlights }))
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const openFindAndType = async (query: string) => {
+    const user = userEvent.setup()
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })
+    )
+    await user.type(await screen.findByTestId('content-find-input'), query)
+    return user
+  }
+
+  it('highlights every rendered match and moves the active highlight with Next', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'Alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    const user = await openFindAndType('alpha')
+
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(2))
+    expect(highlights.get('media-find')!.ranges.map(String)).toEqual(['Alpha', 'alpha'])
+    expect(String(highlights.get('media-find-active')!.ranges[0])).toBe('Alpha')
+
+    await user.click(screen.getByTestId('content-find-next'))
+    await waitFor(() =>
+      expect(highlights.get('media-find-active')!.ranges[0].startOffset).toBe(11)
+    )
+  })
+
+  it('announces the match count politely', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    await openFindAndType('alpha')
+
+    expect(screen.getByTestId('content-find-count')).toHaveAttribute('aria-live', 'polite')
   })
 })
 
