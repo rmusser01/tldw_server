@@ -151,6 +151,24 @@ class PostgreSQLBackend(QueueBackend):
                     metadata JSONB
                 );
 
+                CREATE TABLE IF NOT EXISTS recurring_task_receipts (task_id TEXT PRIMARY KEY);
+                CREATE OR REPLACE FUNCTION scheduler_reserve_recurring_task() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    INSERT INTO recurring_task_receipts(task_id) VALUES (NEW.id);
+                    RETURN NEW;
+                END;
+                $$;
+                DO $$ BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_trigger WHERE tgrelid = 'tasks'::regclass AND tgname = 'reserve_recurring_task'
+                    ) THEN
+                        CREATE TRIGGER reserve_recurring_task BEFORE INSERT ON tasks
+                        FOR EACH ROW WHEN (NEW.id = NEW.metadata ->> 'recurring_task_id')
+                        EXECUTE FUNCTION scheduler_reserve_recurring_task();
+                    END IF;
+                END $$;
+
                 -- Partial indexes for efficient queries
                 CREATE INDEX IF NOT EXISTS idx_tasks_dequeue
                 ON tasks (queue_name, priority ASC, created_at) WHERE status = 'queued';
@@ -312,6 +330,9 @@ class PostgreSQLBackend(QueueBackend):
             for queue in {task.queue_name or self.config.default_queue_name for task in tasks}:
                 await self._notify_queue(conn, queue)
         return [canonical[t.idempotency_key] if t.idempotency_key is not None else t.id for t in tasks]
+
+    async def _has_occurrence_receipt(self, task_id: str) -> bool:
+        return bool(await self.fetchval("SELECT 1 FROM recurring_task_receipts WHERE task_id = $1", task_id))
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """

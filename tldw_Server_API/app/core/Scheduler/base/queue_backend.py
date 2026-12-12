@@ -3,11 +3,14 @@ Abstract base class for queue backends.
 Defines the interface that all backends must implement.
 """
 
+import sqlite3
+import uuid
 from abc import ABC, abstractmethod
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 from typing import Any, Optional
 
+from .exceptions import BackendError
 from .task import Task
 
 
@@ -49,6 +52,24 @@ class QueueBackend(ABC):
             DuplicateTaskError: If idempotency_key already exists
         """
         pass
+
+    async def _has_occurrence_receipt(self, task_id: str) -> bool:
+        """The memory backend retains tasks only for the lifetime of the queue."""
+        return await self.get_task(task_id) is not None
+
+    async def enqueue_occurrence(self, task: Task, occurrence_key: str) -> str:
+        """Resolve retry and concurrent receipt conflicts to the original task."""
+        task.id = str(uuid.uuid5(uuid.NAMESPACE_URL, occurrence_key))
+        task.metadata["recurring_task_id"] = task.id
+        if await self._has_occurrence_receipt(task.id):
+            return task.id
+        try:
+            # Native backends reserve NEW.id in the same transaction as the task.
+            return await self.enqueue(task)
+        except (sqlite3.IntegrityError, BackendError):
+            if await self._has_occurrence_receipt(task.id):
+                return task.id
+            raise
 
     @abstractmethod
     async def bulk_enqueue(self, tasks: list[Task]) -> list[str]:

@@ -278,6 +278,17 @@ class SQLiteBackend(QueueBackend):
             metadata TEXT
         );
 
+        -- Keep compact receipts across operator queue clearing. Both the receipt
+        -- and task roll back if the rest of this INSERT fails.
+        CREATE TABLE IF NOT EXISTS recurring_task_receipts (task_id TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS reserve_recurring_task BEFORE INSERT ON tasks
+        WHEN CASE WHEN json_valid(NEW.metadata) THEN NEW.id = json_extract(NEW.metadata, '$.recurring_task_id') END
+        BEGIN
+            SELECT RAISE(ABORT, 'recurring task already admitted')
+                WHERE EXISTS (SELECT 1 FROM recurring_task_receipts WHERE task_id = NEW.id);
+            INSERT INTO recurring_task_receipts(task_id) VALUES (NEW.id);
+        END;
+
         -- Schema version for migrations
         CREATE TABLE IF NOT EXISTS schema_version (
             version INTEGER PRIMARY KEY,
@@ -393,6 +404,9 @@ class SQLiteBackend(QueueBackend):
 
             # Return IDs of tasks (SQLite doesn't tell us which were ignored)
             return [task.id for task in tasks]
+
+    async def _has_occurrence_receipt(self, task_id: str) -> bool:
+        return bool(await self.fetchval("SELECT 1 FROM recurring_task_receipts WHERE task_id = ?", task_id))
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """
