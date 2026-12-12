@@ -2923,8 +2923,7 @@ class VNPlayRepository:
 
             scene_row = self.db.execute_query(
                 """
-                SELECT id,
-                       current_background_item_id,
+                SELECT current_background_item_id,
                        current_depth_item_id,
                        active_sprite_items_json
                 FROM vn_play_scene_state
@@ -2947,7 +2946,7 @@ class VNPlayRepository:
                     generated_file_ids=generated_file_ids,
                     item_to_file_id=item_to_file_id,
                     source_type="scene_state",
-                    source_id=int(scene_row["id"]),
+                    source_id=session_id,
                 )
         return blockers
 
