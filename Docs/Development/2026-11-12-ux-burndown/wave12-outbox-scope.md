@@ -193,7 +193,27 @@ The order is 12A first, because it is the contract the rest builds on. Then 12B,
   - `list_pending(owner_id, limit) -> list[SyncOutboxRow]` in sequence order, skipping `failed`. `SyncOutboxRow` is a `TypedDict` (dict access) with `seq`, `owner_id`, `domain`, `object_id`, `conversation_id`, `kind` (`create` or `tombstone`), `tombstone_payload` (a decoded dict, or `None`), `state`, `attempts`, `last_attempt_at`, `last_error_code` and `created_at`. The timestamps are ISO 8601 UTC text on both backends.
   - `has_pending(owner_id) -> bool`, `delete(seqs, *, kind=None) -> int` (rows deleted) and `record_attempt(seq, *, error_code, failed, kind=None) -> bool` (row found). A retryable attempt leaves the row pending and doesn't reopen a `failed` one.
   - **Added to the agreed interface: the optional `kind`.** A tombstone can upgrade a create between the drain's Sync commit and its outbox delete (the third commit). Then `delete(seqs)` would drop the tombstone. 12B should pass the kind it listed, e.g. `delete(create_seqs, kind="create")`, and the same for `record_attempt`. The kept row is then a tombstone whose object already has a live head, not a tombstone head. 12B has to tell the two apart, and not drop such a row as "already published".
-- 12B's drain: `drain_sync_outbox(db, *, user_id, sync_service, limit, source="sync_outbox") -> SyncOutboxDrainResult(published, dropped, failed, pending)`.
+- 12B's drain (`BE/core/Sync/v2/outbox.py`, as built): `drain_sync_outbox(db, *, user_id, sync_service, limit, source="sync_outbox") -> SyncOutboxDrainResult(published, dropped, failed, pending)`, unchanged.
+  - **What the caller passes.** `sync_service=None` means the lookup found no active profile, and the listed rows are dropped. A caller whose lookup *raised* must not call the drain, or the rows are lost. A service whose owner has no active default dataset (archived, or never bootstrapped) drops them too.
+  - **What it raises.** Only `CharactersRAGDBError`, when the outbox can't be listed. A Sync failure leaves the rows pending. A failure to delete or mark rows after the Sync commit is logged, and the next drain settles those rows. Callers still wrap it, since push and pull must never fail because of it.
+  - **The result** counts the rows this pass listed. `pending` is the row Sync couldn't take now plus every listed row after it. Rows beyond `limit` aren't counted, so use `has_pending` to ask whether more are waiting.
+  - **`last_error_code`.**
+    - Pending rows: `sync_projection_predecessor_unresolved` (blocked dataset), `sync_projection_busy`, `sync_adapter_deferred`, or the exception class name (an outage, or a row that couldn't be read). Only the row the pass stopped at counts an attempt.
+    - Failed rows: `sync_server_frontend_client_private_disabled`, `sync_domain_not_enrolled`, `unsupported_adapter_version`, the adapter's own code, `sync_object_history_not_applied`, or `sync_outbox_create_unsupported`.
+  - **What is never published:**
+    - a workspace chat or its messages (dropped);
+    - an object another dataset of the owner holds, or a message whose chat it holds (dropped, Q9);
+    - a tombstone row whose owner row is still live (dropped as stale).
+  - **A `notes.note` create** is marked failed (`sync_outbox_create_unsupported`). No Wave 12 writer enqueues one; Wave 12c adds its payload builder.
+  - **Tombstone rows (12E).**
+    - They publish their own stored payload, with the row's `conversation_id` as the envelope parent.
+    - Build them with `chat_payloads.message_tombstone_payload` and `conversation_tombstone_payload`, the payloads the delete routes send today. A note tombstone keeps the purge's `{"deleted_at", "reason"}`.
+    - Enqueue the tombstone in the delete's own transaction. The drain publishes it as the object's first revision when Sync never saw the object. If the log already holds it live, it publishes it on top of that applied state. If the log already holds the tombstone, it drops the row.
+  - **The payload builders** live in `BE/core/Sync/v2/chat_payloads.py`. The API modules keep `_conversation_sync_payload` and `_applied_message_object` as aliases.
+  - **`server_origin.py` additions:**
+    - `publish_unpublished_server_origin_objects` and `find_default_personal_dataset`;
+    - `applied_capture_refusal`;
+    - `SyncServerOriginRefusedError`, a `SyncStoreError` that `_record_applied_object` now raises for an adapter refusal. Its message is unchanged.
 
 **12A, schema and store (M).**
 - Files:
