@@ -14,7 +14,7 @@ import time
 import urllib.parse as _url
 import weakref
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -166,12 +166,11 @@ class SQLiteConnectionPool(ConnectionPool):
         """Create a new SQLite connection with optimal settings."""
         # Ensure database directory exists for file-backed DBs
         if not self._is_memory and _sqlite_allows_creation(self.db_path):
-            try:
+            # Directory creation is best effort. The actual open reports SQLite errors.
+            with suppress(OSError):
                 dbp = _sqlite_file_path_from_uri(self.db_path) if self._use_uri else Path(self.db_path)
                 if dbp and dbp.parent and not dbp.parent.exists():
                     dbp.parent.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                pass
 
         conn = sqlite3.connect(
             self.db_path,
