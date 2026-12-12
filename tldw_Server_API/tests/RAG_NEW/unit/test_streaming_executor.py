@@ -1209,3 +1209,44 @@ def test_generation_config_logs_config_load_failures(monkeypatch: pytest.MonkeyP
     assert config["model"] == "gpt-4o-mini"  # nosec B101
     assert any(name == "opt" for name, _ in events)  # nosec B101
     assert ("warning", "RAG streaming config load failed; using request/env defaults") in events  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["standard", "agentic"])
+async def test_environment_citation_floor_closes_oversized_stream(
+    monkeypatch: pytest.MonkeyPatch, strategy: str
+) -> None:
+    monkeypatch.setenv("RAG_GUARDRAILS_STRICT", "true")
+    closed = asyncio.Event()
+
+    async def retrieve(**kwargs: Any) -> UnifiedSearchResult:
+        return UnifiedSearchResult(
+            query=kwargs["query"], documents=[Document(id="one", content="Evidence.", metadata={})]
+        )
+
+    async def generate(context: Any, **kwargs: Any) -> None:
+        async def chunks():
+            try:
+                yield "Evidence."
+                context.metadata["claims_overlay"] = {"text": "private draft"}
+                yield "x" * 10001
+                pytest.fail("Oversized stream must stop at the verification limit")
+            finally:
+                closed.set()
+
+        context.stream_generator = chunks()
+
+    events = [
+        event
+        async for event in stream_rag_events(
+            resolved_request=_resolved_request(strategy),
+            retrieval_plan=_retrieval_plan(),
+            standard_pipeline=retrieve,
+            agentic_pipeline=retrieve,
+            extra_context={"generate_streaming_response": generate},
+        )
+    ]
+    assert closed.is_set()
+    assert events[-1]["code"] == "insufficient_evidence"
+    assert not events[-1]["output_emitted"]
+    assert not any(event["type"] in {"delta", "claims_overlay", "final_claims"} for event in events)
