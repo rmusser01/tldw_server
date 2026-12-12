@@ -486,11 +486,15 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               item.id === "sessionStatus"
                 ? "composer-session-status-chip"
                 : undefined;
+            // Character & scene has no Generation style, so its chip opens the Generation style window.
             const resolvedClick =
-              (item.id === "rolePlayIdentity" || item.id === "character") &&
-              rolePlayActions?.onOpenRolePlaySetup
-                ? rolePlayActions.onOpenRolePlaySetup
-                : item.onClick;
+              item.id === "rolePlayGenerationStyle"
+                ? (rolePlayActions?.onOpenGenerationStyle ??
+                  (() => setGenerationStyleOpen(true)))
+                : (item.id === "rolePlayIdentity" || item.id === "character") &&
+                    rolePlayActions?.onOpenRolePlaySetup
+                  ? rolePlayActions.onOpenRolePlaySetup
+                  : item.onClick;
             const titleText = item.value
               ? `${item.label}: ${item.value}`
               : item.label;

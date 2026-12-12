@@ -947,6 +947,18 @@
   "composer_modeCharacterActive": {
     "message": "Active: {{name}}"
   },
+  "composer_characterScene": {
+    "message": "Character & scene"
+  },
+  "composer_savedSetups": {
+    "message": "Saved setups"
+  },
+  "composer_discardSetupTitle": {
+    "message": "Discard unsaved changes?"
+  },
+  "composer_discardSetupHelp": {
+    "message": "Your character and scene changes will be discarded."
+  },
   "composer_rolePlaySetup": {
     "message": "Role-play setup"
   },

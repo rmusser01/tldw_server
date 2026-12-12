@@ -3003,23 +3003,10 @@ export const PlaygroundForm = ({
   const clearRolePlayIdentity = React.useCallback(() => {
     void applyAssistantSelection(null);
   }, [applyAssistantSelection]);
-  const resetRolePlayGenerationStyle = React.useCallback(
-    (
-      isCurrent: () => boolean = () => true,
-      settingsOperation?: ModelSettingsOperation
-    ) => {
-      const preset = getPresetByKey("balanced")
-      if (!preset || !isCurrent()) return false
-      if (settingsOperation) {
-        if (
-          !settingsOperation.write(() => updateChatModelSettings(preset.settings))
-        )
-          return false
-      } else updateChatModelSettings(preset.settings)
-      return isCurrent()
-    },
-    [updateChatModelSettings]
-  )
+  const resetRolePlayGenerationStyle = React.useCallback(() => {
+    const preset = getPresetByKey("balanced")
+    if (preset) updateChatModelSettings(preset.settings)
+  }, [updateChatModelSettings])
   const handleApplyRolePlaySetup = React.useCallback(
     async (
       original: RolePlaySetupApplyPayload,
@@ -3034,14 +3021,6 @@ export const PlaygroundForm = ({
         destination?.isCurrent() === true &&
         modelIsCurrent() &&
         context?.isCurrent?.() !== false
-      const preset = payload.resetGenerationStyle
-        ? getPresetByKey("balanced")
-        : payload.generationPresetKey
-          ? getPresetByKey(payload.generationPresetKey)
-          : undefined
-      const settings = {
-        ...(preset && preset.key !== "custom" ? preset.settings : {})
-      }
       const active = useStoreMessageOption.getState()
       const existingIdentity =
         resolvedAssistantSelection ??
@@ -3061,7 +3040,6 @@ export const PlaygroundForm = ({
             : payload.identitySelection ?? existingIdentity,
           {
             ...context,
-            settings,
             sceneSettings: payload.sceneSettings,
             onDestination: (next) => {
               modelIsCurrent = captureSelectedModelGuard()
@@ -3078,33 +3056,9 @@ export const PlaygroundForm = ({
         ))
       )
         return false
-      if (!isCurrent()) return false
-      if (payload.resetGenerationStyle) {
-        if (
-          !resetRolePlayGenerationStyle(isCurrent, destination?.settingsOperation)
-        )
-          return false
-      } else if (payload.generationPresetKey) {
-        const preset = getPresetByKey(payload.generationPresetKey)
-        if (preset && preset.key !== "custom") {
-          if (!isCurrent()) return false
-          if (
-            !destination?.settingsOperation?.write(() =>
-              updateChatModelSettings(preset.settings)
-            )
-          )
-            return false
-        }
-      }
       return isCurrent()
     },
-    [
-      resetRolePlayGenerationStyle,
-      applyAssistantSelection,
-      resolvedAssistantSelection,
-      selectedAssistant,
-      updateChatModelSettings
-    ]
+    [applyAssistantSelection, resolvedAssistantSelection, selectedAssistant]
   )
   const startupTemplateProgressRef = React.useRef<{
     leaseId: object
