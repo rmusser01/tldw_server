@@ -21,7 +21,21 @@ URL = "/api/v1/evaluations/propositions"
 
 
 @pytest.fixture
-async def client(monkeypatch, unified_service):
+def quota_threads(monkeypatch):
+    """Use an offline tokenizer for all mounted requests, including the cancellation case."""
+    threads = []
+
+    def encode(text):
+        threads.append(threading.get_ident())
+        return text.split()
+
+    encoder = SimpleNamespace(encode=encode)
+    monkeypatch.setitem(sys.modules, "tiktoken", SimpleNamespace(get_encoding=lambda _name: encoder))
+    return threads
+
+
+@pytest.fixture
+async def client(monkeypatch, unified_service, quota_threads):
     """Keep the production scoring path with an isolated service and a fresh admission decision."""
     app = FastAPI()
     app.include_router(routes.router, prefix="/api/v1")
@@ -141,15 +155,7 @@ async def test_batch_shares_one_work_budget(client, monkeypatch, budget):
 
 
 @pytest.mark.parametrize("batch", [True, False])
-async def test_quota_tokenization_runs_off_loop(client, monkeypatch, batch):
-    threads = []
-
-    def encode(text):
-        threads.append(threading.get_ident())
-        return text.split()
-
-    encoder = SimpleNamespace(encode=encode)
-    monkeypatch.setitem(sys.modules, "tiktoken", SimpleNamespace(get_encoding=lambda _name: encoder))
+async def test_quota_tokenization_runs_off_loop(client, quota_threads, batch):
     pair = {"extracted": ["red"], "reference": ["red"], "method": "jaccard"}
     if batch:
         request = {"evaluation_type": "propositions", "items": [pair, pair]}
@@ -157,4 +163,4 @@ async def test_quota_tokenization_runs_off_loop(client, monkeypatch, batch):
     else:
         response = await client.post(URL, json=pair)
     assert response.status_code == 200, response.text
-    assert threads and threading.get_ident() not in threads
+    assert quota_threads and threading.get_ident() not in quota_threads
