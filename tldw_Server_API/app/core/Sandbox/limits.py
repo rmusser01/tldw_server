@@ -6,9 +6,11 @@ derives path-minimized audit metadata from the counters those helpers return.
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
-from collections.abc import Iterable, Mapping
+import stat
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,7 @@ _ARTIFACT_LIMIT_COUNTER_KEYS = (
     "artifact_skip_file_limit",
     "artifact_skip_total_limit",
     "artifact_skip_symlink",
+    "artifact_skip_nonregular",
     "artifact_skip_invalid",
     "artifact_skip_read_error",
 )
@@ -61,6 +64,7 @@ _ARTIFACT_SKIP_REASON_KEYS = (
     ("artifact_skip_file_limit", "file_limit"),
     ("artifact_skip_total_limit", "total_limit"),
     ("artifact_skip_symlink", "symlink"),
+    ("artifact_skip_nonregular", "nonregular"),
     ("artifact_skip_invalid", "invalid"),
     ("artifact_skip_read_error", "read_error"),
 )
@@ -151,30 +155,36 @@ def collect_limited_artifacts(
     exclude_names: Iterable[str] = (),
     exclude_hidden: bool = False,
 ) -> ArtifactLimitResult:
-    """Collect matching artifacts without reading files that exceed byte caps."""
+    """Collect regular files under the workspace within the configured byte caps.
+
+    Each matching special node contributes once to ``artifact_skip_nonregular``
+    and ``artifact_files_skipped``. Counters retain no names or node details.
+    """
     counters = artifact_limit_counter_defaults(max_file_bytes, max_total_bytes)
     patterns = [str(pattern) for pattern in (capture_patterns or []) if str(pattern or "").strip()]
     if not patterns:
         return ArtifactLimitResult(artifacts={}, counters=counters)
     excludes = {str(name).strip() for name in exclude_names if str(name).strip()}
 
-    workspace_path = Path(workspace)
-    if workspace_path.is_symlink():
-        counters["artifact_files_skipped"] += 1
-        counters["artifact_skip_symlink"] += 1
-        return ArtifactLimitResult(artifacts={}, counters=counters)
-    workspace_root = workspace_path.resolve(strict=False)
-
-    max_file = int(max_file_bytes or 0)
-    max_total = int(max_total_bytes or 0)
     artifacts: dict[str, bytes] = {}
-
     try:
-        for root, dirs, files in os.walk(workspace_root):
-            dirs[:] = sorted(dirs)
+        workspace_path = Path(workspace)
+        original = workspace_path.lstat()
+        if stat.S_ISLNK(original.st_mode):
+            _increment_artifact_skip(counters, "artifact_skip_symlink")
+            return ArtifactLimitResult(artifacts={}, counters=counters)
+        workspace_root = workspace_path.resolve(strict=True)
+        for root, dirs, files, directory_fd in _artifact_directories(workspace_root):
             root_path = Path(root)
+            if root_path == workspace_root:
+                opened = os.fstat(directory_fd) if directory_fd is not None else root_path.lstat()
+                if not os.path.samestat(original, opened):
+                    _increment_artifact_skip(counters, "artifact_skip_invalid")
+                    break
             if not _path_within_root(workspace_root, root_path.resolve(strict=False)):
+                dirs.clear()
                 continue
+            dirs.sort()
 
             for file_name in sorted(files):
                 full_path = root_path / file_name
@@ -184,49 +194,14 @@ def collect_limited_artifacts(
                 if not _artifact_allowed(rel_posix, exclude_names=excludes, exclude_hidden=exclude_hidden):
                     counters["artifact_files_excluded"] += 1
                     continue
-                if full_path.is_symlink():
-                    _increment_artifact_skip(counters, "artifact_skip_symlink")
-                    continue
-                resolved_path = full_path.resolve(strict=False)
-                if not _path_within_root(workspace_root, resolved_path):
-                    _increment_artifact_skip(counters, "artifact_skip_invalid")
-                    continue
-                try:
-                    size = int(full_path.stat().st_size)
-                except OSError:
-                    _increment_artifact_skip(counters, "artifact_skip_read_error")
-                    continue
-                if max_file > 0 and size > max_file:
-                    _increment_artifact_skip(counters, "artifact_skip_file_limit")
-                    continue
-                if max_total > 0 and counters["artifact_bytes_collected"] + size > max_total:
-                    _increment_artifact_skip(counters, "artifact_skip_total_limit")
-                    continue
-                read_limit, read_limit_reason = _artifact_read_limit(
-                    max_file=max_file,
-                    max_total=max_total,
-                    bytes_collected=counters["artifact_bytes_collected"],
-                )
-                if read_limit is not None and read_limit < 0:
-                    _increment_artifact_skip(counters, "artifact_skip_total_limit")
-                    continue
-                try:
-                    data = _read_artifact_bytes(full_path, read_limit)
-                except OSError:
-                    _increment_artifact_skip(counters, "artifact_skip_read_error")
-                    continue
-                if read_limit is not None and len(data) > read_limit:
-                    _increment_artifact_skip(
-                        counters,
-                        read_limit_reason or "artifact_skip_file_limit",
-                    )
+                data = _read_artifact_bytes(full_path, workspace_root, directory_fd, counters)
+                if data is None:
                     continue
                 artifacts[rel_posix] = data
                 counters["artifact_files_collected"] += 1
                 counters["artifact_bytes_collected"] += len(data)
     except OSError:
-        counters["artifact_files_skipped"] += 1
-        counters["artifact_skip_read_error"] += 1
+        _increment_artifact_skip(counters, "artifact_skip_read_error")
 
     return ArtifactLimitResult(artifacts=artifacts, counters=counters)
 
@@ -248,11 +223,7 @@ def build_limit_audit_metadata(resource_usage: Mapping[str, object] | None) -> d
     if output_truncated or any(key in metadata for key in _OUTPUT_LIMIT_COUNTER_KEYS):
         metadata["output_truncated"] = output_truncated
 
-    skip_reasons = [
-        reason
-        for key, reason in _ARTIFACT_SKIP_REASON_KEYS
-        if int(metadata.get(key, 0) or 0) > 0
-    ]
+    skip_reasons = [reason for key, reason in _ARTIFACT_SKIP_REASON_KEYS if int(metadata.get(key, 0) or 0) > 0]
     artifact_files_skipped = int(metadata.get("artifact_files_skipped", 0) or 0)
     artifacts_limited = artifact_files_skipped > 0 or bool(skip_reasons)
     if artifacts_limited or any(key in metadata for key in _ARTIFACT_LIMIT_COUNTER_KEYS):
@@ -290,6 +261,7 @@ def artifact_limit_counter_defaults(
         "artifact_skip_file_limit": 0,
         "artifact_skip_total_limit": 0,
         "artifact_skip_symlink": 0,
+        "artifact_skip_nonregular": 0,
         "artifact_skip_invalid": 0,
         "artifact_skip_read_error": 0,
     }
@@ -316,11 +288,84 @@ def _artifact_read_limit(*, max_file: int, max_total: int, bytes_collected: int)
     return limit, reason
 
 
-def _read_artifact_bytes(path: Path, read_limit: int | None) -> bytes:
-    if read_limit is None:
-        return path.read_bytes()
-    with path.open("rb") as handle:
-        return handle.read(read_limit + 1)
+def _artifact_directories(root: Path) -> Iterator[tuple[str, list[str], list[str], int | None]]:
+    """Pin each parent directory for descriptor-relative opens where available."""
+    if hasattr(os, "fwalk"):
+        yield from os.fwalk(root, follow_symlinks=False)
+    else:
+        for directory, dirs, files in os.walk(root):
+            yield directory, dirs, files, None
+
+
+def _read_artifact_bytes(path: Path, root: Path, directory_fd: int | None, counters: dict[str, int]) -> bytes | None:
+    """Read only the same regular node observed in the workspace directory."""
+    name = path.name if directory_fd is not None else path
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if stat.S_ISLNK(before.st_mode):
+            _increment_artifact_skip(counters, "artifact_skip_symlink")
+            return None
+        if not stat.S_ISREG(before.st_mode):
+            _increment_artifact_skip(counters, "artifact_skip_nonregular")
+            return None
+        fd = os.open(name, flags, dir_fd=directory_fd)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                _increment_artifact_skip(counters, "artifact_skip_nonregular")
+                return None
+            if not os.path.samestat(before, opened):
+                _increment_artifact_skip(counters, "artifact_skip_invalid")
+                return None
+            if directory_fd is None:
+                # Without a pinned parent, recheck containment and identity after open.
+                if not _path_within_root(root, path.resolve(strict=True)) or not os.path.samestat(path.lstat(), opened):
+                    _increment_artifact_skip(counters, "artifact_skip_invalid")
+                    return None
+            return _read_bounded_artifact(fd, opened.st_size, counters)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        reason = "artifact_skip_symlink" if exc.errno == errno.ELOOP else "artifact_skip_read_error"
+        _increment_artifact_skip(counters, reason)
+        return None
+
+
+def _read_bounded_artifact(fd: int, size: int, counters: dict[str, int]) -> bytes | None:
+    """Bound the read even when caps are disabled and detect growth after fstat."""
+    max_file = counters["artifact_limit_file_bytes"]
+    if max_file > 0 and size > max_file:
+        _increment_artifact_skip(counters, "artifact_skip_file_limit")
+        return None
+    limit, reason = _artifact_read_limit(
+        max_file=max_file,
+        max_total=counters["artifact_limit_total_bytes"],
+        bytes_collected=counters["artifact_bytes_collected"],
+    )
+    if limit is not None and size > limit:
+        _increment_artifact_skip(counters, "artifact_skip_total_limit")
+        return None
+    # A configured ceiling can be much larger than the actual file. Read in
+    # chunks with a one-byte probe so growth is still charged to the right cap.
+    remaining = (limit if limit is not None else size) + 1
+    chunks: list[bytes] = []
+    with os.fdopen(fd, "rb", closefd=False) as handle:
+        while remaining:
+            chunk = handle.read(min(remaining, 64 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    data = b"".join(chunks)
+    if limit is not None and len(data) > limit:
+        _increment_artifact_skip(counters, reason or "artifact_skip_file_limit")
+        return None
+    if limit is None and len(data) > size:
+        _increment_artifact_skip(counters, "artifact_skip_invalid")
+        return None
+    return data
 
 
 def _counter_value(value: Any) -> int | None:
