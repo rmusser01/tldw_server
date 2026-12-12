@@ -31,6 +31,7 @@ _INCOMPLETE = "native_erasure_hydration_media_incomplete"
 _ENTITIES = ("Media", "DocumentVersions", "MediaFiles")
 _MAX_HISTORY = 7
 _MAX_EDITED_HISTORY = 256
+_EMBEDDING_STATUS_WRITER = "embeddings_jobs_worker"
 _TRASH_FIELDS = {"is_trash", "trash_date", "last_modified", "version"}
 _CHAT_METADATA_FIELDS = ("source_chat_id", "source_message_id", "hydration_job_id")
 _LIBRARY_METADATA_FIELDS = {"source", "source_file_id", "filename", "mime_type", "sha256"}
@@ -97,7 +98,7 @@ def hydration_media_references(db: MediaDbLike, conn: sqlite3.Connection) -> set
 
 def _hydration_history(
     conn: sqlite3.Connection, *, owner: str, media_id: int, identities: tuple[str, str, str],
-    version_uuids: tuple[str, ...] = (), limit: int = _MAX_HISTORY,
+    version_uuids: tuple[str, ...] = (), limit: int = _MAX_HISTORY, embedded: bool = False,
 ) -> list[dict]:
     """Read the exact identities and check for additional Media-linked journal copies."""
     media_uuid = identities[0]
@@ -113,7 +114,13 @@ def _hydration_history(
         (*identities, execution_json(version_uuids), media_uuid + "_", str(media_id), media_uuid, limit + 1),
     ).fetchall()
     if len(rows) > limit or any(
-        row["client_id"] != owner or row["org_id"] is not None or row["team_id"] is not None for row in rows
+        row["org_id"] is not None or row["team_id"] is not None or (
+            row["client_id"] != owner and not (
+                embedded and row["client_id"] == _EMBEDDING_STATUS_WRITER and row["entity"] == "Media"
+                and row["entity_uuid"] == media_uuid and row["operation"] == "update"
+            )
+        )
+        for row in rows
     ):
         raise ValueError(UNQUALIFIED)
     return [dict(row) for row in rows]
@@ -161,6 +168,14 @@ def hydration_history_for_retirement(
         return []
     if verify:
         raise ValueError(_INCOMPLETE)
+    rows = _qualified_hydration_retirement(rows, media_id, identities, creation_digest, retained_metadata)
+    return [row["change_id"] for row in rows]
+
+
+def _qualified_hydration_retirement(
+    rows: list[dict], media_id: int, identities: tuple[str, str, str], creation_digest: str,
+    retained_metadata: RetainedHydrationMetadataProof | None,
+) -> list[dict]:
     if retained_metadata is not None and retained_metadata.before is not None:
         raise ValueError(RETAINED)
     rows, update = _separate_metadata_update(rows)
@@ -172,7 +187,36 @@ def hydration_history_for_retirement(
             raise ValueError(UNQUALIFIED)
         _require_sanitized_update(rows[:-1], update, identities[1])
     _require_hydration_trash(rows, media_id, identities[0])
-    return sorted([row["change_id"] for row in rows] + ([update["change_id"]] if update is not None else []))
+    if retained_metadata is not None and retained_metadata.detached and (
+        retained_metadata.history != creation_digest
+        or _detached_chat_provenance(rows, identities[1]) != retained_metadata.provenance
+    ):
+        raise ValueError(UNQUALIFIED)
+    return rows if update is None else sorted([*rows, update], key=lambda event: event["change_id"])
+
+
+def _detached_chat_provenance(rows: list[dict], version_uuid: str) -> tuple[str, ...]:
+    version = next(row for row in rows if row["entity"] == "DocumentVersions" and row["entity_uuid"] == version_uuid)
+    metadata = json.loads(json.loads(version["payload"])["safe_metadata"])
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("hydration_job_id"), str):
+        raise ValueError(UNQUALIFIED)
+    return tuple(sorted(
+        _provenance_digest(key, metadata[key])
+        for key in _CHAT_METADATA_FIELDS if isinstance(metadata.get(key), str)
+    ))
+
+
+def prepare_detached_hydration_metadata(
+    conn: sqlite3.Connection, *, owner: str, media_id: int, identities: tuple[str, str, str], creation_digest: str,
+) -> RetainedHydrationMetadataProof | None:
+    """Capture exact provenance before retiring a detached file and its journal."""
+    rows = _hydration_history(conn, owner=owner, media_id=media_id, identities=identities)
+    if not rows:
+        return None
+    rows = _qualified_hydration_retirement(rows, media_id, identities, creation_digest, None)
+    return RetainedHydrationMetadataProof(
+        creation_digest, _detached_chat_provenance(rows, identities[1]), detached=True,
+    )
 
 
 def _require_hydration_trash(rows: list[dict], media_id: int, media_uuid: str) -> dict:
@@ -202,23 +246,31 @@ def retire_hydration_history(conn: sqlite3.Connection, change_ids: list[int]) ->
 
 @dataclass(frozen=True)
 class RetainedHydrationMetadataProof:
-    """Content-free history and chat identifiers for retained-media verification."""
+    """Content-free history and chat identifiers for hydration media verification."""
 
     history: str
     provenance: tuple[str, ...]
     before: str | None = None
     through: int | None = None
+    embedding: str | None = None
+    detached: bool = False
 
     def to_metadata(self) -> dict:
         encoded = {"history": self.history, "provenance": list(self.provenance)}
         if self.before is not None:
             encoded.update(before=self.before, through=self.through)
+        if self.embedding is not None:
+            encoded["embedding"] = self.embedding
+        if self.detached:
+            encoded["detached"] = True
         return encoded
 
     @classmethod
     def from_metadata(cls, raw: dict) -> RetainedHydrationMetadataProof:
         if type(raw) is not dict or raw.keys() not in (
             {"history", "provenance"}, {"history", "provenance", "before", "through"},
+            {"history", "provenance", "before", "through", "embedding"},
+            {"history", "provenance", "detached"},
         ):
             raise ValueError(UNQUALIFIED)
         history, provenance = raw["history"], raw["provenance"]
@@ -234,7 +286,12 @@ class RetainedHydrationMetadataProof:
             or type(through) is not int or not 0 < through < 2**63
         ):
             raise ValueError(UNQUALIFIED)
-        return cls(history, tuple(provenance), before, through)
+        embedding = raw.get("embedding")
+        if "embedding" in raw and (type(embedding) is not str or re.fullmatch(r"[a-f0-9]{64}", embedding) is None):
+            raise ValueError(UNQUALIFIED)
+        if "detached" in raw and raw["detached"] is not True:
+            raise ValueError(UNQUALIFIED)
+        return cls(history, tuple(provenance), before, through, embedding, raw.get("detached", False))
 
 
 @dataclass(frozen=True)
@@ -399,26 +456,38 @@ def _retained_hydration_metadata(
     )
 
 
+def hydration_media_has_ready_embeddings(conn: sqlite3.Connection, *, owner: str, media_id: int, uuid: str) -> bool:
+    """Identify candidates for read-only verification of native vector publication."""
+    return conn.execute(
+        """SELECT 1 FROM main.Media WHERE id=? AND uuid=? AND owner_user_id=?
+           AND client_id IN (?,?) AND deleted=0 AND visibility='personal' AND org_id IS NULL AND team_id IS NULL
+           AND system_operation_id IS NULL AND vector_processing=1 AND chunking_status='completed'
+           AND vector_embedding IS NULL""",
+        (media_id, uuid, int(owner), owner, _EMBEDDING_STATUS_WRITER),
+    ).fetchone() is not None
+
+
 def prepare_retained_hydration_metadata(
     conn: sqlite3.Connection, *, owner: str, media_id: int, identities: tuple[str, str, str],
-    storage_path: str, creation_digest: str,
+    storage_path: str, creation_digest: str, embedding: str | None = None,
 ) -> RetainedHydrationMetadataProof | None:
     """Bound the intended redaction to the original accepted creation history."""
+    if embedding is None:
+        try:
+            state = _retained_hydration_metadata(
+                conn, owner=owner, media_id=media_id, identities=identities, storage_path=storage_path,
+            )
+            if state.before == creation_digest:
+                return RetainedHydrationMetadataProof(state.after, state.provenance)
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+            pass
     try:
-        state = _retained_hydration_metadata(
-            conn, owner=owner, media_id=media_id, identities=identities, storage_path=storage_path,
-        )
-        if state.before == creation_digest:
-            return RetainedHydrationMetadataProof(state.after, state.provenance)
-    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
-        pass
-    try:
-        state = _edited_hydration_state(conn, owner, media_id, identities, storage_path)
+        state = _edited_hydration_state(conn, owner, media_id, identities, storage_path, embedded=embedding is not None)
         provenance = _edited_hydration_origin(state, owner, identities, creation_digest)
         through = state.history[-1]["change_id"]
         cleaned = _sanitize_edited_hydration(state, owner, provenance)
         return RetainedHydrationMetadataProof(
-            cleaned.digest(through), provenance, state.digest(through), through,
+            cleaned.digest(through), provenance, state.digest(through), through, embedding,
         )
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
         return None
@@ -483,12 +552,13 @@ class _EditedHydrationState:
 
 
 def _require_edited_media_history(
-    media: dict, original: dict, history: list[dict],
+    media: dict, original: dict, history: list[dict], *, embedded: bool,
 ) -> int:
-    """Qualify ordinary library updates and text-only reprocessing."""
+    """Qualify ordinary edits, text reprocessing, and proved readiness events."""
     media_version = 0
     reprocessed_at = 0
     file_creations = 0
+    vector_processing = 0
     allowed = {"Media", "MediaFiles", "MediaKeywords", "DocumentVersions", "UnvectorizedMediaChunks"}
     for event in history:
         entity, operation = event["entity"], event["operation"]
@@ -518,17 +588,32 @@ def _require_edited_media_history(
         if not isinstance(payload, dict):
             raise ValueError(RETAINED)
         if payload.keys() == {"last_modified", "chunking_status"} and payload["chunking_status"] == "completed":
+            if event["client_id"] == _EMBEDDING_STATUS_WRITER:
+                raise ValueError(RETAINED)
             reprocessed_at = event["change_id"]
             continue
+        if embedded and payload.keys() in (
+            {"last_modified", "vector_processing"}, {"last_modified", "vector_processing", "chunking_status"},
+        ) and payload["vector_processing"] == 0 and payload.get("chunking_status", "completed") == "completed":
+            if event["client_id"] == _EMBEDDING_STATUS_WRITER:
+                raise ValueError(RETAINED)
+            vector_processing = 0
+            if "chunking_status" in payload:
+                reprocessed_at = event["change_id"]
+            continue
+        vector_processing = payload.get("vector_processing")
         if (
-            payload.get("vector_processing") != 0 or payload.get("chunking_status") not in {"pending", "completed"}
-            or payload.get("system_operation_id") is not None
+            vector_processing not in ((0, 1) if embedded else (0,))
+            or payload.get("chunking_status") not in {"pending", "completed"} or payload.get("system_operation_id") is not None
+            or (event["client_id"] == _EMBEDDING_STATUS_WRITER
+                and (vector_processing != 1 or payload["chunking_status"] != "completed"))
+            or payload.get("client_id") != event["client_id"]
             or any(payload.get(key) != media[key] for key in (
-                "uuid", "client_id", "visibility", "owner_user_id", "source_hash", "url",
+                "uuid", "visibility", "owner_user_id", "source_hash", "url",
             ))
         ):
             raise ValueError(RETAINED)
-    if media_version != media["version"] or file_creations != 1:
+    if media_version != media["version"] or vector_processing != media["vector_processing"] or file_creations != 1:
         raise ValueError(RETAINED)
     return reprocessed_at
 
@@ -581,7 +666,7 @@ def _require_chunk_structure(chunks: list[dict], structure: list[dict], owner: s
             raise ValueError(RETAINED)
 
 
-def _require_document_history(media: dict, documents: list[dict], history: list[dict]) -> None:
+def _require_document_history(media: dict, documents: list[dict], history: list[dict], owner: str) -> None:
     by_uuid: dict[str, list[dict]] = {item["uuid"]: [] for item in documents}
     for row in history:
         if row["entity"] == "DocumentVersions":
@@ -591,7 +676,7 @@ def _require_document_history(media: dict, documents: list[dict], history: list[
     for document in documents:
         events = by_uuid[document["uuid"]]
         if (
-            document["deleted"] != 0 or document["client_id"] != media["client_id"]
+            document["deleted"] != 0 or document["client_id"] != owner
             or not events or len(events) != document["version"]
         ):
             raise ValueError(RETAINED)
@@ -615,17 +700,18 @@ def _require_document_history(media: dict, documents: list[dict], history: list[
 
 def _edited_hydration_state(
     conn: sqlite3.Connection, owner: str, media_id: int, identities: tuple[str, str, str], storage_path: str,
+    *, embedded: bool = False,
 ) -> _EditedHydrationState:
     media_uuid, version_uuid, file_uuid = identities
     media = conn.execute(
-        """SELECT * FROM main.Media WHERE id=? AND uuid=? AND owner_user_id=? AND client_id=?
+        """SELECT * FROM main.Media WHERE id=? AND uuid=? AND owner_user_id=? AND client_id IN (?,?)
            AND deleted=0 AND visibility='personal' AND org_id IS NULL AND team_id IS NULL
-           AND system_operation_id IS NULL AND vector_embedding IS NULL AND vector_processing=0
+           AND system_operation_id IS NULL AND vector_embedding IS NULL AND vector_processing=?
            AND chunking_status IN ('pending','completed')""",
-        (media_id, media_uuid, int(owner), owner),
+        (media_id, media_uuid, int(owner), owner, _EMBEDDING_STATUS_WRITER if embedded else owner, int(embedded)),
     ).fetchone()
     files = conn.execute("SELECT * FROM main.MediaFiles WHERE media_id=? LIMIT 2", (media_id,)).fetchall()
-    if media is None or len(files) != 1:
+    if media is None or len(files) != 1 or (embedded and media["chunking_status"] != "completed"):
         raise ValueError(RETAINED)
     original = files[0]
     if (
@@ -649,11 +735,12 @@ def _edited_hydration_state(
     if not 1 <= len(documents) <= _MAX_EDITED_HISTORY or version_uuid not in versions:
         raise ValueError(RETAINED)
     history = _hydration_history(
-        conn, owner=owner, media_id=media_id, identities=identities, version_uuids=versions, limit=_MAX_EDITED_HISTORY,
+        conn, owner=owner, media_id=media_id, identities=identities, version_uuids=versions,
+        limit=_MAX_EDITED_HISTORY, embedded=embedded,
     )
     media, original = dict(media), dict(original)
-    reprocessed_at = _require_edited_media_history(media, original, history)
-    _require_document_history(media, documents, history)
+    reprocessed_at = _require_edited_media_history(media, original, history, embedded=embedded)
+    _require_document_history(media, documents, history, owner)
     chunks = [dict(row) for row in conn.execute(
         "SELECT * FROM main.UnvectorizedMediaChunks WHERE media_id=? ORDER BY id LIMIT ?",
         (media_id, _MAX_EDITED_HISTORY + 1),
@@ -763,7 +850,7 @@ def _settle_edited_hydration_metadata(
     if proof.through is None:
         raise ValueError(UNQUALIFIED)
     args = conn, owner, media_id, identities, storage_path
-    state = _edited_hydration_state(*args)
+    state = _edited_hydration_state(*args, embedded=proof.embedding is not None)
     digest = state.digest(proof.through)
     if digest == proof.history:
         return
@@ -791,5 +878,5 @@ def _settle_edited_hydration_metadata(
             raise ValueError(_INCOMPLETE)
         db._log_sync_event(conn, "DocumentVersions", edited["uuid"], "update", edited["version"],
                            {"safe_metadata": edited["safe_metadata"]}, timestamp=now)
-    if _edited_hydration_state(*args).digest(proof.through) != proof.history:
+    if _edited_hydration_state(*args, embedded=proof.embedding is not None).digest(proof.through) != proof.history:
         raise ValueError(_INCOMPLETE)

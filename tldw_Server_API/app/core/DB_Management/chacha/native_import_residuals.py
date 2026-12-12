@@ -389,7 +389,7 @@ def prepare_hydration_media_cleanup(
     db: CharactersRAGDB, subject: FrozenChatSubject, cleanup: HydrationMediaCleanup,
     metadata_proofs: dict[str, RetainedHydrationMetadataProof], *, closed_epoch: int, conn: Any,
 ) -> None:
-    """Persist the expected post-image before touching retained MediaDB metadata."""
+    """Persist the expected history and provenance before changing MediaDB."""
     _require_closed_import_owner(db, subject, closed_epoch, conn=conn)
     metadata = json.loads(cleanup.raw)
     prior = cleanup.metadata_proofs or {}

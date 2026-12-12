@@ -24,8 +24,10 @@ from tldw_Server_API.app.core.Chat.native_storage_provisioning import (
     _require_owned,
     _require_supported_root,
 )
+from tldw_Server_API.app.core.Chatbooks.hydration_embedding_storage import guard_hydration_embeddings
 from tldw_Server_API.app.core.config import ACTUAL_PROJECT_ROOT
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_media_cleanup import (
@@ -36,8 +38,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.hydration_medi
     capture_hydration_history,
     hydration_history_for_retirement,
     hydration_media_catalog,
+    hydration_media_has_ready_embeddings,
     hydration_media_is_retained,
     hydration_media_references,
+    prepare_detached_hydration_metadata,
     prepare_retained_hydration_metadata,
     retire_hydration_history,
     settle_retained_hydration_metadata,
@@ -410,22 +414,48 @@ def prepare_hydration_metadata(
     """Compute content-free expected changes for qualified retained originals."""
     root = configured_hydration_media_root()
     prepared = {}
-    with _hydration_writer(owner, copies) as (_, conn, _):
+    with (
+        guard_hydration_embeddings(owner, tuple(copy.media_id for copy in copies)) as audit,
+        _hydration_writer(owner, copies) as (_, conn, _),
+    ):
         for copy in copies:
-            if copy.identities[0] in planned:
+            media_uuid = copy.identities[0]
+            if media_uuid in planned:
                 continue
-            proof = prepare_retained_hydration_metadata(
-                conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
-                storage_path=copy.storage_path(owner), creation_digest=copy.history_digest,
-            )
-            if proof is None:
+            if not hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities):
+                proof = prepare_detached_hydration_metadata(
+                    conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
+                    creation_digest=copy.history_digest,
+                )
+                if proof is not None:
+                    prepared[media_uuid] = proof
                 continue
-            try:
-                _verify_retained_original(root, owner, copy)
-            except _CAPTURE_ERRORS:
+            embedding = None
+            if hydration_media_has_ready_embeddings(conn, owner=owner, media_id=copy.media_id, uuid=media_uuid):
+                try:
+                    embedding = audit.projection_digest(copy.media_id)
+                except ChromaStorageError:
+                    continue
+            elif audit.has_media_projection(copy.media_id):
                 continue
-            prepared[copy.identities[0]] = proof
+            if proof := _prepare_metadata(conn, root, owner, copy, embedding=embedding):
+                prepared[media_uuid] = proof
     return prepared
+
+
+def _prepare_metadata(
+    conn: sqlite3.Connection, root: Path, owner: str, copy: HydrationMediaCopy, *, embedding: str | None = None,
+) -> RetainedHydrationMetadataProof | None:
+    proof = prepare_retained_hydration_metadata(
+        conn, owner=owner, media_id=copy.media_id, identities=copy.identities,
+        storage_path=copy.storage_path(owner), creation_digest=copy.history_digest, embedding=embedding,
+    )
+    if proof is not None:
+        try:
+            _verify_retained_original(root, owner, copy)
+        except _CAPTURE_ERRORS:
+            return None
+    return proof
 
 
 _HydrationInventory = tuple[tuple[HydrationMediaCopy, ...], dict[str, RetainedHydrationMetadataProof]]
@@ -444,7 +474,7 @@ def settle_hydration_media(
 def guard_verified_hydration_media(
     owner: str, inventories: tuple[_HydrationInventory, ...],
 ) -> Iterator[Callable[[], None]]:
-    """Hold the qualified MediaDB writer slot through the caller's local transition."""
+    """Hold the qualified storage scopes through the caller's local transition."""
     with _hydration_media_settlement(owner, inventories, verify=True) as recheck:
         yield recheck
 
@@ -456,12 +486,32 @@ def _hydration_media_settlement(
     root = configured_hydration_media_root()
     retained = False
     all_copies = tuple(copy for copies, _ in inventories for copy in copies)
-    with _hydration_writer(owner, all_copies) as (db, conn, recheck):
+    with (
+        guard_hydration_embeddings(owner, tuple(copy.media_id for copy in all_copies)) as audit,
+        _hydration_writer(owner, all_copies) as (db, conn, recheck_media),
+    ):
+        recheck_embeddings = audit.recheck
+
+        def recheck() -> None:
+            recheck_media()
+            recheck_embeddings()
+
         paths, inodes = _registered_file_identities(root, owner, hydration_media_references(db, conn))
         for copies, proofs in inventories:
             for copy in copies:
                 proof = proofs.get(copy.identities[0])
                 exists = hydration_media_is_retained(conn, media_id=copy.media_id, identities=copy.identities)
+                if proof is not None and proof.embedding is not None:
+                    if not exists or audit.projection_digest(copy.media_id) != proof.embedding:
+                        raise ValueError(RETAINED)
+                elif audit.has_media_projection(copy.media_id):
+                    retained = True
+                    continue
+                if (proof is None and audit.snapshot is not None) or (
+                    exists and proof is not None and proof.detached
+                ):
+                    retained = True
+                    continue
                 if exists and proof is not None:
                     _verify_retained_original(root, owner, copy)
                     settle_retained_hydration_metadata(
@@ -491,6 +541,7 @@ def _hydration_media_settlement(
             provenance = {value for _, proofs in inventories for proof in proofs.values() for value in proof.provenance}
             if provenance:
                 verify_hydration_metadata_provenance(conn, provenance)
+            recheck_embeddings = audit.verify_provenance(provenance)
         recheck()
         yield recheck
     # Commit verified sibling removals before leaving the job pending on retained copies.

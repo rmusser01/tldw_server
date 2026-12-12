@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import stat
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
+from loguru import logger
+
+from .chroma_existing_state import media_embedding_revisions
 from .chroma_storage_errors import ChromaStorageError
 from .db_path_utils import DatabasePaths
 
@@ -31,10 +37,95 @@ def journal_path(chroma_path: Path) -> Path:
     return chroma_path.with_name(f".{chroma_path.name}-media-publications.sqlite3")
 
 
+def publication_journal_identity(chroma_path: Path) -> tuple[int, int]:
+    """Identify the original private publication journal without following aliases."""
+    info = journal_path(chroma_path).lstat()
+    if (
+        not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+        or info.st_uid != os.geteuid() or info.st_mode & 0o077
+    ):
+        raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+    return info.st_dev, info.st_ino
+
+
+@dataclass(frozen=True)
+class MediaPublication:
+    """Settled generation and its optional exact native row binding."""
+
+    generation: int
+    count: int
+    collection_id: str | None = None
+    revisions: str | None = None
+
+
+def read_settled_media_publications(
+    chroma_path: Path, media_ids: tuple[int, ...],
+) -> tuple[tuple[int, int], dict[int, MediaPublication]]:
+    """Read committed generations while the caller holds the Chroma storage session."""
+    path = journal_path(chroma_path)
+    identity = publication_journal_identity(chroma_path)
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("BEGIN")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        schema = db.execute(
+            "SELECT name,type FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name LIMIT 6",
+        ).fetchall()
+        tables = ["pending", "prior", "published", "sequence"]
+        if version == 2:
+            tables.insert(3, "published_projection")
+        if (
+            version not in (1, 2)
+            or db.execute("PRAGMA journal_mode").fetchone() != ("delete",)
+            or schema != [(name, "table") for name in tables]
+        ):
+            raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+        if db.execute("SELECT 1 FROM pending LIMIT 1").fetchone() or db.execute("SELECT 1 FROM prior LIMIT 1").fetchone():
+            raise ChromaStorageError("media_vector_recovery_required", retryable=True)
+        sequence = db.execute("SELECT id,value FROM sequence LIMIT 2").fetchall()
+        if len(sequence) != 1 or sequence[0][0] != 1 or type(sequence[0][1]) is not int:
+            raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+        views = {}
+        for media_id in set(media_ids):
+            rows = db.execute(
+                "SELECT generation,chunks FROM published WHERE media=? LIMIT 2", (media_id,),
+            ).fetchall()
+            if not rows:
+                continue
+            if (
+                len(rows) != 1 or any(type(value) is not int for value in rows[0])
+                or not 1 <= rows[0][0] <= sequence[0][1] or rows[0][1] < 0
+            ):
+                raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+            generation, count = rows[0]
+            binding = _read_publication_projection(db, media_id, generation) if version == 2 else ()
+            views[media_id] = MediaPublication(generation, count, *binding)
+    if publication_journal_identity(chroma_path) != identity:
+        raise ChromaStorageError("vector_source_changed", retryable=True)
+    return identity, views
+
+
+def _read_publication_projection(db: sqlite3.Connection, media_id: int, generation: int) -> tuple[str, ...]:
+    row = db.execute(
+        "SELECT collection_id,revisions FROM published_projection WHERE media=? AND generation=?",
+        (media_id, generation),
+    ).fetchone()
+    if row is None:
+        return ()
+    collection, revisions = row
+    try:
+        if str(UUID(collection)) == collection and re.fullmatch(r"[0-9a-f]{64}", revisions):
+            return row
+    except (ValueError, TypeError, AttributeError):
+        pass
+    raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+
+
 def _initialize(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
         # Reclaim transient copies of documents and vectors after settlement.
         db.execute("PRAGMA auto_vacuum=FULL")
+    if version in (0, 1):
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS sequence (id INTEGER PRIMARY KEY, value INTEGER NOT NULL)")
@@ -46,7 +137,13 @@ def _initialize(db: sqlite3.Connection) -> None:
                 "CREATE TABLE IF NOT EXISTS pending (name TEXT NOT NULL, media INTEGER NOT NULL, collection_id TEXT)"
             )
             db.execute("CREATE TABLE IF NOT EXISTS prior (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            db.execute("PRAGMA user_version=1")
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS published_projection (
+                       media INTEGER PRIMARY KEY, generation INTEGER NOT NULL,
+                       collection_id TEXT NOT NULL, revisions TEXT NOT NULL
+                   )"""
+            )
+            db.execute("PRAGMA user_version=2")
 
 
 @contextmanager
@@ -172,7 +269,9 @@ def replace_media_vectors(manager, media_id: int, generation: int, *, texts, emb
 
         try:
             if texts:
-                manager.store_in_chroma(name, texts, embeddings, ids, metadatas, model, before_upsert=save_previous)
+                collection = manager.store_in_chroma(
+                    name, texts, embeddings, ids, metadatas, model, before_upsert=save_previous,
+                )
             else:
                 save_previous(collection)
             prior = db.execute("SELECT id FROM prior")
@@ -180,8 +279,20 @@ def replace_media_vectors(manager, media_id: int, generation: int, *, texts, emb
                 obsolete = [key for (key,) in batch if key not in current]
                 if obsolete:
                     collection.delete(ids=obsolete)
+            projection = None
+            if ids and manager.is_persistent:
+                try:
+                    projection = media_embedding_revisions(manager.user_chroma_path, str(collection.id), media_id, len(ids))
+                except (ChromaStorageError, OSError):
+                    logger.debug("Media vector publication has no verifiable native row binding")
             with db:
                 db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(ids)))
+                db.execute("DELETE FROM published_projection WHERE media=?", (media_id,))
+                if projection is not None:
+                    db.execute(
+                        "INSERT INTO published_projection VALUES (?,?,?,?)",
+                        (media_id, generation, str(collection.id), projection),
+                    )
                 db.execute("DELETE FROM prior")
                 db.execute("DELETE FROM pending")
         except BaseException:

@@ -14,7 +14,7 @@ import stat
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from chromadb.api.models.Collection import Collection
@@ -26,6 +26,9 @@ from tldw_Server_API.app.core.Infrastructure.distributed_lock import (
     _acquire_platform_file_lock,
     _release_platform_file_lock,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chroma_existing_state import ExistingSnapshot
 
 # A failed SDK stop cannot prove quiescence. Retain its SDK AND native lock
 # until process exit; dropping a manager must not unlock a possibly live SDK.
@@ -335,6 +338,11 @@ class ExistingClient:
             if collection_id is None:
                 raise NotFoundError("Collection is absent from validated existing storage")
             return ExistingCollection(self, name, collection_id)
+
+    def validated_snapshot(self) -> ExistingSnapshot:
+        """Return the read-only catalog view for the caller's held storage session."""
+        self.validate()
+        return self._snapshot
 
 
 class ExistingCollection:

@@ -670,6 +670,11 @@ async def _exercise_hydration_media_inventory(
 
     if scenario == "reuse":
         assert media_db.get_media_by_id(media_id)["content"] == "Separate library content"
+    if retained_metadata and cleanup_case.startswith("metadata_embedded"):
+        await _exercise_embedded_hydration_metadata(
+            setup, service, accepted, target_id, source, storage, cleanup_case, monkeypatch,
+        )
+        return
     if retained_metadata and cleanup_case.startswith("metadata_evolved"):
         await _exercise_evolved_hydration_metadata(
             setup, service, accepted, target_id, source, storage, cleanup_case, monkeypatch,
@@ -1172,6 +1177,209 @@ async def _exercise_evolved_hydration_metadata(setup, service, accepted, media_i
     assert original_path.read_bytes() == source.read_bytes()
 
 
+async def _exercise_embedded_hydration_metadata(setup, service, accepted, media_id, source, storage, case, monkeypatch):
+    from tldw_Server_API.app.core.Chatbooks.hydration_embedding_storage import guard_hydration_embeddings
+    from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
+    from tldw_Server_API.app.core.DB_Management.media_vector_publication import reserve_media_generation
+    from tldw_Server_API.app.core.Embeddings import media_embeddings
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+    from tldw_Server_API.app.core.Embeddings.services import jobs_worker as embeddings_worker
+
+    owner = str(setup["user_id"])
+    media_db = service._get_media_db()
+    original = media_db.get_media_file(media_id)
+    original_path = storage / original["storage_path"]
+    original_stat = original_path.stat()
+    metadata = json.loads(get_document_version(media_db, media_id)["safe_metadata"])
+    assert metadata["source_chat_id"] == "source-chat-a"
+    chat_fields = {key: metadata[key] for key in ("source_chat_id", "source_message_id", "hydration_job_id")}
+    vector_meta = {"media_id": str(media_id), "title": "Library vector"}
+    config = {
+        "USER_DB_BASE_DIR": str(DatabasePaths.get_user_db_base_dir()),
+        "chroma_client_settings": {"backend": "persistent", "anonymized_telemetry": False},
+    }
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setattr(media_embeddings, "_user_embedding_config", lambda: config)
+    collection_name = f"user_{owner}_media_embeddings"
+    row_id = f"media_{media_id}_chunk_0"
+    late_publication = case == "metadata_embedded_late_publication"
+    materialized = case == "metadata_embedded_materialized"
+    with ChromaDBManager(owner, config) as chroma:
+        assert chroma.is_persistent
+        if case == "metadata_embedded_detached_alias":
+            _store_purged_hydration_array(chroma, chat_fields["source_chat_id"])
+            assert media_db.mark_as_trash(media_id)
+            assert permanently_delete_item(media_db, media_id, trash_only=True)
+            receipt = await _accepted(setup, "detached-hydration-with-native-metadata")
+            epoch = await ensure_chat_erasure_binding(receipt)
+            with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
+                await _drive_to(receipt, epoch, "reopened")
+            assert await resolve_chat_erasure_outcome(receipt) is None
+            assert not original_path.exists()
+            tagged = chroma.get_collection("another_collection").get(ids=["tagged"], include=["metadatas"])
+            assert tagged["metadatas"] == [{"source_chat_id": [chat_fields["source_chat_id"]]}]
+            return
+        versions = DocumentVersionsRepository.from_legacy_db(media_db)
+        assert versions.update_metadata(media_id, {"library_note": "Retained embedding document"}, version_number=1)
+        prior = get_document_version(media_db, media_id)
+        if materialized:
+            chroma.client.create_collection(
+                collection_name, embedding_function=None,
+                configuration={"hnsw": {"batch_size": 2, "sync_threshold": 2}},
+            )
+        initial_collection_id = None
+        if case == "metadata_embedded_recreated":
+            initial_collection_id = str(chroma.client.create_collection(
+                collection_name, embedding_function=None, metadata={"embedding_dimension": 3},
+            ).id)
+
+        def publish(fields):
+            generation = reserve_media_generation(owner, config)
+            inputs = ["Library text", "Second library chunk"] if materialized else ["Library text"]
+            chroma.publish_media_vectors(
+                media_id, generation, texts=inputs, embeddings=[[1.0, 0.0] for _ in inputs],
+                metadatas=[fields for _ in inputs], model="fixture-embedding",
+            )
+
+        def vector_snapshot():
+            row = chroma.get_collection(collection_name).get(
+                ids=([row_id, f"media_{media_id}_chunk_1"] if materialized else [row_id]),
+                include=["documents", "embeddings", "metadatas"],
+            )
+            vectors = [tuple(float(value) for value in vector) for vector in row["embeddings"]]
+            return row["ids"], row["documents"], vectors, row["metadatas"]
+
+        if case == "metadata_embedded_replay":
+            publish({**vector_meta, "extra": chat_fields})
+        tagged = {"metadata_embedded_copied", "metadata_embedded_unready"}
+        if not late_publication:
+            publish({**vector_meta, "extra": chat_fields} if case in tagged else vector_meta)
+        if initial_collection_id is not None:
+            assert str(chroma.get_collection(collection_name).id) != initial_collection_id
+        if materialized:
+            with guard_hydration_embeddings(owner, (media_id,)) as audit:
+                assert audit.snapshot.collections[collection_name].kind == "materialized"
+        if case == "metadata_embedded_array":
+            _store_purged_hydration_array(chroma, chat_fields["source_chat_id"])
+        if case == "metadata_embedded_replaced":
+            chroma.store_in_chroma(
+                collection_name, ["Legacy Collections text"], [[0.0, 1.0]], [row_id], [vector_meta], "fixture-embedding",
+            )
+        if case == "metadata_embedded_jobs":
+            embeddings_worker._mark_media_embeddings_complete(user_id=owner, media_id=media_id)
+        elif case != "metadata_embedded_unready" and not late_publication:
+            mark_media_as_processed(media_db, media_id)
+        retained = vector_snapshot() if not late_publication else None
+
+        if case == "metadata_embedded_pending":
+            collection_id = str(chroma.get_collection(collection_name).id)
+            with chroma.storage_access(), chroma.media_publication_database() as journal, journal:
+                journal.execute("INSERT INTO pending VALUES (?,?,?)", (collection_name, media_id, collection_id))
+        if case == "metadata_embedded_legacy_receipt":
+            with chroma.storage_access(), chroma.media_publication_database() as journal, journal:
+                journal.execute("DROP TABLE published_projection")
+                journal.execute("PRAGMA user_version=1")
+
+        untouched = {
+            "metadata_embedded_pending", "metadata_embedded_replaced",
+            "metadata_embedded_unready", "metadata_embedded_legacy_receipt",
+        }
+        receipt = await _accepted(setup, "embedding-backed-hydration-metadata")
+        epoch = await ensure_chat_erasure_binding(receipt)
+        if case == "metadata_embedded_late_copy" or late_publication:
+            epoch, _ = await _drive_to(receipt, epoch, "verified")
+            verify_assets = native_chat_erasure._verify_settled_assets
+
+            async def copy_after_first_check(*args, **kwargs):
+                await verify_assets(*args, **kwargs)
+                if late_publication:
+                    publish({**vector_meta, "extra": chat_fields})
+                else:
+                    chroma.store_in_chroma(
+                        "another_collection", ["Independent library text"], [[0.5, 0.5]],
+                        ["unrelated"], [{"extra": chat_fields}], "fixture-embedding",
+                    )
+
+            with monkeypatch.context() as patch:
+                patch.setattr(native_chat_erasure, "_verify_settled_assets", copy_after_first_check)
+                with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
+                    await _drive_to(receipt, epoch, "reopened")
+            assert await resolve_chat_erasure_outcome(receipt) is None
+        elif case in untouched | {"metadata_embedded_copied", "metadata_embedded_replay", "metadata_embedded_array"}:
+            with pytest.raises(ValueError, match="native_erasure_hydration_media_"):
+                await _drive_to(receipt, epoch, "reopened")
+            assert await resolve_chat_erasure_outcome(receipt) is None
+        else:
+            epoch, _ = await _drive_to(receipt, epoch, "reopened")
+            assert (await resolve_chat_erasure_outcome(receipt))["completion_id"] == epoch.completion_id
+            assert service._get_import_job(accepted.job_id).metadata == {
+                "chat_erasure_terminal": receipt.subject.owner_namespace_id,
+            }
+
+        version = get_document_version(media_db, media_id)
+        if case in untouched:
+            assert version == prior
+        if case == "metadata_embedded_pending":
+            with chroma.storage_access(), chroma.media_publication_database() as journal:
+                assert journal.execute("SELECT media FROM pending").fetchone() == (media_id,)
+        elif not late_publication:
+            assert vector_snapshot() == retained
+        else:
+            assert vector_snapshot()[3][0]["extra"]
+        if case not in untouched:
+            expected = {key: value for key, value in json.loads(prior["safe_metadata"]).items() if key not in chat_fields}
+            assert json.loads(version["safe_metadata"]) == expected
+            assert version["content"] == prior["content"]
+            for event in media_db.get_sync_log_entries():
+                if event["entity_uuid"] == version["uuid"]:
+                    assert json.loads(event["payload"]["safe_metadata"]).keys().isdisjoint(chat_fields)
+        assert media_db.get_media_file(media_id) == original
+        assert original_path.stat().st_ino == original_stat.st_ino
+        assert original_path.read_bytes() == source.read_bytes()
+
+        if case == "metadata_embedded_legacy_receipt":
+            publish(vector_meta)
+            epoch = await ensure_chat_erasure_binding(receipt)
+            assert (await _drive_to(receipt, epoch, "reopened"))[0].phase == "reopened"
+            assert json.loads(get_document_version(media_db, media_id)["safe_metadata"]).keys().isdisjoint(chat_fields)
+            assert original_path.stat().st_ino == original_stat.st_ino
+            assert original_path.read_bytes() == source.read_bytes()
+
+
+def _store_purged_hydration_array(chroma, source_chat_id):
+    """Store a live native metadata list and discard its checkpointed replay tail."""
+    from contextlib import closing
+
+    name = "another_collection"
+    with chroma.storage_access():
+        collection = chroma.client.create_collection(
+            name, embedding_function=None, configuration={"hnsw": {"batch_size": 2, "sync_threshold": 2}},
+        )
+        collection.upsert(
+            ids=["tagged", "plain", "last"], embeddings=[[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]],
+            metadatas=[{"source_chat_id": [source_chat_id]}, {"other": "value"}, {"other": "value"}],
+        )
+        collection_id = str(collection.id)
+    path = chroma.user_chroma_path / "chroma.sqlite3"
+    with chroma.storage_access(), closing(sqlite3.connect(path)) as conn, conn:
+        checkpoint = conn.execute(
+            """SELECT min(seen.seq_id) FROM max_seq_id seen JOIN segments segment ON segment.id=seen.segment_id
+               WHERE segment.collection=? HAVING count(*)=2""",
+            (collection_id,),
+        ).fetchone()
+        assert checkpoint is not None
+        conn.execute(
+            "DELETE FROM embeddings_queue WHERE topic=? AND seq_id<=?",
+            (f"persistent://default/default/{collection_id}", checkpoint[0]),
+        )
+        assert conn.execute(
+            "SELECT string_value FROM embedding_metadata_array WHERE key='source_chat_id'",
+        ).fetchall() == [(source_chat_id,)]
+        assert conn.execute(
+            "SELECT 1 FROM embeddings_queue WHERE topic=? AND id='tagged'",
+            (f"persistent://default/default/{collection_id}",),
+        ).fetchone() is None
+
 @pytest.mark.parametrize(("scenario", "consumer"), [
     ("image", "sdk"), ("wrong_claim", "sdk"), ("fresh", "core"), ("reuse", "sdk"), ("partial", "sdk"),
     ("unconfirmed", "core"),
@@ -1229,6 +1437,22 @@ async def test_retained_openwebui_hydration_metadata_cleanup(
     "metadata_evolved_residual_chunk", "metadata_evolved_replaced_structure", "metadata_evolved_stale_chunks",
 ])
 async def test_evolved_openwebui_hydration_metadata_cleanup(
+    sqlite_receipt_setup, jobs_manager, case, tmp_path, monkeypatch,
+):
+    await _exercise_hydration_media_inventory(
+        sqlite_receipt_setup, sqlite_receipt_setup, jobs_manager, "fresh", "sdk", tmp_path, monkeypatch,
+        cleanup_case=case,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Hydration cleanup uses the qualified native APFS slot guards")
+@pytest.mark.parametrize("case", [
+    "metadata_embedded_ready", "metadata_embedded_jobs", "metadata_embedded_copied", "metadata_embedded_replay",
+    "metadata_embedded_pending", "metadata_embedded_late_copy", "metadata_embedded_replaced", "metadata_embedded_unready",
+    "metadata_embedded_array", "metadata_embedded_materialized", "metadata_embedded_late_publication",
+    "metadata_embedded_legacy_receipt", "metadata_embedded_recreated", "metadata_embedded_detached_alias",
+])
+async def test_embedding_backed_openwebui_hydration_metadata_cleanup(
     sqlite_receipt_setup, jobs_manager, case, tmp_path, monkeypatch,
 ):
     await _exercise_hydration_media_inventory(
