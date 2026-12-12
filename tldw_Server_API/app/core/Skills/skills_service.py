@@ -55,6 +55,13 @@ from tldw_Server_API.app.core.Skills.exceptions import (
     SkillStorageError,
     SkillValidationError,
 )
+from tldw_Server_API.app.core.Skills.registry_reconciliation import (
+    directory_stamp,
+    needs_scan,
+    record_success,
+    registry_key,
+    shared_scan,
+)
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
 from tldw_Server_API.app.core.Skills.skill_parser import SkillFrontmatter, SkillParser
 
@@ -75,6 +82,7 @@ _TRACEBACK_ERROR_MARKERS = (
     "traceback (most recent call last):",
     "stack trace",
 )
+SKILL_SYNC_PAGE_SIZE = 256
 
 
 def _public_import_preview_error(message: str) -> str:
@@ -256,7 +264,6 @@ class SkillsService:
         self.db = db
         self._parser = SkillParser()
         self._sync_interval = sync_interval
-        self._last_sync_time: float | None = None
         self._startup_maintenance_complete = False
         self.integrity_resolver = (
             integrity_resolver if integrity_resolver is not None else get_global_context_integrity_resolver()
@@ -1589,12 +1596,12 @@ class SkillsService:
             lock.release()
 
     def _sync_registry_locked(self, force: bool = False) -> None:
-        """Synchronize skill_registry while the per-user Trash lock is held.
-
-        Args:
-            force: If True, skip debounce and always sync. Write operations
-                   should pass force=True.
-        """
+        """Check the shared debounce only after acquiring the owner's Trash lock."""
+        key = registry_key(self.user_id, self.skills_dir, self._get_db())
+        stamp = directory_stamp(self.skills_dir)
+        interval = 0 if force else self._sync_interval
+        if not needs_scan(key, stamp, time.monotonic(), interval):
+            return
         if not self._reconcile_interrupted_active_replacements():
             raise SkillStorageError(
                 "Skills replacement recovery is incomplete; retry after resolving preserved bundles",
@@ -1606,138 +1613,89 @@ class SkillsService:
             self._retry_staged_cleanup()
             self._startup_maintenance_complete = True
 
-        now = time.monotonic()
-        if (
-            not force
-            and self._last_sync_time is not None
-            and (now - self._last_sync_time) < self._sync_interval
-        ):
-            return
-        self._last_sync_time = now
+        stamp = directory_stamp(self.skills_dir)
+        if self._reconcile_registry_pages() and stamp == directory_stamp(self.skills_dir):
+            record_success(key, stamp, time.monotonic())
+
+    def _reconcile_registry_pages(self) -> bool:
+        """Compare every owned row with disk, inserting new names only after the last page."""
+        db = self._get_db()
+        disk_names: set[str] = set()
+        complete = True
+        for item in self.skills_dir.iterdir():
+            if item.name.startswith("."):
+                continue
+            try:
+                if stat.S_ISDIR(item.lstat().st_mode):
+                    disk_names.add(item.name)
+            except OSError as exc:
+                # An unreadable path is not evidence that an owned skill was removed.
+                logger.warning("Could not inspect skill path '{}': {}", item, exc)
+                return False
+
+        after_name = None
+        while True:
+            try:
+                rows = db.list_skill_registry(
+                    include_hidden=True,
+                    include_deleted=True,
+                    limit=SKILL_SYNC_PAGE_SIZE,
+                    after_name=after_name,
+                )
+            except CharactersRAGDBError as exc:
+                raise SkillsError(f"Failed to read skill registry: {exc}") from exc
+            for row in rows:
+                name = row["name"]
+                if name in disk_names:
+                    disk_names.remove(name)
+                    if not self._sync_disk_skill(name, row):
+                        complete = False
+                elif not row.get("deleted"):
+                    try:
+                        db.mark_skill_registry_deleted(name, expected_version=row["version"])
+                    except CharactersRAGDBError as exc:
+                        logger.warning("Failed to mark missing skill '{}' deleted: {}", name, exc)
+                        complete = False
+            if len(rows) < SKILL_SYNC_PAGE_SIZE:
+                break
+            after_name = rows[-1]["name"]
+
+        for name in disk_names:
+            if not self._sync_disk_skill(name, None):
+                complete = False
+        return complete
+
+    def _sync_disk_skill(self, name: str, existing: dict[str, Any] | None) -> bool:
+        """Publish a regular bundle without changing its identity or bypassing version checks."""
+        directory = self.skills_dir / name
         db = self._get_db()
         try:
-            registry_rows = db.list_skill_registry(
-                include_hidden=True,
-                include_deleted=True,
-                limit=10000,
-                offset=0,
-            )
-        except CharactersRAGDBError as e:
-            logger.error(f"Failed to read skill registry: {e}")
-            raise SkillsError(f"Failed to read skill registry: {e}") from e
-
-        registry_by_name = {row.get("name"): row for row in registry_rows if row and row.get("name")}
-
-        disk_names: set[str] = set()
-        if self.skills_dir.exists():
-            for item in self.skills_dir.iterdir():
-                if item.name.startswith("."):
-                    continue
-                try:
-                    item_stat = item.lstat()
-                except OSError as e:
-                    logger.warning("Skipping unreadable skill path '{}': {}", item, e)
-                    continue
-                if stat.S_ISLNK(item_stat.st_mode):
-                    logger.warning("Skipping symlinked skill directory '{}'", item)
-                    continue
-                if not stat.S_ISDIR(item_stat.st_mode):
-                    continue
-
-                disk_names.add(item.name)
-
-                skill_file = item / "SKILL.md"
-                try:
-                    skill_file_stat = skill_file.lstat()
-                except FileNotFoundError:
-                    continue
-                except OSError as e:
-                    logger.warning("Skipping unreadable SKILL.md for '{}': {}", item.name, e)
-                    continue
-                if stat.S_ISLNK(skill_file_stat.st_mode):
-                    logger.warning("Skipping skill '{}' because SKILL.md is a symlink", item.name)
-                    continue
-                if not stat.S_ISREG(skill_file_stat.st_mode):
-                    continue
-
-                parsed = self._parse_skill_file(item)
-                if not parsed:
-                    continue
-
-                existing = registry_by_name.get(item.name)
-                if existing is None:
-                    try:
-                        db.insert_skill_registry(
-                            {
-                                "name": item.name,
-                                "description": parsed.frontmatter.description,
-                                "argument_hint": parsed.frontmatter.argument_hint,
-                                "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                                "user_invocable": parsed.frontmatter.user_invocable,
-                                "allowed_tools": parsed.frontmatter.allowed_tools,
-                                "model": parsed.frontmatter.model,
-                                "context": parsed.frontmatter.context,
-                                "directory_path": str(item),
-                                "file_hash": parsed.content_hash,
-                            }
-                        )
-                        logger.info(f"Indexed new skill '{item.name}' from disk")
-                    except ConflictError:
-                        logger.warning(f"Skill '{item.name}' already exists while syncing; skipping insert")
-                    except CharactersRAGDBError as e:
-                        logger.warning(f"Failed to insert skill '{item.name}' into registry: {e}")
-                    continue
-
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return False
+            if not stat.S_ISREG((directory / "SKILL.md").lstat().st_mode):
+                return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            logger.warning("Skipping unreadable SKILL.md for '{}': {}", name, exc)
+            return False
+        parsed = self._parse_skill_file(directory)
+        if not parsed:
+            return False
+        data = self._registry_payload(name, directory, parsed)
+        try:
+            if existing is None:
+                db.insert_skill_registry(data)
+            else:
+                del data["name"]
                 if existing.get("deleted"):
-                    update_data = {
-                        "description": parsed.frontmatter.description,
-                        "argument_hint": parsed.frontmatter.argument_hint,
-                        "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                        "user_invocable": parsed.frontmatter.user_invocable,
-                        "allowed_tools": parsed.frontmatter.allowed_tools,
-                        "model": parsed.frontmatter.model,
-                        "context": parsed.frontmatter.context,
-                        "directory_path": str(item),
-                        "file_hash": parsed.content_hash,
-                    }
-                    try:
-                        db.restore_skill_registry(item.name, update_data, expected_version=existing.get("version", 1))
-                        logger.info(f"Restored deleted skill '{item.name}' from disk")
-                    except ConflictError as e:
-                        logger.warning(f"Conflict restoring skill '{item.name}': {e}")
-                    except CharactersRAGDBError as e:
-                        logger.warning(f"Failed to restore skill '{item.name}': {e}")
-                    continue
-
-                if existing.get("file_hash") != parsed.content_hash:
-                    update_data = {
-                        "description": parsed.frontmatter.description,
-                        "argument_hint": parsed.frontmatter.argument_hint,
-                        "disable_model_invocation": parsed.frontmatter.disable_model_invocation,
-                        "user_invocable": parsed.frontmatter.user_invocable,
-                        "allowed_tools": parsed.frontmatter.allowed_tools,
-                        "model": parsed.frontmatter.model,
-                        "context": parsed.frontmatter.context,
-                        "directory_path": str(item),
-                        "file_hash": parsed.content_hash,
-                    }
-                    try:
-                        db.update_skill_registry(item.name, update_data, expected_version=existing.get("version", 1))
-                        logger.info(f"Updated skill registry for '{item.name}'")
-                    except ConflictError as e:
-                        logger.warning(f"Conflict updating skill '{item.name}': {e}")
-                    except CharactersRAGDBError as e:
-                        logger.warning(f"Failed to update skill '{item.name}': {e}")
-
-        for name, row in registry_by_name.items():
-            if name not in disk_names and not row.get("deleted"):
-                try:
-                    db.mark_skill_registry_deleted(name, expected_version=row.get("version", 1))
-                    logger.info(f"Marked missing skill '{name}' as deleted")
-                except ConflictError as e:
-                    logger.warning(f"Conflict marking skill '{name}' deleted: {e}")
-                except CharactersRAGDBError as e:
-                    logger.warning(f"Failed to mark skill '{name}' deleted: {e}")
+                    db.restore_skill_registry(name, data, expected_version=existing["version"])
+                elif existing.get("file_hash") != parsed.content_hash:
+                    db.update_skill_registry(name, data, expected_version=existing["version"])
+        except CharactersRAGDBError as exc:
+            logger.warning("Failed to reconcile skill '{}': {}", name, exc)
+            return False
+        return True
 
     async def _sync_registry_async(
         self,
@@ -1745,9 +1703,16 @@ class SkillsService:
         *,
         trash_lock_held: bool = False,
     ) -> None:
-        """Async wrapper for _sync_registry that offloads filesystem I/O to a thread."""
-        sync = self._sync_registry_locked if trash_lock_held else self._sync_registry
-        await asyncio.to_thread(sync, force=force)
+        """Join readers without occupying a worker per waiter or re-entering a held lock."""
+        if trash_lock_held:
+            await asyncio.to_thread(self._sync_registry_locked, force=force)
+            return
+        db = self._get_db()
+        scope = self.user_id, db.owner_user_id, db.client_id, id(db), self.skills_dir, self._sync_interval
+        task = shared_scan(scope, self._sync_registry, force)
+        _, cancellation = await self._await_task_completion(task)
+        if cancellation:
+            raise cancellation
 
     async def list_skills(
         self,
@@ -1781,40 +1746,26 @@ class SkillsService:
             List of skill metadata
         """
         await self._sync_registry_async()
-        db = self._get_db()
-        if self.integrity_resolver is not None:
-            rows = db.list_skill_registry(
-                include_hidden=include_hidden,
-                include_deleted=False,
-                q=q,
-                context=context,
-                user_invocable=user_invocable,
-                has_tools=has_tools,
-                model=model,
-                sort=sort,
-                order=order,
-                limit=None,
-                offset=0,
-            )
-            allowed_rows = [
-                row for row in rows if self._is_skill_allowed(str(row.get("name") or ""), purpose="skill_discovery")
-            ]
-            return [self._metadata_from_row(row) for row in allowed_rows[offset : offset + limit]]
-
-        rows = db.list_skill_registry(
-            include_hidden=include_hidden,
-            include_deleted=False,
-            q=q,
-            context=context,
-            user_invocable=user_invocable,
-            has_tools=has_tools,
-            model=model,
-            sort=sort,
-            order=order,
-            limit=limit,
-            offset=offset,
+        return await asyncio.to_thread(
+            self._list_skills_sync,
+            include_hidden=include_hidden, q=q, context=context, user_invocable=user_invocable,
+            has_tools=has_tools, model=model, sort=sort, order=order, limit=limit, offset=offset,
         )
+
+    def _list_skills_sync(self, *, limit: int, offset: int, **filters: Any) -> list[SkillMetadata]:
+        """Filter by integrity before paginating a discovery result."""
+        db = self._get_db()
+        if self.integrity_resolver is None:
+            rows = db.list_skill_registry(**filters, limit=limit, offset=offset)
+        else:
+            allowed = self._allowed_discovery_rows(**filters)
+            rows = allowed[offset : offset + limit]
         return [self._metadata_from_row(row) for row in rows]
+
+    def _allowed_discovery_rows(self, **filters: Any) -> list[dict[str, Any]]:
+        """Apply the same discovery integrity policy to list and count."""
+        rows = self._get_db().list_skill_registry(**filters, include_deleted=False, limit=None, offset=0)
+        return [row for row in rows if self._is_skill_allowed(str(row.get("name") or ""), purpose="skill_discovery")]
 
     def _is_model_visible_registry_row(self, row: dict[str, Any]) -> bool:
         """Return whether a registry row is eligible for model-facing discovery."""
@@ -3272,14 +3223,16 @@ class SkillsService:
         - context_text: formatted text for LLM context
         """
         self._sync_registry()
-        rows = self._list_context_rows()
-        return self._build_context_payload(rows)
+        return self._context_payload_after_sync()
+
+    def _context_payload_after_sync(self) -> dict[str, Any]:
+        """Read and check model-facing metadata after synchronization."""
+        return self._build_context_payload(self._list_context_rows())
 
     async def get_context_payload_async(self) -> dict[str, Any]:
         """Async-safe context payload retrieval for async request handlers."""
         await self._sync_registry_async()
-        rows = self._list_context_rows()
-        return self._build_context_payload(rows)
+        return await asyncio.to_thread(self._context_payload_after_sync)
 
     async def get_total_count(
         self,
@@ -3303,34 +3256,17 @@ class SkillsService:
             model: Optional exact model override filter.
         """
         await self._sync_registry_async()
-        db = self._get_db()
-        if self.integrity_resolver is not None:
-            rows = db.list_skill_registry(
-                include_hidden=include_hidden,
-                include_deleted=False,
-                q=q,
-                context=context,
-                user_invocable=user_invocable,
-                has_tools=has_tools,
-                model=model,
-                sort="name",
-                order="asc",
-                limit=None,
-                offset=0,
-            )
-            return sum(
-                1 for row in rows if self._is_skill_allowed(str(row.get("name") or ""), purpose="skill_discovery")
-            )
-
-        return db.count_skill_registry(
-            include_hidden=include_hidden,
-            include_deleted=False,
-            q=q,
-            context=context,
-            user_invocable=user_invocable,
-            has_tools=has_tools,
-            model=model,
+        return await asyncio.to_thread(
+            self._get_total_count_sync,
+            include_hidden=include_hidden, q=q, context=context, user_invocable=user_invocable,
+            has_tools=has_tools, model=model,
         )
+
+    def _get_total_count_sync(self, **filters: Any) -> int:
+        """Count only discoverable rows, including integrity decisions when enabled."""
+        if self.integrity_resolver is not None:
+            return len(self._allowed_discovery_rows(**filters))
+        return self._get_db().count_skill_registry(**filters, include_deleted=False)
 
     def _get_builtin_skills_dir(self) -> Path:
         """Return the built-in skills source directory."""

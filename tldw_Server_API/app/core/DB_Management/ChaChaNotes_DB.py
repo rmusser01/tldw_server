@@ -3921,6 +3921,7 @@ class CharactersRAGDB:
         order: str = "asc",
         limit: int | None = 100,
         offset: int = 0,
+        after_name: str | None = None,
     ) -> list[dict[str, Any]]:
         """List skill registry entries with optional filters."""
         self._ensure_skill_registry_table()
@@ -3933,6 +3934,11 @@ class CharactersRAGDB:
             has_tools=has_tools,
             model=model,
         )
+        if after_name is not None:
+            if sort != "name" or order != "asc" or offset:
+                raise InputError("A skill name cursor requires ascending name order and zero offset")
+            clauses.append("name > ?")
+            params.append(after_name)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         order_sql = self._skill_registry_sort_clause(sort, order)
         query = (

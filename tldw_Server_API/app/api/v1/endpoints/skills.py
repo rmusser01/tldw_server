@@ -12,6 +12,7 @@ Provides CRUD operations for SKILL.md-based skills:
 - Execute skills with argument substitution
 """
 
+import asyncio
 import re
 from pathlib import Path
 from typing import Optional
@@ -29,9 +30,9 @@ from fastapi import (
 from fastapi.responses import Response
 from loguru import logger
 
+import tldw_Server_API.app.core.Skills.skills_service as _skills_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import CurrentPrincipal, check_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
 # Local Imports
 from tldw_Server_API.app.api.v1.schemas.skills_schemas import (
@@ -54,6 +55,7 @@ from tldw_Server_API.app.api.v1.schemas.skills_schemas import (
     SkillTrashListResponse,
     SkillUpdate,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -66,7 +68,6 @@ from tldw_Server_API.app.core.Skills.exceptions import (
 from tldw_Server_API.app.core.Skills.runtime_metadata import build_skill_runtime_metadata
 from tldw_Server_API.app.core.Skills.skill_executor import RequestContext, SkillExecutor
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
-import tldw_Server_API.app.core.Skills.skills_service as _skills_service
 
 router = APIRouter(dependencies=[Depends(check_rate_limit)])
 
@@ -116,9 +117,9 @@ async def get_skills_service(
         )
 
     user_id = principal.user_id
-    user_base_dir = DatabasePaths.get_user_base_directory(user_id)
+    user_base_dir = await asyncio.to_thread(DatabasePaths.get_user_base_directory, user_id)
 
-    return _get_cached_skills_service(user_id, user_base_dir, chacha_db)
+    return await asyncio.to_thread(_get_cached_skills_service, user_id, user_base_dir, chacha_db)
 
 
 def _get_cached_skills_service(
