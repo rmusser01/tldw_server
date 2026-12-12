@@ -31,11 +31,18 @@ ADR check: none affected (ADR-142 consequence 2 zero-click capture is restored r
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-- `NotesManagerPage.tsx`: the new-note request is treated as already satisfied when no note is selected and the editor is dirty, since that is the user's new note. A restored offline draft is not dirty (`applyOfflineDraft` clears the flag), so it still gets a fresh note.
+- `NotesManagerPage.tsx`: only the request present in the address at load is special-cased, because only it can be handled late. When it arrives, no note is selected and the user is already engaged with the blank draft (dirty, or focus in its title or body), it counts as already satisfied: that draft is the user's new note.
+  - Later requests (palette "New note" again) always start a fresh note.
+  - A restored offline draft is not dirty (`applyOfflineDraft` clears the flag), so it gets a fresh note too.
+- Follow-up after the first commit: a live e2e run showed the late request could also pull focus from the body to the Title, so the typed text landed in the Title. The first version also applied to every request, which would have ignored a palette "New note" while typing. Both are now covered by tests.
 - Tests:
-  - Vitest: `NotesManagerPage.stage28.note-address.test.tsx` R2-WRI-10. Red before the change: the editor was emptied.
+  - Vitest: `NotesManagerPage.stage28.note-address.test.tsx`, three R2-WRI-10 cases.
+    - Typed text kept (red before: the editor was emptied).
+    - Focus kept in the body (red before: focus moved to the Title).
+    - A second request while typing still starts a fresh note (red against the first version).
   - Playwright: `e2e/ux-regression/notes-round2.spec.ts` R2-WRI-10. Before the fix, the same harness yanked the text in the LNK-02 run.
-- Live: `out/p09c.json` after the change keeps "Trace typing one two three four five six" in the editor.
+- Live: `out/p09c.json` after the change keeps "Trace typing one two three four five six" in the editor. The e2e passed 3 of 3 with `--repeat-each=3`.
+- Found while verifying: a note with a title and an empty body is rejected by the server, and the UI shows the raw "String should have at least 1 character" message (R2-WRI-11, backlog).
 - Neighbouring tests: CommandPalette.xp06 and option-notes-route-identity each have one failure that exists on origin/dev unchanged by this branch (stale command order; a source-string assertion that predates ADR-142's view props).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 

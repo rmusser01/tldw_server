@@ -2974,6 +2974,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   // ⌘K "New note" (XP-06) opens /notes?new=1: start one draft per request once
   // the Notes owner is known, then let the route drop the request.
   const handledNewNoteRequestRef = React.useRef<string | null>(null)
+  const loadNewNoteRequestKeyRef = React.useRef<string | null>(newNoteRequestKey)
   React.useEffect(() => {
     if (!newNoteRequestKey) {
       // The route dropped the request. The web build keys locations by
@@ -2983,10 +2984,17 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     }
     if (!notesGraphAuthorityScope || handledNewNoteRequestRef.current === newNoteRequestKey) return
     handledNewNoteRequestRef.current = newNoteRequestKey
-    // Already typing into an unsaved new note: that is the note asked for. Starting
-    // another would save the text away and empty the editor mid-sentence (R2-WRI-10).
-    // A restored offline draft is not dirty, so it still gets a fresh note.
-    if (ed.selectedId == null && ed.isDirty) {
+    // The request in the address at load is handled once the owner is verified, which
+    // can be after the user started on the blank draft. That draft is the note asked
+    // for: starting another would save the text away or pull focus to the title
+    // mid-sentence (R2-WRI-10). Later requests always start a fresh note, and a
+    // restored offline draft is not dirty, so it does too.
+    const isLoadRequest = newNoteRequestKey === loadNewNoteRequestKeyRef.current
+    loadNewNoteRequestKeyRef.current = null
+    const focused = document.activeElement
+    const engaged =
+      ed.isDirty || (focused != null && (focused === ed.contentTextareaRef.current || focused === ed.titleInputRef.current?.input))
+    if (isLoadRequest && ed.selectedId == null && engaged) {
       onNewNoteRequestHandled?.(true)
       return
     }

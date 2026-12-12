@@ -431,6 +431,41 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     await waitFor(() => expect(address()).toBe("/notes"))
   })
 
+  it("leaves focus in the note body the user clicked before /notes?new=1 is handled (R2-WRI-10)", async () => {
+    let releaseUser!: (user: { id: number; is_active: boolean }) => void
+    const pendingUser = new Promise<{ id: number; is_active: boolean }>((resolve) => {
+      releaseUser = resolve
+    })
+    mockGetCurrentUser.mockReturnValue(pendingUser)
+    renderNotesRoute(["/notes?new=1"])
+    await waitFor(() => expect(editor()).toBeEnabled())
+    act(() => editor().focus())
+
+    await act(async () => {
+      releaseUser({ id: 7, is_active: true })
+      await pendingUser
+    })
+    await waitForNotesReady()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    expect(editor()).toHaveFocus()
+    await waitFor(() => expect(address()).toBe("/notes"))
+  })
+
+  it("still starts another new note when asked again while typing an unsaved one (R2-WRI-10)", async () => {
+    renderNotesRoute(["/notes?new=1"])
+    await waitForNotesReady()
+    await waitFor(() => expect(address()).toBe("/notes"))
+    fireEvent.change(editor(), { target: { value: "First draft text" } })
+
+    fireEvent.click(screen.getByRole("button", { name: "Palette New note" }))
+
+    await waitFor(() => expect(editor()).toHaveValue(""))
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Note title" })).toHaveFocus())
+  })
+
   it("starts a new note at /notes?new=1 instead of reopening the last note (XP-06)", async () => {
     mockGetSetting.mockImplementation(async (setting: { key?: string }) => {
       const key = String(setting?.key || "")
