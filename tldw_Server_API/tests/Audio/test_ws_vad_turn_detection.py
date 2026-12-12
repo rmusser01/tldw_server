@@ -448,30 +448,32 @@ def test_silero_turn_detector_real_vad_end_to_end(monkeypatch, tmp_path):
 
     Skips when Silero VAD is not available locally.
     """
+    import configparser
+    import importlib.util
+    import os
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as unified
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import VAD_Lib
 
-    torch = pytest.importorskip("torch")
-    # A cached Hub checkout works offline even in worktrees with no models directory.
-    local = VAD_Lib._find_local_silero_repo(Path(torch.hub.get_dir()))
+    # The ONNX export can run without importing Torch. Some ASR tests provide
+    # a lightweight torch module without the hub API.
+    torch_home = Path(os.environ.get("TORCH_HOME", Path.home() / ".cache" / "torch"))
+    local = VAD_Lib._find_local_silero_repo(torch_home / "hub")
     root = VAD_Lib._repo_root_with_models()
     if local is None and root is not None:
         local = VAD_Lib._find_local_silero_repo(root / "models")
     if local is None:
         pytest.skip("Silero VAD unavailable locally")
-    import configparser
-    import importlib.util
-
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Streaming_Unified as unified
 
     cfg = configparser.ConfigParser()
-    if importlib.util.find_spec("torchaudio") is None:
+    if importlib.util.find_spec("torchaudio") is None or not hasattr(VAD_Lib._lazy_import_torch(), "hub"):
         # The hub iterator imports torchaudio. Exercise the native ONNX export
         # of the same cached model on hosts with only the ONNX dependencies.
         pytest.importorskip("onnxruntime")
         model_path = local / "src" / "silero_vad" / "data" / "silero_vad.onnx"
         cfg["Diarization"] = {"vad_backend": "onnx_silero", "onnx_model_path": str(model_path)}
     else:
-        model, utils = torch.hub.load(str(local), "silero_vad", source="local")
+        model, utils = VAD_Lib._lazy_import_torch().hub.load(str(local), "silero_vad", source="local")
         monkeypatch.setattr(VAD_Lib, "_lazy_import_silero_vad", lambda: (model, utils))
     monkeypatch.setattr(unified, "load_comprehensive_config", lambda: cfg)
 
