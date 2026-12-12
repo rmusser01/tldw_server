@@ -8,7 +8,7 @@ import json
 import time
 
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict
-from tldw_Server_API.app.core.Sync_Contracts.research_studio import fingerprint
+from tldw_Server_API.app.core.Sync_Contracts.research_studio import MAX_ENTRIES, fingerprint, originals
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import (
     CHUNK_BYTES,
     FILE_TYPES,
@@ -29,11 +29,8 @@ def _chunk_length(descriptor: dict, index: int) -> int:
     return min(CHUNK_BYTES, size - index * CHUNK_BYTES)
 
 
-def _hashes(data: bytes) -> str:
-    chunks = [
-        hashlib.sha256(memoryview(data)[i : i + CHUNK_BYTES]).hexdigest() for i in range(0, len(data), CHUNK_BYTES)
-    ]
-    return json.dumps(chunks)
+def _chunk_hashes(data: bytes) -> list[str]:
+    return [hashlib.sha256(memoryview(data)[i : i + CHUNK_BYTES]).hexdigest() for i in range(0, len(data), CHUNK_BYTES)]
 
 
 def binding(epoch: str, workspace: str, uid: str, expected: str | None, descriptor: dict) -> str:
@@ -41,18 +38,48 @@ def binding(epoch: str, workspace: str, uid: str, expected: str | None, descript
     return fingerprint([epoch, workspace, uid, expected, descriptor])
 
 
-def decode(descriptor: dict, index: int, data_base64: str) -> bytes:
-    """Check size and type before accepting even a replay of an acknowledged upload."""
-    # A new artifact has no authoritative kind until its metadata arrives at commit.
-    for kind in FILE_TYPES:
+def chunk_target(descriptors: list[dict], index: int) -> tuple[dict, int]:
+    """Map a flat transfer index to a version's descriptor and local chunk offset."""
+    if type(index) is not int or index < 0:
+        raise ValueError("Invalid Studio chunk index")
+    for item in descriptors:
+        count = (item["size_bytes"] + CHUNK_BYTES - 1) // CHUNK_BYTES
+        if index < count:
+            return item, index
+        index -= count
+    raise ValueError("Unexpected Studio file chunk")
+
+
+def manifest_files(manifest: dict, kind: str | None = None) -> list[dict]:
+    """Accept only structurally valid, bounded manifests before reserving a slot."""
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid Studio descriptor")
+    items = [manifest]
+    if manifest.keys() == {"originals"}:
+        items = manifest["originals"]
+        if not isinstance(items, list) or not 2 <= len(items) <= MAX_ENTRIES + 1:
+            raise ValueError("Invalid Studio file count")
+    for candidate in (kind,) if kind else FILE_TYPES:
         try:
-            validate_file(kind, descriptor)
+            for item in items:
+                validate_file(candidate, item)
         except ValueError:
             continue
         break
     else:
         raise ValueError("Unsupported Studio file descriptor")
-    length = _chunk_length(descriptor, index)
+    if (
+        len({item["sha256"] for item in items}) != len(items)
+        or sum(item["size_bytes"] for item in items) > _MAX_STAGED_BYTES
+    ):
+        raise ValueError("Duplicate or oversized Studio originals")
+    return items
+
+
+def decode(descriptor: dict, index: int, data_base64: str) -> bytes:
+    """Check each chunk against its original before staging or replay."""
+    item, position = chunk_target(manifest_files(descriptor), index)
+    length = _chunk_length(item, position)
     if len(data_base64) != ((length + 2) // 3) * 4:
         raise ValueError("Invalid Studio file chunk size")
     data = base64.b64decode(data_base64, validate=True)
@@ -110,29 +137,42 @@ def stage(conn, key: tuple, intent: str, index: int, data: bytes, quota: int | N
     )
 
 
-def consume(conn, key: tuple, intent: str, artifact: dict) -> bytes:
-    """Validate the entire ordered transfer before making a native version visible."""
-    descriptor = artifact["file"]
-    rows = conn.execute(
-        """SELECT chunk_index,data FROM research_studio_chunks WHERE owner_id=? AND dataset_id=? AND device_id=?
+def consume(conn, key: tuple, intent: str, record: dict) -> list[tuple[dict, bytes]]:
+    """Verify all originals before publishing any part of the workspace timeline."""
+    artifact = record["artifact"]
+    descriptors = originals(artifact, record.get("history", []))
+    rows = iter(
+        conn.execute(
+            """SELECT chunk_index,data FROM research_studio_chunks WHERE owner_id=? AND dataset_id=? AND device_id=?
            AND mutation_id=? AND binding=? AND expires_at>? ORDER BY chunk_index""",
-        (*key, intent, int(time.time())),
-    ).fetchall()
-    if len(rows) != (descriptor["size_bytes"] + CHUNK_BYTES - 1) // CHUNK_BYTES or any(
-        row["chunk_index"] != i or len(row["data"]) != _chunk_length(descriptor, i) for i, row in enumerate(rows)
-    ):
+            (*key, intent, int(time.time())),
+        ).fetchall()
+    )
+    payload = []
+    index = 0
+    for descriptor in descriptors:
+        parts = []
+        for position in range((descriptor["size_bytes"] + CHUNK_BYTES - 1) // CHUNK_BYTES):
+            row = next(rows, None)
+            if row is None or row["chunk_index"] != index or len(row["data"]) != _chunk_length(descriptor, position):
+                raise BookmarkConflict
+            parts.append(row["data"])
+            index += 1
+        data = b"".join(parts)
+        verify_file(artifact["artifact_type"], descriptor, data)
+        payload.append((descriptor, data))
+    if next(rows, None) is not None:
         raise BookmarkConflict
-    data = b"".join(row["data"] for row in rows)
-    verify_file(artifact["artifact_type"], descriptor, data)
-    return data
+    return payload
 
 
-def finish(conn, key: tuple, intent: str, data: bytes) -> None:
-    """Keep only retry evidence after the native revision and conditional receipt are written."""
+def finish(conn, key: tuple, intent: str, payload: list[tuple[dict, bytes]]) -> None:
+    """Retain the ordered chunk proofs for exact retries after a lost reply."""
+    hashes = [digest for _, data in payload for digest in _chunk_hashes(data)]
     conn.execute(
         """INSERT INTO research_studio_transfers(owner_id,dataset_id,device_id,mutation_id,binding,chunk_hashes)
            VALUES(?,?,?,?,?,?)""",
-        (*key, intent, _hashes(data)),
+        (*key, intent, json.dumps(hashes)),
     )
     conn.execute(
         "DELETE FROM research_studio_chunks WHERE owner_id=? AND dataset_id=? AND device_id=? AND mutation_id=?",
@@ -145,7 +185,7 @@ def install(conn, owner: str, workspace: str, artifact: str, descriptor: dict, d
     conn.execute(
         """INSERT INTO research_studio_files(owner_id,workspace_id,artifact_id,sha256,chunk_hashes,data)
            VALUES(?,?,?,?,?,?) ON CONFLICT(owner_id,workspace_id,artifact_id,sha256) DO NOTHING""",
-        (owner, workspace, artifact, descriptor["sha256"], _hashes(data), data),
+        (owner, workspace, artifact, descriptor["sha256"], json.dumps(_chunk_hashes(data)), data),
     )
 
 

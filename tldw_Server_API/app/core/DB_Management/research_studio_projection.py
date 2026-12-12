@@ -1,8 +1,9 @@
 """Translate native Studio drafts without exporting Study, review or generation authority."""
 
+from collections.abc import Callable
 from typing import Any
 
-from ..Sync_Contracts.research_studio import translate, validate_record
+from ..Sync_Contracts.research_studio import translate, validate_artifact, validate_record
 from ..Sync_Contracts.research_studio_files import FILE_TYPES, validate_file
 from .research_chat_citations import _links
 from .research_source_exchange import _workspace
@@ -78,7 +79,7 @@ def _job_coverage(lineage: dict) -> dict:
     }
 
 
-def _provenance(db, conn, workspace_uid, row, metadata, data):
+def _provenance(row, metadata, data, sources):
     lineage = _mapping(row.get("source_lineage", {}))
     if row["artifact_type"] in ("video_overview", "infographic") and "selected_source_ids" in lineage:
         _require("sourceCoverage" not in metadata)
@@ -98,8 +99,14 @@ def _provenance(db, conn, workspace_uid, row, metadata, data):
     if not (explicit or media or ids):
         return [], {}
     _require(all(isinstance(_mapping(source).get("sourceId"), str) for source in explicit))
-    links = _sources(db, conn, workspace_uid)
+    links = sources()
     inverse = {info[0]: key for key, info in links.items()}
+    _require(len(inverse) == len(links))
+    for group in _GROUPS:
+        for item in coverage.get(group, []):
+            if "mediaId" in item:
+                key = item.get("sourceId")
+                _require(isinstance(key, str) and key in links and item["mediaId"] == links[key][0])
     details = {}
     for source in explicit:
         fields = dict(_mapping(source))
@@ -178,6 +185,16 @@ def capture(db: Any, conn: Any, workspace_uid: str, artifact_row: dict, *, file:
     record = {"v": 2 if extended else 1, "workspace_id": workspace_uid, "deleted": removed, "artifact": None}
     if removed:
         return validate_record(record, files=extended)
+    artifact, links = snapshot(db, row, file, lambda: _sources(db, conn, workspace_uid))
+    record["artifact"] = translate(artifact, links, to_wire=True)
+    return validate_record(record, files=extended)
+
+
+def snapshot(db: Any, row: dict, file: dict | None, sources: Callable[[], dict]) -> tuple[dict, dict]:
+    """Select only passive native fields, loading source associations when referenced."""
+    client = _client(row)
+    _require(not client.get("removedFromStudio"))
+    extended = row["artifact_type"] in FILE_TYPES
     _require(extended == (file is not None))
     redaction = _mapping(row.get("redaction", {}))
     _require(redaction.get("redacted", False) is False and not redaction.get("redacted_fields"))
@@ -187,31 +204,36 @@ def capture(db: Any, conn: Any, workspace_uid: str, artifact_row: dict, *, file:
     metadata = {}
     if "sourceCoverage" in client:
         metadata["sourceCoverage"] = client["sourceCoverage"]
-    ids, links = _provenance(db, conn, workspace_uid, row, metadata, data)
+    ids, links = _provenance(row, metadata, data, sources)
     artifact = {key: row.get(key) for key in _TEXT_FIELDS}
     if extended:
         artifact["file"] = file
         if artifact["content"] is None:
             artifact["content"] = ""
     artifact.update(artifact_type=row["artifact_type"], source_ids=ids, metadata=metadata, data=data)
-    record["artifact"] = translate(artifact, links, to_wire=True)
-    return validate_record(record, files=extended)
+    return validate_artifact(artifact), links
 
 
 def restore(db: Any, conn: Any, record: dict, *, native_id: str, previous: dict | None = None) -> dict:
     """Build a native create or update. The caller owns the version check and transaction."""
     validate_record(record, files=True)
-    row = previous or {}
-    client = {"schemaVersion": 1, "id": native_id, **_client(row)}
-    version = {**row.get("version_metadata", {}), "workspaceClient": client}
     if record["deleted"]:
         _require(previous is not None)
-        _require((record["v"] == 2) == (row["artifact_type"] in FILE_TYPES))
-        client["removedFromStudio"] = True
+        _require((record["v"] == 2) == (previous["artifact_type"] in FILE_TYPES))
+        client = {"schemaVersion": 1, "id": native_id, **_client(previous), "removedFromStudio": True}
+        version = {**previous.get("version_metadata", {}), "workspaceClient": client}
         return {"version_metadata": version, "review_state": "archived"}
     artifact = record["artifact"]
     links = _sources(db, conn, record["workspace_id"]) if artifact["source_ids"] else {}
     native = translate(artifact, links, to_wire=False)
+    return restore_native(db, native, links, native_id=native_id, previous=previous)
+
+
+def restore_native(db: Any, native: dict, links: dict, *, native_id: str, previous: dict | None = None) -> dict:
+    """Apply validated passive fields without importing another revision's private handles."""
+    row = previous or {}
+    client = {"schemaVersion": 1, "id": native_id, **_client(row)}
+    version = {**row.get("version_metadata", {}), "workspaceClient": client}
     fields = {key: native[key] for key in _TEXT_FIELDS}
     if "file" in native:
         fields.update(_file_fields(row, version, native["file"]))

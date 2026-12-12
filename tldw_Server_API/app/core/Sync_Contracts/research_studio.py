@@ -182,9 +182,68 @@ def validate_artifact(artifact: dict, *, portable: bool = False) -> dict:
     return artifact
 
 
+def supports_history(artifact: dict) -> bool:
+    """Keep editable JSON presentations on their embedded project timeline."""
+    kind = artifact.get("artifact_type")
+    if kind in ARTIFACT_TYPES:
+        return True
+    from .research_studio_files import FILE_TYPES
+
+    if kind not in FILE_TYPES or not artifact.get("file"):
+        return False
+    return kind != "slides" or artifact["file"]["mime_type"] != "application/json"
+
+
+def originals(artifact: dict, history: list[dict]) -> list[dict]:
+    """Order unique originals current-first, then by first use among prior snapshots."""
+    from .research_studio_files import MAX_FILE_BYTES
+
+    seen = {}
+    for item in (artifact, *history):
+        descriptor = item["file"]
+        previous = seen.setdefault(descriptor["sha256"], descriptor)
+        _check(previous["size_bytes"] == descriptor["size_bytes"] and previous["mime_type"] == descriptor["mime_type"])
+    _check(sum(d["size_bytes"] for d in seen.values()) <= 2 * MAX_FILE_BYTES)
+    return list(seen.values())
+
+
+def file_manifest(record: dict) -> dict:
+    """Bind staged chunks to every descriptor while retaining single-file compatibility."""
+    descriptors = originals(record["artifact"], record.get("history", []))
+    return descriptors[0] if len(descriptors) == 1 else {"originals": descriptors}
+
+
+def validate_history(artifact: dict, history: list[dict], *, portable: bool = False) -> None:
+    """Apply current artifact rules to every saved state and bound the entire timeline."""
+    validate_artifact(artifact, portable=portable)
+    _rows(history)
+    if not history:
+        return
+    _check(supports_history(artifact))
+    previous = None
+    for prior in history:
+        validate_artifact(prior, portable=portable)
+        _check(prior["artifact_type"] == artifact["artifact_type"] and supports_history(prior))
+        _check(prior != previous)
+        previous = prior
+    _check(previous != artifact)
+    # Reserve the fixed-size workspace envelope before committing a local save.
+    record = {
+        "v": 2 if "file" in artifact else 1,
+        "workspace_id": "0" * 36,
+        "deleted": False,
+        "artifact": artifact,
+        "history": history,
+    }
+    _check(len(encoded(record)) <= MAX_BYTES)
+    if "file" in artifact:
+        originals(artifact, history)
+
+
 def validate_record(record: dict, *, files: bool = False) -> dict:
-    """Redact a removed item. A live snapshot must be complete and workspace-qualified."""
-    _check(isinstance(record, dict) and record.keys() == {"v", "workspace_id", "deleted", "artifact"})
+    """Redact a removed item. Keep prior states on the same live output only."""
+    required = {"v", "workspace_id", "deleted", "artifact"}
+    _check(isinstance(record, dict) and required <= record.keys() <= required | {"history"})
     _check(
         type(record["v"]) is int
         and (record["v"] == 1 or (files and record["v"] == 2))
@@ -192,9 +251,10 @@ def validate_record(record: dict, *, files: bool = False) -> dict:
     )
     _uuid(record["workspace_id"])
     if record["deleted"]:
-        _check(record["artifact"] is None)
+        _check(record["artifact"] is None and "history" not in record)
     else:
-        validate_artifact(record["artifact"], portable=True)
+        _check("history" not in record or record["history"])
+        validate_history(record["artifact"], record.get("history", []), portable=True)
         _check(("file" in record["artifact"]) == (record["v"] == 2))
     _check(len(encoded(record)) <= MAX_BYTES)
     return record

@@ -207,6 +207,15 @@ SQLite 99 and PostgreSQL 105 support `research_workspace_studio_v1` at `/api/v1/
 
 [Decision](../ADR/160-owned-workspace-sync.md) · [Contract](../../tldw_Server_API/app/core/Sync_Contracts/research_studio.py) · [Exchange](../../tldw_Server_API/app/core/DB_Management/research_studio_exchange.py)
 
+### Saved Studio versions and restore
+
+SQLite 101 and PostgreSQL 107 add [owner-private Studio history](../ADR/165-studio-artifact-history.md) for completed summaries, reports, source comparisons, flashcards, quizzes, audio and video overviews, generated images, PDF and PPTX. Editable JSON presentations keep their embedded slide history. Existing cards begin with the first eligible saved output. Private audit logs stay local.
+
+* Open **Studio → Saved outputs → Version history** on an owned draft. **GET** `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/studio-history?version={revision}` returns `workspace_id`, `artifact_id`, `version` and passive native `versions` in oldest-first order including the current draft. Each file version shows its descriptor.
+* **POST** `/api/v1/workspaces/{workspace_id}/artifacts/{artifact_id}/studio-history/{number}/restore?version={revision}` takes a one-based earlier version and returns the saved card. Pin both requests to the native draft revision. A stale revision returns 409. Restore keeps later versions, source associations, structured items and verified originals. An identical state adds no version. Publishing handles, study progress and generation jobs stay local.
+* A live sync record can include a nonempty `history` array of prior artifacts in chronological order. Its current `artifact` follows those versions. Validate the same type, passive fields and acknowledged source and Media pairs throughout. The whole record must fit 4 MiB with at most 4,096 prior versions. Tombstones omit history. Review selects the entire timeline.
+* Under Studio file consent, send one descriptor for a single original or `{"originals":[...]}` as the upload descriptor for multiple originals. Order by first digest occurrence starting with the current artifact, then oldest to newest prior versions. Split each original independently into 512 KiB chunks and continue numbering across originals. Download uses the same order and the observed head. Distinct bytes must fit 256 MiB in total and 128 MiB per original. A missing or invalid part prevents publication. Retries must match the same manifest and bytes. The native save, verified history and receipt commit together.
+
 ### Research Studio files
 
 SQLite 100 and PostgreSQL 106 add `research_workspace_studio_files_v2` at `/api/v1/sync/research-workspace-studio-files`. First enroll owned workspaces and Studio artifacts on the same device. Use **GET /readiness** and **POST /enable** for the additional consent. The file route supports the same scan, ancestry and conditional item endpoints as Studio. Its scan includes both text and extended outputs. The original route excludes file records and file removals.

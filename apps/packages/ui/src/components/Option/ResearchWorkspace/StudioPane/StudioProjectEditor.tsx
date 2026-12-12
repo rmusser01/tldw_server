@@ -19,6 +19,7 @@ import {
 } from "@/services/workspace-artifact-project"
 import type { GeneratedArtifact } from "@/types/workspace"
 import { StoredSlides } from "./StoredAudioArtifactViewer"
+import { SavedVersionPicker } from "./SavedVersionPicker"
 import { getResponsiveArtifactModalProps } from "./hooks/useArtifactExport"
 
 interface ProjectEditorProps {
@@ -192,25 +193,7 @@ export default function StudioProjectEditor({
       {!project && !error && <p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}
       {preview ? (
         <div className="max-h-[66dvh] min-w-0 space-y-3 overflow-y-auto break-words p-1">
-          <label className="block space-y-1 text-sm text-text">
-            <span>{t("playground:studio.savedVersion", "Saved version")}</span>
-            <select
-              autoFocus
-              className="w-full rounded border border-border bg-surface p-2 text-text"
-              disabled={disabled}
-              value={version ?? ""}
-              onChange={event => selectVersion(Number(event.currentTarget.value))}
-            >
-              {versions.map(item => (
-                <option key={item.number} value={item.number}>
-                  {item.number === currentVersion
-                    ? t("playground:studio.currentVersion", "Version {{number}} (current)", { number: item.number })
-                    : t("playground:studio.previousVersion", "Version {{number}}", { number: item.number })}
-                  {" · "}{item.title}{item.firstSlide && " · " + item.firstSlide}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SavedVersionPicker versions={versions} value={version} disabled={disabled} onSelect={selectVersion} />
           <p className="text-sm text-text-muted">
             {dirty
               ? t("playground:studio.unsavedBeforeRestore", "Save or discard your edits before restoring a version.")

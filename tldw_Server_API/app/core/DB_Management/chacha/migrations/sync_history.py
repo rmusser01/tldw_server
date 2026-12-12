@@ -296,7 +296,7 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
                 if version >= 99:
                     from ..research_studio_schema import verify_sqlite as verify_research_studio
 
-                    verify_research_studio(conn, files=version >= 100)
+                    verify_research_studio(conn, files=version >= 100, history=version >= 101)
             else:
                 verify_sqlite_predecessor(conn, version)
 

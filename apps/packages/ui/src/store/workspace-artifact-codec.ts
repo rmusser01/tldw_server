@@ -253,6 +253,33 @@ export const getStoredWorkspaceFileRef = (artifact: GeneratedArtifact) => {
   }
 }
 
+/** History is for saved owner drafts. Structured decks use their own editor. */
+export const canViewStudioHistory = (artifact: GeneratedArtifact): boolean => {
+  const { workspaceArtifactVersion: version, type, exportRefs } = artifact
+  if (!artifact.workspaceArtifactId || !version || !Number.isSafeInteger(version) || version < 1 ||
+      artifact.status !== "completed" || artifact.errorMessage || artifact.removedFromStudio ||
+      (artifact.reviewStatus ?? "draft") !== "draft" || (artifact.ownerScope ?? "user") !== "user" ||
+      (artifact.schemaVersion ?? 1) !== 1 || artifact.projectId || artifact.taskId || artifact.sourceCollectionId ||
+      artifact.redaction?.redacted || artifact.redaction?.redactedFields?.length ||
+      !hasWorkspaceArtifactOriginEvidence(artifact)) return false
+  if (artifact.versionMetadata?.studioFile !== undefined) {
+    try {
+      return getStoredWorkspaceFileRef(artifact).format !== "json"
+    } catch {
+      return false
+    }
+  }
+  if (["summary", "report", "compare_sources", "flashcards", "quiz"].includes(type))
+    return !!artifact.content?.trim()
+  const ref = exportRefs?.[0]
+  if (!ref || exportRefs.length !== 1 || ref.status !== "ready" ||
+      typeof ref.fileId !== "number" || !Number.isSafeInteger(ref.fileId) || ref.fileId < 1) return false
+  if (type === "audio_overview") return ref.sourceType === "storage_file" &&
+    ref.format === artifact.audioFormat && Object.hasOwn(STUDIO_FORMATS.audio_overview, ref.format)
+  return (type === "video_overview" || type === "infographic") && ref.id === ref.fileId &&
+    ref.format === (type === "video_overview" ? "mp4" : "png")
+}
+
 /** Before the first edit a generated card resolves its exact saved Slides revision. */
 export const getWorkspaceProjectRef = (artifact: GeneratedArtifact) => {
   if (artifact.type !== "slides" || artifact.status !== "completed" ||
