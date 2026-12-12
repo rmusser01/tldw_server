@@ -5,13 +5,19 @@ This document describes vector store administration endpoints and advanced query
 ## Endpoints
 
 - GET `/api/v1/vector_stores/{store_id}/vectors`
-  - List vectors with pagination and optional filtering/sorting.
+  - Listing applies the filter and ordering before pagination. Totals and continuation offsets reflect the matching vectors. An invalid filter is rejected without retrying the request unfiltered.
+  - Chroma orders equal metadata values by vector ID in the requested direction. Missing values sort first in ascending order and last in descending order.
   - Query params:
     - `limit` (int, default 50)
     - `offset` (int, default 0)
     - `filter` (JSON-encoded object; see Filter Grammar)
     - `order_by` (`id` or `metadata.<key>`)
     - `order_dir` (`asc` or `desc`)
+
+- POST `/api/v1/vector_stores/{store_id}/admin/delete_by_filter`
+  - Administrators can supply a nonempty metadata filter, for example `{"filter":{"topic":"obsolete"}}`.
+  - The response contains the number of deleted vectors in `deleted`. Zero means no rows were removed. Chroma reports a missing store as HTTP 404 and a backend failure as HTTP 500.
+  - Older Chroma versions without native counts use the difference between matching IDs before and after deletion. This measurement can include concurrent changes to those same IDs.
 
 - GET `/api/v1/vector_stores/{store_id}/admin/index_info`
   - Returns backend index info.
@@ -74,9 +80,9 @@ Examples:
 
 Ordering:
 - `order_by=id` sorts by vector id.
-- `order_by=metadata.<key>` sorts lexicographically by the metadata field.
+- `order_by=metadata.<key>` sorts by metadata. PostgreSQL compares the text representation. Chroma listing compares numbers numerically and strings lexicographically.
 - `order_dir=asc|desc` controls direction.
 
 Notes:
 - PG backend compiles filters into SQL (`metadata @> ...` plus basic operators).
-- Chroma backend forwards simple `where` filters where supported; advanced operators fall back to basic semantics or client-side processing.
+- Chroma listing and deletion pass metadata filters to Chroma as `where`. Unsupported filters produce an error.

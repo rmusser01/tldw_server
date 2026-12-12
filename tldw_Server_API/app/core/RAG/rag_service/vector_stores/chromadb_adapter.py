@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
 
 from .base import VectorSearchResult, VectorStoreAdapter, VectorStoreConfig
+from .chroma_pages import list_chroma_page
 
 
 class ChromaDBNotInitializedError(RuntimeError):
@@ -231,50 +232,61 @@ class ChromaDBAdapter(VectorStoreAdapter):
             raise
 
     async def delete_by_filter(self, collection_name: str, filter: dict[str, Any]) -> int:
-        """Delete vectors by metadata filter (best-effort) in ChromaDB.
-
-        Returns 0 when count is not available.
-        """
-        if not self._initialized:
-            await self.initialize()
-        try:
-            manager = self._require_manager()
-            collection = manager.get_or_create_collection(collection_name)
-            delete = getattr(collection, 'delete', None)
-            if callable(delete):
-                delete(where=filter)
-        except Exception:  # noqa: BLE001 - best-effort delete
-            logger.error("Failed to delete ChromaDB vectors by filter")
-        else:
-            return 0
-        return 0
-
-    # Adapter-specific helper: list vectors with pagination
-    async def list_vectors_paginated(self, collection_name: str, limit: int, offset: int, filter: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Delete only matching rows from an existing collection and report the observed count."""
+        if not filter:
+            raise ValueError("Filter cannot be empty")
         if not self._initialized:
             await self.initialize()
         manager = self._require_manager()
-        collection = manager.get_or_create_collection(collection_name)
-        total = 0
+
+        def delete_matching() -> int:
+            collection = manager.get_collection(collection_name)
+            if not callable(getattr(collection, "delete", None)):
+                raise RuntimeError("Collection does not support deletion")
+            # Older clients return None. Capture only IDs to measure their outcome.
+            before = set(collection.get(where=filter, include=[])["ids"])
+            if not before:
+                return 0
+            result = collection.delete(where=filter)
+            if isinstance(result, dict) and isinstance(result.get("deleted"), int):
+                return result["deleted"]
+            if result is not None and not (isinstance(result, dict) and result.get("deleted") is None):
+                raise RuntimeError("Unexpected Chroma deletion result")
+            remaining = collection.get(where=filter, include=[])["ids"]
+            return len(before.difference(remaining))
+
         try:
-            total = int(collection.count())
-        except Exception:  # noqa: BLE001 - count best-effort
-            total = 0
-        # Best-effort where filter if supported
+            return await asyncio.to_thread(delete_matching)
+        except (KeyError, ValueError):
+            raise
+        except Exception as exc:
+            logger.error("Failed to delete ChromaDB vectors by filter")
+            raise RuntimeError("Chroma deletion failed") from exc
+
+    async def list_vectors_paginated(
+        self,
+        collection_name: str,
+        limit: int,
+        offset: int,
+        filter: dict[str, Any] | None = None,
+        order_by: str | None = None,
+        order_dir: str = "asc",
+    ) -> dict[str, Any]:
+        """Count and order the filtered set, loading documents for the selected page only."""
+        if not self._initialized:
+            await self.initialize()
+        manager = self._require_manager()
+
+        def read_page() -> dict[str, Any]:
+            collection = manager.get_collection(collection_name)
+            return list_chroma_page(collection, limit, offset, filter, order_by, order_dir)
+
         try:
-            data = collection.get(limit=limit, offset=offset, include=["documents", "metadatas"], where=filter)
-        except Exception:  # noqa: BLE001 - fallback when where unsupported
-            data = collection.get(limit=limit, offset=offset, include=["documents", "metadatas"])
-        items = []
-        data_dict = cast(dict[str, Any], data) if isinstance(data, dict) else {}
-        if data_dict.get('ids'):
-            for i, vid in enumerate(data_dict['ids']):
-                items.append({
-                    'id': vid,
-                    'content': (data_dict.get('documents') or [""])[i] if data_dict.get('documents') else "",
-                    'metadata': (data_dict.get('metadatas') or [{}])[i] if data_dict.get('metadatas') else {},
-                })
-        return {'items': items, 'total': total}
+            return await asyncio.to_thread(read_page)
+        except (KeyError, ValueError):
+            raise
+        except Exception as exc:
+            raise RuntimeError("Chroma listing failed") from exc
 
     # Adapter-specific helper: get single vector by id
     async def get_vector(self, collection_name: str, vector_id: str) -> Optional[dict[str, Any]]:

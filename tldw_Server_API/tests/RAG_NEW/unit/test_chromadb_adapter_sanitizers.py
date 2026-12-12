@@ -195,7 +195,7 @@ class _FailingStatsManager:
 
 
 class _FailingDeleteByFilterManager:
-    def get_or_create_collection(self, collection_name: str) -> None:
+    def get_collection(self, collection_name: str) -> None:
         assert collection_name == _PRIVATE_COLLECTION
         raise RuntimeError(_PRIVATE_EXCEPTION)
 
@@ -503,16 +503,15 @@ async def test_get_collection_stats_embedding_shape_fallback_sanitizes_debug_log
 
 
 @pytest.mark.asyncio
-async def test_delete_by_filter_failure_returns_zero_and_sanitizes_log(
+async def test_delete_by_filter_failure_raises_and_sanitizes_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     logger_stub = _RecordingLogger()
     monkeypatch.setattr(chromadb_adapter, "logger", logger_stub)
     adapter = _adapter_with_manager(_FailingDeleteByFilterManager())
 
-    result = await adapter.delete_by_filter(_PRIVATE_COLLECTION, {"source": "private"})
-
-    assert result == 0
+    with pytest.raises(RuntimeError):
+        await adapter.delete_by_filter(_PRIVATE_COLLECTION, {"source": "private"})
     _assert_records_are_sanitized(
         logger_stub,
         [
