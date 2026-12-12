@@ -90,6 +90,23 @@ Operations routes:
 - `GET /api/v1/rag/metrics/summary`, `GET /api/v1/rag/costs/summary`, `GET /api/v1/rag/batch/jobs`
 - `POST /api/v1/rag/quality-gate`, `POST /api/v1/rag/baseline/save`, `GET /api/v1/rag/regression/check`, `POST /api/v1/rag/regression/check`
 
+### Batch activity on each worker
+
+`POST /api/v1/rag/batch` and `POST /api/v1/rag/batch/resume/{checkpoint_id}` return
+`X-RAG-Batch-ID` for each executed attempt. A resume that has no remaining work creates
+no attempt. A resumed attempt has a new ID and counts only its outstanding queries.
+
+`GET /api/v1/rag/batch/jobs` requires `system.logs`. It lists all active IDs, the 20 newest
+retained attempts by creation time, and the lifetime attempt count for this worker.
+Progress is a percentage of query positions finished, including failed positions.
+Success rate is the fraction of finished positions that succeeded. The terminal statuses
+are `completed`, `partial`, `failed` and `cancelled`.
+
+The batch component of `GET /api/v1/rag/health` and the jobs listing have process scope.
+Compare their opaque `worker_id` values when polling behind a load balancer. Each worker
+keeps its own active jobs and 20 most recently finished attempts. Restarting a worker
+clears that history. Checkpoints remain the source of truth for resuming interrupted work.
+
 ## Configuration And Profiles
 
 Configuration enters through request fields, profile defaults, and application settings. Endpoint resolution follows this precedence: explicit request value, profile default, search/default helper value, then schema default.
