@@ -1,7 +1,7 @@
 import React from 'react'
 import { Button, Modal, Spin, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { fetchNoteDetailSummary } from '@/services/notes-workspace'
+import { fetchNoteDetailSummary, type NoteDetailSummary } from '@/services/notes-workspace'
 import { computeDiffSync } from '@/components/Media/line-diff'
 
 export interface NotesConflictDiffModalProps {
@@ -13,6 +13,8 @@ export interface NotesConflictDiffModalProps {
   onClose: () => void
   onKeepMine: () => void
   onTakeTheirs: () => void
+  /** The Notes Dock reads the server copy under its own account scope. */
+  loadServerNote?: (noteId: string | number) => Promise<NoteDetailSummary>
 }
 
 type DiffLine = {
@@ -67,10 +69,13 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
   onClose,
   onKeepMine,
   onTakeTheirs,
+  loadServerNote = fetchNoteDetailSummary,
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const tRef = React.useRef(t)
   tRef.current = t
+  const loadServerNoteRef = React.useRef(loadServerNote)
+  loadServerNoteRef.current = loadServerNote
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [remoteNote, setRemoteNote] = React.useState<{
@@ -86,7 +91,7 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
     setLoading(true)
     setError(null)
     setRemoteNote(null)
-    void Promise.resolve(fetchNoteDetailSummary(noteId))
+    void Promise.resolve(loadServerNoteRef.current(noteId))
       .then((res) => {
         if (!active) return
         setRemoteNote({

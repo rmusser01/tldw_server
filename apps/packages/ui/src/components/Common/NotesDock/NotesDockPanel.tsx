@@ -36,6 +36,7 @@ import TaskChecklistPreview, {
   type TaskChecklistTogglePayload
 } from "@/components/Notes/TaskChecklistPreview"
 import TaskActivityNotice from "@/components/Notes/TaskActivityNotice"
+import { NotesConflictDiffModal } from "@/components/Notes/NotesConflictDiffModal"
 import { toggleChecklistItemMarker } from "@/components/Notes/task-markdown"
 import {
   listNoteTasks,
@@ -219,6 +220,9 @@ export const NotesDockPanel: React.FC = () => {
   const [unsavedModalOpen, setUnsavedModalOpen] = useState(false)
   const [pendingCloseNoteId, setPendingCloseNoteId] = useState<string | null>(null)
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null)
+  // A 409 shows the /notes conflict alert and comparison, not a toast (R2-XS-02).
+  const [conflictLocalId, setConflictLocalId] = useState<string | null>(null)
+  const [compareOpen, setCompareOpen] = useState(false)
   const [syncingNotesList, setSyncingNotesList] = useState(false)
   const [keywordsInput, setKeywordsInput] = useState<Record<string, string>>({})
   const [archiveCollapsed, setArchiveCollapsed] = useState(false)
@@ -522,7 +526,7 @@ export const NotesDockPanel: React.FC = () => {
     }
   }, [fetchNotesList, searchQuery])
 
-  const handleOpenNote = async (noteId: number, archive: DockOperation) => {
+  const handleOpenNote = async (noteId: number, archive: Pick<DockOperation, "isCurrent" | "requestScope">) => {
     if (editorDisabled || !archive.isCurrent() || !archive.requestScope) return
     const existing = useNotesDockStore.getState().notes.find((note) => note.id === noteId)
     // Capture the row and selection synchronously at the native Open intent.
@@ -697,6 +701,7 @@ export const NotesDockPanel: React.FC = () => {
         originalNote: saved
       }))
       if (!accepted) return false
+      setConflictLocalId((current) => current === note.localId ? null : current)
 
       const savedId = saved.id ?? note.id
       if (savedId != null) {
@@ -710,12 +715,7 @@ export const NotesDockPanel: React.FC = () => {
     } catch (error: any) {
       if (!operation.isCurrent()) return false
       if (error?.status === 409 || error?.message?.includes("version")) {
-        message.error(
-          t(
-            "option:notesDock.versionConflict",
-            "Note was modified elsewhere. Reload and try again."
-          )
-        )
+        setConflictLocalId(note.localId)
       } else {
         message.error(t("option:notesDock.saveError", "Failed to save note"))
       }
@@ -870,6 +870,41 @@ export const NotesDockPanel: React.FC = () => {
         live.every((note) => !note.isDirty && acceptedRows.get(note.localId) === note)
     } catch { return false }
     finally { operation.release() }
+  }
+
+  const fetchDockServerNote = async (note: NotesDockNote) => {
+    const operation = captureDockOperation(note)
+    if (!operation) throw new Error("The dock note changed")
+    try {
+      const snapshot = await operation.ready
+      return await bgRequest<NoteListItem>({
+        ...dockRequestOptions(snapshot),
+        path: `/api/v1/notes/${note.id}` as AllowedPath,
+        method: "GET"
+      })
+    } finally { operation.release() }
+  }
+
+  // Save the dock's text over the server copy it was compared with.
+  const keepMyDockVersion = async (note: NotesDockNote) => {
+    try {
+      const server = await fetchDockServerNote(note)
+      const live = () => useNotesDockStore.getState().notes.find((row) => row.localId === note.localId)
+      if (live() !== note) return
+      updateNote(note.localId, { version: server.version ?? null })
+      const row = live()
+      if (row) await saveNote(row)
+    } catch {
+      message.error(t("option:notesDock.saveError", "Failed to save note"))
+    }
+  }
+
+  const takeTheirDockVersion = async (note: NotesDockNote) => {
+    if (note.id == null) return
+    await handleOpenNote(Number(note.id), { isCurrent: () => true, requestScope: note.requestScope })
+    if (!useNotesDockStore.getState().notes.find((row) => row.localId === note.localId)?.isDirty) {
+      setConflictLocalId((current) => current === note.localId ? null : current)
+    }
   }
 
   const handleNewNote = () => {
@@ -1302,6 +1337,36 @@ export const NotesDockPanel: React.FC = () => {
               <div className="mt-2 text-[11px] text-warn">
                 {t("option:notesDock.unsaved", "Unsaved changes")}
               </div>
+            )}
+            {activeNote?.id != null && conflictLocalId === activeNote.localId && (
+              <div
+                role="alert"
+                aria-label={t("option:notesSearch.saveStatusAriaLabel", "Note save status")}
+                className="mt-2 flex flex-wrap items-center gap-2 rounded border border-danger/50 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+              >
+                <span className="min-w-0 flex-1">
+                  {t(
+                    "option:notesSearch.saveConflictExplained",
+                    "This note was changed in another tab or device. Your edits are still here: keep your version, use theirs, or copy your text."
+                  )}
+                </span>
+                <Button size="small" onClick={() => setCompareOpen(true)}>
+                  {t("option:notesSearch.compareVersions", "Compare versions")}
+                </Button>
+              </div>
+            )}
+            {activeNote?.id != null && (
+              <NotesConflictDiffModal
+                open={compareOpen && conflictLocalId === activeNote.localId}
+                noteId={activeNote.id}
+                localTitle={activeNote.title}
+                localContent={activeNote.content}
+                busy={savingNoteId === activeNote.localId}
+                onClose={() => setCompareOpen(false)}
+                onKeepMine={() => void keepMyDockVersion(activeNote)}
+                onTakeTheirs={() => void takeTheirDockVersion(activeNote)}
+                loadServerNote={() => fetchDockServerNote(activeNote)}
+              />
             )}
             <TaskActivityNotice
               events={taskActivityEvents}

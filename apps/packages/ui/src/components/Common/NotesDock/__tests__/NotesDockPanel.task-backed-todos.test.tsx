@@ -218,7 +218,10 @@ const setupTaskBackedDockMock = (options: {
     }
 
     if (path === "/api/v1/notes/101" && method === "PUT" && request.headers?.["expected-version"] != null) {
-      if (options.conflictOnSave) {
+      // The server moved to v3 with someone else's line; only a save based on v3 lands.
+      if (options.conflictOnSave && request.headers?.["expected-version"] !== "3") {
+        noteVersion = 3
+        noteContent = "- [ ] Draft PRD\nedited elsewhere"
         const error = new Error("version mismatch") as Error & { status?: number }
         error.status = 409
         throw error
@@ -339,13 +342,50 @@ describe("NotesDockPanel task-backed todos", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: /Draft PRD/ }))
     fireEvent.click(screen.getByRole("button", { name: "Update" }))
 
-    await waitFor(() => {
-      expect(stableMessageApi.error).toHaveBeenCalled()
-    })
+    expect(await screen.findByRole("alert", { name: "Note save status" })).toHaveTextContent("This note was changed in another tab or device")
     expect(mockBgRequest).not.toHaveBeenCalledWith(
       expect.objectContaining({ path: "/api/v1/notes/tasks/status" })
     )
     expect(dockContentEditor()).toHaveValue("- [x] Draft PRD\nlocal note")
+  })
+
+  const openDockConflictComparison = async () => {
+    setupTaskBackedDockMock({ conflictOnSave: true })
+    await openTaskBackedDockNote({
+      content: "- [ ] Draft PRD\nlocal note",
+      snapshot: { title: "Dock task note", content: "- [ ] Draft PRD", keywords: ["planning"], version: 2 },
+      isDirty: true
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+    const alert = await screen.findByRole("alert", { name: "Note save status" })
+    expect(stableMessageApi.error).not.toHaveBeenCalled()
+    fireEvent.click(within(alert).getByRole("button", { name: "Compare versions" }))
+    const dialog = await screen.findByRole("dialog", { name: "Compare conflicting versions" })
+    expect(await within(dialog).findAllByText("edited elsewhere")).not.toHaveLength(0)
+    return dialog
+  }
+
+  it("shows a dock save conflict in place and keeps your version over the server's (R2-XS-02)", async () => {
+    const dialog = await openDockConflictComparison()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep my version" }))
+
+    await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/notes/101",
+      method: "PUT",
+      headers: expect.objectContaining({ "expected-version": "3" }),
+      body: expect.objectContaining({ content: "- [ ] Draft PRD\nlocal note" })
+    })))
+    await waitFor(() => expect(screen.queryByRole("alert", { name: "Note save status" })).not.toBeInTheDocument())
+  })
+
+  it("takes the server's version from the dock conflict comparison (R2-XS-02)", async () => {
+    const dialog = await openDockConflictComparison()
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Use their version" }))
+
+    await waitFor(() => expect(dockContentEditor()).toHaveValue("- [ ] Draft PRD\nedited elsewhere"))
+    expect(screen.queryByRole("alert", { name: "Note save status" })).not.toBeInTheDocument()
   })
 
   it("shows agent task activity without overwriting a dirty dock note and can dismiss it", async () => {
