@@ -157,3 +157,28 @@ def test_match_and_ingestion_use_same_priority_and_stable_ties(catalog):
     form = SimpleNamespace(perform_chunking=True, auto_apply_template=True, media_type="document")
     options = apply_chunking_template_if_any(form, db, {}, owner_user_id="1", TemplateClassifier=TemplateClassifier)
     assert options["max_size"] == 2
+
+@pytest.mark.parametrize("seed", ["", "Unsupported format", "Chapter 2\nPrivate title"])
+def test_learning_preview_and_saved_boundary_behavior(catalog, seed):
+    client, db = catalog
+    request = {"name": "from-example", "example_text": seed, "save": False}
+    preview = client.post(f"{BASE}/learn", json=request)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["saved"] is False
+    assert db.get_chunking_template(name=request["name"], owner_user_id="1") is None
+    expected = ["chapter"] if seed.startswith("Chapter") else []
+    config = preview.json()["template"]["chunking"]["config"]
+    assert [rule["kind"] for rule in config["hierarchical_template"]["boundaries"]] == expected
+    saved = client.post(f"{BASE}/learn", json={**request, "save": True})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["saved"] is True
+    row = db.get_chunking_template(name=request["name"], owner_user_id="1")
+    assert json.loads(row["template_json"])["chunking"]["config"] == config
+    response = client.post(
+        f"{BASE}/apply?include_metadata=true",
+        json={"template_name": request["name"], "text": "Chapter 19\nNew body.\nChapter 20\nMore text."},
+    )
+    assert response.status_code == 200, response.text
+    chunks = response.json()["chunks"]
+    assert chunks
+    assert sum(row["metadata"].get("paragraph_kind") == "chapter" for row in chunks) == (2 if expected else 0)

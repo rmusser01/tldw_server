@@ -830,5 +830,23 @@ class TemplateLearner:
         patterns.append({"kind": "abstract", "pattern": r"^\s*Abstract\b", "flags": "im"})
         patterns.append({"kind": "references", "pattern": r"^\s*References\b", "flags": "im"})
         patterns.append({"kind": "header_atx", "pattern": r"^\s*#{1,6}\s+.+$", "flags": "m"})
-        # If the text already contains these constructs, keep them; otherwise return minimal ATX detection
-        return {"boundaries": patterns}
+        # Reuse the parser's fence handling. Match our fixed candidates one line at a
+        # time so whitespace in a heading cannot consume text from the next line.
+        from .hierarchical.spans import compute_paragraph_spans
+
+        seen: set[str] = set()
+        matchers = {
+            rule["kind"]: re.compile(rule["pattern"], re.IGNORECASE if "i" in rule["flags"] else 0)
+            for rule in patterns
+        }
+        for start, end, kind in compute_paragraph_spans(example_text):
+            if kind not in {"paragraph", "header_atx"}:
+                continue
+            for line in example_text[start:end].splitlines():
+                for candidate, matcher in matchers.items():
+                    if candidate not in seen and matcher.match(line.rstrip()):
+                        seen.add(candidate)
+                        break
+                if len(seen) == len(patterns):
+                    return {"boundaries": patterns}
+        return {"boundaries": [rule for rule in patterns if rule["kind"] in seen]}

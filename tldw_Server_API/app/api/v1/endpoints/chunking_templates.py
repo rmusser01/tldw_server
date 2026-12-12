@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 from loguru import logger
 from pydantic import BaseModel, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.Chunking.templates as _templates
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
@@ -613,7 +614,7 @@ async def learn_template(
     """Learn a basic hierarchical boundary template from an example text and optionally save it."""
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        tmpl = req.build_template()
+        tmpl = await run_in_threadpool(req.build_template)
         if req.save:
             with _store(db, owner_user_id, [CREATE, GET], response) as store:
                 store.create(req.name, json.dumps(tmpl), req.description or "Learned", ["learned"])
