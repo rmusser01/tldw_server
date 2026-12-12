@@ -213,7 +213,11 @@ async def test_each_poll_reads_one_scoped_aggregate_off_loop(
         threads.add(threading.get_ident())
         if filters.get("missing_batch_group"):
             return []
-        return [{"id": i, "owner_user_id": "1", "job_type": "media_ingest_item", "status": "queued"} for i in ids]
+        assert filters["batch_group"] == "target"
+        return [
+            {"id": i, "owner_user_id": "1", "job_type": "media_ingest_item", "status": "queued", "batch_group": "target"}
+            for i in ids
+        ]
 
     def trace(stmt: str) -> None:
         if "from jobs " in stmt.lower():
