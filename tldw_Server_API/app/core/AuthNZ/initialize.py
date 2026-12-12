@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
     get_api_key_manager,
     invalidate_api_key_verify_cache,
 )
+from tldw_Server_API.app.core.AuthNZ.api_key_workers import run_api_key_kdf
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
@@ -930,7 +931,7 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
             primary_api_key = (settings.SINGLE_USER_API_KEY or "").strip()
             if primary_api_key and primary_api_key != "CHANGE_ME_TO_SECURE_API_KEY":
                 api_manager = APIKeyManager(db_pool=pool)
-                key_hash = api_manager.hash_api_key(primary_api_key)
+                key_hash = await run_api_key_kdf(api_manager.hash_api_key, primary_api_key)
                 key_prefix = (
                     (primary_api_key[:10] + "...")
                     if len(primary_api_key) > 10
@@ -1263,7 +1264,7 @@ async def bootstrap_single_user_profile() -> bool:
         manager = APIKeyManager(db_pool=pool)
         await manager.initialize()
 
-        key_hash = manager.hash_api_key(api_key_value)
+        key_hash = await run_api_key_kdf(manager.hash_api_key, api_key_value)
         key_prefix = (api_key_value[:10] + "...") if len(api_key_value) > 10 else api_key_value
         key_identifier = None
         try:
