@@ -6819,23 +6819,34 @@ class ChatbookService:
         conv_name: str,
         canonical_id: str,
         incoming_hash: str,
-        use_canonical_id_conflict: bool,
         conflict_resolution: ConflictResolution,
         status: ImportJob,
     ) -> tuple[str, str | None, str]:
-        """Resolve canonical-ID divergence and title conflicts before creating/updating a conversation.
+        """Resolve id divergence and title conflicts before creating/updating a conversation.
+
+        A chat that carries an id conflicts only with the local chat of that id, so a
+        same-title chat with another id imports beside it (decision 42). Title matching
+        is kept for chats without an id (``canonical_id`` empty).
 
         Returns ``(disposition, overwrite_target_id, resolved_conv_name)`` where
         ``disposition`` is ``"proceed"`` or ``"skip"``.
         """
+        if not canonical_id:
+            existing = self._get_conversation_by_name(conv_name)
+            if existing and conflict_resolution == ConflictResolution.SKIP:
+                status.skipped_items += 1
+                return "skip", None, conv_name
+            if existing and conflict_resolution == ConflictResolution.RENAME:
+                conv_name = self._generate_unique_name(conv_name, "conversation")
+            return "proceed", None, conv_name
+
         existing_by_id = None
-        if canonical_id and use_canonical_id_conflict:
-            try:
-                candidate = self.db.get_conversation_by_id(canonical_id)
-                if isinstance(candidate, dict):
-                    existing_by_id = candidate
-            except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                existing_by_id = None
+        try:
+            candidate = self.db.get_conversation_by_id(canonical_id)
+            if isinstance(candidate, dict):
+                existing_by_id = candidate
+        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
+            existing_by_id = None
 
         if existing_by_id is not None:
             existing_msgs, _, _ = self._get_conversation_messages_paged(canonical_id)
@@ -6881,12 +6892,7 @@ class ChatbookService:
                 return "proceed", None, conv_name
             return "proceed", canonical_id, conv_name
 
-        existing = self._get_conversation_by_name(conv_name)
-        if existing and conflict_resolution == ConflictResolution.SKIP:
-            status.skipped_items += 1
-            return "skip", None, conv_name
-        if existing and conflict_resolution == ConflictResolution.RENAME:
-            conv_name = self._generate_unique_name(conv_name, "conversation")
+        # No local chat has this id: a same-title chat is a different chat.
         return "proceed", None, conv_name
 
     def _load_message_image_attachments(
@@ -7173,11 +7179,15 @@ class ChatbookService:
                     conv_name, messages
                 )
                 canonical_id = str(conv_data.get("id") or conv_id or "").strip()
+                # The chat's own id decides conflicts. The manifest key stands in for it
+                # only from 1.1 on; a 1.0 key may be any archive-local name.
+                chat_id = str(conv_data.get("id") or "").strip() or (
+                    canonical_id if use_canonical_id_conflict else ""
+                )
                 disposition, overwrite_target_id, conv_name = self._resolve_conversation_import_conflict(
                     conv_name=conv_name,
-                    canonical_id=canonical_id,
+                    canonical_id=chat_id,
                     incoming_hash=incoming_hash,
-                    use_canonical_id_conflict=use_canonical_id_conflict,
                     conflict_resolution=conflict_resolution,
                     status=status,
                 )
