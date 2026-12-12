@@ -6,14 +6,14 @@ import hashlib
 import html as html_lib
 import json
 import re
-from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import PurePath
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -48,6 +48,11 @@ from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
     chunk_section_path,
     normalize_section_path as _normalize_section_path,
 )
+from tldw_Server_API.app.core.Document_Workspace.navigation_excerpts import (
+    page_stop,
+    read_pdf_excerpt,
+    stored_page_excerpt,
+)
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.api.v1.utils.cache as _cache
 import tldw_Server_API.app.core.Storage as _Storage
@@ -61,7 +66,7 @@ NAVIGATION_SOURCE_PRIORITY = (
     "transcript_segment",
     "chunk_metadata",
 )
-NAVIGATION_CACHE_VERSION = 2
+NAVIGATION_CACHE_VERSION = 3
 _WS_RE = re.compile(r"\s+")
 _MD_HEADING_LINE_RE = re.compile(
     r"(?m)^(?P<prefix>\s{0,3})(?P<marks>#{1,6})\s+(?P<title>[^\n#].*?)\s*$",
@@ -674,53 +679,61 @@ def _filter_navigation_nodes(
     return filtered, node_count, truncated, max_depth_seen
 
 
-async def _extract_pdf_outline_nodes(
-    media_id: int,
-    db: MediaNavigationDb,
-    media: dict[str, Any],
-) -> list[dict[str, Any]]:
+async def _open_navigation_pdf(
+    media_id: int, db: MediaNavigationDb, media: dict[str, Any],
+) -> BinaryIO | None:
+    """Open only an authorized original PDF within the outline reader's size limit."""
     media_type = str(media.get("type") or "").strip().lower()
     if media_type not in {"pdf", "document"}:
-        return []
+        return None
     if not _check_pymupdf_available():
         logger.debug("Navigation source pdf_outline skipped: PyMuPDF unavailable")
-        return []
+        return None
 
     try:
         file_record = db.get_media_file(media_id, "original")
     except Exception:
         logger.warning("Navigation source pdf_outline failed to fetch file record")
-        return []
+        return None
 
     if not file_record:
-        return []
+        return None
 
     storage_path = file_record.get("storage_path")
     mime_type = str(file_record.get("mime_type") or "").lower()
     is_pdf_mime = mime_type == "application/pdf"
     is_pdf_extension = str(storage_path or "").lower().endswith(".pdf")
     if not storage_path or (not is_pdf_mime and not is_pdf_extension):
-        return []
+        return None
 
     storage = _Storage.get_storage_backend()
     try:
         if not await storage.exists(storage_path):
-            return []
+            return None
         try:
             file_size = await storage.get_size(storage_path)
             if file_size > MAX_OUTLINE_FILE_SIZE:
                 logger.debug("Navigation source pdf_outline skipped due to file size")
-                return []
+                return None
         except FileNotFoundError:
-            return []
-        pdf_file = await storage.retrieve(storage_path)
-    except StorageError:
+            return None
+        return await storage.retrieve(storage_path)
+    except (StorageError, OSError):
         logger.warning("Navigation source pdf_outline storage access failed")
-        return []
+        return None
 
+
+async def _extract_pdf_outline_nodes(
+    media_id: int,
+    db: MediaNavigationDb,
+    media: dict[str, Any],
+) -> list[dict[str, Any]]:
+    pdf_file = await _open_navigation_pdf(media_id, db, media)
+    if pdf_file is None:
+        return []
     try:
         with pdf_file:
-            entries, _total_pages = _extract_pdf_outline(pdf_file)
+            entries, total_pages = _extract_pdf_outline(pdf_file)
     except Exception:
         logger.warning("Navigation source pdf_outline extraction failed")
         return []
@@ -760,6 +773,7 @@ async def _extract_pdf_outline_nodes(
                 "target_end": None,
                 "target_href": None,
                 "source": "pdf_outline",
+                "_page_count": total_pages,
                 "confidence": 1.0,
             }
         )
@@ -1050,6 +1064,7 @@ def _extract_transcript_segment_nodes(
                 "target_end": end_seconds,
                 "target_href": None,
                 "source": "transcript_segment",
+                "_segment_text": segment["text"],
                 "confidence": max(0.0, min(1.0, float(confidence))),
             }
         )
@@ -1430,6 +1445,8 @@ class _NavigationSnapshot:
     nodes: list[dict[str, Any] | MediaNavigationNode]
     positions: dict[str, int]
     pages: list[int]
+    page_count: int | None
+    segment_text: dict[str, str]
 
 
 async def _navigation_snapshot(
@@ -1444,7 +1461,8 @@ async def _navigation_snapshot(
             if (
                 isinstance(snapshot.version, str) and isinstance(snapshot.source_order, list)
                 and isinstance(snapshot.nodes, list) and isinstance(snapshot.positions, dict)
-                and isinstance(snapshot.pages, list)
+                and isinstance(snapshot.pages, list) and isinstance(snapshot.segment_text, dict)
+                and (snapshot.page_count is None or type(snapshot.page_count) is int)
             ):
                 if node_id is not None and node_id in snapshot.positions:
                     index = snapshot.positions[node_id]
@@ -1472,6 +1490,12 @@ async def _navigation_snapshot(
         nodes=nodes,
         positions=positions,
         pages=pages,
+        # These source fields stay private to the authorized snapshot, outside public node payloads.
+        page_count=_to_int(raw[0].get("_page_count")) if raw and isinstance(raw[0], dict) else None,
+        segment_text={
+            row["id"]: row["_segment_text"] for row in raw
+            if isinstance(row, dict) and isinstance(row.get("_segment_text"), str) and row.get("id") in positions
+        },
     )
     if cache.prefix:
         cache.write("snapshot", {**vars(snapshot), "nodes": [node.model_dump(mode="json") for node in nodes]})
@@ -1490,23 +1514,20 @@ def _get_media_text(media_id: int, media: dict[str, Any], db: MediaNavigationDb)
         logger.debug("Failed to fetch latest document version")
         latest_doc = None
 
-    if latest_doc:
-        content = latest_doc.get("content")
-        if isinstance(content, str) and content:
-            return content
-
-    media_type = str(media.get("type") or "").strip().lower()
-    if media_type in {"audio", "video"}:
+    content = latest_doc.get("content") if latest_doc else None
+    is_timed = str(media.get("type") or "").strip().lower() in {"audio", "video"}
+    if is_timed and not (isinstance(content, str) and content):
         try:
-            transcript = get_latest_transcription(db, media_id)
+            content = get_latest_transcription(db, media_id)
         except Exception:
             logger.debug("Failed to fetch latest transcript")
-            transcript = None
-        if isinstance(transcript, str) and transcript:
-            return transcript
 
-    media_content = media.get("content")
-    return media_content if isinstance(media_content, str) else ""
+    if not isinstance(content, str) or not content:
+        content = media.get("content")
+    if not isinstance(content, str):
+        return ""
+    # Some older rows store serialized segment arrays even in the plain-text column.
+    return _coerce_transcript_payload(content)[0] if is_timed else content
 
 
 def _slice_text(content: str, start: int | None, end: int | None) -> str:
@@ -1534,38 +1555,12 @@ def _derive_content_span(
     if node.target_type == "char_range":
         start = _to_int(node.target_start)
         end = _to_int(node.target_end)
-        if start is not None and end is not None and 0 <= start < end:
+        if start is not None and end is not None and 0 <= start < end <= content_length:
             return start, end
         return None
 
-    if node.target_type == "page":
-        current_page = _to_int(node.target_start)
-        if current_page is None or current_page < 1:
-            return None
-        if page_numbers:
-            max_page = page_numbers[-1]
-            if max_page > 0:
-                position = bisect_right(page_numbers, current_page)
-                next_page = page_numbers[position] if position < len(page_numbers) else max_page + 1
-                start = int(((current_page - 1) / max_page) * content_length)
-                end = int(((next_page - 1) / max_page) * content_length)
-                if end <= start:
-                    end = min(content_length, start + max(128, content_length // max(max_page, 1)))
-                if end > start:
-                    return start, end
-
     if node.target_type == "time_range":
-        duration = _to_float(media.get("duration"))
-        start_sec = _to_float(node.target_start)
-        end_sec = _to_float(node.target_end)
-        if duration and duration > 0 and start_sec is not None and start_sec >= 0:
-            start = int(max(0.0, min(1.0, start_sec / duration)) * content_length)
-            if end_sec is not None and end_sec > start_sec:
-                end = int(max(0.0, min(1.0, end_sec / duration)) * content_length)
-            else:
-                end = min(content_length, start + max(256, content_length // 20))
-            if end > start:
-                return start, end
+        return None
 
     heading = node.title
     if node.target_type == "href" and node.target_href:
@@ -1582,12 +1577,48 @@ def _derive_content_span(
         lookup = None
 
     if lookup:
+        # The database search is a substring match. A different heading is not a reliable page anchor.
+        if node.target_type == "page" and str(lookup[2]).strip().casefold() != heading.strip().casefold():
+            return None
         start_lookup = _to_int(lookup[0])
         end_lookup = _to_int(lookup[1])
-        if start_lookup is not None and end_lookup is not None and 0 <= start_lookup < end_lookup:
+        if start_lookup is not None and end_lookup is not None and 0 <= start_lookup < end_lookup <= content_length:
             return start_lookup, end_lookup
 
     return None
+
+
+async def _navigation_excerpt(
+    node: MediaNavigationNode, snapshot: _NavigationSnapshot, media_id: int, media: dict[str, Any], db: MediaNavigationDb,
+) -> str:
+    """Only return content grounded in the selected node's source and coordinates."""
+    if node.target_type == "time_range":
+        segment = snapshot.segment_text.get(node.id)
+        return segment if isinstance(segment, str) else ""
+
+    content = _get_media_text(media_id=media_id, media=media, db=db)
+    page = _to_int(node.target_start) if node.target_type == "page" else None
+    stop = page_stop(page, snapshot.pages, node.source) if page is not None else None
+    if page is not None:
+        stored = stored_page_excerpt(content, page, stop, snapshot.page_count)
+        if stored is not None:
+            return stored
+
+    span = _derive_content_span(node, snapshot.pages, media, db, media_id, len(content))
+    if span is not None:
+        return _slice_text(content, *span)
+    if page is None:
+        return ""
+
+    pdf_file = await _open_navigation_pdf(media_id, db, media)
+    if pdf_file is None:
+        return ""
+    try:
+        with pdf_file:
+            return await run_in_threadpool(read_pdf_excerpt, pdf_file, page, stop, MAX_OUTLINE_FILE_SIZE)
+    except (ImportError, OSError, RuntimeError, ValueError, StorageError):
+        logger.warning("Navigation PDF page extraction failed")
+        return ""
 
 
 def _detect_intrinsic_format(text: str) -> str:
@@ -1800,7 +1831,9 @@ async def get_media_navigation_content(
             detail="Media not found or is inactive/trashed",
         )
 
-    cache = _navigation_cache(db, current_user, media_id, media, False)
+    # A generated locator opts in only to the current fallback tree, never ahead of native sources.
+    generated = re.fullmatch(r"generated:(?:heading|chunk):[0-9]+", node_id) is not None
+    cache = _navigation_cache(db, current_user, media_id, media, generated)
     key = f"content:{_digest([node_id, params.format, params.include_alternates])}"
     payload = cache.read(key)
     if payload is not None:
@@ -1809,7 +1842,7 @@ async def get_media_navigation_content(
         except (TypeError, ValueError):
             logger.debug("Ignoring invalid cached navigation content payload")
 
-    snapshot = await _navigation_snapshot(cache, db, media, False, node_id=node_id)
+    snapshot = await _navigation_snapshot(cache, db, media, generated, node_id=node_id)
     index = snapshot.positions.get(node_id)
     node = MediaNavigationNode.model_validate(snapshot.nodes[index]) if index is not None else None
     if node is None:
@@ -1824,28 +1857,19 @@ async def get_media_navigation_content(
             },
         )
 
-    full_text = _get_media_text(media_id=media_id, media=media, db=db)
-    span = _derive_content_span(
-        node=node,
-        page_numbers=snapshot.pages,
-        media=media,
-        db=db,
-        media_id=media_id,
-        content_length=len(full_text),
-    )
-    if span is None:
-        selected_text = full_text
+    selected_text = await _navigation_excerpt(node, snapshot, media_id, media, db)
+    if selected_text.strip():
+        variants, intrinsic_formats = _build_content_variants(selected_text)
+        resolved_format, resolved_content = _resolve_requested_content(
+            requested_format=params.format,
+            variants=variants,
+            intrinsic_formats=intrinsic_formats,
+        )
     else:
-        selected_text = _slice_text(full_text, span[0], span[1])
-    if not selected_text:
-        selected_text = full_text
-
-    variants, intrinsic_formats = _build_content_variants(selected_text)
-    resolved_format, resolved_content = _resolve_requested_content(
-        requested_format=params.format,
-        variants=variants,
-        intrinsic_formats=intrinsic_formats,
-    )
+        # Empty formats distinguish unavailable text from a complete document or an empty HTML element.
+        variants, intrinsic_formats = {}, []
+        resolved_format = "plain" if params.format == "auto" else params.format
+        resolved_content = ""
 
     alternate_content = None
     if params.include_alternates:
@@ -1868,5 +1892,6 @@ async def get_media_navigation_content(
         ),
     )
 
-    cache.write(key, response.model_dump(mode="json"))
+    if intrinsic_formats:
+        cache.write(key, response.model_dump(mode="json"))
     return response

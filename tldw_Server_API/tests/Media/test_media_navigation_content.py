@@ -168,7 +168,7 @@ async def test_navigation_content_returns_contract_404_for_unknown_node(mock_use
 
 
 @pytest.mark.asyncio
-async def test_navigation_content_falls_back_to_latest_transcript(mock_user, mock_db):
+async def test_navigation_content_does_not_return_unresolved_transcript(mock_user, mock_db):
     mock_db.get_media_by_id.return_value = {
         "id": 1,
         "type": "video",
@@ -221,5 +221,6 @@ async def test_navigation_content_falls_back_to_latest_transcript(mock_user, moc
     assert response.status_code == 200
     payload = response.json()
     assert payload["content_format"] == "plain"
-    assert "Transcript fallback content" in payload["content"]
+    assert payload["content"] == ""
+    assert payload["available_formats"] == []
     assert payload["target"]["target_type"] == "time_range"
