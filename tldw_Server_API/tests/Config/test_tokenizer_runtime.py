@@ -57,3 +57,11 @@ def test_non_admin_cannot_update_tokenizer(client: TestClient) -> None:
     client.app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=2, roles=["user"])
     assert client.put(_URL, json={"mode": "char_approx", "divisor": 2}).status_code == 403
     assert count_tokens("abcde") == 1
+
+
+def test_estimator_follows_replaced_settings(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reload publishes a new settings object while the estimator stays imported."""
+    monkeypatch.setattr(config, "settings", {})
+    updated = client.put(_URL, json={"mode": "char_approx", "divisor": 2})
+    assert updated.status_code == 200
+    assert count_tokens("abcde") == 3
