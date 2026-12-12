@@ -159,11 +159,13 @@ class _WFRecurringScheduler:
         self._aps: AsyncIOScheduler | None = None
         self._db = WorkflowsSchedulerDB()
         self._lock = asyncio.Lock()
+        self._scan_lock = asyncio.Lock()
         self._started = False
-        # Cache of per-user scheduler DB handles
         self._db_cache: dict[int, WorkflowsSchedulerDB] = {}
+        self._sqlite_stores: dict[str | None, WorkflowsSchedulerDB] = {}
         self._rescan_task: asyncio.Task | None = None
         self._schedule_sources: dict[str, int] = {}
+        self._changes_during_scan: set[str] | None = None
 
     async def start(self) -> None:
         async with self._lock:
@@ -171,6 +173,7 @@ class _WFRecurringScheduler:
                 return
             # Rebuild DB handles on each cold start to pick up env/path changes.
             self._db_cache.clear()
+            self._sqlite_stores.clear()
             previous_db = self._db
             self._db = WorkflowsSchedulerDB()
             if previous_db.backend.config.backend_type == BackendType.POSTGRESQL:
@@ -240,55 +243,36 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: rescan task cancel failed: {e}")
             self._rescan_task = None
-            try:
-                if self._aps:
-                    self._aps.pause()
-                    self._aps.shutdown(wait=False)
-            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Workflows scheduler: APS shutdown failed: {e}")
-            try:
-                if self._core_scheduler:
-                    leadership = self._core_scheduler.leader_election
-                    if leadership is not None:
-                        await leadership.release_leadership(_CRON_LEASE)
-                    await self._core_scheduler.stop()
-            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Workflows scheduler: core scheduler stop failed: {e}")
-            self._aps = None
-            self._core_scheduler = None
-            # Ensure per-user DB handles are rebuilt on next start so tests/env
-            # changes (e.g. USER_DB_BASE_DIR) do not leak stale scheduler paths.
-            self._db_cache.clear()
-            self._started = False
-            logger.info("Workflows recurring scheduler stopped")
+            async with self._scan_lock:
+                try:
+                    if self._aps:
+                        self._aps.pause()
+                        self._aps.shutdown(wait=False)
+                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                    logger.debug(f"Workflows scheduler: APS shutdown failed: {e}")
+                try:
+                    if self._core_scheduler:
+                        leadership = self._core_scheduler.leader_election
+                        if leadership is not None:
+                            await leadership.release_leadership(_CRON_LEASE)
+                        await self._core_scheduler.stop()
+                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                    logger.debug(f"Workflows scheduler: core scheduler stop failed: {e}")
+                self._aps = None
+                self._core_scheduler = None
+                # Ensure per-user DB handles are rebuilt on next start so tests/env
+                # changes (e.g. USER_DB_BASE_DIR) do not leak stale scheduler paths.
+                self._db_cache.clear()
+                self._sqlite_stores.clear()
+                self._started = False
+                logger.info("Workflows recurring scheduler stopped")
 
     async def _load_all(self) -> None:
-        """Scan all user directories and register their schedules."""
-        loaded = 0
+        """Register schedules from the available durable stores."""
         try:
-            seen_schedule_ids: set[str] = set()
-            for uid in self._schedule_scan_user_ids():
-                try:
-                    items = self._list_registered_schedules(uid)
-                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
-                    items = []
-                for s in items:
-                    if not s.enabled or s.id in seen_schedule_ids:
-                        continue
-                    seen_schedule_ids.add(s.id)
-                    self._schedule_sources[s.id] = uid
-                    effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
-                    acp_cfg = getattr(s, "acp_config_json", None)
-                    if acp_cfg:
-                        self._add_acp_job(s, effective_uid)
-                    else:
-                        self._add_job(s, effective_uid)
-                    loaded += 1
+            await self._reconcile_schedules(remove_missing=False)
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler load_all failed: {e}")
-        if loaded:
-            logger.info(f"Workflows scheduler: registered {loaded} schedule(s)")
 
     def _schedule_scan_user_ids(self) -> list[int]:
         return sorted(self._schedule_store_inventory().owners)
@@ -300,12 +284,21 @@ class _WFRecurringScheduler:
         return local_schedule_stores(fallback)
 
     def _get_db(self, user_id: int) -> WorkflowsSchedulerDB:
-        """Reuse the shared PostgreSQL database or open the user’s SQLite database."""
-        if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
+        """Reuse one handle per physical scheduler database."""
+        config = self._db.backend.config
+        if config.backend_type == BackendType.POSTGRESQL:
             return self._db
-        if user_id not in self._db_cache:
-            self._db_cache[user_id] = WorkflowsSchedulerDB(user_id=user_id)
-        return self._db_cache[user_id]
+        cached = self._db_cache.get(user_id)
+        if cached is not None:
+            return cached
+        path = WorkflowsSchedulerDB.resolve_config(user_id).sqlite_path
+        if path == config.sqlite_path:
+            db = self._db
+        else:
+            db = self._sqlite_stores.get(path)
+            if db is None:
+                db = self._sqlite_stores.setdefault(path, WorkflowsSchedulerDB(user_id=user_id))
+        return self._db_cache.setdefault(user_id, db)
 
     def _list_registered_schedules(self, user_id: int) -> list[WorkflowSchedule]:
         """Return every persisted schedule visible in a user's scheduler DB.
@@ -346,34 +339,85 @@ class _WFRecurringScheduler:
             return fallback_user_id
 
     async def _rescan_once(self) -> None:
-        if not self._aps:
-            return
-        # Collect desired enabled schedule IDs from all users
-        desired: set[str] = set()
-        seen_schedule_ids: set[str] = set()
+        await self._reconcile_schedules(remove_missing=True)
+
+    def _read_schedule_stores(self) -> tuple[ScheduleStoreInventory, dict[int, list[WorkflowSchedule]]]:
+        """Discover stores and read one paginated snapshot of each physical database."""
         inventory = self._schedule_store_inventory()
+        postgres = self._db.backend.config.backend_type == BackendType.POSTGRESQL
+        sources: dict[str | None, int] = {}
+        schedules: dict[int, list[WorkflowSchedule]] = {}
         for uid in sorted(inventory.owners):
             try:
-                items = self._list_registered_schedules(uid)
+                cached = self._db_cache.get(uid)
+                if postgres:
+                    path = None
+                elif cached is not None:
+                    path = cached.backend.config.sqlite_path
+                else:
+                    path = WorkflowsSchedulerDB.resolve_config(uid).sqlite_path
+                if path in sources:
+                    if sources[path] in inventory.failed_reads:
+                        inventory.failed_reads.add(uid)
+                    continue
+                sources[path] = uid
+                schedules[uid] = self._list_registered_schedules(uid)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
                 inventory.failed_reads.add(uid)
-                continue
-            for s in items:
-                if not s.enabled or s.id in seen_schedule_ids:
-                    continue
-                seen_schedule_ids.add(s.id)
-                desired.add(s.id)
-                self._schedule_sources[s.id] = uid
-                effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
-                acp_cfg = getattr(s, "acp_config_json", None)
-                if acp_cfg:
-                    self._add_acp_job(s, effective_uid)
-                else:
-                    self._add_job(s, effective_uid)
+        # A previously discovered owner can disappear while another owner
+        # still maps to its temporarily unreadable SQLite store.
+        failed_paths = {path for path, uid in sources.items() if uid in inventory.failed_reads}
+        if failed_paths and not postgres:
+            inventory.failed_reads.update(
+                uid for uid, db in self._db_cache.copy().items()
+                if db.backend.config.sqlite_path in failed_paths
+            )
+        return inventory, schedules
+
+    async def _reconcile_schedules(self, *, remove_missing: bool) -> None:
+        async with self._scan_lock:
+            aps = self._aps
+            if remove_missing and aps is None:
+                return
+            changed: set[str] = set()
+            self._changes_during_scan = changed
+            read = asyncio.create_task(asyncio.to_thread(self._read_schedule_stores))
+            try:
+                inventory, schedules = await asyncio.shield(read)
+            except asyncio.CancelledError:
+                # Join the reader before shutdown can clear its DB handles.
+                with contextlib.suppress(*_WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS):
+                    await read
+                raise
+            finally:
+                self._changes_during_scan = None
+            if aps is not self._aps:
+                return
+
+            desired = changed.copy()
+            for uid, items in schedules.items():
+                for schedule in items:
+                    if not schedule.enabled or schedule.id in desired:
+                        continue
+                    desired.add(schedule.id)
+                    self._schedule_sources[schedule.id] = uid
+                    owner = self._resolve_schedule_owner_id(schedule, fallback_user_id=uid)
+                    if schedule.acp_config_json:
+                        self._add_acp_job(schedule, owner)
+                    else:
+                        self._add_job(schedule, owner)
+            if remove_missing and aps is not None:
+                self._remove_missing_jobs(aps, inventory, desired)
+            elif loaded := len(desired) - len(changed):
+                logger.info("Workflows scheduler: registered {} schedule(s)", loaded)
+
+    def _remove_missing_jobs(
+        self, aps: AsyncIOScheduler, inventory: ScheduleStoreInventory, desired: set[str]
+    ) -> None:
         # Remove jobs that no longer exist or are disabled
         try:
-            jobs = {job.id: job for job in self._aps.get_jobs()}
+            jobs = {job.id: job for job in aps.get_jobs()}
             # A legacy SQLite store can contain another user's schedules. Use
             # the physical source from the last scan while keeping callback ownership intact.
             self._schedule_sources = {sid: uid for sid, uid in self._schedule_sources.items() if sid in jobs}
@@ -388,7 +432,7 @@ class _WFRecurringScheduler:
                 if not inventory.can_remove_missing(source):
                     continue
                 try:
-                    self._aps.remove_job(jid)
+                    aps.remove_job(jid)
                     self._schedule_sources.pop(jid, None)
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(f"Workflows scheduler: failed to remove job {jid}: {e}")
@@ -716,6 +760,11 @@ class _WFRecurringScheduler:
                 logger.debug(f"Workflows scheduler: failed to set error status for {schedule_id}: {e}")
 
     # CRUD wrappers
+    def _note_schedule_change(self, schedule_id: str) -> None:
+        """Prevent an in-flight snapshot from replacing a local change."""
+        if self._changes_during_scan is not None:
+            self._changes_during_scan.add(schedule_id)
+
     def create(self, *, tenant_id: str, user_id: str, workflow_id: int | None, name: str | None, cron: str, timezone: str | None, inputs: dict[str, Any], run_mode: str, validation_mode: str, enabled: bool, concurrency_mode: str = "skip", misfire_grace_sec: int = 300, coalesce: bool = True, require_online: bool = False, acp_config_json: str | None = None) -> str:
         sid = __import__("uuid").uuid4().hex
         db = self._get_db(int(user_id))
@@ -737,6 +786,7 @@ class _WFRecurringScheduler:
             coalesce=bool(coalesce),
             acp_config_json=acp_config_json,
         )
+        self._note_schedule_change(sid)
         s = db.get_schedule(sid)
         if s and s.enabled:
             if s.acp_config_json:
@@ -760,6 +810,8 @@ class _WFRecurringScheduler:
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None}
         ok = db.update_schedule(schedule_id, update)
+        if ok:
+            self._note_schedule_change(schedule_id)
         s = db.get_schedule(schedule_id)
         if s:
             if s.enabled:
@@ -785,7 +837,10 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to remove job {schedule_id}: {e}")
         db = self._get_db(int(s.user_id))
-        return db.delete_schedule(schedule_id)
+        deleted = db.delete_schedule(schedule_id)
+        if deleted:
+            self._note_schedule_change(schedule_id)
+        return deleted
 
     def get(self, schedule_id: str) -> WorkflowSchedule | None:
         # Check default DB first
