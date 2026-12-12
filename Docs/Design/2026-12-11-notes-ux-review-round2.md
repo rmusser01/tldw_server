@@ -230,7 +230,7 @@ Differences: 409 is a toast in the dock (`:705-711`) vs a diff bar in /notes. No
 
 ## 9. Improvements shipped (Phase 2)
 
-Branch `feat/notes-ux-round2`, PR #4728 against `dev` (auto-merge not armed). Slices 1–9 were the first pass. Slices 10–23 are the burn-down that followed, with the owner defaults approved on 2026-12-11. Nine slices, in severity order, each with a Backlog task, a red-first Vitest test, and a live re-measure on the audit stack. All live checks ran on the Next dev build: backend :8010 single-user, lived-in corpus of about 600 notes.
+Branch `feat/notes-ux-round2`, PR #4728 against `dev` (auto-merge not armed). Slices 1–9 were the first pass. Slices 10–23 are the burn-down that followed, with the owner defaults approved on 2026-12-11. Slices 24–36 (2026-12-12) finish the backlog. Nine slices, in severity order, each with a Backlog task, a red-first Vitest test, and a live re-measure on the audit stack. All live checks ran on the Next dev build: backend :8010 single-user, lived-in corpus of about 600 notes.
 
 ### 9a. Per-slice results
 
@@ -259,6 +259,19 @@ Branch `feat/notes-ux-round2`, PR #4728 against `dev` (auto-merge not armed). Sl
 | 21 | R2-WRI-03 (P2, owner) | TASK-16200 | `5369d81d44` | 1 class test updated | Before: the first keystroke shifted the editor 36 px at 1280 (`p18-before`). After: 0 px at 390, 1024, 1280 and 1440, before typing, after the first key and after saving (`p18-final`). |
 | 22 | R2-ORG-03 (P2, owner) | TASK-16200 | `22ab215a45` | 1 sidebar test | The /collections heading changed from "Collections" to "Reading List". The Collection view says "Match notes automatically", with no "smart rule" (`p19-after`, `p19b`). |
 | 23 | R2-ORG-02 (P2, owner, partial) | TASK-16200 | `81b3dc63ee` | 1 sidebar test | Scope / View / Go to groups. Trash went from 8 view buttons to 2. The pager and page-size select no longer overflow the sidebar at 1024–1440 (`p20-before` → `p20-after`). |
+| 24 | R2-ORG-01 (P2) | TASK-16202 | `3040a66980` | 1 page test; 3 files updated | Inbox is a scope beside Notes and Trash. Inbox then Timeline: all 666 notes, filter dropped → 12 of 12, Inbox still pressed (`p21`). |
+| 25 | R2-ORG-02 (P2, owner, rest) | TASK-16202 | `d17c068d67`, `ca845daf54` | 1 sidebar test; 2 files updated | "More filters below" covered Organize at 1024 and Organize + Filters at 1280 → covers nothing, and the list does not move (`p22`). "Organize" is now "Saved filters". The tag-menu move was declined (9d). |
+| 26 | R2-LNK-03 (P2) | TASK-16203 | `698c7f31b0`, `e4409d00c7` | 2 Vitest | `[[` suggestions follow the caret. Markdown: 83 px below the line → directly under it. Rich: the list covered the typed line → sits above it (`p24`). |
+| 27 | R2-LNK-04 (P2, partial) | TASK-16204 | `7f34f9d929` | 3 pytest (1 Postgres), 3 Vitest | Graph with no note open: 1 node, 0 links → 28 nodes, 39 links (`p25`), through a new read-only `GET /api/v1/notes/graph/hub`. Toolbar 233 → 165 px at 1024 and 181 → 113 px at 1440. One row at 1024 was not reached, and the 500-note cap is unchanged. |
+| 28 | R2-TSK-04 (P2) | TASK-16205 | `c9168d7801` | 1 Vitest; 3 updated | 146 px form → 24 px "Add task" button; first task at y 364 → 242. The due date is a date field, and the note picker searches the whole library (`p26`). |
+| 29 | R2-XS-02 (P2) | TASK-16206 | `a3203ce9b0`, `05671fde69`, `0240b2e469`, `bde7dfd598` | 5 dock tests; 3 updated | Dock on `/chat` (`p27`): an empty dock needed a click on New → type straight away; `[[` offered nothing → the same suggestions as /notes; a real 409 was a "Reload and try again" toast → the /notes alert and comparison, with both choices checked live. Labels match /notes. |
+| 30 | R2-VIS-05 (P3) | TASK-16207 | `85df73cc31` | none (deletion) | `NotesToolbar.tsx` removed. |
+| 31 | R2-TSK-05 (P3) | TASK-16207 | `270a1fb65a` | 1 updated | Unit only: "Start a line with - [ ] in any note, or use Add task." |
+| 32 | R2-WRI-05 (P3) | TASK-16207 | `281a86bab3` | 4 assertions updated | "Editing: Manual" on a blank draft and a hand-written note → no footer (`p28`). |
+| 33 | R2-SAF-04 (P3) | TASK-16207 | `6fb26fb2e4` | 1 page test | "Delete permanently" is a text button beside Restore. "Empty Trash" → "Empty Trash (43)", matching the server; the confirmation gives the count too (`p29`). |
+| 34 | R2-SAF-05 (P3) | TASK-16207 | `31cc1ec997` | 1 Vitest | Unit only: deleting an attachment offers Undo. |
+| 35 | R2-VIS-04 (P3) | TASK-16207 | `8db0716d3e` | 1 class test | Dark list checkboxes: white → surface colour. Light is unchanged (`p31`). |
+| 36 | R2-WRI-08 (P3) | TASK-16207 | `6e345d251f` | 1 class test | 390 px touch: Code cut off → all 11 controls visible, toolbar 48 → 76 px. The shortcuts button is hidden on touch (`p32`). |
 
 All paths above are relative to `ux-audit/notes-round2/out/` (gitignored). `e2e/ux-regression/notes-round2.spec.ts` now holds 9 tests, all passing against the audit stack.
 
@@ -271,21 +284,23 @@ All paths above are relative to `ux-audit/notes-round2/out/` (gitignored). `e2e/
 - **R2-WRI-11** (P2): a note with a title and no body is rejected, and the UI shows the raw validation text "String should have at least 1 character".
 - **R2-LNK-05** (P3): "+ Create note" leaves the typed `[[Title` unclosed in both modes.
 - Two unnamed comboboxes in the Tasks create form. Phase 1's axe pass never reached Tasks, because R2-TSK-01 sent it back to the list. Fixed under slice 8.
+- **Regression from slice 26, fixed in `e4409d00c7`:** measuring the caret crashed the Rich `[[` list where `getClientRects` is missing (jsdom). That slice's own test run had left out the Rich typing file; the wider run caught it.
+- **Note ids in the dock:** the store types them as numbers, but the server sends UUID strings. The first version of "Use their version" converted the id and got `NaN`. Live output showed it, not the tests. Ids now pass through unchanged.
 
 ### 9c. ADR-142 claim scorecard after Phase 2
 
 | # | Claim | Before | After | What changed / what remains |
 |---|---|---|---|---|
-| 1 | 4-concept organization | Partial | Partial | Unchanged. Waits on owner decisions 1–2 and R2-ORG-01. |
-| 2a | Zero-click blank draft | Partial | Partial | Typing during a slow `?new=1` is no longer lost (R2-WRI-10). A cold load still leaves focus on `<body>`, and R2-WRI-07 remains. |
-| 2b | Canvas not squeezed | Not delivered at 1024 | Not delivered at 1024 | R2-WRI-02 is backlogged (TASK-16196). |
-| 2c | Collapsible Inspector, a11y kept | Partial | Partial | Focus loss is fixed. It still forgets its state and shows empty or jargon sections (TASK-16195). |
+| 1 | 4-concept organization | Partial | **Delivered** | Scope / View / Go to groups (R2-ORG-02), Inbox as a scope (R2-ORG-01), and one name per concept (R2-ORG-03). |
+| 2a | Zero-click blank draft | Partial | Partial | Typing during a slow `?new=1` is no longer lost (R2-WRI-10). R2-WRI-07 is fixed. A cold load still leaves focus on `<body>`. |
+| 2b | Canvas not squeezed | Not delivered at 1024 | Partial | R2-WRI-02: the Edit canvas at 1024 went from 36.5% to 42.6% of the viewport. |
+| 2c | Collapsible Inspector, a11y kept | Partial | **Delivered** | Focus loss is fixed. Closed by default, it remembers the choice, and Reconcile shows only with tasks (R2-WRI-04). |
 | 3 | Dark-Paper Studio | Delivered | Delivered | Axe-clean in both themes. |
-| 4 | Rich and wikilink parity, ADR-031 lossless | Not delivered | **Partial** | Both modes now search the whole library and offer create. Lossless holds because Rich refuses notes it would rewrite, but those notes cannot use Rich until the Horizon 1 converter lands. Suggestions are still pinned to the editor's bottom edge (R2-LNK-03). |
+| 4 | Rich and wikilink parity, ADR-031 lossless | Not delivered | **Partial** | Both modes now search the whole library and offer create. Lossless holds because Rich refuses notes it would rewrite, but those notes cannot use Rich until the Horizon 1 converter lands. Suggestions follow the caret in both modes (R2-LNK-03). |
 | 5 | Permanent delete, Sync-aware copy | Partial | **Delivered** | Copy matches the 2026-12-10 amendment, and the retention period is shown. Purge defaults to on outside pytest, so default installs see it. |
-| 6 | `/notes?view=tasks` | Partial | Partial | The deep link and error state are fixed, and the create form is named. Still open: "Reconcile" on every row, projection jargon, and literal backticks (R2-TSK-03/05). |
-| + | NotesDock handoff (cross-surface) | Not scored | **Delivered for save and Open in Notes** | Unsaved guard (R2-XS-01) and working saves (R2-XS-03). Conflict and wikilink parity remain (R2-XS-02). |
-| + | Conflict diff, Attachments, Graph | Partial | Partial | Not in Phase 2 scope. |
+| 6 | `/notes?view=tasks` | Partial | **Delivered** | Deep link, error state, plain wording, and a collapsed Add-task form that can target any note (R2-TSK-01 to 05). |
+| + | NotesDock handoff (cross-surface) | Not scored | **Delivered** | Unsaved guard (R2-XS-01) and working saves (R2-XS-03). Conflicts, `[[` links, labels and type-to-start now match /notes (R2-XS-02). |
+| + | Conflict diff, Attachments, Graph | Partial | Partial | The diff aligns lines (R2-SAF-03), attachment delete has Undo (R2-SAF-05, unit only), and Graph opens on a linked neighbourhood (R2-LNK-04). The graph's 500-note cap remains. |
 
 ### 9d. Owner decisions taken
 
@@ -294,22 +309,24 @@ On 2026-12-11 the owner approved the four recommended defaults:
 - **One Study menu** (R2-TSK-06): shipped.
 - **Sidebar regroup and naming** (R2-ORG-02/03): shipped, with two deviations:
   - The page is named "Reading List", which every code default already used, instead of "Reading lists".
-  - Inbox stays under View until R2-ORG-01 makes it a real scope.
+  - Saved filters stay out of the tag menu. They are already hidden in a collapsed section, so the move would save only that section's heading and help icon, and would mix tags with saved filters in one list (`p23`). The section is named "Saved filters" instead. The move can still be built if wanted.
 - **Chrome after first save** (R2-WRI-03): not taken as written. Measurement showed the shift came only from the header wrapping at 1280. Revealing after the first save would have moved that shift to the save, and hidden Study, Generate title and the outline from drafts that cannot save yet. The breakpoint fix removed the shift at every measured width. The after-save reveal is still available if wanted.
+
+- **R2-WRI-06** (TASK-16208): the owner kept the AX-03 contract, so Escape in the editor still returns to the notes list. Closed with no code change.
 
 Still open:
 - Rich for tables and code (decision 5): unchanged.
-- R2-WRI-06: needs a decision because it conflicts with the AX-03 contract (TASK-16208).
 
 ### 9e. Remaining backlog, ranked
 
-1. **R2-ORG-01** Inbox as a scope, plus the R2-ORG-02 remainder (saved filters into the tag menu; the NO-01 cue still covers the row at the scroll edge): TASK-16202.
-2. **R2-LNK-03** caret-anchored suggestions: TASK-16203.
-3. **R2-LNK-04** graph default neighbourhood and toolbar: TASK-16204.
-4. **R2-TSK-04** Add-task form: TASK-16205.
-5. **R2-XS-02** dock parity: TASK-16206.
-6. P3s (R2-WRI-05, R2-WRI-08, R2-SAF-04, R2-SAF-05, R2-TSK-05, R2-VIS-04, R2-VIS-05): TASK-16207.
-7. **R2-WRI-06** owner decision: TASK-16208.
+Every finding is shipped or closed except two, which are mitigated:
+
+1. **R2-WRI-01**: a Rich converter that round-trips tables, code fences and hard breaks. Until then the guard keeps those notes in Markdown, so nothing is lost. Horizon 1; no task yet.
+2. **R2-LNK-04**: the Graph opens on a linked neighbourhood, but its toolbar needs about 1,765 px against 564 px at 1024, so one row would mean dropping most labels. "All notes" is still capped at 500.
+
+Seen along the way, both older than this work:
+- Graph ignores the sidebar's scope, tags and search.
+- The graph's Tag select clips the bottom of "All tags".
 
 Two tests outside the Notes gate were already failing on `origin/dev`, and this branch does not touch those paths:
 - `CommandPalette.xp06`, "runs the command it highlights"
@@ -322,11 +339,12 @@ Two tests outside the Notes gate were already failing on `origin/dev`, and this 
 - **Already failing, recorded:**
   - The e2e NE-03 check that the editor is in the viewport after a TOC jump (`notes-wysiwyg.spec.ts`) fails at the merge-base with `origin/dev` too.
   - `src/components/Option/Collections` has 22 failures in 3 files (missing Router context; stale text). They fail the same with the committed locale.
+  - Two of three tests in `notes-graph-suggestions.spec.ts` fail (End key focus on the Suggestions tab; "Stale" now also shows its reason code). They fail the same way with `dev`'s UI source.
 - **Not run:**
   - The `notes-flashcards` e2e journey needs a live LLM provider.
   - TSK-06 print CSS was left out.
-- **Final gate:** `vitest run src/components/Notes src/components/Common/NotesDock` passed 190 files / 1666 tests on the last commit. Lint, the shared-hooks ratchet, import cycles, strict tsc, typecheck and the copy lint all exit 0.
-- **Dev build only.** Live checks ran on the Next dev build, not a production build. Mobile (390 px) was not re-measured in Phase 2.
+- **Final gate:** `vitest run src/components/Notes src/components/Common/NotesDock` passed 191 files / 1683 tests on the merge with `dev` (`91f84738f5`); later commits touch only an e2e fixture and docs. The round-2 e2e journeys pass 9/9. Lint, the shared-hooks ratchet, import cycles, strict tsc, the WebUI typecheck and the copy lint all exit 0. `bun run typecheck` inside `apps/packages/ui` reports 32 errors, all in test files and all older than this branch; CI runs the WebUI one.
+- **Dev build only.** Live checks ran on the Next dev build, not a production build. At 390 px only the formatting toolbar was re-measured (R2-WRI-08).
 - **Browsers.** Another process deleted the shared Chromium headless shell mid-session. The scratch specs used the cached chromium-1248 executable, and the repo e2e used a private `PLAYWRIGHT_BROWSERS_PATH`. Neither is CI.
 - **Contrast scope.** jsdom cannot compute contrast, so the token choice is pinned by a source guard, and the real check is live axe on the seven surfaces listed in slice 8. Modals, the dock and mobile were not axe-scanned.
 - **Global CSS.** The danger-button change is in `tailwind-shared.css`, so it applies app-wide. It raises contrast and was only measured on Notes surfaces.
@@ -334,6 +352,7 @@ Two tests outside the Notes gate were already failing on `origin/dev`, and this 
   - The Rich wikilink Vitest sets the caret on a text node by hand; jsdom does not place it.
   - R2-TSK-02's "before" comes from reading the code; Phase 2 simulated the failure with a route block.
   - The R2-XS-03 e2e was not re-run against reverted code. The pre-fix scratch run showed the 422 and the modal staying open.
-- **Backend environment.** The audit backend logged 232 "unable to open database file" errors (sandbox EPERM on file opens). One dock run hit a 500 from this; reruns passed.
-- **Bandit.** No Python was changed, so it did not apply.
+- **Backend environment.** On the merged tree, two runs of `test_notes_graph_edges.py` each lost one test, a different one, to the same sandbox EPERM on an unrelated source file. All 11 tests pass. The audit backend logged 232 "unable to open database file" errors (sandbox EPERM on file opens). One dock run hit a 500 from this; reruns passed.
+- **Bandit.** Only R2-LNK-04 changed Python; Bandit finds nothing in the touched files.
+- **Unit-tested only.** R2-SAF-05 (attachment Undo), because the audit server has no Sync file storage, and the R2-TSK-05 copy.
 

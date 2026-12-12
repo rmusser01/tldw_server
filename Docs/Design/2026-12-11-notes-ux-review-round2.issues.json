@@ -402,7 +402,7 @@
       "heuristic": "Visibility",
       "personas": "PKM user",
       "fix": "Default to most-linked neighbourhood",
-      "status": "fixed",
+      "status": "mitigated",
       "fixed_in": {
         "task": "TASK-16204",
         "commit": "7f34f9d929"

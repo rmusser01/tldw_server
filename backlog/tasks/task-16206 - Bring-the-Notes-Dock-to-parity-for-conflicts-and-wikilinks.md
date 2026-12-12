@@ -36,7 +36,7 @@ ADR check: none expected.
 - `fetchNoteDetailSummary` and `searchNotesByTitle` take an optional request scope, so the dock calls services instead of hard-coding paths (shared-hooks lint stays at its baseline).
 - Found and fixed on the way: the R2-LNK-03 caret anchor called `Range.getClientRects` unguarded. jsdom lacks it, so a Rich-editor test crashed (commit e4409d00c7).
 - Found live, not by tests: store ids are typed `number` but are UUID strings, so "Use their version" passes the id through unchanged, as the archive does.
-- Tests: 4 new (labels, type-to-start, [[ suggestion and insert, conflict keep and take); 2 updated. All 10 dock files (76 tests) and the conflict and wikilink files pass. Typecheck: no new diagnostics. Shared lint: 0 failures. Import cycles: 0 new. The e2e notes-round2 spec now finds the dock title by its accessible name.
+- Tests: 5 new (labels, type-to-start, [[ suggestion and insert, conflict keep, conflict take); 3 updated. All 10 dock files (76 tests) and the conflict and wikilink files pass. Typecheck: no new diagnostics. Shared lint: 0 failures. Import cycles: 0 new. The e2e notes-round2 spec now finds the dock title by its accessible name.
 - Live (`p27-before` → `p27-after`, 1280, /chat): see the table below.
 - Dark theme (`p27-dark`): the alert reads clearly. Use their version (`p27-take`, UUID note): the dock shows the server text and the alert clears.
 - Bandit: no Python touched.
