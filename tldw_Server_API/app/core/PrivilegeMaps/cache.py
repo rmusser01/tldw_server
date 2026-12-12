@@ -10,7 +10,10 @@ from typing import Any
 from fastapi.encoders import jsonable_encoder
 from loguru import logger
 
-from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
+from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    _REDIS_CLIENT_EXCEPTIONS,
+    create_sync_redis_client,
+)
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.RAG.rag_service.advanced_cache import MemoryCache
 
@@ -31,7 +34,7 @@ _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
-)
+) + _REDIS_CLIENT_EXCEPTIONS
 
 
 def _truthy(value: str) -> bool:
@@ -50,7 +53,7 @@ class DistributedPrivilegeCache:
         self._local = MemoryCache()
         self._backend_name = (os.getenv("PRIVILEGE_CACHE_BACKEND", "memory") or "memory").strip().lower()
         self._redis = None
-        self._redis_ttl: int | None = None
+        self._poll_lock = threading.Lock()
         self._sliding_ttl = _truthy(os.getenv("PRIVILEGE_CACHE_SLIDING_TTL", "1"))
         self._generation: int = 0
         self._last_generation_sync: float = 0.0
@@ -107,27 +110,26 @@ class DistributedPrivilegeCache:
                 redis_ttl = None
             if redis_ttl is not None:
                 try:
-                    self._redis_ttl = int(redis_ttl)
+                    ttl = int(redis_ttl)
                 except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS:
-                    self._redis_ttl = None
+                    ttl = None
             else:
-                self._redis_ttl = None
+                ttl = None
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege cache redis payload decode failed: {}", exc)
             self._record_miss(layer="backend")
             return None
-        if self._sliding_ttl and self._redis_ttl and self._redis_ttl > 0:
+        if self._sliding_ttl and ttl and ttl > 0:
             with contextlib.suppress(_PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS):
-                self._redis.expire(redis_key, self._redis_ttl)
+                self._redis.expire(redis_key, ttl)
         if isinstance(decoded, dict) and decoded.get("__cached_ts"):
             decoded.pop("__cached_ts", None)
-        self._local.set(key, decoded, ttl_sec=self._redis_ttl)
+        self._local.set(key, decoded, ttl_sec=ttl)
         self._record_hit(layer="backend")
         self._update_entry_gauge()
         return decoded
 
     def set(self, key: str, value: Any, ttl_sec: int | None = None) -> None:
-        self._redis_ttl = ttl_sec
         self._local.set(key, value, ttl_sec=ttl_sec)
         self._update_entry_gauge()
         if self._redis is None:
@@ -215,19 +217,23 @@ class DistributedPrivilegeCache:
     def _sync_generation(self, force: bool = False) -> None:
         if self._redis is None:
             return
+        # A burst of summaries entering the worker pool needs only one due poll.
+        with self._poll_lock:
+            self._poll_generation(force)
+
+    def _poll_generation(self, force: bool) -> None:
+        """Refresh the generation unless an invalidation arrived during the read."""
         now = time.time()
         if not force and (now - self._last_generation_sync) < self._generation_poll_interval:
             return
+        observed = self._generation
         try:
             raw = self._redis.get(self._generation_key())
-            if raw is None:
-                self._generation = 0
-            else:
-                remote_generation = int(raw)
-                if remote_generation != self._generation:
-                    self._generation = remote_generation
-                    self._local.clear()
-                    self._update_entry_gauge()
+            remote_generation = int(raw) if raw is not None else 0
+            if self._generation == observed and remote_generation != observed:
+                self._generation = remote_generation
+                self._local.clear()
+                self._update_entry_gauge()
         except _PRIVILEGE_CACHE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege cache generation sync failed: {}", exc)
         finally:

@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import Any
 
 from loguru import logger
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
@@ -175,6 +176,11 @@ class PrivilegeMapService:
                 base_payload["generated_at"] = self._normalize_timestamp(datetime.now(timezone.utc))
         return base_payload
 
+    def _read_summary(self, **filters: Any) -> tuple[str, dict[str, Any] | None]:
+        """Poll the generation and read the matching payload in one worker."""
+        key = self._summary_cache_key(**filters)
+        return key, self._summary_cache.get(key)
+
     async def get_org_summary(
         self,
         *,
@@ -187,14 +193,14 @@ class PrivilegeMapService:
         if org_id:
             users = await self._filter_users_for_org(users, org_id=org_id)
         users_signature = self._compute_user_signature(users)
-        cache_key = self._summary_cache_key(
+        cache_key, cached = await run_in_threadpool(
+            self._read_summary,
             scope="org",
             group_by=group_by,
             team_id=None,
             org_id=org_id,
             users_signature=users_signature,
         )
-        cached = self._summary_cache.get(cache_key)
         if cached:
             base_payload = self._coerce_summary_payload(cached)
         else:
@@ -209,7 +215,9 @@ class PrivilegeMapService:
                 "generated_at": generated_at,
                 "buckets": buckets,
             }
-            self._summary_cache.set(cache_key, base_payload, ttl_sec=self._cache_ttl_seconds)
+            await run_in_threadpool(
+                self._summary_cache.set, cache_key, base_payload, ttl_sec=self._cache_ttl_seconds
+            )
             try:
                 await self._record_trend_snapshot(
                     scope="org",
@@ -280,14 +288,14 @@ class PrivilegeMapService:
         users = await self._fetch_users()
         team_users = await self._filter_users_for_team(users, team_id=team_id)
         users_signature = self._compute_user_signature(team_users)
-        cache_key = self._summary_cache_key(
+        cache_key, cached = await run_in_threadpool(
+            self._read_summary,
             scope="team",
             group_by=group_by,
             team_id=team_id,
             org_id=None,
             users_signature=users_signature,
         )
-        cached = self._summary_cache.get(cache_key)
         if cached:
             base_payload = self._coerce_summary_payload(cached)
         else:
@@ -300,7 +308,9 @@ class PrivilegeMapService:
                 "generated_at": generated_at,
                 "buckets": buckets,
             }
-            self._summary_cache.set(cache_key, base_payload, ttl_sec=self._cache_ttl_seconds)
+            await run_in_threadpool(
+                self._summary_cache.set, cache_key, base_payload, ttl_sec=self._cache_ttl_seconds
+            )
             try:
                 await self._record_trend_snapshot(
                     scope="team",
