@@ -46,6 +46,15 @@ outputs, reading highlights, and reading digest/import sidecar workers.
   Content writes and the original import counts commit together in the owner's
   Collections database. Redelivery returns those counts and preserves subsequent
   edits, including when the upload originally replaced tags.
+- Reading and Watchlist items enqueue `request_source=collections` with the
+  ContentItem ID. Redis transports `metadata` as a JSON object string and keeps
+  document text literal. Both workers index chunks in
+  `user_<user_id>_collection_items` under `item_<item_id>_chunk_<index>`.
+  Filter the collection on the string `item_id` to retrieve an item's chunks.
+  A reading item's optional `linked_media_id` is a reference only. Indexing an
+  item leaves Media vectors and readiness unchanged. Previously indexed rows
+  in the Media collection may share IDs with real documents, so reindex the
+  affected source documents to repair historical collisions.
 - Web scraping/article extraction can hydrate reading content.
 - Outputs and templates are exposed through API endpoints and may create files or
   notification-ready artifacts.
