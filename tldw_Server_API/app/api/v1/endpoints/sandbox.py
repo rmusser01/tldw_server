@@ -103,7 +103,7 @@ from tldw_Server_API.app.core.Sandbox.service import (
     SandboxReconciliationRepairError,
     SandboxService,
 )
-from tldw_Server_API.app.core.Sandbox.streams import get_hub
+from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub, get_hub
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import (
     is_test_mode,
@@ -1855,7 +1855,8 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
     """
     Stream live sandbox run events and frames to a connected WebSocket client.
 
-    Subscribes to the run's event hub and forwards frames (events, logs, heartbeats) to the WebSocket. Periodically emits heartbeats and increments related metrics. When the configured synthetic-frames flag is enabled, publishes minimal synthetic start/end events to allow early-connected clients to observe non-heartbeat frames. Closes the connection after receiving an `end` event unless synthetic frames are enabled, and ensures heartbeat tasks are cancelled and the socket is closed on disconnect or error.
+    Admit the caller before accepting the handshake. The subscriber receives
+    buffered frames followed by live traffic until disconnect or cancellation.
 
     Parameters:
         websocket (WebSocket): The active WebSocket connection to send frames to.
@@ -1972,34 +1973,73 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         finally:
             return  # noqa: B012
 
-    hub = get_hub()
-    hub.set_loop(asyncio.get_running_loop())
-    # Optional resume from specific sequence
+    hub = None
+    q = None
+    stream = None
+    accepted = False
+    tasks: list[asyncio.Task] = []
     try:
-        qp = websocket.query_params  # type: ignore[attr-defined]
-        from_seq_raw = qp.get("from_seq") if qp else None  # type: ignore[assignment]
-        from_seq = int(str(from_seq_raw)) if from_seq_raw is not None else 0
-    except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-        from_seq = 0
-    # Subscribe with buffered frames prefilled to avoid races
-    if from_seq and from_seq > 0:
-        q = hub.subscribe_with_buffer_from_seq(run_id, int(from_seq))
-    else:
-        q = hub.subscribe_with_buffer(run_id)
+        hub = get_hub()
+        hub.set_loop(asyncio.get_running_loop())
+        # Optional resume from specific sequence
+        try:
+            qp = websocket.query_params  # type: ignore[attr-defined]
+            from_seq_raw = qp.get("from_seq") if qp else None  # type: ignore[assignment]
+            from_seq = int(str(from_seq_raw)) if from_seq_raw is not None else 0
+        except _SANDBOX_NONCRITICAL_EXCEPTIONS:
+            from_seq = 0
+        # Subscribe with buffered frames prefilled to avoid races
+        if from_seq and from_seq > 0:
+            q = hub.subscribe_with_buffer_from_seq(run_id, int(from_seq))
+        else:
+            q = hub.subscribe_with_buffer(run_id)
 
-    await websocket.accept(subprotocol=auth_subprotocol(websocket))
-    # Wrap for WS metrics; keep domain frames unchanged
-    stream = WebSocketStream(
-        websocket,
-        heartbeat_interval_s=0.0,
-        idle_timeout_s=None,
-        close_on_done=False,
-        labels={"component": "sandbox", "endpoint": "sandbox_run_ws"},
-    )
-    await stream.start()
-    # Keep strong references to any background tasks spawned in this handler
-    synth_task: asyncio.Task | None = None
-    # No-op: retain default queue state; buffered frames are enqueued below.
+        await websocket.accept(subprotocol=auth_subprotocol(websocket))
+        accepted = True
+        stream = WebSocketStream(
+            websocket,
+            heartbeat_interval_s=0.0,
+            idle_timeout_s=None,
+            close_on_done=False,
+            labels={"component": "sandbox", "endpoint": "sandbox_run_ws"},
+        )
+        await stream.start()
+        await _relay_sandbox_run_logs(websocket, run_id, hub, q, stream, tasks)
+    finally:
+        # Release every reservation before awaiting teardown. A cancelled
+        # handshake can be interrupted again at the very next await.
+        for task in tasks:
+            with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                task.cancel()
+        try:
+            if hub is not None and q is not None:
+                with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                    hub.unsubscribe(run_id, q)
+        finally:
+            _sandbox_ws_release_quota(ws_quota_token)
+
+        deadline = _ws_shutdown_deadline_s()
+        for task in tasks:
+            if not task.done():
+                with contextlib.suppress(asyncio.CancelledError, _SANDBOX_NONCRITICAL_EXCEPTIONS):
+                    await asyncio.wait_for(task, timeout=deadline)
+        if stream is not None:
+            with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                await stream.stop()
+        if accepted:
+            with contextlib.suppress(WebSocketDisconnect, _SANDBOX_NONCRITICAL_EXCEPTIONS):
+                await websocket.close()
+
+
+async def _relay_sandbox_run_logs(
+    websocket: WebSocket,
+    run_id: str,
+    hub: RunStreamHub,
+    q: asyncio.Queue,
+    stream: WebSocketStream,
+    tasks: list[asyncio.Task],
+) -> None:
+    """Relay frames and register each background task with the connection owner."""
     # In test environments (when explicitly enabled), proactively enqueue
     # minimal frames directly into this subscriber's queue if it's empty so
     # the client immediately receives non-heartbeat messages.
@@ -2024,7 +2064,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
                     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
                         return
                 # Store task to avoid premature GC and enable cleanup
-                synth_task = asyncio.create_task(_enqueue_end_later())
+                tasks.append(asyncio.create_task(_enqueue_end_later()))
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         pass
     # Buffered frames are already enqueued for this subscriber by the hub,
@@ -2067,7 +2107,8 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             spawn_hb = False
     except _SANDBOX_NONCRITICAL_EXCEPTIONS:
         spawn_hb = True
-    hb_task = asyncio.create_task(_heartbeats()) if spawn_hb else None
+    if spawn_hb:
+        tasks.append(asyncio.create_task(_heartbeats()))
 
     # Background task to read inbound frames (stdin) when interactive is enabled
     async def _reader() -> None:
@@ -2125,7 +2166,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             return
 
-    reader_task = asyncio.create_task(_reader())
+    tasks.append(asyncio.create_task(_reader()))
 
     # Idle-timeout watchdog for stdin
     async def _idle_watchdog() -> None:
@@ -2148,7 +2189,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             return
 
-    idle_task = asyncio.create_task(_idle_watchdog())
+    tasks.append(asyncio.create_task(_idle_watchdog()))
     try:
         # Allow tests to reduce the poll timeout via settings/env (prefer env at runtime)
         try:
@@ -2172,40 +2213,6 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             _Metrics.increment_counter("sandbox_ws_disconnects_total", labels={"component": "sandbox"})
     except _SANDBOX_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"WS stream error: {e}")
-    finally:
-        # Cancel every background task synchronously FIRST (see the ordering
-        # comment below the quota release): cancellation itself must not
-        # await, or a finally unwinding an outer cancellation would skip the
-        # quota release. The cancellations are then awaited, with a short
-        # deadline, just before the socket close so a straggler task cannot
-        # keep the event loop alive at teardown (known issue: the session
-        # hang in tests/sandbox/test_ws_heartbeat_seq.py).
-        for _bg_task in (hb_task, reader_task, idle_task, synth_task):
-            if _bg_task is not None:
-                try:
-                    _bg_task.cancel()
-                except _SANDBOX_NONCRITICAL_EXCEPTIONS:
-                    pass
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-            hub.unsubscribe(run_id, q)
-        # Release the quota slot before the socket teardown, not after. Everything
-        # above is synchronous; `await stream.ws.close()` is not, and awaiting inside a
-        # finally that is already unwinding a cancellation re-raises CancelledError
-        # immediately -- which would abandon the rest of this block and leak the slot
-        # for the run's lifetime. Ordering it first makes the release independent of
-        # how the socket goes away.
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-            _sandbox_ws_release_quota(ws_quota_token)
-        _shutdown_deadline = _ws_shutdown_deadline_s()
-        for _bg_task in (hb_task, reader_task, idle_task, synth_task):
-            if _bg_task is None or _bg_task.done():
-                continue
-            with contextlib.suppress(
-                asyncio.CancelledError, asyncio.TimeoutError, _SANDBOX_NONCRITICAL_EXCEPTIONS
-            ):
-                await asyncio.wait_for(_bg_task, timeout=_shutdown_deadline)
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
-            await stream.ws.close()
 
 
 def _ws_shutdown_deadline_s() -> float:
