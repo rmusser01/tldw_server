@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import FrozenChatSubjec
 from tldw_Server_API.app.core.Chatbooks.import_media_inventory import (
     CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY,
     OPENWEBUI_MEDIA_INVENTORY_KEY,
+    proves_independent_archive_restore,
     proves_local_media_import,
 )
 from tldw_Server_API.app.core.Chatbooks.managed_import_uploads import (
@@ -260,6 +261,11 @@ def _require_local_copy_scope(
     if inventory_key is not None and not unstarted:
         completed = status == "completed" and row["started_at"] is not None and metadata.get("acceptance_kind") == kind
         if (
+            completed and row["completed_at"] is not None and inventory_key == CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY
+            and proves_independent_archive_restore(metadata, job_id=row["job_id"], admission=admission)
+        ):
+            return
+        if (
             (not archive_media_disabled and not completed)
             or not proves_local_media_import(
                 metadata, inventory_key=inventory_key, job_id=row["job_id"], admission=admission,
@@ -299,7 +305,8 @@ def _redact_import_rows(
 ) -> int:
     terminal, managed_terminal = _terminals(subject, directory)
     rows = conn.execute(
-        "SELECT job_id,status,started_at,chatbook_path,metadata " + _RESIDUALS_SQL + " ORDER BY job_id LIMIT ?",  # nosec B608
+        "SELECT job_id,status,started_at,completed_at,chatbook_path,metadata " + _RESIDUALS_SQL  # nosec B608
+        + " ORDER BY job_id LIMIT ?",
         (subject.client_id, terminal, managed_terminal, limit),
     ).fetchall()
     changes = []

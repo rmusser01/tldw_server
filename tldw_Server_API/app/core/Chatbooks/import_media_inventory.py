@@ -6,10 +6,11 @@ import hashlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.dsr_execution_types import execution_json
 from tldw_Server_API.app.core.DB_Management.chacha.native_ownership_types import (
     NativeAdmission,
     encode_native_admission,
@@ -22,6 +23,10 @@ OPENWEBUI_MEDIA_INVENTORY_KEY = "openwebui_media_inventory_v1"
 MAX_OBSERVED_MEDIA = 64
 MAX_OBSERVED_ARTIFACTS = 64
 MAX_OBSERVED_CHROMA_RECORDS = 64
+_INVENTORY_KEYS = {"job_id", "admission", "claim_lease_id", "created", "unqualified"}
+_MEDIA_KEYS = {"media_uuid", "initial_version_uuid", "original_file_uuid"}
+_ARCHIVE_RETENTION_DIGEST = "library_retention_digest"
+_LIBRARY_TYPES = {"media", "embedding"}
 
 
 @dataclass
@@ -52,6 +57,7 @@ class ImportMediaInventory:
     chroma_embeddings: list[ImportedChromaEmbeddings] = field(default_factory=list)
     unqualified: bool = False
     finished: bool = False
+    archive_retention_blocked: bool = False
 
     def next_initial_version_uuid(self) -> str | None:
         """Issue a creation marker while this inventory has room for a Media row."""
@@ -163,6 +169,24 @@ class ImportMediaInventory:
                if self.chroma_embeddings else {}),
         }
 
+    def confirm_archive_library_retention(self, metadata: dict[str, Any]) -> None:
+        """Bind independent MediaDB restores to the completed worker observation."""
+        inventory = metadata.get(CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY)
+        if self.finished and not self.archive_retention_blocked and isinstance(inventory, dict):
+            digest = _archive_retention_digest(metadata, inventory)
+            if digest is not None:
+                inventory[_ARCHIVE_RETENTION_DIGEST] = digest
+
+    def observe_archive_media_retention(
+        self, source_url: object, artifacts: list[dict[str, Any]], restored_artifacts: int, *, has_transcripts: bool,
+    ) -> None:
+        """Require a supported independent source and complete bundled file restores."""
+        chat_origin = isinstance(source_url, str) and source_url.strip().lower().startswith(
+            ("openwebui:", "chat:", "chats:"),
+        )
+        if chat_origin or has_transcripts or restored_artifacts != sum(bool(artifact.get("bundled")) for artifact in artifacts):
+            self.archive_retention_blocked = True
+
 
 def _read_owned_personal_media(
     media_db: Any, media_id: int, owner_user_id: int | None,
@@ -233,18 +257,113 @@ def has_registered_media_file(
     )
 
 
+def _qualified_import_inventory(
+    metadata: dict[str, Any], *, inventory_key: str, job_id: str, admission: NativeAdmission,
+) -> dict[str, Any] | None:
+    """Match a complete observation to its original import and worker claim."""
+    lease_id = metadata.get("claim_lease_id")
+    inventory = metadata.get(inventory_key)
+    if not isinstance(lease_id, str) or not 1 <= len(lease_id) <= 128 or not isinstance(inventory, dict):
+        return None
+    if (
+        inventory.get("unqualified") is not False
+        or inventory.get("job_id") != job_id or inventory.get("claim_lease_id") != lease_id
+        or inventory.get("admission") != encode_native_admission(admission)
+    ):
+        return None
+    return inventory
+
+
 def proves_local_media_import(
     metadata: dict[str, Any], *, inventory_key: str, job_id: str, admission: NativeAdmission,
 ) -> bool:
     """Recognize only the exact empty inventory for this worker claim and owner."""
-    lease_id = metadata.get("claim_lease_id")
-    inventory = metadata.get(inventory_key)
-    if not isinstance(lease_id, str) or not 1 <= len(lease_id) <= 128 or not isinstance(inventory, dict):
+    inventory = _qualified_import_inventory(metadata, inventory_key=inventory_key, job_id=job_id, admission=admission)
+    if inventory is None or inventory.keys() != _INVENTORY_KEYS or inventory["created"] != []:
         return False
-    return inventory.get("unqualified") is False and inventory == {
-        "job_id": job_id,
-        "admission": encode_native_admission(admission),
-        "claim_lease_id": lease_id,
-        "created": [],
-        "unqualified": False,
-    }
+    if inventory_key == CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY:
+        restored = metadata.get("imported_items")
+        return isinstance(restored, dict) and _LIBRARY_TYPES.isdisjoint(restored)
+    return True
+
+
+def _is_uuid(value: Any) -> bool:
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _valid_archive_media(row: Any) -> bool:
+    if not isinstance(row, dict) or not _MEDIA_KEYS <= row.keys() <= _MEDIA_KEYS | {
+        "artifact_file_uuids", "media_vector_version",
+    }:
+        return False
+    files = row.get("artifact_file_uuids", [])
+    version = row.get("media_vector_version", 2)
+    return (
+        _is_uuid(row["media_uuid"]) and _is_uuid(row["initial_version_uuid"])
+        and row["original_file_uuid"] is None and type(version) is int and version > 1
+        and isinstance(files, list) and len(files) <= MAX_OBSERVED_ARTIFACTS
+        and all(_is_uuid(file) for file in files)
+    )
+
+
+def _archive_retention_digest(metadata: dict[str, Any], inventory: dict[str, Any]) -> str | None:
+    """Match complete MediaDB observations to the original library-only restore."""
+    parameters = metadata.get("import_parameters")
+    restored = metadata.get("imported_items")
+    if (
+        inventory.keys() != _INVENTORY_KEYS or inventory["unqualified"] is not False
+        or not isinstance(parameters, dict) or parameters.get("source_format") != "chatbook"
+        or not isinstance(restored, dict) or any(type(count) is not int for count in restored.values())
+    ):
+        return None
+    selections = parameters.get("content_selections")
+    if (
+        parameters.get("selection_mode") != "allowlist" or not isinstance(selections, dict)
+        or "media" not in selections or not selections.keys() <= _LIBRARY_TYPES
+        or any(not isinstance(ids, list) or not ids or not all(type(item) is str and item for item in ids)
+               for ids in selections.values())
+        or parameters.get("import_media") is not True
+    ):
+        return None
+    media = inventory["created"]
+    if (
+        not isinstance(media, list) or not 1 <= len(media) <= min(len(selections["media"]), MAX_OBSERVED_MEDIA)
+        or not all(_valid_archive_media(row) for row in media)
+    ):
+        return None
+    expected = {"media": len(media)}
+    embeds = sum("media_vector_version" in row for row in media)
+    if embeds:
+        if parameters.get("import_embeddings") is not True or embeds > len(selections.get("embedding", [])):
+            return None
+        expected["embedding"] = embeds
+    files = [file for row in media for file in row.get("artifact_file_uuids", [])]
+    if (
+        restored != expected or len(media) != len({row["media_uuid"] for row in media})
+        or not len(files) == len(set(files)) <= MAX_OBSERVED_ARTIFACTS
+    ):
+        return None
+    try:
+        proof = execution_json([parameters, inventory, restored]).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(proof).hexdigest()
+
+
+def proves_independent_archive_restore(
+    metadata: dict[str, Any], *, job_id: str, admission: NativeAdmission,
+) -> bool:
+    """Verify the private retention evidence without modifying the library."""
+    inventory = _qualified_import_inventory(
+        metadata, inventory_key=CHATBOOK_ARCHIVE_MEDIA_INVENTORY_KEY, job_id=job_id, admission=admission,
+    )
+    if inventory is None:
+        return False
+    observation = dict(inventory)
+    expected = observation.pop(_ARCHIVE_RETENTION_DIGEST, None)
+    return isinstance(expected, str) and len(expected) == 64 and expected == _archive_retention_digest(metadata, observation)

@@ -8303,10 +8303,11 @@ class ChatbookService:
                     media_title = self._renamed_import_title(media_title)
 
                 chunks = self._media_chunks_for_restore(payload)
+                source_url = payload.get("url")
                 initial_version_uuid = media_inventory.next_initial_version_uuid() if media_inventory else None
                 media_write_attempted = True
                 new_media_id, media_uuid, _message = media_db.add_media_with_keywords(
-                    url=payload.get("url"),
+                    url=source_url,
                     title=media_title,
                     media_type=payload.get("type") or payload.get("media_type") or "unknown",
                     content=payload.get("content") or "",
@@ -8349,15 +8350,20 @@ class ChatbookService:
                     payload=payload,
                     status=status,
                 )
+                artifacts = [item for item in payload.get("stored_artifacts") or [] if isinstance(item, dict)]
                 restored_artifacts, pointer_only = self._restore_media_artifacts(
                     media_db=media_db,
                     extract_dir=extract_dir,
                     media_id=int(new_media_id),
-                    stored_artifacts=[item for item in payload.get("stored_artifacts") or [] if isinstance(item, dict)],
+                    stored_artifacts=artifacts,
                     status=status,
                     media_inventory=media_inventory,
                     creation=creation,
                 )
+                if media_inventory is not None:
+                    media_inventory.observe_archive_media_retention(
+                        source_url, artifacts, restored_artifacts, has_transcripts=bool(payload.get("transcripts")),
+                    )
                 if pointer_only:
                     status.warnings.append(
                         f"{pointer_only} stored media artifact pointer(s) for media {media_id_text} were restored as metadata only."
@@ -8460,12 +8466,14 @@ class ChatbookService:
                     status.warnings.append(f"Embedding payload skipped because it was not bundled: {embedding_id_text}")
                     continue
 
-                if str(payload.get("id") or embedding_id_text).startswith("media:"):
+                payload_id = str(payload.get("id") or embedding_id_text)
+                if payload_id.startswith("media:"):
                     source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+                    selected_media_key = embedding_id_text.split("media:", 1)[-1]
                     source_media_keys = [
                         str(source.get("media_id") or ""),
                         str(source.get("media_uuid") or ""),
-                        str(embedding_id_text).split("media:", 1)[-1],
+                        selected_media_key,
                     ]
                     target_media_id = None
                     for key in source_media_keys:
@@ -8478,6 +8486,13 @@ class ChatbookService:
                             f"Media embedding skipped because source media was not restored: {embedding_id_text}"
                         )
                         continue
+                    if media_inventory is not None:
+                        references = {key for key in source_media_keys if key}
+                        references.update((selected_media_key, payload_id.removeprefix("media:")))
+                        if not embedding_id_text.startswith("media:") or any(
+                            (media_id_map or {}).get(reference) != target_media_id for reference in references
+                        ):
+                            media_inventory.archive_retention_blocked = True
                     media_db = media_db or self._get_media_db()
                     if media_db is None:
                         status.failed_items += 1

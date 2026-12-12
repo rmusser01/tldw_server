@@ -649,6 +649,7 @@ async def _handle_accepted_job(
             if source_format == "chatbook":
                 if ok:
                     result = _record_archive_import_result(accepted, result)
+                    media_inventory.confirm_archive_library_retention(accepted.metadata)
                 else:
                     record_failed_import_result(accepted, result)
             else:
