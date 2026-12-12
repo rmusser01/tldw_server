@@ -74,7 +74,7 @@ describe("ToolCallBlock recipe card rendering", () => {
     expect(screen.queryByText(/"tldw_ui"/)).not.toBeInTheDocument()
   })
 
-  it("falls back to generic error output for failed recipe tool results", async () => {
+  it("uses shared typography for the generic details of a failed recipe tool result", async () => {
     render(
       <ToolCallBlock
         toolCalls={[recipeToolCall]}
@@ -91,10 +91,23 @@ describe("ToolCallBlock recipe card rendering", () => {
       />
     )
 
-    await userEvent.click(screen.getByRole("button", { name: /Recipe Card/i }))
+    const disclosure = screen.getByRole("button", { name: /Recipe Card/i })
+    expect(screen.getByText("Tool Calls (1)")).toHaveClass("text-caption")
+    expect(disclosure).toHaveClass("text-caption")
+    expect(disclosure).toHaveTextContent("Error")
+    expect(disclosure).toHaveAttribute("aria-expanded", "false")
 
+    const user = userEvent.setup()
+    await user.tab()
+    expect(disclosure).toHaveFocus()
+    await user.keyboard("{Enter}")
+
+    expect(disclosure).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText("Arguments")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText("Result")).toHaveClass("text-label", "uppercase")
+    expect(screen.getByText("{}")).toHaveClass("text-caption")
     expect(screen.queryByText("Cajun Alfredo Sauce")).not.toBeInTheDocument()
-    expect(screen.getByText("Error: invalid recipe")).toBeInTheDocument()
+    expect(screen.getByText("Error: invalid recipe")).toHaveClass("text-caption")
   })
 
   it("falls back to generic output for malformed recipe JSON", async () => {
