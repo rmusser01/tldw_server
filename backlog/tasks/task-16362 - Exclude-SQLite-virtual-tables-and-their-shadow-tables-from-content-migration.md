@@ -1,5 +1,5 @@
 ---
-id: TASK-16166
+id: TASK-16362
 title: Exclude SQLite virtual tables and their shadow tables from content migration
 status: In Progress
 labels:
@@ -30,6 +30,8 @@ Verification: all 38 migration CLI integration cases plus all 13 migration-tools
 Parent independent verification also passed all 51 migration cases per Python runtime. The grouped PR covers 162 distinct migration, workflow, route and isolation tests on each runtime.
 Implementation and native controls verified on both runtimes. Keep In Progress until the grouped migration PR lands on dev.
 Verified implementation and regression coverage are published in https://github.com/rmusser01/tldw_server/pull/4481. In Progress pending merge.
+The migration prerequisite shared by #4481 and #4516 was numbered TASK-16166, also used for unrelated MkDocs work in #4456. Rechecking the migration of application tables when optional FTS storage is disabled.
+Eight tests reproduced loss of application tables named like disabled FTS docsize storage on the current and legacy catalog paths. Retain these tables for FTS3, FTS4 with matchinfo=fts3, and FTS5 with columnsize=0. Managed storage remains excluded. The 21 migration tools tests and 38 CLI integration tests passed on #4481 with PostgreSQL required. No new Ruff or Bandit findings. The existing migration boundary is unchanged.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

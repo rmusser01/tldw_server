@@ -107,6 +107,32 @@ def test_pre_337_catalog_keeps_ordinary_fts_lookalikes(monkeypatch):
         conn.close()
 
 
+@pytest.mark.parametrize("runtime", [(3, 35, 5), sqlite3.sqlite_version_info])
+@pytest.mark.parametrize(
+    "ddl",
+    [
+        "CREATE VIRTUAL TABLE lookup USING fts5(body, columnsize=0, content='lookup_docsize')",
+        'CREATE VIRTUAL TABLE lookup USING fts5(body, columnsize = "0")',
+        "CREATE VIRTUAL TABLE lookup USING fts4(body, matchinfo=fts3, content='lookup_docsize')",
+        "CREATE VIRTUAL TABLE lookup USING fts3(body)",
+    ],
+)
+def test_disabled_docsize_keeps_application_table(monkeypatch, runtime, ddl: str) -> None:
+    """SQLite can tag user data as a shadow even if the index never owns it."""
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", runtime)
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE Lookup_Docsize(id INTEGER PRIMARY KEY, body)")
+        conn.execute("INSERT INTO Lookup_Docsize VALUES (1, 'keep this row')")
+        conn.execute(ddl)
+        conn.execute("CREATE VIRTUAL TABLE managed USING fts5(body /* columnsize=0 */)")
+        tables = migration_tools._introspect_sqlite_schema(conn)
+        assert set(tables) == {"lookup_docsize"}
+    finally:
+        conn.close()
+
+
 def test_migrate_sqlite_to_postgres_uses_backend(monkeypatch: pytest.MonkeyPatch, sqlite_db: Path) -> None:
     stub_backend = _StubBackend()
 
