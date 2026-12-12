@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.router_access as router_access
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     RouterAnalyticsAccessResponse,
     RouterAnalyticsAccessSummary,
@@ -1215,18 +1216,17 @@ async def get_router_analytics_access(
             limit=100,
         )
 
-        anonymous_requests = 0
-        for row in remote_ips:
-            if row.key == "unknown":
-                anonymous_requests = row.requests
-                break
+        columns_sql = router_access.POSTGRES_ACCESS_COLUMNS if is_pg else router_access.SQLITE_ACCESS_COLUMNS
+        columns = {_row_value(row, "name", 0) for row in await _fetch_rows(db, columns_sql, [])}
+        summary_sql = router_access.access_summary_sql(columns, join_clause, where_clause)
+        (summary_row,) = await _fetch_rows(db, summary_sql, params)
 
         return RouterAnalyticsAccessResponse(
             summary=RouterAnalyticsAccessSummary(
-                token_names_total=len(token_names),
-                remote_ips_total=len(remote_ips),
-                user_agents_total=len(user_agents),
-                anonymous_requests=anonymous_requests,
+                token_names_total=_row_value(summary_row, "token_names_total", 0),
+                remote_ips_total=_row_value(summary_row, "remote_ips_total", 1),
+                user_agents_total=_row_value(summary_row, "user_agents_total", 2),
+                anonymous_requests=_row_value(summary_row, "anonymous_requests", 3),
             ),
             token_names=token_names,
             remote_ips=remote_ips,
