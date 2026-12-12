@@ -880,8 +880,7 @@ async def _apply_password_reset(
     token_record_id: int,
     now_utc: datetime,
 ) -> bool:
-    """Spend the token (compare-and-set on `used_at`), then set the password; False, with nothing written, when the
-    token was already spent."""
+    """Spend the token, set the password and sign out sessions. Return False for an already spent token."""
     return await _svc_apply_password_reset(
         db,
         user_id=user_id,
@@ -2896,9 +2895,6 @@ async def reset_password(
                 detail="This reset token has already been used",
             )
 
-        # Sign every session out on the request's connection: a failure rolls the reset back (TASK-15682).
-        await _token_blacklist.get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset", conn=db)
-
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
         else:
@@ -2908,7 +2904,7 @@ async def reset_password(
     except HTTPException:
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Password reset error: {e}")
+        logger.bind(error_type=type(e).__name__).error("Password reset failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to reset password",
