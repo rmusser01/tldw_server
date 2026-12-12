@@ -231,12 +231,12 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
     )
 
     # Mock TTS generation
-    async def _generate_tts(text, provider=None, model=None, voice=None, response_format="mp3"):
+    async def _generate_tts(text, provider=None, model=None, voice=None, response_format="mp3", user_id=None):
         return b"audio-data", "audio/mpeg"
 
     monkeypatch.setattr(voice_assistant, "_generate_tts_audio", _generate_tts)
 
-    async def _stream_tts_response(websocket, text, config):
+    async def _stream_tts_response(websocket, text, config, user_id=None):
         return None
 
     monkeypatch.setattr(voice_assistant, "_stream_tts_response", _stream_tts_response)
@@ -390,7 +390,7 @@ def test_commit_transfers_one_buffer_and_releases_it_before_tts(monkeypatch, req
         owned.append(weakref.ref(audio_data.base.obj))
         return "open notes"
 
-    async def stream_tts(websocket, text, config):
+    async def stream_tts(websocket, text, config, user_id=None):
         released.append(owned[-1]() is None)
 
     monkeypatch.setattr(stt, "transcribe_audio", transcribe)

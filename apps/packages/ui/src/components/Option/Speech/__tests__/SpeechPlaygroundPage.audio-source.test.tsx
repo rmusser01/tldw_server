@@ -178,6 +178,10 @@ vi.mock("@/components/Option/Speech/TtsAdvancedTab", () => ({
   TtsAdvancedTab: () => <div data-testid="tts-advanced-tab" />
 }))
 
+vi.mock("@/components/Option/Speech/VoiceMixer", () => ({
+  VoiceMixer: () => <div data-testid="voice-mixer" />
+}))
+
 vi.mock("@/components/Option/TTS/VoiceCloningManager", () => ({
   VoiceCloningManager: () => <div data-testid="voice-cloning-manager" />
 }))

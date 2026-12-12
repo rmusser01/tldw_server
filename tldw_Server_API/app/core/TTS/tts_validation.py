@@ -22,6 +22,7 @@ from .chatterbox_catalog import (
 
 #
 # Local Imports
+from .kokoro_voice_mix import RECIPE_SYNTAX_RE
 from .tts_exceptions import (
     TTSInvalidInputError,
     TTSInvalidVoiceReferenceError,
@@ -890,6 +891,11 @@ class TTSInputValidator:
                     "Voice name too long",
                     provider=provider,
                 )
+            return
+
+        # Kokoro voice recipes ("af_bella+af_sky(0.5)"): syntax only here; the
+        # adapter resolves voices and weights.
+        if normalized_provider in ("", "kokoro") and RECIPE_SYNTAX_RE.fullmatch(str(voice)):
             return
 
         # Basic voice name validation for providers we know about

@@ -7,7 +7,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-AudioPresetKind = Literal["tts", "stt", "speech"]
+AudioPresetKind = Literal["tts", "stt", "speech", "voice_mix"]
 
 _SECRET_KEY_NORMALIZER_RE = re.compile(r"[^a-z0-9]")
 

@@ -72,7 +72,7 @@ async def test_tts_adapter_sanitizes_output_filename(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.Workflows.adapters.audio import tts as tts_adapter
 
     class _FakeTTSService:
-        async def generate_speech(self, request, provider=None, fallback=True, voice_to_voice_start=None, voice_to_voice_route="audio.speech"):
+        async def generate_speech(self, request, provider=None, fallback=True, user_id=None, voice_to_voice_start=None, voice_to_voice_route="audio.speech"):
             yield b"fake-audio"
 
     async def _fake_get_tts_service_v2(config=None):

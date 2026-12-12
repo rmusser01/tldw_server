@@ -42,7 +42,7 @@ class Provider:
         self.before_error = None
         self._stream_errors_as_audio = False
 
-    async def generate_speech(self, request, provider=None, fallback=True):
+    async def generate_speech(self, request, provider=None, fallback=True, user_id=None):
         self.calls.append((provider, request.model, request.voice, request.input, fallback))
         if provider == "kokoro":
             if request.input == "marker samples":
@@ -338,7 +338,7 @@ async def test_legacy_error_closes_the_physical_provider_stream_before_returning
     class Service:
         _stream_errors_as_audio = True
 
-        async def generate_speech(self, request, provider=None, fallback=False):
+        async def generate_speech(self, request, provider=None, fallback=False, user_id=None):
             try:
                 yield b"ERROR: Unable to generate audio."
             finally:
@@ -393,7 +393,7 @@ async def test_fallback_wavs_and_pauses_preserve_time_pitch_and_channels(
     run, artifacts, _, _ = workflow
 
     class LocalTones:
-        async def generate_speech(self, request, provider=None, fallback=False):
+        async def generate_speech(self, request, provider=None, fallback=False, user_id=None):
             if request.input == "alternate" and provider == "kokoro":
                 raise TTSProviderUnavailableError("temporarily unavailable")
             rate, channels = primary if provider == "kokoro" else alternate
@@ -478,7 +478,7 @@ async def test_ffprobe_recovers_dimensions_for_aac_and_encodes_the_full_briefing
     )
 
     class LocalAAC:
-        async def generate_speech(self, request, provider=None, fallback=False):
+        async def generate_speech(self, request, provider=None, fallback=False, user_id=None):
             yield source.read_bytes()
 
     monkeypatch.setattr(tts_service_v2, "get_tts_service_v2", AsyncMock(return_value=LocalAAC()))

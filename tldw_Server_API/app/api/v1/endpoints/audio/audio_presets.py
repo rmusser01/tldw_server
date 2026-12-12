@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
     preflight_gateway_speech,
     reject_gateway_persistence_authority,
 )
+from tldw_Server_API.app.core.TTS.kokoro_voice_mix import normalize_voice_mix_config
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 
@@ -77,6 +78,14 @@ def _user_id(request_user: User) -> str:
 def _normalize_audio_preset_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     """Normalize persisted preset config without storing browser-local claims as portable."""
     normalized = dict(config or {})
+    if kind == "voice_mix":
+        try:
+            return normalize_voice_mix_config(normalized)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
     if kind == "tts" and normalized.get("backend") is not None:
         try:
             reject_gateway_persistence_authority(normalized)
@@ -122,10 +131,28 @@ def _validation_warnings_for_preset(preset: dict[str, Any]) -> list[AudioPresetV
     config = preset.get("config")
     if not isinstance(config, dict):
         return []
+    if preset.get("kind") == "voice_mix":
+        try:
+            normalize_voice_mix_config(config)
+        except ValueError as exc:
+            return [
+                AudioPresetValidationWarning(
+                    code="voice_mix_invalid", message=str(exc), field="config"
+                )
+            ]
+        return []
     provider = str(config.get("provider") or "").strip().lower()
     if preset.get("kind") == "tts" and provider == "browser":
         return [_BROWSER_TTS_WARNING]
     return []
+
+
+def _reject_default_voice_mix(kind: str, is_default: Any) -> None:
+    if kind == "voice_mix" and is_default:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="voice_mix presets cannot be the default",
+        )
 
 
 def _preset_or_404(preset: dict[str, Any] | None) -> dict[str, Any]:
@@ -190,6 +217,7 @@ def create_audio_preset_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, Any]:
     data = model_dump_compat(payload)
+    _reject_default_voice_mix(str(data["kind"]), data.get("is_default"))
     data["config"] = _normalize_audio_preset_config(str(data["kind"]), data.get("config") or {})
     user_id = _user_id(request_user)
     try:
@@ -224,10 +252,12 @@ def update_audio_preset_endpoint(
 ) -> dict[str, Any]:
     updates = model_dump_compat(payload, exclude_unset=True)
     try:
-        if "config" in updates:
+        if "config" in updates or updates.get("is_default"):
             current = media_db.get_audio_preset(user_id=_user_id(request_user), preset_id=preset_id)
             current = _preset_or_404(current)
-            updates["config"] = _normalize_audio_preset_config(str(current["kind"]), updates.get("config") or {})
+            _reject_default_voice_mix(str(current["kind"]), updates.get("is_default"))
+            if "config" in updates:
+                updates["config"] = _normalize_audio_preset_config(str(current["kind"]), updates.get("config") or {})
         return _preset_or_404(
             media_db.update_audio_preset(
                 user_id=_user_id(request_user),
