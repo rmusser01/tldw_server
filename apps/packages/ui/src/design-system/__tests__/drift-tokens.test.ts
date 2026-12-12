@@ -52,6 +52,9 @@ describe("static drift token authority", () => {
     expect([...result.surfaces.webui.semanticColors].sort()).toEqual([
       "danger", "primary", "primary-foreground",
     ])
+    expect(result.surfaces.webui.declaredColorNames).toEqual(new Set([
+      "bogus", "danger", "primary", "primary-foreground", "red-500"
+    ]))
     expect(result.surfaces.webui.cssVariables.has("--not-established")).toBe(false)
   })
 
@@ -97,6 +100,16 @@ describe("static drift token authority", () => {
     expect(result.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([])
   })
 
+  it("preserves uncertainty about color overrides after a dynamic theme spread", () => {
+    const result = buildTokenAuthority({ sources: sources({
+      [webConfig]: `module.exports = { theme: {
+        ...loadTheme(), colors: { primary: 'var(--color-primary)' },
+        textColor: { danger: 'var(--color-danger)' }
+      } }`,
+    }) })
+    expect(result.surfaces.webui.declaredColorNames).toBeUndefined()
+  })
+
   it("reports unsupported textColor config without trusting the masked colors", () => {
     const result = buildTokenAuthority({ sources: sources({
       [webConfig]: `module.exports = { theme: {
@@ -106,6 +119,7 @@ describe("static drift token authority", () => {
     }) })
     expect(result.surfaces.webui.semanticColors).toEqual(new Set(["generic"]))
     expect(result.surfaces.webui.semanticTextColors).toEqual(new Set(["safe"]))
+    expect(result.surfaces.webui.declaredColorNames).toBeUndefined()
     expect(result.diagnostics.filter(diagnostic => diagnostic.code === "unsupported-config-expression"))
       .toEqual([1, 2].map(() => expect.objectContaining({
         path: webConfig, severity: "coverage", message: expect.stringContaining("textColor"),

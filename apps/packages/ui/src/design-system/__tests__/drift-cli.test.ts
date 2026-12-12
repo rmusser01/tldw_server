@@ -209,6 +209,43 @@ describe("advisory drift CLI", () => {
     expect(report.status).toBe("incomplete")
   })
 
+  it("reports colors missing from each app's local theme", async () => {
+    const source = 'export const Notice = () => <div className="hover:bg-popover/50 bg-background text-muted-foreground bg-card shadow-card text-sm bg-surface" />'
+    for (const root of roots) await write(`${root}/Notice.tsx`, source)
+
+    const { report, exitCode } = await scan()
+    const colorDiagnostics = report.diagnostics.filter(entry =>
+      entry.path.endsWith("/Notice.tsx") && entry.code === "cross-surface-color-class"
+    )
+
+    expect(exitCode).toBe(0)
+    expect(report.status).toBe("complete")
+    expect(colorDiagnostics.map(entry => [entry.path, entry.line, entry.column, entry.severity])).toEqual(
+      [...roots].sort().flatMap(root => {
+        const missing = root === "admin-ui" ? ["bg-surface"]
+          : ["hover:bg-popover/50", "bg-background", "text-muted-foreground", "bg-card"]
+        return missing.map(utility => [`${root}/Notice.tsx`, 1, source.indexOf(utility) + 1, "coverage"])
+      })
+    )
+  })
+
+  it.each([
+    ["a local utility color override", "{ popover: '#b0d5fd' }"],
+    ["a dynamic utility color override", "loadPalette()"]
+  ])("recognizes %s during surface color review", async (_label, backgroundColor) => {
+    await write("apps/tldw-frontend/tailwind.config.js", `module.exports = {
+      theme: { extend: { colors: { surface: 'var(--color-surface)' }, backgroundColor: ${backgroundColor} } }
+    }`)
+    await write("apps/tldw-frontend/Notice.tsx", 'export const Notice = () => <div className="bg-popover" />')
+
+    const { report, exitCode } = await scan()
+
+    expect(exitCode).toBe(0)
+    expect(report.diagnostics.filter(entry =>
+      entry.path === "apps/tldw-frontend/Notice.tsx" && entry.code === "cross-surface-color-class"
+    )).toEqual([])
+  })
+
   it("includes collected diagnostics when report publication fails", async () => {
     await fs.rm(path.join(repo, "admin-ui"), { recursive: true })
     const publication = vi.spyOn(fs, "mkdtemp").mockRejectedValueOnce(new Error("output directory unavailable"))

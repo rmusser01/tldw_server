@@ -1,6 +1,7 @@
 import ts from "typescript"
 import postcss from "postcss"
 import colors from "tailwindcss/colors.js"
+import defaultTheme from "tailwindcss/defaultTheme.js"
 import { JSDOM } from "jsdom"
 
 /** @typedef {"shared-ui" | "webui" | "extension" | "admin-ui"} Surface */
@@ -8,11 +9,14 @@ import { JSDOM } from "jsdom"
 /** @typedef {{path:string, start:number, end:number, owner:string, kind:string}} Definition */
 /** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
 /** @typedef {{findings:Finding[], definitions:Definition[], diagnostics:Diagnostic[]}} Analysis */
-/** @typedef {{surfaces:Record<Surface, {semanticColors:Set<string>, semanticTextColors?:Set<string>, cssVariables:Set<string>, radiusClasses:Set<string>, radiusValues:Set<string>, definitionPaths:string[]}>, definitionScopes:Definition[], diagnostics:Diagnostic[]}} Authority */
+/** @typedef {{surfaces:Record<Surface, {semanticColors:Set<string>, semanticTextColors?:Set<string>, declaredColorNames?:Set<string>, nonColorUtilityNames?:Set<string>, cssVariables:Set<string>, radiusClasses:Set<string>, radiusValues:Set<string>, definitionPaths:string[]}>, definitionScopes:Definition[], diagnostics:Diagnostic[]}} Authority */
 
 const colorProbe = new JSDOM("").window.document.createElement("span").style
 const jsxEntities = new Map()
 const namedColors = new Map()
+// A default utility name can overlap a color from a different theme.
+const defaultUtilityNames = new Set(Object.values(defaultTheme)
+  .filter(value => value && typeof value === "object").flatMap(Object.keys))
 const allowed = new Set([
   "transparent", "currentcolor", "inherit", "initial", "unset", "revert", "revert-layer",
   "accentcolor", "accentcolortext", "activetext", "buttonborder", "buttonface", "buttontext",
@@ -96,6 +100,8 @@ function maskCssComments(value) {
 export function analyzeDriftSource({ path, source, authority }) {
   const surface = path.startsWith("apps/tldw-frontend/") ? "webui" : path.startsWith("apps/extension/") ? "extension" : path.startsWith("admin-ui/") ? "admin-ui" : "shared-ui"
   const tokens = authority.surfaces[surface]
+  const otherColorNames = new Set(Object.values(authority.surfaces)
+    .flatMap(other => other !== tokens && other.declaredColorNames ? [...other.declaredColorNames] : []))
   const definitions = authority.definitionScopes.filter(scope => scope.path === path)
   /** @type {Analysis} */
   const result = { findings: [], definitions: [...definitions].sort((a, b) => a.start - b.start || a.end - b.end), diagnostics: [] }
@@ -267,14 +273,22 @@ export function analyzeDriftSource({ path, source, authority }) {
       if (!match) continue
       const color = split(match[2], /\//)[0]?.value ?? ""
       const semanticColors = match[1] === "text" ? tokens.semanticTextColors ?? tokens.semanticColors : tokens.semanticColors
-      if (semanticColors.has(color) || allowed.has(color.toLowerCase())) continue
+      if (semanticColors.has(color)) continue
+      const paletteColor = color === "black" || color === "white" || /^([a-z]+)-(\d{2,3})$/.test(color) && Object.hasOwn(colors, color.replace(/-\d+$/, ""))
+      if (tokens.declaredColorNames && !tokens.declaredColorNames.has(color) && otherColorNames.has(color) &&
+        !tokens.nonColorUtilityNames?.has(`${match[1]}-${color}`) && !paletteColor &&
+        !defaultUtilityNames.has(color) && !/^(inherit|current|transparent)$/.test(color)) {
+        diagnostic(offset, "cross-surface-color-class", `Color token ${color} in ${raw} belongs to another app theme and is missing from this surface.`)
+        continue
+      }
+      if (allowed.has(color.toLowerCase())) continue
       if (/^\[.*\]$/.test(color)) {
         let body = color.slice(1, -1).replace(/_/g, " ")
         const hint = body.match(/^([\w-]+):/)
         if (hint && hint[1] !== "color" && hint[1] !== "image") continue
         if (hint) body = body.slice(hint[0].length)
         colorsIn(body, offset, owner, raw)
-      } else if (color === "black" || color === "white" || /^([a-z]+)-(\d{2,3})$/.test(color) && Object.hasOwn(colors, color.replace(/-\d+$/, ""))) {
+      } else if (paletteColor) {
         finding("palette-color", raw, offset, owner)
       }
     }
