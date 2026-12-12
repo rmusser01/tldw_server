@@ -1426,6 +1426,26 @@ class SyncV2Store:
             connection=self._connection,
         )
 
+    def summarize_diagnostic_domains(self, dataset_id: str) -> dict[SyncDomain, dict[str, int]]:
+        """Return complete domain aggregates for an authorized diagnostics request."""
+        return self.db.summarize_diagnostic_domains(dataset_id, connection=self._connection)
+
+    def diagnostic_attachment_registry_heads(self, dataset_id: str, *, limit: int) -> list[tuple[str, int, str]]:
+        """Read a bounded v2 registry page and classify parent tombstones in bulk."""
+        return self.db.diagnostic_attachment_registry_heads(dataset_id, limit=limit, connection=self._connection)
+
+    def attachment_projection_counts(self, dataset_id: str) -> dict[str, int]:
+        """Read projection totals without loading the last attachment payload."""
+        return self.db.attachment_projection_counts(dataset_id, connection=self._connection)
+
+    def attachment_projection_samples(self, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Read only the identifiers needed for projection repair samples."""
+        return self.db.attachment_projection_samples(dataset_id, limit=limit, connection=self._connection)
+
+    def attachment_conflict_samples(self, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """Read only the identifiers needed for conflict samples."""
+        return self.db.attachment_conflict_samples(dataset_id, limit=limit, connection=self._connection)
+
     def summarize_domain_envelopes(
         self,
         dataset_id: str,

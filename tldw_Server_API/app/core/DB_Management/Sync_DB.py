@@ -8886,6 +8886,159 @@ class SyncDatabase:
         result = self.execute(sql, tuple(params), connection=connection)
         return [_envelope_from_row(row) for row in result.rows]
 
+    def summarize_diagnostic_domains(
+        self,
+        dataset_id: str,
+        *,
+        connection: Any | None = None,
+    ) -> dict[SyncDomain, dict[str, int]]:
+        """Count all accepted history and all unresolved conflicts without reading payloads."""
+        rows = self.execute(
+            """
+            WITH observations AS (
+                SELECT domain, entity_id, server_sequence, apply_status, 0 AS conflict_count
+                  FROM sync_envelopes WHERE dataset_id = ? AND status = 'accepted' AND server_sequence > 0
+                UNION ALL
+                SELECT domain, NULL, NULL, NULL, 1
+                  FROM sync_conflicts WHERE dataset_id = ? AND status = 'unresolved'
+            )
+            SELECT domain, COUNT(server_sequence) AS envelope_count,
+                   COUNT(DISTINCT entity_id) AS object_count,
+                   COALESCE(MAX(server_sequence), 0) AS latest_server_sequence,
+                   SUM(CASE WHEN apply_status = 'failed' THEN 1 ELSE 0 END) AS failed_apply_count,
+                   SUM(conflict_count) AS unresolved_conflict_count
+              FROM observations GROUP BY domain
+            """,
+            (dataset_id, dataset_id),
+            connection=connection,
+        ).rows
+        return {row["domain"]: {key: int(value) for key, value in row.items() if key != "domain"} for row in rows}
+
+    def diagnostic_attachment_registry_heads(
+        self,
+        dataset_id: str,
+        *,
+        limit: int,
+        connection: Any | None = None,
+    ) -> list[tuple[str, int, str]]:
+        """Classify current v2 references using their metadata and the parent note's operation."""
+        rows = self.execute(
+            """
+            SELECT head.object_id, head.latest_server_cursor, e.operation,
+                   e.payload_json AS metadata, e.payload_clear_json AS clear_metadata
+              FROM sync_current_heads head JOIN sync_envelopes e ON e.server_sequence = head.latest_server_cursor
+             WHERE head.dataset_id = ? AND head.domain = 'attachment.ref' AND e.adapter_version = 2
+             ORDER BY head.object_id LIMIT ?
+            """,
+            (dataset_id, max(0, limit)),
+            connection=connection,
+        ).rows
+        parents = {}
+        for row in rows:
+            if row["operation"] == "tombstone":
+                continue
+            metadata = decode_json(row["metadata"], default={}) or decode_json(row["clear_metadata"], default={})
+            parent = metadata.get("parent_object_id") if isinstance(metadata, dict) else None
+            if isinstance(parent, str) and parent:
+                # A legacy JSON string can contain a value which cannot name a TEXT row.
+                if parent.encode("utf-8", errors="replace").decode() != parent:
+                    continue
+                if self.backend_type == BackendType.POSTGRESQL and "\x00" in parent:
+                    continue
+                parents[row["object_id"]] = parent
+        deleted_parents = set()
+        parent_ids = sorted(set(parents.values()))
+        # A page can contain 1,000 parents; stay below legacy SQLite bind limits.
+        for offset in range(0, len(parent_ids), 500):
+            chunk = parent_ids[offset : offset + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            records = self.execute(
+                f"""
+                SELECT head.object_id FROM sync_current_heads head
+                  JOIN sync_envelopes e ON e.server_sequence = head.latest_server_cursor
+                 WHERE head.dataset_id = ? AND head.domain = 'notes.note' AND e.operation = 'tombstone'
+                   AND head.object_id IN ({placeholders})
+                """,  # nosec B608 - only placeholders are interpolated.
+                (dataset_id, *chunk),
+                connection=connection,
+            ).rows
+            deleted_parents.update(item["object_id"] for item in records)
+        results = []
+        for row in rows:
+            if row["operation"] == "tombstone":
+                category = "registry_tombstoned"
+            elif parents.get(row["object_id"]) in deleted_parents:
+                category = "registry_hidden"
+            else:
+                category = "registry_live"
+            results.append((row["object_id"], row["latest_server_cursor"], category))
+        return results
+
+    def attachment_projection_counts(
+        self,
+        dataset_id: str,
+        *,
+        connection: Any | None = None,
+    ) -> dict[str, int]:
+        """Count attachment projection work across every envelope status."""
+        rows = self.execute(
+            """
+            SELECT apply_status, COUNT(*) AS n FROM sync_envelopes
+             WHERE dataset_id = ? AND domain = 'attachment.ref' AND apply_status IN ('pending','failed')
+             GROUP BY apply_status
+            """,
+            (dataset_id,),
+            connection=connection,
+        ).rows
+        return {row["apply_status"]: int(row["n"]) for row in rows}
+
+    def attachment_projection_samples(
+        self,
+        dataset_id: str,
+        *,
+        limit: int,
+        connection: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return at most the requested number of safe identifiers per projection state."""
+        if limit <= 0:
+            return []
+        samples = []
+        for status in ("pending", "failed"):
+            samples.extend(
+                self.execute(
+                    """
+                SELECT entity_id, client_envelope_id, server_sequence, apply_error_code, apply_status
+                  FROM sync_envelopes
+                 WHERE dataset_id = ? AND domain = 'attachment.ref' AND status = 'accepted'
+                   AND server_sequence > 0 AND apply_status = ?
+                 ORDER BY server_sequence LIMIT ?
+                """,
+                    (dataset_id, status, limit),
+                    connection=connection,
+                ).rows
+            )
+        return sorted(samples, key=lambda row: row["server_sequence"])
+
+    def attachment_conflict_samples(
+        self,
+        dataset_id: str,
+        *,
+        limit: int,
+        connection: Any | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read bounded unresolved attachment conflict identifiers in display order."""
+        if limit <= 0:
+            return []
+        return self.execute(
+            """
+            SELECT conflict_id, entity_id, server_sequence FROM sync_conflicts
+             WHERE dataset_id = ? AND domain = 'attachment.ref' AND status = 'unresolved'
+             ORDER BY created_at, conflict_id LIMIT ?
+            """,
+            (dataset_id, limit),
+            connection=connection,
+        ).rows
+
     def summarize_domain_envelopes(
         self,
         dataset_id: str,

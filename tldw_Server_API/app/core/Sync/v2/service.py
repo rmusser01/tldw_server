@@ -3215,12 +3215,7 @@ class SyncV2Service:
         ):
             raise SyncStoreError("sync_attachment_diagnostic_total_sample_limit_exceeded")
         scan_limit = self.settings.restore_manifest_scan_limit
-        envelopes = self.store.list_accepted_envelopes_for_replay(
-            dataset_id,
-            since_cursor=0,
-            limit=scan_limit,
-        )
-        conflicts = self.store.list_conflicts(dataset_id, status="unresolved")
+        domain_counts = self.store.summarize_diagnostic_domains(dataset_id)
         active_devices = self._retention_active_devices(dataset)
         blob_quota = self.store.summarize_blob_quota(user_id, dataset_id=dataset_id)
         key_records = self.store.list_key_records(dataset_id, user_id=user_id)
@@ -3231,16 +3226,14 @@ class SyncV2Service:
             audit_mode=True,
             limit=retention_limit or min(scan_limit, 100),
         )
-        domain_diagnostics = self._diagnostics_domains(
-            domains=dataset.domains,
-            envelopes=envelopes,
-            conflicts=conflicts,
-        )
+        domain_diagnostics = [
+            SyncDiagnosticsDomain(domain=domain, **domain_counts.get(domain, {}))
+            for domain in dataset.domains
+        ]
         attachment_lifecycle = self._attachment_lifecycle_diagnostics(
             dataset=dataset,
             user_id=user_id,
-            envelopes=envelopes,
-            conflicts=conflicts,
+            unresolved_conflicts=domain_counts.get("attachment.ref", {}).get("unresolved_conflict_count", 0),
             retention=retention,
             sample_limit=attachment_sample_limit,
             total_sample_limit=attachment_total_sample_limit,
@@ -8002,61 +7995,12 @@ class SyncV2Service:
             updated_at=self.clock(),
         )
 
-    def _diagnostics_domains(
-        self,
-        *,
-        domains: Sequence[SyncDomain],
-        envelopes: Sequence[SyncEnvelope],
-        conflicts: Sequence[SyncConflict],
-    ) -> list[SyncDiagnosticsDomain]:
-        stats = {
-            domain: {
-                "envelope_count": 0,
-                "object_ids": set(),
-                "latest_server_sequence": 0,
-                "failed_apply_count": 0,
-                "unresolved_conflict_count": 0,
-            }
-            for domain in domains
-        }
-        for envelope in envelopes:
-            if envelope.domain not in stats:
-                continue
-            domain_stats = stats[envelope.domain]
-            domain_stats["envelope_count"] = int(domain_stats["envelope_count"]) + 1
-            domain_stats["latest_server_sequence"] = max(
-                int(domain_stats["latest_server_sequence"]),
-                int(envelope.server_sequence or 0),
-            )
-            if envelope.apply_status == "failed":
-                domain_stats["failed_apply_count"] = int(domain_stats["failed_apply_count"]) + 1
-            object_ids = domain_stats["object_ids"]
-            if isinstance(object_ids, set):
-                object_ids.add(envelope.object_id)
-        for conflict in conflicts:
-            if conflict.domain in stats:
-                stats[conflict.domain]["unresolved_conflict_count"] = (
-                    int(stats[conflict.domain]["unresolved_conflict_count"]) + 1
-                )
-        return [
-            SyncDiagnosticsDomain(
-                domain=domain,
-                envelope_count=int(domain_stats["envelope_count"]),
-                object_count=len(domain_stats["object_ids"]),
-                latest_server_sequence=int(domain_stats["latest_server_sequence"]),
-                failed_apply_count=int(domain_stats["failed_apply_count"]),
-                unresolved_conflict_count=int(domain_stats["unresolved_conflict_count"]),
-            )
-            for domain, domain_stats in stats.items()
-        ]
-
     def _attachment_lifecycle_diagnostics(
         self,
         *,
         dataset: SyncDataset,
         user_id: str,
-        envelopes: Sequence[SyncEnvelope],
-        conflicts: Sequence[SyncConflict],
+        unresolved_conflicts: int,
         retention: SyncRetentionDryRunResult,
         sample_limit: int,
         total_sample_limit: int,
@@ -8083,17 +8027,12 @@ class SyncV2Service:
             "retention_blockers": sum(retention.blocker_counts.values()),
             "projection_pending": 0,
             "projection_failed": 0,
-            "unresolved_conflicts": sum(
-                conflict.domain == "attachment.ref" for conflict in conflicts
-            ),
+            "unresolved_conflicts": unresolved_conflicts,
         }
         if "attachment.ref" in dataset.domains:
-            projection = self.store.summarize_domain_envelopes(
-                dataset.dataset_id,
-                "attachment.ref",
-            )
-            counts["projection_pending"] = projection.pending_apply_count
-            counts["projection_failed"] = projection.failed_apply_count
+            projection = self.store.attachment_projection_counts(dataset.dataset_id)
+            counts["projection_pending"] = projection.get("pending", 0)
+            counts["projection_failed"] = projection.get("failed", 0)
         sample_buckets: dict[str, list[SyncAttachmentDiagnosticSample]] = {}
         actions: list[SyncRecoveryActionDescriptor] = []
 
@@ -8162,59 +8101,25 @@ class SyncV2Service:
             counts["registry_total"] - counts["registry_tombstoned"]
         )
         attachment_heads = (
-            [
-                head
-                for head in self.store.list_current_heads(
-                    dataset.dataset_id,
-                    "attachment.ref",
-                    limit=min(self.settings.restore_manifest_scan_limit, 1_000),
-                    offset=0,
-                )
-                if head.adapter_version == 2
-            ]
-            if "attachment.ref" in dataset.domains
+            self.store.diagnostic_attachment_registry_heads(
+                dataset.dataset_id, limit=min(self.settings.restore_manifest_scan_limit, 1_000),
+            )
+            if counts["registry_total"] and "attachment.ref" in dataset.domains
             else []
         )
-        counts["registry_scan_truncated"] = int(
-            counts["registry_total"] > len(attachment_heads)
-        )
-        for head in attachment_heads:
-            if head.operation == "tombstone":
-                category = "registry_tombstoned"
+        counts["registry_scan_truncated"] = int(counts["registry_total"] > len(attachment_heads))
+        for attachment_id, cursor, category in attachment_heads:
+            action = None
+            if category == "registry_tombstoned":
                 action = descriptor(
-                    "restore_attachment",
-                    "sync_attachment_tombstoned",
-                    target_type="attachment",
-                    target_id=head.object_id,
+                    "restore_attachment", "sync_attachment_tombstoned",
+                    target_type="attachment", target_id=attachment_id,
                 )
-            else:
-                parent_id = None
-                payload = head.payload or head.payload_clear
-                if isinstance(payload, Mapping):
-                    raw_parent = payload.get("parent_object_id")
-                    if isinstance(raw_parent, str):
-                        parent_id = raw_parent
-                parent = (
-                    self.store.get_current_head(
-                        dataset.dataset_id,
-                        "notes.note",
-                        parent_id,
-                    )
-                    if parent_id
-                    else None
+            elif category == "registry_hidden":
+                action = descriptor(
+                    "restore_note", "sync_attachment_parent_note_tombstoned",
+                    target_type="attachment", target_id=attachment_id,
                 )
-                if parent is not None and parent.operation == "tombstone":
-                    category = "registry_hidden"
-                    action = descriptor(
-                        "restore_note",
-                        "sync_attachment_parent_note_tombstoned",
-                        target_type="attachment",
-                        target_id=head.object_id,
-                    )
-                else:
-                    category = "registry_live"
-                    action = None
-            if category == "registry_hidden":
                 counts["registry_hidden"] += 1
                 counts["registry_live"] -= 1
             sample_actions = [] if action is None else [action]
@@ -8224,8 +8129,8 @@ class SyncV2Service:
                 SyncAttachmentDiagnosticSample(
                     category=category,
                     code=f"sync_attachment_{category}",
-                    attachment_id=head.object_id,
-                    server_cursor=head.server_cursor,
+                    attachment_id=attachment_id,
+                    server_cursor=cursor,
                     recovery_actions=sample_actions,
                 )
             )
@@ -8522,27 +8427,22 @@ class SyncV2Service:
                     "sync_attachment_projection_incomplete",
                 )
             )
-            for envelope in envelopes:
-                if envelope.domain != "attachment.ref" or envelope.apply_status not in {
-                    "pending",
-                    "failed",
-                }:
-                    continue
+            for row in self.store.attachment_projection_samples(dataset.dataset_id, limit=sample_limit):
                 action = descriptor(
                     "repair_projection",
                     "sync_attachment_projection_incomplete",
                     target_type="envelope",
-                    target_id=envelope.client_envelope_id,
+                    target_id=row["client_envelope_id"],
                 )
                 add_sample(
                     SyncAttachmentDiagnosticSample(
-                        category=f"projection_{envelope.apply_status}",
+                        category=f"projection_{row['apply_status']}",
                         code=(
-                            envelope.apply_error_code
+                            row["apply_error_code"]
                             or "sync_attachment_projection_incomplete"
                         ),
-                        attachment_id=envelope.object_id,
-                        server_cursor=envelope.server_cursor,
+                        attachment_id=row["entity_id"],
+                        server_cursor=row["server_sequence"],
                         recovery_actions=[action],
                     )
                 )
@@ -8550,21 +8450,19 @@ class SyncV2Service:
             add_action(
                 descriptor("resolve_conflict", "sync_attachment_conflict_unresolved")
             )
-            for conflict in conflicts:
-                if conflict.domain != "attachment.ref":
-                    continue
+            for row in self.store.attachment_conflict_samples(dataset.dataset_id, limit=sample_limit):
                 action = descriptor(
                     "resolve_conflict",
                     "sync_attachment_conflict_unresolved",
                     target_type="conflict",
-                    target_id=conflict.conflict_id,
+                    target_id=row["conflict_id"],
                 )
                 add_sample(
                     SyncAttachmentDiagnosticSample(
                         category="conflict",
                         code="sync_attachment_conflict_unresolved",
-                        attachment_id=conflict.entity_id,
-                        server_cursor=conflict.server_sequence,
+                        attachment_id=row["entity_id"],
+                        server_cursor=row["server_sequence"],
                         recovery_actions=[action],
                     )
                 )
