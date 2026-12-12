@@ -336,7 +336,11 @@ const ViewMediaPage: React.FC = () => {
 const MediaPageContent: React.FC = () => {
   const ownerScope = useHomeMilestoneScope()
   const isMobile = useMobile()
-  const [mobileTab, setMobileTab] = useState<1 | 2>(1)
+  const location = useLocation()
+  // A permalink opens straight on the item; otherwise phones start on Results.
+  const [mobileTab, setMobileTab] = useState<1 | 2>(() =>
+    getMediaPermalinkIdFromSearch(location.search) ? 2 : 1
+  )
   const [collectionManagerOpen, setCollectionManagerOpen] = useState(false)
   const returnFocus = useRef<HTMLElement | null>(null)
   const backButton = useRef<HTMLButtonElement>(null)
@@ -351,14 +355,21 @@ const MediaPageContent: React.FC = () => {
     setMobileTab(1)
     requestAnimationFrame(() => returnFocus.current?.focus())
   }
-  useEffect(() => setMobileTab(1), [ownerScope])
+  // Return to Results only when one signed-in owner replaces another; the scope
+  // resolves from null after mount and must not undo a permalink's Content tab.
+  const mobileTabOwnerRef = useRef(ownerScope)
+  useEffect(() => {
+    if (ownerScope == null) return
+    const previousOwner = mobileTabOwnerRef.current
+    mobileTabOwnerRef.current = ownerScope
+    if (previousOwner != null && previousOwner !== ownerScope) setMobileTab(1)
+  }, [ownerScope])
   const handoffOwnerRef = useRef(ownerScope)
   handoffOwnerRef.current = ownerScope
   const transferFlashcards = useFlashcardsGenerateTransfer()
   const transferStudyPack = useStudyPackTransfer()
   const { t } = useTranslation(['review', 'common'])
   const navigate = useNavigate()
-  const location = useLocation()
   const mediaCapabilities = useMediaCapabilities()
   const deleteDisabledReason = mediaCapabilities.canDelete ? undefined : mediaCapabilities.loading
     ? 'Checking delete permission…'
@@ -2238,7 +2249,7 @@ const MediaPageContent: React.FC = () => {
               onNext={handleFilteredNext}
               hasPrevious={hasFilteredPrevious}
               hasNext={hasFilteredNext}
-              currentIndex={filteredSelectedIndex >= 0 ? filteredSelectedIndex : 0}
+              currentIndex={filteredSelectedIndex}
               totalResults={displayResults.length}
               isLibraryEmpty={isEmptyLibrary}
               onChatWithMedia={handleChatWithMedia}

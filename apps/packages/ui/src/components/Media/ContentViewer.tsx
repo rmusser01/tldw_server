@@ -860,7 +860,7 @@ export function ContentViewer({
               </button>
             </Tooltip>
             <span className="text-xs text-text-muted tabular-nums min-w-[40px] text-center">
-              {totalResults > 0 ? `${currentIndex + 1}/${totalResults}` : '0/0'}
+              {totalResults === 0 ? '0/0' : currentIndex >= 0 ? `${currentIndex + 1}/${totalResults}` : null}
             </span>
             <Tooltip
               title={t('review:reviewPage.nextItem', { defaultValue: 'Next' })}

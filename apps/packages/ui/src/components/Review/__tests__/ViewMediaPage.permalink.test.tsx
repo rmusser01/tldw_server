@@ -2,7 +2,7 @@ vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthori
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import ViewMediaPage, { MEDIA_STALE_CHECK_INTERVAL_MS } from '../ViewMediaPage'
 import { mediaDetailFixture, mediaListingPage, renderWithMediaQuery } from './mediaListingFixture'
 import { useMediaNavigationState } from '../hooks/useMediaNavigationState'
@@ -691,6 +691,42 @@ describe('ViewMediaPage Stage 3 permalinks', () => {
     await waitFor(() => {
       expect(screen.getByTestId('selected-media-id')).toHaveTextContent('100')
     })
+    expect(screen.getByTestId('location-search')).toHaveTextContent('?id=100')
+  })
+
+  it('returns to the previously opened item on browser Back instead of leaving /media', async () => {
+    mocks.libraryRows = [100, 200].map((id) => ({
+      kind: 'media',
+      id,
+      title: `Item ${id}`,
+      snippet: String(id),
+      keywords: [],
+      meta: { type: 'document' },
+      raw: {}
+    }))
+    const BrowserBack = () => {
+      const navigate = useNavigate()
+      return <button onClick={() => navigate(-1)}>Browser Back</button>
+    }
+    renderWithMediaQuery(
+      <MemoryRouter initialEntries={['/chat', '/media?id=100']} initialIndex={1}>
+        <BrowserBack />
+        <Routes>
+          <Route path="/chat" element={<div data-testid="chat-route">Chat composer</div>} />
+          <Route path="/media" element={<><LocationProbe /><ViewMediaPage /></>} />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('100'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next item' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Next item' }))
+    await waitFor(() => expect(screen.getByTestId('location-search')).toHaveTextContent('?id=200'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Browser Back' }))
+
+    await waitFor(() => expect(screen.getByTestId('selected-media-id')).toHaveTextContent('100'))
+    expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument()
     expect(screen.getByTestId('location-search')).toHaveTextContent('?id=100')
   })
 

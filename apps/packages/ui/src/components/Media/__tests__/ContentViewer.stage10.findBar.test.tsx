@@ -213,3 +213,15 @@ describe('ContentViewer stage 10 scoped find bar', () => {
     expect(screen.queryByTestId('content-find-bar')).not.toBeInTheDocument()
   })
 })
+
+describe('ContentViewer item counter', () => {
+  it('shows the position when the item is in the result list', () => {
+    render(<ContentViewer selectedMedia={baseSelectedMedia} content="alpha" totalResults={20} currentIndex={4} />)
+    expect(screen.getByText('5/20')).toBeInTheDocument()
+  })
+
+  it('does not claim a position for an item outside the current page', () => {
+    render(<ContentViewer selectedMedia={baseSelectedMedia} content="alpha" totalResults={20} currentIndex={-1} />)
+    expect(screen.queryByText(/^\d+\/20$/)).not.toBeInTheDocument()
+  })
+})
