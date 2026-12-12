@@ -2,7 +2,7 @@
 TTS Jobs worker for long-form speech generation.
 
 - domain = "audio"
-- queue = utils.tts_jobs_queue(): TTS_JOBS_QUEUE, default "tts"
+- queue = utils.tts_jobs_queue(): TTS_JOBS_QUEUE, default "tts", plus legacy rows on "default"
 - job_type = "tts_longform", and only that type is acquired
 """
 
@@ -373,7 +373,7 @@ async def _revalidate_tts_job_credential_scope(
 
 
 async def _ensure_tts_job_owner_active(owner_user_id: int) -> None:
-    """Revalidate the queued owner account for every new scoped job."""
+    """Revalidate the queued owner account for legacy and scoped jobs."""
     lookup_failure: TTSJobError | None = None
     user: Any = None
     try:
@@ -596,8 +596,8 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
     scoped_org_ids: list[int] = []
     trusted_base_url = False
     credential_resolver = None
+    await _ensure_tts_job_owner_active(owner_user_id)
     if credential_scope is not None:
-        await _ensure_tts_job_owner_active(owner_user_id)
         scoped_team_ids, scoped_org_ids = await _revalidate_tts_job_credential_scope(
             credential_scope
         )
@@ -623,7 +623,6 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
         credential_resolver = _scoped_credential_resolver
 
     if explicit_backend:
-        await _ensure_tts_job_owner_active(owner_user_id)
         user_id_int = owner_user_id
         provider_overrides = None
         credential_resolution = None
@@ -969,7 +968,7 @@ async def run_tts_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
     logger.info("TTS Jobs worker starting (queue={}, worker_id={})", queue, worker_id)
     try:
         # The audio domain is shared with the audio pipeline: take only TTS jobs, whatever the queue.
-        await sdk.run(handler=_handle_tts_job, job_type=TTS_JOB_TYPE)
+        await sdk.run(handler=_handle_tts_job, job_type=TTS_JOB_TYPE, legacy_queue="default")
     finally:
         if _stop_watcher_task is not None and not _stop_watcher_task.done():
             _stop_watcher_task.cancel()
