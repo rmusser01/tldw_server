@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from numbers import Real
 from types import SimpleNamespace  # noqa: F401  # no longer read here; kept so rag_split verify sees the same top-level imports as its base
-from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, TypedDict, cast, overload
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, TypedDict, overload
 
 from loguru import logger
 
@@ -2652,6 +2652,60 @@ async def run_rag_pipeline(rcfg: RagRunConfig) -> UnifiedPipelineResult:
 
 
 # ========== BATCH PROCESSING WRAPPER ==========
+def _interleave_batch_topics(
+    queries: list[str], vectors: list[list[float]], threshold: float
+) -> list[str]:
+    """Schedule one query per topic in each round. Similarity never selects an answer."""
+    from itertools import zip_longest
+
+    if len(vectors) != len(queries) or not 0 <= threshold <= 1:
+        return queries
+    groups: list[tuple[list[float], list[str]]] = []
+    for query, vector in zip(queries, vectors, strict=True):
+        if len(vector) == 0 or len(vector) != len(vectors[0]):
+            return queries
+        norm = math.hypot(*vector)
+        if not norm or not math.isfinite(norm):
+            return queries
+        unit = [float(value) / norm for value in vector]
+        for representative, members in groups:
+            cosine = sum(a * b for a, b in zip(unit, representative, strict=True))
+            if cosine >= threshold:
+                members.append(query)
+                break
+        else:
+            groups.append((unit, [query]))
+    rounds = zip_longest(*(members for _, members in groups))
+    return [query for row in rounds for query in row if query is not None]
+
+
+async def _batch_query_order(
+    queries: list[str], max_concurrent: int, credential_runtime: Any, timeout: float | None
+) -> list[str]:
+    """Skip the optional embedding pass if all queries fit or no interleaving is possible."""
+    if (
+        len(queries) <= max_concurrent
+        or len(queries) < 3
+        or _shared_is_test_mode()
+        or _shared_is_truthy(os.getenv("RAG_BATCH_DISABLE_CLUSTERING", ""))
+    ):
+        return queries
+
+    try:
+        from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import get_embedding_config
+
+        threshold = float(os.getenv("RAG_BATCH_NEAR_DUP_THRESHOLD", "0.9"))
+        config = await await_owned_worker(asyncio.to_thread(get_embedding_config))
+        vectors = await asyncio.wait_for(
+            _embed_texts_via_runtime(queries, config, credential_runtime=credential_runtime),
+            timeout=timeout,
+        )
+        return await await_owned_worker(asyncio.to_thread(_interleave_batch_topics, queries, vectors, threshold))
+    except Exception:  # noqa: BLE001 - clustering is optional even if the embedding model is unavailable
+        logger.warning("Batch topic scheduling unavailable, using original query order")
+        return queries
+
+
 async def unified_batch_pipeline(
     queries: list[str],
     max_concurrent: int = 5,
@@ -2682,109 +2736,17 @@ async def unified_batch_pipeline(
 
     if credential_runtime is not None:
         kwargs["credential_runtime"] = credential_runtime
+    max_concurrent = max(1, max_concurrent)
     semaphore = asyncio.Semaphore(max_concurrent)
 
-    # Lightweight normalizer to dedupe/cluster identical queries
-    def _normalize(q: str) -> str:
-        try:
-            q = (q or "").strip().lower()
-            out = []
-            prev_space = False
-            for ch in q:
-                if ch.isalnum():
-                    out.append(ch)
-                    prev_space = False
-                else:
-                    if not prev_space:
-                        out.append(" ")
-                        prev_space = True
-            return "".join(out).strip()
-        except (AttributeError, TypeError):
-            return q or ""
-
-    # Group indices by normalized query (identicals)
-    normalized_map: dict[str, list[int]] = {}
-    for idx, q in enumerate(queries or []):
-        normalized_map.setdefault(_normalize(q), []).append(idx)
-
-    # Deduped representatives (first occurrence of each normalized key)
-    unique_keys = list(normalized_map.keys())
-    rep_texts = [queries[normalized_map[k][0]] for k in unique_keys]
-
-    # Near-duplicate clustering via cosine similarity of embeddings (best-effort)
-    clusters: dict[int, list[int]] = {}
-    import os as _os
-
-    _disable_cluster = _shared_is_truthy(_os.getenv("RAG_BATCH_DISABLE_CLUSTERING", ""))
-    _test_mode = _shared_is_test_mode()
-    if _disable_cluster or _test_mode:
-        clusters = {i: [i] for i in range(len(unique_keys))}
-    else:
-        try:
-            from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-                get_embedding_config,
-            )
-
-            # Get embeddings for representative texts
-            vectors = await _embed_texts_via_runtime(
-                rep_texts,
-                get_embedding_config(),
-                credential_runtime=credential_runtime,
-            )
-
-            # Normalize vectors to unit length for cosine
-            def _norm(v):
-                try:
-                    import math
-
-                    if hasattr(v, "tolist"):
-                        v = v.tolist()
-                    s = math.sqrt(sum((float(x) or 0.0) ** 2 for x in v))
-                    if s > 0:
-                        return [float(x) / s for x in v]
-                except (TypeError, ValueError):
-                    pass
-                return v
-
-            vecs = [_norm(v) for v in (vectors or [])]
-
-            # Cosine similarity
-            def _cos(a, b):
-                try:
-                    return float(sum((ai * bi) for ai, bi in zip(a, b)))
-                except (TypeError, ValueError):
-                    return 0.0
-
-            # Threshold from env or default 0.9
-            try:
-                thr = float(_os.getenv("RAG_BATCH_NEAR_DUP_THRESHOLD", "0.9"))
-            except (TypeError, ValueError):
-                thr = 0.9
-            used = set()
-            for i, vi in enumerate(vecs):
-                if i in used:
-                    continue
-                clusters[i] = [i]
-                used.add(i)
-                for j in range(i + 1, len(vecs)):
-                    if j in used:
-                        continue
-                    vj = vecs[j]
-                    if not isinstance(vi, list) or not isinstance(vj, list):
-                        continue
-                    if _cos(vi, vj) >= thr:
-                        clusters[i].append(j)
-                        used.add(j)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - best-effort clustering; never fail batch
-            logger.warning("Batch query clustering disabled due to embedding failure")
-            # Fallback: each unique becomes its own cluster
-            clusters = {i: [i] for i in range(len(unique_keys))}
-
-    # Map cluster head index -> representative query text
-    heads = list(clusters.keys())
-    head_queries = [rep_texts[h] for h in heads]
+    # Case, punctuation and spacing may all affect a request. Only identical inputs
+    # share work, and neither the scheduling order nor a vector is a result key.
+    positions: dict[str, list[int]] = {}
+    for index, query in enumerate(queries):
+        positions.setdefault(query, []).append(index)
+    scheduled = await _batch_query_order(
+        list(positions), max_concurrent, credential_runtime, kwargs.get("timeout_seconds")
+    )
     base_retrieval_plan = kwargs.get("retrieval_plan")
     base_resolved_request = kwargs.get("resolved_request")
 
@@ -2805,8 +2767,31 @@ async def unified_batch_pipeline(
             )
         return effective_kwargs
 
-    # Run head queries via batch_utils for concurrency control and fail-fast
-    head_results: list[Any] = []
+    async def _process_query(query: str) -> UnifiedPipelineResult:
+        return await unified_rag_pipeline(query=query, **_pipeline_kwargs_for_query(query))
+
+    async def _limited_query(query: str) -> UnifiedPipelineResult:
+        async with semaphore:
+            return await _process_query(query)
+
+    final_results: dict[int, UnifiedPipelineResult] = {}
+    reuse_count = 0
+
+    def _store(query: str, outcome: Any) -> None:
+        """Fan out a complete response before publishing any callback for it."""
+        nonlocal reuse_count
+        if isinstance(outcome, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(outcome):
+            raise outcome
+        if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+            raise outcome
+        for offset, index in enumerate(positions[query]):
+            if isinstance(outcome, Exception):
+                final_results[index] = UnifiedSearchResult(documents=[], query=query, errors=[str(outcome)])
+            else:
+                final_results[index] = copy.deepcopy(outcome) if offset else outcome
+                if offset:
+                    reuse_count += 1
+
     if on_query_done is not None:
         if query_indices is not None and len(query_indices) != len(queries):
             logger.warning(
@@ -2816,178 +2801,68 @@ async def unified_batch_pipeline(
             )
             query_indices = None
 
-        async def _process_head(index: int, query: str) -> UnifiedPipelineResult:
-            async with semaphore:
-                return await unified_rag_pipeline(
-                    query=query,
-                    **_pipeline_kwargs_for_query(query),
-                )
-
-        head_results = [RuntimeError("Missing result")] * len(head_queries)
-        tasks: dict[asyncio.Task[UnifiedPipelineResult], int] = {}
-
-        progress_total = len(queries)
+        tasks: dict[asyncio.Task[UnifiedPipelineResult], str] = {}
         progress_count = 0
-        progress_lock = asyncio.Lock()
-
-        async def _notify_progress(delta: int = 1) -> None:
-            nonlocal progress_count
-            if not on_progress:
-                return
-            async with progress_lock:
-                progress_count += delta
-                current = progress_count
-            try:
-                callback_result = on_progress(current, progress_total)
-                if asyncio.iscoroutine(callback_result):
-                    await callback_result
-            except Exception as cb_err:  # noqa: BLE001 - callbacks must not fail pipeline
-                logger.warning(f"Batch on_progress callback failed: {cb_err}")
-
-        def _resolve_index(local_idx: int) -> int:
-            if query_indices is not None and local_idx < len(query_indices):
-                return query_indices[local_idx]
-            return local_idx
-
-        for idx, q in enumerate(head_queries):
-            task = asyncio.create_task(_process_head(idx, q))
-            tasks[task] = idx
-
-        pending = set(tasks.keys())
         try:
+            for query in scheduled:
+                tasks[asyncio.create_task(_limited_query(query))] = query
+            pending = set(tasks)
             while pending:
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
-                    head_idx = tasks.get(task)
-                    if head_idx is None:
-                        continue
-                    result: Optional[UnifiedPipelineResult] = None
-                    err: Optional[BaseException] = None
-                    try:
-                        result = await task
-                        head_results[head_idx] = result
-                    except BaseException as exc:  # noqa: BLE001 - surface as error
-                        if isinstance(exc, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(exc):
-                            raise
-                        err = exc
-                        head_results[head_idx] = exc
-
-                    head_key = heads[head_idx]
-                    members = clusters.get(head_key, [])
-                    for i_uq in members:
-                        orig_indices = normalized_map.get(unique_keys[i_uq], [])
-                        for local_idx in orig_indices:
-                            global_idx = _resolve_index(local_idx)
-                            query_text = queries[local_idx] if local_idx < len(queries) else ""
-                            if bool(on_query_done):
-                                try:
-                                    callback_result = on_query_done(global_idx, query_text, result, err)
-                                    if asyncio.iscoroutine(callback_result):
-                                        await callback_result
-                                except Exception as cb_err:  # noqa: BLE001 - callbacks must not fail pipeline
-                                    logger.warning(f"Batch on_query_done callback failed: {cb_err}")
-                            await _notify_progress(1)
+                    query = tasks[task]
+                    # A cancelled child has no terminal result. Propagate cancellation
+                    # and drain its siblings before the owner releases its resources.
+                    error = task.exception()
+                    _store(query, error if error is not None else task.result())
+                    for index in positions[query]:
+                        original = query_indices[index] if query_indices is not None else index
+                        result = final_results[index] if error is None else None
+                        try:
+                            callback = on_query_done(original, query, result, error)
+                            if inspect.isawaitable(callback):
+                                await callback
+                        except Exception:  # noqa: BLE001 - failure is observational
+                            logger.warning("Batch on_query_done callback failed")
+                        progress_count += 1
+                        if on_progress is not None:
+                            try:
+                                callback = on_progress(progress_count, len(queries))
+                                if inspect.isawaitable(callback):
+                                    await callback
+                            except Exception:  # noqa: BLE001 - failure is observational
+                                logger.warning("Batch on_progress callback failed")
         except BaseException:
             for child_task in tasks:
                 if not child_task.done():
                     child_task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await await_owned_worker(asyncio.gather(*tasks, return_exceptions=True))
             raise
     else:
         try:
-            from .batch_utils import run_batch as _run_batch
-
-            async def _process_batch_query(query: str) -> UnifiedPipelineResult:
-                return await unified_rag_pipeline(
-                    query=query,
-                    **_pipeline_kwargs_for_query(query),
-                )
-
-            _batch_result = await _run_batch(
-                items=head_queries,
-                func=_process_batch_query,
+            from .batch_utils import run_batch
+        except ImportError:
+            outcomes = await asyncio.gather(*(_limited_query(q) for q in scheduled), return_exceptions=True)
+        else:
+            batch = await run_batch(
+                items=scheduled,
+                func=_process_query,
                 max_concurrency=max_concurrent,
                 on_progress=on_progress,
             )
-            # Reconstruct list in original order with errors slotted in
-            head_results = _batch_result.ordered_results_with_errors(
-                default=RuntimeError("Missing result"),
-            )
-        except ImportError:
-            # Fallback to inline semaphore if batch_utils unavailable
-            async def process_with_semaphore(query: str) -> UnifiedPipelineResult:
-                async with semaphore:
-                    return await unified_rag_pipeline(
-                        query=query,
-                        **_pipeline_kwargs_for_query(query),
-                    )
+            outcomes = batch.ordered_results_with_errors(default=RuntimeError("Missing result"))
+        for query, outcome in zip(scheduled, outcomes, strict=True):
+            _store(query, outcome)
 
-            fallback_coroutines = [process_with_semaphore(q) for q in head_queries]
-            head_results = await asyncio.gather(*fallback_coroutines, return_exceptions=True)
-
-    for head_result in head_results:
-        if isinstance(head_result, _RAG_PROVIDER_FAILURES) or is_embeddings_refusal(head_result):
-            raise head_result
-
-    # Build final results in original order, reusing unique results
-    final_results: list[Optional[UnifiedPipelineResult]] = [None] * len(queries)
-    reuse_count = 0
-    # Build mapping from unique key index -> head result
-    # unique_keys[i] corresponds to rep_texts[i]
-    # Find which head each i belongs to
-    head_for: dict[int, int] = {}
-    for h, members in clusters.items():
-        for m in members:
-            head_for[m] = h
-    # Stitch results
-    for i_uq, key in enumerate(unique_keys):
-        # Find the head index for this unique
-        h = head_for.get(i_uq, i_uq)
-        ures = head_results[heads.index(h)] if h in heads else head_results[0]
-        indices = normalized_map.get(key, [])
-        for pos, i in enumerate(indices):
-            if isinstance(ures, BaseException):
-                final_results[i] = UnifiedSearchResult(documents=[], query=queries[i], errors=[str(ures)])
-            else:
-                reuse_count += 1 if pos > 0 else 0
-                ures_any = cast(Any, ures)
-                # Copy minimal fields for non-heads to preserve original query text
-                final_results[i] = (
-                    ures_any
-                    if pos == 0 and queries[i] == rep_texts[i_uq]
-                    else UnifiedSearchResult(
-                        documents=ures_any.documents,
-                        query=queries[i],
-                        expanded_queries=ures_any.expanded_queries,
-                        metadata=ures_any.metadata,
-                        timings=ures_any.timings,
-                        citations=ures_any.citations,
-                        feedback_id=ures_any.feedback_id,
-                        generated_answer=ures_any.generated_answer,
-                        cache_hit=ures_any.cache_hit,
-                        errors=ures_any.errors,
-                        security_report=ures_any.security_report,
-                        total_time=ures_any.total_time,
-                    )
-                )
-
-    # Metrics: record reuse count
-    try:
-        if reuse_count > 0:
+    if reuse_count:
+        try:
             from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
 
             increment_counter("rag_batch_query_reuse_total", reuse_count)
-    except (ImportError, RuntimeError, TypeError, ValueError):
-        pass
+        except (ImportError, RuntimeError, TypeError, ValueError):
+            logger.debug("Batch query reuse metric unavailable")
 
-    for i, res in enumerate(final_results):
-        if res is None:
-            final_results[i] = UnifiedSearchResult(
-                documents=[],
-                query=queries[i] if i < len(queries) else "",
-                errors=["Missing batch result"],
-            )
-    return cast(list[UnifiedPipelineResult], final_results)
+    return [final_results[i] for i in range(len(queries))]
 
 
 # ========== SIMPLE CONVENIENCE WRAPPERS ==========

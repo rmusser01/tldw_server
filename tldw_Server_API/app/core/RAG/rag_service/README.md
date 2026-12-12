@@ -15,6 +15,12 @@ In-tree callers build a `RagRunConfig` and call `run_rag_pipeline(rcfg)`; `unifi
 - `unified_pipeline.py` - `simple_search(...)`
 - `unified_pipeline.py` - `advanced_search(...)`
 
+## Batch query identity
+
+Only identical query strings share work. Each original index receives an independent full result, including citations and verification details. Checkpoint callbacks use the original indices on resume. A cancelled query stays unfinished and the batch drains its active workers before returning.
+
+For queues with at least three distinct queries and more queries than available slots, optional embedding clustering schedules one query from each topic per round. Similarity affects scheduling only. Missing or malformed vectors leave the input order unchanged. Set `RAG_BATCH_DISABLE_CLUSTERING=1` to skip that pass. `RAG_BATCH_NEAR_DUP_THRESHOLD` controls the cosine threshold (default 0.9).
+
 ## Query classification
 
 When query classification is enabled, greeting-only requests and simple arithmetic bypass retrieval without calling the classifier provider. A punctuated salutation such as “Hi,” is removed before classifying the remaining question with its conversation history. Ambiguous prefixes such as “Hello Kitty” stay in the query.
