@@ -93,19 +93,21 @@ async def test_direct_missing_embedding_configuration_falls_back_without_key_reu
 
 
 async def test_rag_endpoint_keeps_resolved_credential_on_judge_only(providers, monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as api
+    from tldw_Server_API.app.core.Evaluations import user_rate_limiter
+    from tldw_Server_API.app.core.Provider_Credentials import byok_helpers, provider_credential_runtime
 
     runtime = AsyncMock()
-    handle = SimpleNamespace(api_key=JUDGE, app_config={}, provider="anthropic")
-    monkeypatch.setattr(api, "enforce_llm_quota", AsyncMock())
-    monkeypatch.setattr(api, "_estimate_tokens_from_texts", Mock(return_value=1))
-    monkeypatch.setattr(
-        api, "_resolve_and_validate_eval_provider", AsyncMock(return_value=("anthropic", "judge", handle, runtime))
-    )
-    monkeypatch.setattr(api, "_get_webhook_manager_for_user", lambda _: AsyncMock())
+    handle = SimpleNamespace(api_key=JUDGE, app_config={}, provider="anthropic", credentials_resolved=True)
+    runtime.resolve.return_value = handle
+    monkeypatch.setattr(usage_quota_deps, "llm_quota_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(byok_helpers, "derive_trusted_credential_scope", lambda *_: (1, [], [], False))
+    monkeypatch.setattr(provider_credential_runtime, "ProviderCredentialRuntime", Mock(return_value=runtime))
+    monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", str(tmp_path / "eval.db"))
     limiter = AsyncMock()
     limiter.check_rate_limit.return_value = True, {}
-    monkeypatch.setattr(api._user_rate_limiter, "get_user_rate_limiter_for_user", lambda _: limiter)
+    monkeypatch.setattr(user_rate_limiter, "get_user_rate_limiter_for_user", lambda _: limiter)
     service = services.UnifiedEvaluationService(db_path=str(tmp_path / "eval.db"), enable_webhooks=False)
     monkeypatch.setattr(services, "get_unified_evaluation_service_for_user", lambda _: service)
     result = await api.evaluate_rag(
@@ -116,6 +118,7 @@ async def test_rag_endpoint_keeps_resolved_credential_on_judge_only(providers, m
             ground_truth="reference",
             metrics=["answer_similarity"],
             api_name="anthropic",
+            model="judge",
         ),
         http_request=SimpleNamespace(),
         response=None,
@@ -125,6 +128,7 @@ async def test_rag_endpoint_keeps_resolved_credential_on_judge_only(providers, m
     providers.probe.assert_not_called()
     providers.batches.assert_not_called()
     assert providers.judge.call_args.kwargs["provider_credentials"] is handle
+    runtime.resolve.assert_awaited_once_with("anthropic", model="judge")
     runtime.mark_used.assert_awaited_once_with(handle)
     runtime.close.assert_awaited_once()
     assert JUDGE not in result.model_dump_json()
