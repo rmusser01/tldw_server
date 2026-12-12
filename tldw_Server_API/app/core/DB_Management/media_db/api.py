@@ -1179,7 +1179,7 @@ def seed_builtin_templates(
     db: MediaDbLike,
     templates: list[dict[str, Any]],
 ) -> int:
-    """Seed built-in chunking templates while preserving legacy restore semantics."""
+    """Create or restore catalog entries. Live upgrades require package reconciliation."""
     db_instance = unwrap_media_database_like(db)
     if not is_media_database_like(db_instance):
         writer = _require_read_method(
@@ -1191,60 +1191,69 @@ def seed_builtin_templates(
 
     count = 0
     for template in templates:
-        existing = db_instance.get_chunking_template(
-            name=template["name"],
-            include_deleted=True,
-        )
-
-        if not existing:
-            try:
-                db_instance.create_chunking_template(
-                    name=template["name"],
-                    template_json=json.dumps(template.get("template", template)),
-                    description=template.get("description", ""),
-                    is_builtin=True,
-                    tags=template.get("tags", []),
-                )
+        name = template["name"]
+        # Prefer the live name (including custom owners), then the newest
+        # retired built-in. Deleted custom rows never qualify for restoration.
+        row = db_instance.execute_query(
+            """
+            SELECT id, uuid, version, deleted
+            FROM ChunkingTemplates
+            WHERE name = ? AND (deleted = ? OR is_builtin = ?)
+            ORDER BY deleted ASC, id DESC LIMIT 1
+            """,
+            (name, False, True),
+        ).fetchone()
+        if row is not None:
+            if row["deleted"] and _replace_builtin_template(db_instance, dict(row), template):
                 count += 1
-                logger.info(f"Seeded built-in template: {template['name']}")
-            except Exception:
-                logger.exception(f"Failed to seed template {template['name']}")
             continue
 
-        if not existing["deleted"]:
-            continue
-
-        current_time = db_instance._get_current_utc_timestamp_str()
-        with db_instance.transaction() as conn:
-            db_instance._execute_with_connection(
-                conn,
-                """
-                UPDATE ChunkingTemplates
-                SET deleted = ?,
-                    template_json = ?,
-                    description = ?,
-                    tags = ?,
-                    updated_at = ?,
-                    last_modified = ?,
-                    version = version + 1,
-                    client_id = ?
-                WHERE id = ?
-                """,
-                (
-                    False,
-                    json.dumps(template.get("template", template)),
-                    template.get("description", ""),
-                    json.dumps(template.get("tags", [])),
-                    current_time,
-                    current_time,
-                    db_instance.client_id,
-                    existing["id"],
-                ),
+        # A deleted custom row retains its identity and body. Allocate a fresh
+        # built-in under the partial unique index on active names.
+        try:
+            db_instance.create_chunking_template(
+                name=name,
+                template_json=json.dumps(template.get("template", template)),
+                description=template.get("description", ""),
+                is_builtin=True,
+                tags=template.get("tags", []),
             )
-        count += 1
-        logger.info(f"Restored built-in template: {template['name']}")
+            count += 1
+        except Exception:
+            logger.exception(f"Failed to seed template {name}")
 
     return count
+
+
+def _replace_builtin_template(db: MediaDbLike, existing: dict[str, Any], packaged: dict[str, Any]) -> bool:
+    """Refresh or restore exactly the built-in revision read by catalog reconciliation."""
+    current_time = db._get_current_utc_timestamp_str()
+    with db.transaction() as conn:
+        cursor = db._execute_with_connection(
+            conn,
+            """
+            UPDATE ChunkingTemplates
+            SET deleted = ?, template_json = ?, description = ?, tags = ?,
+                updated_at = ?, last_modified = ?, version = version + 1, client_id = ?
+            WHERE id = ? AND uuid = ? AND name = ? AND is_builtin = ? AND deleted = ? AND version = ?
+            """,
+            (
+                False,
+                json.dumps(packaged.get("template", packaged)),
+                packaged.get("description", ""),
+                json.dumps(packaged.get("tags", [])),
+                current_time,
+                current_time,
+                db.client_id,
+                existing["id"],
+                existing["uuid"],
+                packaged["name"],
+                True,
+                existing.get("deleted", False),
+                existing["version"],
+            ),
+        )
+        return cursor.rowcount == 1
 
 
 def lookup_section_for_offset(
