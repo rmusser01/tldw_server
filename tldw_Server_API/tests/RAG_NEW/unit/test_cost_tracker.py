@@ -69,15 +69,20 @@ def test_concurrent_snapshots_have_consistent_totals(tracker: qw.CostTracker) ->
 
 
 @given(
-    calls=st.lists(st.tuples(st.sampled_from(["openai", "test"]), st.integers(1, 100)), min_size=1, max_size=20),
+    calls=st.binary(min_size=1, max_size=20),
     last_n=st.integers(1, 20),
 )
 @settings(max_examples=25)
-def test_recent_costs_agree_with_selected_events(calls: list[tuple[str, int]], last_n: int) -> None:
+def test_recent_costs_agree_with_selected_events(calls: bytes, last_n: int) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(qw.tiktoken, "encoding_for_model", lambda _: SimpleNamespace(encode=str))
         tracker = qw.CostTracker()
-    events = [tracker.track_cost(provider, "gpt-4", "x" * n, "") for provider, n in calls]
+    # Each byte selects one of two providers and a prompt length from 1 to 128.
+    events = []
+    for call in calls:
+        provider_index, length = divmod(call, 128)
+        provider = ("openai", "test")[provider_index]
+        events.append(tracker.track_cost(provider, "gpt-4", "x" * (length + 1), ""))
     selected = events[-last_n:]
     totals = tracker.get_summary(last_n=last_n)
     assert totals["call_count"] == len(selected)
