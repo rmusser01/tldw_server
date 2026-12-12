@@ -96,3 +96,52 @@ def test_standard_search_audits_visible_page_in_one_worker(mounted_client, monke
         assert set(conn.execute("SELECT user_id,action,resource FROM audit_log")) == {
             ("1", "view", str(i)) for i in range(count)
         }
+
+
+def test_mounted_report_uses_claims_and_only_visible_matches(mounted_client, monkeypatch, tmp_path):
+    """The public response and audit should both reflect the authenticated employee."""
+    from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as pipeline
+
+    path = str(tmp_path / "policy.db")
+
+    async def authenticated_employee():
+        return User(id=1, username="reader", roles=["employee"], permissions=[MEDIA_READ])
+
+    async def retrieve(self, *args, **kwargs):
+        return [
+            Document(id="eligible", content="contract for desk@example.org", metadata={}, score=0.91),
+            Document(id="denied", content="restricted other@example.org", metadata={}, score=0.89),
+        ]
+
+    monkeypatch.setitem(mounted_client.app.dependency_overrides, get_request_user, authenticated_employee)
+    monkeypatch.setattr(database_retrievers.MultiDatabaseRetriever, "retrieve", retrieve)
+    monkeypatch.setattr(pipeline, "SecurityFilter", lambda: sf.SecurityFilters(audit_db_path=path))
+    response = mounted_client.post(
+        "/api/v1/rag/search",
+        json={
+            "query": "contact",
+            "strategy": "standard",
+            "sources": ["media_db"],
+            "search_mode": "fts",
+            "user_id": "777",
+            "feedback_user_id": "777",
+            "enable_generation": False,
+            "expand_query": False,
+            "enable_cache": True,
+            "enable_reranking": False,
+            "enable_security_filter": True,
+            "sensitivity_level": "restricted",
+            "detect_pii": True,
+            "redact_pii": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [d["id"] for d in body["documents"]] == ["eligible"]
+    assert "desk@example.org" not in response.text and "other@example.org" not in response.text
+    matches = body["security_report"]["pii_detected"]
+    assert len(matches) == 1 and matches[0][0]["type"] == "email"
+    rows = sf.SecurityFilters(audit_db_path=path).auditor.get_audit_trail()
+    assert [(row["user_id"], row["resource"]) for row in rows] == [("1", "eligible")]

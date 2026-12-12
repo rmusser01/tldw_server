@@ -4,11 +4,13 @@ import asyncio
 import inspect
 import time
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
-from .run_config import RagRunConfig
+from ..request_resolution import DocumentPrincipal
+from .run_config import RagRunConfig, SafetyOptions
+from .run_state import EarlyReturn
 
 if TYPE_CHECKING:
     from .run_state import PipelineState
@@ -145,146 +147,166 @@ def apply_content_filters(rcfg: RagRunConfig, state: "PipelineState") -> None:
             pass
 
 
+async def _await_if_needed(value: Any) -> Any:
+    """Both legacy and current security adapters may be asynchronous."""
+    return await value if inspect.isawaitable(value) else value
+
+
+def _safe_match(match: Any) -> dict[str, Any]:
+    """Expose only the match category and positional diagnostics."""
+    row = match.to_dict() if hasattr(match, "to_dict") else match
+    if not isinstance(row, dict) or not isinstance(row.get("type"), str):
+        raise ValueError("Invalid detection result")
+    safe = {"type": row["type"]}
+    for key in ("start", "end", "length", "confidence"):
+        if isinstance(row.get(key), (int, float)):
+            safe[key] = row[key]
+    return safe
+
+
+async def _visible_matches(policy: Any, texts: list[str]) -> list[list[dict[str, Any]]]:
+    """Detect only in retained documents, using original text for offsets."""
+    if not texts:
+        return []
+    batch = getattr(policy, "detect_pii_batch", None)
+    if callable(batch):
+        rows = list(await _await_if_needed(batch(texts)))
+    else:
+        detect = policy.pii_detector.detect_pii
+        rows = [await _await_if_needed(detect(text)) for text in texts]
+    if len(rows) != len(texts):
+        raise ValueError("Incomplete detection result")
+    return [[_safe_match(match) for match in row] for row in rows]
+
+
+async def _filter_payloads(policy: Any, docs: list[Any], user_id: str, level: Any, mask: bool) -> list[Any]:
+    """Run the payload adapter and accept only complete rows from this page."""
+    filter_documents = getattr(policy, "filter_documents_async", None) or policy.filter_documents
+    serialized = [
+        {"id": doc.id, "content": doc.content, "metadata": dict(doc.metadata or {}), "_document_ref": doc}
+        for doc in docs
+    ]
+    filtered = await _await_if_needed(
+        filter_documents(serialized, user_id=user_id, max_sensitivity=level, mask_pii=mask)
+    )
+    visible = []
+    allowed = {id(doc) for doc in docs}
+    for payload in up._coerce_security_filter_sequence(filtered, description="payload sequence"):
+        doc = payload["_document_ref"]
+        if id(doc) not in allowed or not isinstance(payload["content"], str):
+            raise ValueError("Invalid document from filter")
+        doc.content = payload["content"]
+        doc.metadata = {**(doc.metadata or {}), **(payload.get("metadata") or {})}
+        for key in ("pii_masked", "pii_types"):
+            if key in payload:
+                doc.metadata[key] = payload[key]
+        visible.append(doc)
+    return visible
+
+
+def _request_principal(state: "PipelineState") -> DocumentPrincipal:
+    """Use a transport-bound principal or a verified ambient content scope."""
+    principal = state.resolved_request.document_principal
+    scope = state.authorization_cache_scope
+    if scope and scope["user_id"] is not None:
+        actor = str(scope["user_id"])
+        if principal is None:
+            return DocumentPrincipal(actor, "admin" if scope["is_admin"] else "guest")
+        if principal.user_id != actor:
+            raise ValueError("Mismatched content scope")
+    return principal or DocumentPrincipal("anonymous", "guest")
+
+
+async def _visible_documents(
+    policy: Any, principal: DocumentPrincipal, docs: list[Any], level: Any, mask: bool
+) -> list[Any]:
+    """Apply request-local RBAC and the explicit ceiling before publication."""
+    legacy = getattr(policy, "filter_by_sensitivity", None)
+    if not callable(legacy):
+        bind = getattr(policy, "bind_document_policy", None)
+        if callable(bind):
+            bind(principal.user_id, principal.role, [doc.id for doc in docs])
+        return await _filter_payloads(policy, docs, principal.user_id, level, mask)
+
+    filtered = await _await_if_needed(legacy(docs, max_level=level))
+    visible = up._coerce_security_filter_sequence(filtered, description="document sequence")
+    if mask:
+        for doc in visible:
+            redacted = await _await_if_needed(policy.redact_pii(doc.content))
+            if not isinstance(redacted, str):
+                raise ValueError("Incomplete masking result")
+            doc.content = redacted
+    return visible
+
+
+def _document_key(doc: Any) -> tuple[int, str, str]:
+    """Only reuse a check for the same retained object, ID and already-masked text."""
+    return id(doc), doc.id, doc.content
+
+
+async def _check_new_documents(
+    state: "PipelineState", docs: list[Any], safety: SafetyOptions
+) -> dict[tuple[int, str, str], list[dict[str, Any]]]:
+    """Check only additions, keeping audit writes and masking once per retained document."""
+    principal = _request_principal(state)
+    levels = ("public", "internal", "confidential", "restricted")
+    role = ("guest", "employee", "manager", "admin").index(principal.role)
+    level = levels[min(role, levels.index(safety.sensitivity_level))]
+    ceiling = getattr(up.SensitivityLevel, level.upper())
+    policy = up.SecurityFilter()
+    originals = {id(doc): doc.content for doc in docs}
+    visible = await _visible_documents(policy, principal, docs, ceiling, safety.redact_pii)
+    if any(id(doc) not in originals for doc in visible):
+        raise ValueError("Unexpected filter result")
+    if safety.detect_pii:
+        rows = await _visible_matches(policy, [originals[id(doc)] for doc in visible])
+        return {_document_key(doc): row for doc, row in zip(visible, rows, strict=True)}
+    return {_document_key(doc): [] for doc in visible}
+
+
 async def apply_security_filter(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Security filtering by sensitivity level, recording its own failures."""
-    if rcfg.safety.enable_security_filter and state.result.documents:
-        security_start = time.time()
-        incoming_source_counts = Counter(up._document_canonical_source(doc) for doc in state.result.documents)
-        try:
-            if up.SecurityFilter and up.SensitivityLevel:
-                security_filter = up.SecurityFilter()
-                sensitivity_map = {
-                    "public": up.SensitivityLevel.PUBLIC,
-                    "internal": up.SensitivityLevel.INTERNAL,
-                    "confidential": up.SensitivityLevel.CONFIDENTIAL,
-                    "restricted": up.SensitivityLevel.RESTRICTED,
-                }
-                sensitivity_value = sensitivity_map.get(rcfg.safety.sensitivity_level)
-                if sensitivity_value is None:
-                    valid_levels = ", ".join(sensitivity_map.keys())
-                    raise ValueError(
-                        f"Invalid sensitivity_level '{rcfg.safety.sensitivity_level}'. Expected one of: {valid_levels}"
-                    )
+    """Publish a protected page only after every new or changed document passes."""
+    safety = rcfg.safety
+    if not safety.enable_security_filter:
+        return
+    if safety.detect_pii:
+        state.result.security_report = {"pii_detected": []}
+    if not state.result.documents:
+        return
 
-                # Detect PII if requested
-                if rcfg.safety.detect_pii:
-                    detect_pii_batch = getattr(security_filter, "detect_pii_batch", None)
-                    if callable(detect_pii_batch):
-                        pii_report = detect_pii_batch([doc.content for doc in state.result.documents])
-                        if inspect.isawaitable(pii_report):
-                            pii_report = await pii_report
-                    else:
-                        detector = getattr(security_filter, "pii_detector", None)
-                        detect_single = getattr(detector, "detect_pii", None) if detector is not None else None
-                        if callable(detect_single):
-                            pii_report = []
-                            for doc in state.result.documents:
-                                matches = detect_single(doc.content)
-                                if inspect.isawaitable(matches):
-                                    matches = await matches
-                                pii_report.append(
-                                    [
-                                        match.to_dict() if hasattr(match, "to_dict") else match
-                                        for match in (matches or [])
-                                    ]
-                                )
-                        else:
-                            pii_report = []
-                    state.result.security_report = {"pii_detected": pii_report}
-
-                sensitivity_filtered_docs = None
-                filter_by_sensitivity = getattr(security_filter, "filter_by_sensitivity", None)
-                if callable(filter_by_sensitivity):
-                    sensitivity_filtered_docs = filter_by_sensitivity(
-                        state.result.documents,
-                        max_level=sensitivity_value,
-                    )
-                    if inspect.isawaitable(sensitivity_filtered_docs):
-                        sensitivity_filtered_docs = await sensitivity_filtered_docs
-                    sensitivity_filtered_docs = up._coerce_security_filter_sequence(
-                        sensitivity_filtered_docs,
-                        description="document sequence",
-                    )
-
-                    if rcfg.safety.redact_pii:
-                        redact_pii_fn = getattr(security_filter, "redact_pii", None)
-                        if callable(redact_pii_fn):
-                            for doc in sensitivity_filtered_docs:
-                                redacted = redact_pii_fn(doc.content)
-                                doc.content = await redacted if inspect.isawaitable(redacted) else redacted
-                else:
-                    filter_documents = getattr(security_filter, "filter_documents_async", None) or getattr(
-                        security_filter, "filter_documents", None
-                    )
-                    if callable(filter_documents):
-                        serialized_docs = [
-                            {
-                                "id": doc.id,
-                                "content": doc.content,
-                                "metadata": dict(doc.metadata or {}),
-                                "_document_ref": doc,
-                            }
-                            for doc in state.result.documents
-                        ]
-                        filtered_payloads = filter_documents(
-                            serialized_docs,
-                            user_id=up._resolve_security_user_id(rcfg.scope.user_id, rcfg.scope.feedback_user_id),
-                            max_sensitivity=sensitivity_value,
-                            mask_pii=bool(rcfg.safety.redact_pii),
-                        )
-                        if inspect.isawaitable(filtered_payloads):
-                            filtered_payloads = await filtered_payloads
-
-                        sensitivity_filtered_docs = []
-                        for payload in up._coerce_security_filter_sequence(
-                            filtered_payloads,
-                            description="payload sequence",
-                        ):
-                            if not isinstance(payload, dict):
-                                up.logger.warning(
-                                    "Security filter payload entry had unsupported type {}; skipping entry",
-                                    type(payload).__name__,
-                                )
-                                continue
-                            doc_ref = payload.get("_document_ref")
-                            if doc_ref is None:
-                                continue
-                            doc_ref.content = payload.get("content", doc_ref.content)
-                            merged_metadata = dict(doc_ref.metadata or {})
-                            payload_metadata = payload.get("metadata")
-                            if isinstance(payload_metadata, dict):
-                                merged_metadata.update(payload_metadata)
-                            if "pii_masked" in payload:
-                                merged_metadata["pii_masked"] = payload["pii_masked"]
-                            if "pii_types" in payload:
-                                merged_metadata["pii_types"] = payload["pii_types"]
-                            doc_ref.metadata = merged_metadata
-                            sensitivity_filtered_docs.append(doc_ref)
-
-                if sensitivity_filtered_docs is not None:
-                    state.security_excluded_counts.update(
-                        incoming_source_counts
-                        - Counter(up._document_canonical_source(doc) for doc in sensitivity_filtered_docs)
-                    )
-                    # Expose only aggregate outcomes, never excluded evidence.
-                    state.result.metadata["security_filter"] = {
-                        "excluded_count": max(0, len(state.result.documents) - len(sensitivity_filtered_docs)),
-                        "retained_count": len(sensitivity_filtered_docs),
-                    }
-                    state.result.documents = sensitivity_filtered_docs
-                state.result.timings["security_filter"] = time.time() - security_start
-
-        except ImportError:
-            state.result.errors.append("Security filter module not available")
-            up.logger.warning("Security filter requested but module not available")
-        except (
-            AttributeError,
-            ConnectionError,
-            OSError,
-            RuntimeError,
-            TypeError,
-            ValueError,
-            asyncio.TimeoutError,
-        ) as e:
-            state.result.errors.append(f"Security filter failed: {str(e)}")
-            up.logger.error(f"Security filter error: {e}")
+    start = time.time()
+    error = "Security filter failed"
+    incoming = state.result.documents
+    try:
+        state.apply_workspace_filtering_to_result()
+        incoming = state.result.documents
+        state.result.documents = []
+        known = state.security_page
+        additions = [doc for doc in incoming if _document_key(doc) not in known]
+        if safety.sensitivity_level not in ("public", "internal", "confidential", "restricted"):
+            error = "Security filter failed: Invalid sensitivity_level"
+            raise ValueError(error)
+        if additions:
+            known.update(await _check_new_documents(state, additions, safety))
+        visible = [doc for doc in incoming if _document_key(doc) in known]
+        state.security_page = {_document_key(doc): known[_document_key(doc)] for doc in visible}
+        if safety.detect_pii:
+            rows = [known[_document_key(doc)] for doc in visible]
+            state.result.security_report = {"pii_detected": rows}
+        state.result.documents = visible
+    except Exception as exc:  # noqa: BLE001 - an optional adapter must never fail open
+        state.result.documents = []
+        state.result.errors.append(error)
+        state.result.generated_answer = None
+        up.logger.warning("RAG security filter failed ({})", type(exc).__name__)
+        raise EarlyReturn from None
+    finally:
+        counts = Counter(up._document_canonical_source(doc) for doc in incoming)
+        retained = state.result.documents
+        state.security_excluded_counts.update(counts - Counter(up._document_canonical_source(doc) for doc in retained))
+        state.result.metadata["security_filter"] = {
+            "excluded_count": sum(state.security_excluded_counts.values()),
+            "retained_count": len(retained),
+        }
+        timings = state.result.timings
+        timings["security_filter"] = timings.get("security_filter", 0.0) + (time.time() - start)
