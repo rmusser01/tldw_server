@@ -137,7 +137,7 @@ def improved_chunking_process(text: str,
             if result_options.get('approximate'):
                 strategy_metadata['approximate'] = True
         elif normalized_method == ChunkingMethod.PROPOSITIONS.value:
-            strategy_metadata = {key: result_options[key] for key in ("engine", "offsets_valid") if key in result_options}
+            strategy_metadata = chunk.metadata.proposition_metadata()
         result.append({
             'text': chunk.text,
             'metadata': {
@@ -234,6 +234,7 @@ def chunk_for_embedding(text: str, file_name: str, **kwargs) -> list:
                 'start_char': chunk.metadata.start_char,
                 'end_char': chunk.metadata.end_char,
                 'chunk_uid': chunk_uid,
+                **chunk.metadata.proposition_metadata(),
                 'chunk_type': inferred_chunk_type,
                 # Structured/fielded metadata for indexing/boosting
                 'headings': headings,
