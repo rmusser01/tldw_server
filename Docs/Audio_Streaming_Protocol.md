@@ -307,7 +307,15 @@ Server -> client frames:
 Behavior notes:
 - Auto-flush: when `auto_flush_ms` elapses after the last input or `auto_flush_tokens` is exceeded, the server issues
   an internal commit. Set either to `0` to disable.
-- `interrupt` does not close the WebSocket; it rotates to a new realtime session so clients can continue sending text.
+- `final` drains accepted text and audio. Disconnecting discards pending work. An `interrupt` stops the current session
+  and starts a fresh one on the same WebSocket. Wait for `interrupted` before sending replacement text.
+- The buffered fallback accepts up to eight queued utterances plus the current text fragment. Together they may
+  contain up to 64 KiB of UTF-8 text. Exceeding either limit discards pending work, sends an `overloaded` error
+  and closes the WebSocket with code 1013.
+- Realtime audio producers pause when the next frame would exceed 32 unread frames or 512 KiB per session.
+  A larger frame is split into ordered parts. Keep reading audio while sending text, including after `final`.
+- VibeVoice sends `final` to the backend and waits for `done`, `final` or transport closure within the configured
+  WebSocket timeout (30 seconds by default). An interrupt or disconnect skips this drain.
 - Config updates after session start are ignored.
 - Defaults: provider `vibevoice_realtime`, model `vibevoice-realtime-0.5b`, format `pcm`.
 - Example client: `Helper_Scripts/voice_latency_harness/examples/ws_tts_realtime_client.py`
