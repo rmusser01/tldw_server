@@ -57,6 +57,7 @@ from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import (
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -64,6 +65,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
     derive_trusted_credential_scope,
     is_trusted_base_url_principal,
@@ -86,6 +88,8 @@ from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
 )
+from tldw_Server_API.app.core.RAG.rag_service.batch_checkpoint import BatchAccess
+from tldw_Server_API.app.core.RAG.rag_service.batch_progress import BatchProgress
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
 from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
     ResolvedRequestBundle,
@@ -522,7 +526,6 @@ def _sanitize_checkpoint_config_for_persistence(config: dict[str, Any]) -> dict[
 
 _CHECKPOINT_CREDENTIAL_SCOPE_KEY = "credential_scope"
 _CHECKPOINT_SCOPE_FIELDS = frozenset({"owner_user_id", "team_ids", "org_ids"})
-_CHECKPOINT_QUERY_FAILURE = "batch_query_failed"
 
 
 def _checkpoint_creation_metadata(
@@ -560,6 +563,32 @@ def _checkpoint_admin_authorized(principal: AuthPrincipal) -> bool:
     )
 
 
+def _checkpoint_access(principal: AuthPrincipal, current_user: User, settings: Settings) -> BatchAccess:
+    """Allow unscoped legacy files only for the configured single-user identity."""
+    admin = _checkpoint_admin_authorized(principal)
+    actor = principal.user_id
+    single = settings.AUTH_MODE == "single_user"
+    if single and actor is None and admin:
+        actor = getattr(current_user, "id_int", None)
+    fixed_owner = settings.SINGLE_USER_FIXED_ID
+    trusted_single = single and actor == fixed_owner and getattr(current_user, "id_int", None) == fixed_owner
+    return BatchAccess(actor, admin, trusted_single)
+
+
+def _claim_checkpoint(manager, key: str, access: BatchAccess, stack: ExitStack):
+    """Authorize before reporting contention. Reload under the cross-process execution lock."""
+    from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
+
+    try:
+        manager.load_by_id(key, access=access)
+        stack.enter_context(manager.execution_lock(key))
+        return manager.load_by_id(key, access=access)
+    except LockAcquisitionError:
+        raise HTTPException(status_code=409, detail="Checkpoint is already running.") from None
+    except (FileNotFoundError, PermissionError, ValueError):
+        raise HTTPException(status_code=404, detail="Checkpoint not found.") from None
+
+
 def _checkpoint_scope_ids(value: Any) -> list[int]:
     """Validate one persisted checkpoint scope ID list without coercion."""
     if not isinstance(value, list):
@@ -578,11 +607,13 @@ def _checkpoint_scope_ids(value: Any) -> list[int]:
 async def _checkpoint_resume_credential_scope(
     checkpoint: Any,
     principal: AuthPrincipal,
+    *,
+    single_user: bool = False,
 ) -> tuple[int | None, list[int], list[int], bool]:
     """Authorize and revalidate a checkpoint's persisted credential identity."""
     metadata = getattr(checkpoint, "metadata", None) or {}
     if _CHECKPOINT_CREDENTIAL_SCOPE_KEY not in metadata:
-        if not _checkpoint_admin_authorized(principal):
+        if not single_user:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="checkpoint_owner_forbidden",
@@ -661,31 +692,6 @@ async def _checkpoint_resume_credential_scope(
         org_ids,
         is_trusted_base_url_principal(principal),
     )
-
-
-def _checkpoint_error_codes(
-    *,
-    error: BaseException | None = None,
-    result: Any = None,
-) -> list[str]:
-    """Return bounded error codes for persisted checkpoint results."""
-    raw_errors: list[Any]
-    if error is not None:
-        raw_errors = [error]
-    else:
-        raw_errors = list(getattr(result, "errors", None) or [])
-
-    codes: list[str] = []
-    for raw_error in raw_errors:
-        classified = (
-            classify_rag_provider_error(raw_error)
-            if isinstance(raw_error, BaseException)
-            else None
-        )
-        code = classified[0] if classified is not None else _CHECKPOINT_QUERY_FAILURE
-        if code not in codes:
-            codes.append(code)
-    return codes
 
 
 def _resolve_implicit_feedback_user_id(
@@ -1007,7 +1013,6 @@ async def get_capabilities(request: Request):
     This endpoint is informational and does not require database access. It reflects
     the capabilities compiled into the service and basic configuration toggles.
     """
-    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
     from tldw_Server_API.app.core.config import RAG_SERVICE_CONFIG
 
     settings = get_settings()
@@ -1702,6 +1707,7 @@ async def unified_batch_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
+    settings: Settings = Depends(get_settings),
 ):
     """
     Batch processing endpoint for multiple queries.
@@ -1719,8 +1725,17 @@ async def unified_batch_endpoint(
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
+    execution_stack = ExitStack()
+    checkpoint_owner = None
     admission_complete = False
     try:
+        if request.enable_checkpoint:
+            access = _checkpoint_access(principal, current_user, settings)
+            checkpoint_owner = access.user_id
+            if not checkpoint_owner or (
+                credential_scope[0] != checkpoint_owner and not (access.single_user and credential_scope[0] is None)
+            ):
+                raise ByokResolutionError("credential_scope_revoked", "credential_scope")
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
         org_header = request_raw.headers.get("X-TLDW-Org-Id")
@@ -1772,57 +1787,21 @@ async def unified_batch_endpoint(
         kwargs = dict(batch_bundle.pipeline_kwargs)
         kwargs["credential_runtime"] = credential_runtime
         checkpoint_id: Optional[str] = None
-        checkpoint_manager = None
-        checkpoint_state = None
+        progress = None
         if request.enable_checkpoint:
             from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
 
-            checkpoint_manager = CheckpointManager()
+            manager = CheckpointManager()
             checkpoint_config = _sanitize_checkpoint_config_for_persistence(kwargs)
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
-            checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
-            checkpoint_state = checkpoint_manager.create(
-                "rag_batch",
-                total_items=len(request.queries or []),
-                config=checkpoint_config,
-                metadata=checkpoint_metadata,
-            )
+            checkpoint_state = await await_owned_worker(asyncio.to_thread(
+                manager.create, "rag_batch", total_items=requested_units, config=checkpoint_config,
+                metadata=_checkpoint_creation_metadata(credential_scope),
+                owner_user_id=checkpoint_owner, execution_stack=execution_stack,
+            ))
             checkpoint_id = checkpoint_state.checkpoint_id
-        # Process batch
-        on_query_done = None
-        saved_indices: set[int] = set()
-        cp_lock = asyncio.Lock()
-        if checkpoint_state is not None and checkpoint_manager is not None:
-            cp_state_cell = [checkpoint_state]
-
-            async def _on_query_done(
-                query_index: int,
-                query_text: str,
-                result: Optional[Any],
-                error: Optional[BaseException],
-            ) -> None:
-                errors = _checkpoint_error_codes(error=error, result=result)
-
-                payload: dict[str, Any] = {
-                    "query_index": int(query_index),
-                    "query": query_text,
-                    "status": "error" if errors else "ok",
-                }
-                if errors:
-                    payload["errors"] = errors
-
-                try:
-                    async with cp_lock:
-                        cp_state_cell[0] = checkpoint_manager.save_progress(
-                            cp_state_cell[0],
-                            payload,
-                        )
-                        saved_indices.add(int(query_index))
-                except Exception as cp_err:  # noqa: BLE001 - checkpointing should not fail batch
-                    logger.warning(f"Checkpoint incremental save failed: {cp_err}")
-
-            on_query_done = _on_query_done
+            progress = BatchProgress(manager, checkpoint_state)
 
         results = await _unified_pipeline.unified_batch_pipeline(
             queries=request.queries,
@@ -1830,47 +1809,24 @@ async def unified_batch_endpoint(
             media_db=media_db,
             chacha_db=chacha_db,
             prompts_db=prompts_db,
-            on_query_done=on_query_done,
+            on_query_done=progress.record if progress is not None else None,
             **kwargs
         )
 
-        # Convert results
+        failed = (
+            await progress.finish(list(range(requested_units)), results)
+            if progress is not None
+            else sum(bool(result.errors) for result in results)
+        )
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
 
         # Count successes and failures
-        successful = sum(1 for r in results if not r.errors)
-        failed = len(results) - successful
+        successful = len(results) - failed
 
         total_time = time.time() - start_time
 
         # Each query in the batch counts as one RAG query unit.
         await _log_rag_queries_for_org(request_raw, current_user, units=requested_units)
-
-        if checkpoint_state is not None and checkpoint_manager is not None:
-            missing_results: list[dict[str, Any]] = []
-            for idx, res in enumerate(results):
-                if idx in saved_indices:
-                    continue
-                errors = _checkpoint_error_codes(
-                    error=res if isinstance(res, BaseException) else None,
-                    result=res,
-                )
-                payload: dict[str, Any] = {
-                    "query_index": int(idx),
-                    "query": request.queries[idx] if idx < len(request.queries) else "",
-                    "status": "error" if errors else "ok",
-                }
-                if errors:
-                    payload["errors"] = errors
-                missing_results.append(payload)
-            if missing_results:
-                try:
-                    checkpoint_state = checkpoint_manager.save_batch_progress(
-                        checkpoint_state,
-                        missing_results,
-                    )
-                except Exception as cp_err:  # noqa: BLE001
-                    logger.warning(f"Checkpoint final save failed: {cp_err}")
 
         return UnifiedBatchResponse(
             results=responses,
@@ -1896,6 +1852,7 @@ async def unified_batch_endpoint(
             )
         )
     finally:
+        execution_stack.close()
         await credential_runtime.close()
 
 
@@ -2028,6 +1985,7 @@ async def resume_batch_endpoint(
     media_db: Any = Depends(get_media_db_for_user),
     chacha_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     prompts_db: PromptsDatabase = Depends(get_prompts_db_for_user),
+    settings: Settings = Depends(get_settings),
 ):
     """Resume a batch RAG operation from a previously saved checkpoint."""
     credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
@@ -2037,56 +1995,24 @@ async def resume_batch_endpoint(
         from tldw_Server_API.app.core.RAG.rag_service.checkpoint import CheckpointManager
 
         manager = CheckpointManager()
-        checkpoint = manager.load_by_id(checkpoint_id)
+        access = _checkpoint_access(principal, current_user, settings)
+        checkpoint = await await_owned_worker(asyncio.to_thread(
+            _claim_checkpoint, manager, checkpoint_id, access, owner_resource_stack,
+        ))
         credential_scope = await _checkpoint_resume_credential_scope(
-            checkpoint,
-            principal,
+            checkpoint, principal, single_user=access.single_user,
         )
-
-        if checkpoint.is_complete:
-            return UnifiedBatchResponse(
-                results=[],
-                total_queries=checkpoint.total_items,
-                successful=checkpoint.completed_items,
-                failed=0,
-                total_time=0.0,
-            )
-
-        # Extract remaining queries from config
-        all_queries: list[str] = checkpoint.config.get("queries", [])
-        total_queries = len(all_queries)
-
-        def _completed_indices_from_checkpoint() -> set[int]:
-            indices: set[int] = set()
-            for entry in checkpoint.results or []:
-                if not isinstance(entry, dict):
-                    continue
-                status = entry.get("status")
-                if status == "in_progress":
-                    continue
-                raw_idx = entry.get("query_index")
-                if isinstance(raw_idx, str):
-                    try:
-                        raw_idx = int(raw_idx)
-                    except (TypeError, ValueError):
-                        raw_idx = None
-                if isinstance(raw_idx, int) and 0 <= raw_idx < total_queries:
-                    indices.add(raw_idx)
-            if not indices and checkpoint.completed_items:
-                count = min(checkpoint.completed_items, total_queries)
-                indices.update(range(count))
-            return indices
-
-        completed_indices = _completed_indices_from_checkpoint()
-        remaining_indices = [i for i in range(total_queries) if i not in completed_indices]
-        remaining_queries = [all_queries[i] for i in remaining_indices]
-
+        progress = BatchProgress(manager, checkpoint)
+        all_queries = checkpoint.config["queries"]
+        remaining_indices = [index for index in range(len(all_queries)) if index not in progress.saved]
+        remaining_queries = [all_queries[index] for index in remaining_indices]
         if not remaining_queries:
+            failed = sum(entry["status"] == "error" for entry in checkpoint.results)
             return UnifiedBatchResponse(
                 results=[],
                 total_queries=checkpoint.total_items,
-                successful=checkpoint.completed_items,
-                failed=0,
+                successful=checkpoint.completed_items - failed,
+                failed=failed,
                 total_time=0.0,
             )
 
@@ -2144,9 +2070,9 @@ async def resume_batch_endpoint(
 
         max_concurrent = checkpoint.config.get("max_concurrent", 5)
         resume_config = dict(checkpoint.config)
-        if owner_user_id is not None:
-            resume_config["user_id"] = str(owner_user_id)
-            resume_config["feedback_user_id"] = str(owner_user_id)
+        execution_owner = owner_user_id or access.user_id
+        resume_config["user_id"] = str(execution_owner)
+        resume_config["feedback_user_id"] = str(execution_owner)
         if bool(resume_config.get("enable_generation")):
             # Usage quotas (LLM usage accounting spec §4a): the saved request generates answers,
             # and the work runs for the checkpoint's owner.
@@ -2182,38 +2108,12 @@ async def resume_batch_endpoint(
         start_time = time.time()
 
         # Track checkpoint state for incremental saves via per-query callback
-        _cp_state = [checkpoint]  # mutable cell to update from closure
-        _saved_indices: set[int] = set()
-        _cp_lock = asyncio.Lock()
-
-        async def _on_query_done(
-            query_index: int,
-            query_text: str,
-            result: Optional[Any],
-            error: Optional[BaseException],
-        ) -> None:
-            """Save checkpoint progress incrementally per completed query."""
-            errors = _checkpoint_error_codes(error=error, result=result)
-
-            payload: dict[str, Any] = {
-                "query_index": int(query_index),
-                "query": query_text,
-                "status": "error" if errors else "ok",
-            }
-            if errors:
-                payload["errors"] = errors
-
-            try:
-                async with _cp_lock:
-                    _cp_state[0] = manager.save_progress(_cp_state[0], payload)
-                    _saved_indices.add(int(query_index))
-            except Exception as _cp_err:  # noqa: BLE001 - checkpoint should not fail request
-                logger.warning(f"Checkpoint incremental save failed: {_cp_err}")
+        # Keep original indices on resume so retries cannot shift completed work.
 
         results = await _unified_pipeline.unified_batch_pipeline(
             queries=remaining_queries,
             max_concurrent=max_concurrent,
-            on_query_done=_on_query_done,
+            on_query_done=progress.record,
             query_indices=remaining_indices,
             media_db=execution_media_db,
             chacha_db=execution_chacha_db,
@@ -2221,31 +2121,10 @@ async def resume_batch_endpoint(
             **kwargs,
         )
 
+        failed = await progress.finish(remaining_indices, results)
         responses = [_response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r)) for r in results]
-        successful = sum(1 for r in results if not r.errors)
-        failed = len(results) - successful
+        successful = len(results) - failed
         total_time = time.time() - start_time
-
-        # Final checkpoint update for any queries not captured by incremental saves
-        missing_results: list[dict[str, Any]] = []
-        for local_idx, global_idx in enumerate(remaining_indices):
-            if global_idx in _saved_indices:
-                continue
-            res = results[local_idx] if local_idx < len(results) else None
-            errors = _checkpoint_error_codes(
-                error=res if isinstance(res, BaseException) else None,
-                result=res,
-            )
-            payload: dict[str, Any] = {
-                "query_index": int(global_idx),
-                "query": remaining_queries[local_idx] if local_idx < len(remaining_queries) else "",
-                "status": "error" if errors else "ok",
-            }
-            if errors:
-                payload["errors"] = errors
-            missing_results.append(payload)
-        if missing_results:
-            manager.save_batch_progress(_cp_state[0], missing_results)
 
         return UnifiedBatchResponse(
             results=responses,
@@ -2258,22 +2137,17 @@ async def resume_batch_endpoint(
         raise_detached_error(_rag_provider_http_exception(exc))
     except HTTPException:
         raise
-    except FileNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Checkpoint '{checkpoint_id}' not found.",
-        ) from None
-    except ValueError as e:
-        raise HTTPException(
+    except ValueError:
+        raise_detached_error(HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        ) from e
-    except Exception as e:
-        logger.error(f"Batch resume error: {e}")
-        raise HTTPException(
+            detail="Invalid batch configuration.",
+        ))
+    except Exception as exc:  # noqa: BLE001 - detach unexpected failures at the HTTP boundary
+        logger.error("Batch resume failed ({})", type(exc).__name__)
+        raise_detached_error(HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Batch resume failed due to an internal error.",
-        ) from e
+        ))
     finally:
         try:
             if credential_runtime is not None:

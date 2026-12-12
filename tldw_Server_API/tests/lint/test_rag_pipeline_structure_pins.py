@@ -625,6 +625,8 @@ PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_creates_checkpoint"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_ownerless_checkpoint_persists_no_credential_scope"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_with_generation_refuses_an_over_quota_user"): "batch",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_ownership.py", "test_concurrent_resume_and_terminal_retry_never_repeat_provider_work"): "batch",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_ownership.py", "test_ordinary_users_cannot_probe_another_owners_status_or_run_queries"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_legacy_checkpoint_uses_server_runtime_scope"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_records_errors"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_respects_query_indices"): "batch",
