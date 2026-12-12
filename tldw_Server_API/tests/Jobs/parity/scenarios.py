@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from threading import Barrier
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+from tldw_Server_API.tests.Jobs.test_jobs_dependency_acquire_counter_regressions import _set_available_at
 
 ManagerFactory = Callable[[], JobManager]
 LeaseExpiry = Callable[[JobManager, int], None]
@@ -415,6 +417,27 @@ def run_renew_lease_characterization_scenario(make_manager: ManagerFactory) -> N
     assert after_stale_attempts["progress_message"] == "compatibility renewal"
 
 
+def run_sla_breach_metrics_scenario(manager: JobManager, job_id: int, job_uuid: str) -> None:
+    """Verify both breach kinds publish one metric and one job-bound tag each."""
+    assert job_uuid
+    values = get_metrics_registry().values["jobs.sla_breaches_total"]
+    tags_before = manager.list_job_attachments(job_id, job_uuid=job_uuid)
+    # Acquisition may have recorded its own queue-latency breach.
+    values.clear()
+    for kind, seconds in (("queue_latency", 10.0), ("duration", 20.0)):
+        manager._record_sla_breach(job_id, "ps", "default", "slow", kind, seconds, 0.0, job_uuid=job_uuid)
+
+    scope = {"domain": "ps", "queue": "default", "job_type": "slow"}
+    assert [(sample.labels, sample.value) for sample in values] == [
+        ({**scope, "kind": "queue_latency"}, 1),
+        ({**scope, "kind": "duration"}, 1),
+    ]
+    tags = manager.list_job_attachments(job_id, job_uuid=job_uuid)[len(tags_before) :]
+    assert [tag["kind"] for tag in tags] == ["tag", "tag"]
+    assert "queue_latency" in tags[0]["content_text"]
+    assert "duration" in tags[1]["content_text"]
+
+
 def run_release_lease_ownership_scenario(make_manager: ManagerFactory) -> None:
     """Verify release ownership, field clearing, and compatibility behavior."""
 
@@ -451,26 +474,25 @@ def run_release_lease_ownership_scenario(make_manager: ManagerFactory) -> None:
     assert acquired is not None
     first_lease_id = str(acquired["lease_id"])
     error_stack = {"stage": "release-characterization", "attempt": 1}
-    assert manager.fail_job(
-        int(job["id"]),
-        error="retry release characterization",
-        retryable=True,
-        backoff_seconds=0,
-        worker_id="worker-1",
-        lease_id=first_lease_id,
-        enforce=True,
-        error_code="release_retry",
-        error_class="RetryableReleaseError",
-        error_stack=error_stack,
-    ) is True
-    assert manager.reschedule_jobs(
-        domain="parity-release",
-        queue="default",
-        job_type="release",
-        status="queued",
-        set_now=False,
-        delta_seconds=-60,
-    ) == 1
+    assert (
+        manager.fail_job(
+            int(job["id"]),
+            error="retry release characterization",
+            retryable=True,
+            backoff_seconds=60,
+            quarantine=False,
+            worker_id="worker-1",
+            lease_id=first_lease_id,
+            enforce=True,
+            error_code="release_retry",
+            error_class="RetryableReleaseError",
+            error_stack=error_stack,
+        )
+        is True
+    )
+    # Simulate a deadline that elapsed naturally. A signed shift into the
+    # past normalizes it to NULL, leaving nothing for release to clear.
+    _set_available_at(manager, int(job["id"]), future=False)
     reacquired = manager.acquire_next_job(
         domain="parity-release",
         queue="default",
