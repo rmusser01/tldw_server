@@ -2153,39 +2153,35 @@ class PromptsDatabase:
             raise InputError("Offset must be a non-negative integer.")  # noqa: TRY003
 
         try:
-            collection_rows = self.execute_query(
+            rows = self.execute_query(
                 """
-                SELECT id, name, description
-                FROM PromptCollections
-                ORDER BY updated_at DESC, id DESC
-                LIMIT ? OFFSET ?
+                WITH page AS (
+                    SELECT id, name, description, updated_at
+                    FROM PromptCollections
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ? OFFSET ?
+                )
+                SELECT page.id, page.name, page.description, p.id AS prompt_id
+                FROM page
+                LEFT JOIN PromptCollectionItems pci ON pci.collection_id = page.id
+                LEFT JOIN Prompts p ON p.id = pci.prompt_id AND p.deleted = 0
+                ORDER BY page.updated_at DESC, page.id DESC, pci.sort_order ASC, pci.prompt_id ASC
                 """,
                 (limit, offset),
-            ).fetchall()
-
-            collections: list[dict[str, Any]] = []
-            for collection_row in collection_rows:
-                collection_id = int(collection_row["id"])
-                prompt_rows = self.execute_query(
-                    """
-                    SELECT pci.prompt_id
-                    FROM PromptCollectionItems pci
-                    JOIN Prompts p ON p.id = pci.prompt_id
-                    WHERE pci.collection_id = ? AND p.deleted = 0
-                    ORDER BY pci.sort_order ASC, pci.prompt_id ASC
-                    """,
-                    (collection_id,),
-                ).fetchall()
-                collections.append(
-                    {
+            )
+            collections: dict[int, dict[str, Any]] = {}
+            for row in rows:
+                collection_id = int(row["id"])
+                if collection_id not in collections:
+                    collections[collection_id] = {
                         "collection_id": collection_id,
-                        "name": collection_row["name"],
-                        "description": collection_row["description"],
-                        "prompt_ids": [int(row["prompt_id"]) for row in prompt_rows],
+                        "name": row["name"],
+                        "description": row["description"],
+                        "prompt_ids": [],
                     }
-                )
-
-            return collections
+                if row["prompt_id"] is not None:
+                    collections[collection_id]["prompt_ids"].append(int(row["prompt_id"]))
+            return list(collections.values())
         except (InputError, DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error listing prompt collections: {e}", exc_info=True)
             if isinstance(e, (InputError, DatabaseError)):
@@ -3214,10 +3210,10 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
         ):
             raise InputError("single_text_recipe_export_requires_json")  # noqa: TRY003
 
-        # Fetch associated keywords for each prompt if needed
         if include_associated_keywords:
-            for prompt_dict in prompts_data:
-                prompt_dict['keywords_list'] = db_instance.fetch_keywords_for_prompt(prompt_dict['id'], include_deleted=False)
+            keywords_by_prompt = db_instance.fetch_keywords_for_prompts([prompt["id"] for prompt in prompts_data])
+            for prompt in prompts_data:
+                prompt["keywords_list"] = keywords_by_prompt.get(prompt["id"], [])
 
         # --- Perform Export ---
         if export_format == 'csv':
