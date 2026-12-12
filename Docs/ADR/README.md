@@ -192,6 +192,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-164](164-studio-presentation-history.md) | Accepted | Sync workspace presentation history and restore earlier versions on the same card. |
 | [ADR-165](165-studio-artifact-history.md) | Accepted | Retain and restore saved Studio outputs and original files in the same workspace. |
 | [ADR-166](166-studio-text-history.md) | Accepted | Include saved Studio mind maps, timelines and data tables in version history. |
+| [ADR-155](155-watchlists-creation-boundaries.md) | Proposed | Scope Watchlists drafts to the current owner and retain original item provenance in private combined reports. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
 | [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |
