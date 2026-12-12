@@ -441,35 +441,43 @@ class PocketTTSCppAdapter(TTSAdapter):
                 channels=1,
             )
             remainder = bytearray()
-            try:
-                async with supervise_cli(command) as process:
-                    while True:
+            async with contextlib.AsyncExitStack() as stack:
+                stack.callback(writer.close)
+                process = await stack.enter_async_context(supervise_cli(command))
+                while True:
+                    try:
                         chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=self.timeout)
-                        if not chunk:
-                            break
-                        data = self._write_stream_chunk(chunk, remainder, writer)
-                        if data:
-                            yield data
-
-                    returncode = await asyncio.wait_for(process.wait(), timeout=self.timeout)
-                    if returncode != 0:
-                        raise TTSGenerationError(
-                            "PocketTTS.cpp CLI streaming exited with an error",
+                    except TimeoutError as exc:
+                        raise TTSTimeoutError(
+                            "Timed out waiting for PocketTTS.cpp CLI stream chunk",
                             provider=self.PROVIDER_KEY,
-                            details={"returncode": returncode},
-                        )
+                            details={"timeout_seconds": self.timeout},
+                        ) from exc
+                    if not chunk:
+                        break
+                    data = self._write_stream_chunk(chunk, remainder, writer)
+                    if data:
+                        yield data
+
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=self.timeout)
+                except TimeoutError as exc:
+                    raise TTSTimeoutError(
+                        "Timed out waiting for PocketTTS.cpp CLI stream completion",
+                        provider=self.PROVIDER_KEY,
+                        details={"timeout_seconds": self.timeout},
+                    ) from exc
+
+                if process.returncode != 0:
+                    raise TTSGenerationError(
+                        "PocketTTS.cpp CLI streaming exited with an error",
+                        provider=self.PROVIDER_KEY,
+                        details={"returncode": process.returncode},
+                    )
 
                 tail = writer.write_chunk(finalize=True)
                 if tail:
                     yield tail
-            except TimeoutError as exc:
-                raise TTSTimeoutError(
-                    "Timed out waiting for PocketTTS.cpp CLI stream",
-                    provider=self.PROVIDER_KEY,
-                    details={"timeout_seconds": self.timeout},
-                ) from exc
-            finally:
-                writer.close()
 
         return stream()
 
