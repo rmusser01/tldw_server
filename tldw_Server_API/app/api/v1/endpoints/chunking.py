@@ -296,7 +296,10 @@ def _process_route_chunks(
             "max_size": meta["max_size"],
             "overlap": meta["overlap"],
         }
-        for key in ("token_count", "approximate", "paragraph_index", "paragraph_kind", "multi_level", "code_mode_used"):
+        for key in (
+            "token_count", "approximate", "paragraph_index", "paragraph_kind", "multi_level", "code_mode_used",
+            "engine", "requested_engine", "offsets_valid",
+        ):
             if meta.get(key) is not None:
                 public[key] = meta[key]
         if meta["adaptive_chunking_used"]:
@@ -852,7 +855,7 @@ async def process_file_for_chunking(
     # Flattened client suggestions for LLM options for internal steps
     llm_step_temperature: Optional[float] = Form(None, description="Client suggested temp for internal LLM steps."),
     llm_step_system_prompt: Optional[str] = Form(None, description="Client suggested system prompt for internal LLM steps."),
-    llm_step_max_tokens: Optional[int] = Form(None, description="Client suggested max tokens for internal LLM steps."),
+    llm_step_max_tokens: Optional[int] = Form(None, gt=0, description="Client suggested max tokens for internal LLM steps."),
     current_user: User = Depends(get_request_user),
     enable_frontmatter_parsing: Annotated[Optional[bool], Form()] = None,
     frontmatter_sentinel_key: Annotated[Optional[str], Form()] = None,

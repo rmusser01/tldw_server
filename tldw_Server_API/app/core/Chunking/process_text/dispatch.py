@@ -223,6 +223,11 @@ def _dispatch_source_metadata(
             "end_offset": meta.end_char,
             "word_count": meta.word_count,
         }
+        if resolved.method_lower == "propositions":
+            provenance = meta.options or {}
+            for field in ("engine", "requested_engine", "offsets_valid"):
+                if field in provenance:
+                    fields[field] = provenance[field]
         if resolved.method_lower in ("tokens", "semantic") and meta.token_count is not None:
             fields["token_count"] = meta.token_count
             if (meta.options or {}).get("approximate"):
