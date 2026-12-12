@@ -29,6 +29,7 @@ ADR required: no. This extends the existing Updates reader and its local display
 Reserved the ID above the highest task in open pull requests.
 Confirmed that the three regression tests fail on the original reader and pass with the Updates row setting and article preview.
 Verification: 137 tests passed across the Updates reader and route suites. Touched-file ESLint, locale parity, and git diff checks passed. Bandit found no Python files in the touched UI scope. The shared UI typecheck reported errors in other files and no diagnostics in either touched TypeScript file.
+PR https://github.com/rmusser01/tldw_server/pull/4772 targets dev. The dev-based reader and route suites passed 136 tests, accessibility passed 123, and scale passed 57. ESLint and diff checks passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
