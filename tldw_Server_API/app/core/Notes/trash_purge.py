@@ -427,6 +427,12 @@ def _purge_with_sync(
         return NotePurgeResult(purged=_purge_row(db, note_id, expected_version), tombstone_published=False)
     if unpublishable is not None or state is None:
         # Sync refused the purge, or holds history that was never applied, which no tombstone can build on.
+        if unpublishable is not None and _history_never_applied(
+            sync_service, user_id=user_id, note_id=note_id, state=state
+        ):
+            # The outbox drain would refuse the record for good, so nothing is queued: the same
+            # outcome as an unblocked purge behind such a head (decision 35).
+            outbox = None
         return _purge_unpublished(
             db, note_id, expected_version, unpublishable, defer=defer_unpublished, outbox=outbox
         )
@@ -614,6 +620,33 @@ def _purge_behind_unapplied_head(
     if head.apply_status == "pending":
         raise _changed_during_purge(note_id)
     return _purge_unpublished(db, note_id, expected_version, None, defer=defer_unpublished, outbox=None)
+
+
+def _history_never_applied(
+    sync_service: Any, *, user_id: str, note_id: str, state: SyncObjectState | None
+) -> bool:
+    """The log holds history of the note that no tombstone can build on, by the outbox drain's own rule.
+
+    That is a head ahead of the applied state ``state`` (an envelope accepted
+    but never projected), or a head or state without the other. A note Sync
+    never saw has neither, and its tombstone can wait. When the head cannot be
+    read (Sync failed), the record waits too, and the drain decides once Sync
+    can read the log.
+    """
+    try:
+        head = _server_origin.default_dataset_object_head(
+            sync_service, user_id=user_id, domain=_NOTE_DOMAIN, object_id=note_id
+        )
+    except Exception:  # noqa: BLE001 - a purge never fails because of Sync (decision 28, Q8)
+        return False
+    if head is None and state is None:
+        return False
+    return (
+        head is None
+        or state is None
+        or head.apply_status != "applied"
+        or head.server_cursor != state.latest_server_cursor
+    )
 
 
 def _purge_at_tombstone(db: CharactersRAGDB, note_id: str, envelope: SyncEnvelope) -> NotePurgeResult:

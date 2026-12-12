@@ -605,21 +605,18 @@ def test_a_tombstone_that_never_projects_never_blocks_a_user_purge(
     assert _log(sync_service) == before
 
 
-def test_a_device_edit_whose_projection_failed_never_blocks_a_purge(
-    notes_client: TestClient,
-    sync_service: SyncV2Service,
-    chacha_db: CharactersRAGDB,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The log's head is a phone edit the server never applied: the job waits, a user purge goes ahead unpublished."""
-    note_id = _create_through_the_log(notes_client, "Synced note")
-    trash_version = _trash_directly(chacha_db, note_id)
+def _trashed_behind_a_failed_phone_edit(
+    client: TestClient, db: CharactersRAGDB, service: SyncV2Service, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, int]:
+    """A note in Trash whose log head is a phone edit the server never applied; returns its id and Trash version."""
+    note_id = _create_through_the_log(client, "Synced note")
+    trash_version = _trash_directly(db, note_id)
     failures = _fail_projection(monkeypatch, "upsert_note_from_sync", times=None)
-    state = _state(sync_service, NOTE, note_id)
+    state = _state(service, NOTE, note_id)
     _push(
-        sync_service,
+        service,
         _envelope(
-            sync_service,
+            service,
             NOTE,
             "upsert",
             note_id,
@@ -632,7 +629,28 @@ def test_a_device_edit_whose_projection_failed_never_blocks_a_purge(
             payload_hash=f"sha256:phone-edit-{note_id}",
         ),
     )
-    assert failures and _note_entries(sync_service, note_id)[-1] == (NOTE, "upsert", note_id, "failed")
+    assert failures and _note_entries(service, note_id)[-1] == (NOTE, "upsert", note_id, "failed")
+    return note_id, trash_version
+
+
+@pytest.mark.parametrize("blocked", [False, True], ids=["unblocked", "blocked"])
+def test_a_device_edit_whose_projection_failed_never_blocks_a_purge(
+    notes_client: TestClient,
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+    blocked: bool,
+) -> None:
+    """The log's head is a phone edit the server never applied: the job waits, a user purge goes ahead unpublished.
+
+    No tombstone can build on that history, now or once a conflict that blocks
+    the dataset is resolved: the outbox drain refuses it (``history_not_applied``).
+    So nothing is queued, and the purge does not say its deletion is queued.
+    Before the fix, the blocked purge queued a record the drain then failed for good.
+    """
+    note_id, trash_version = _trashed_behind_a_failed_phone_edit(notes_client, chacha_db, sync_service, monkeypatch)
+    if blocked:
+        _block_dataset(sync_service)
     before = _log(sync_service)
 
     deferred = _job(chacha_db, sync_service)
@@ -641,8 +659,10 @@ def test_a_device_edit_whose_projection_failed_never_blocks_a_purge(
     assert (deferred.purged_ids, deferred.skipped_ids, deferred.deferred_ids) == ([], [], [note_id])
     assert purged.status_code == 200, purged.text
     assert purged.json()["sync_tombstone_published"] is False
+    assert purged.json()["message"] == "Note permanently deleted."
     assert chacha_db.get_note_by_id(note_id, include_deleted=True) is None
     assert _log(sync_service) == before
+    assert _outbox(chacha_db) == []
 
 
 # ---------------------------------------------------------------------------

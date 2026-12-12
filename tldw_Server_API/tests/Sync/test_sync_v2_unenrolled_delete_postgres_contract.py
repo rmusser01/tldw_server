@@ -55,6 +55,9 @@ from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import 
     _service,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
+    _block_dataset as _block_object_dataset,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
     _envelope as _object_envelope,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
@@ -548,6 +551,58 @@ def test_postgres_purge_completes_the_tombstone_whose_projection_failed(
     assert chacha_db.get_note_by_id("synced-note", include_deleted=True) is None
     assert _notes_log(sync_service) == [("upsert", "synced-note", "applied"), ("tombstone", "synced-note", "applied")]
     assert _object_state(sync_service, "notes.note", "synced-note").deleted is True
+
+
+def test_postgres_blocked_purge_behind_a_device_edit_that_never_applied_queues_nothing(
+    object_stack: tuple[CharactersRAGDB, SyncV2Service],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave 12 review c1: no tombstone can build on history that never applied, so a blocked purge queues none.
+
+    The outbox drain would refuse such a record (``history_not_applied``) and
+    mark it failed for good, while the purge told the user it was queued.
+    """
+    chacha_db, sync_service = object_stack
+    created = _push_object(sync_service, _object_envelope(sync_service, "notes.note", "upsert", "edited-note"))
+    assert [item.apply_status for item in created.accepted] == ["applied"], (created.rejected, created.conflicts)
+    live_version = int(chacha_db.get_note_by_id("edited-note")["version"])
+    assert chacha_db.soft_delete_note(note_id="edited-note", expected_version=live_version) is True
+    trash_version = int(chacha_db.get_note_by_id("edited-note", include_deleted=True)["version"])
+    state = _object_state(sync_service, "notes.note", "edited-note")
+
+    def never_applies(self: NoteStore, **kwargs):
+        raise CharactersRAGDBError("database is locked")
+
+    monkeypatch.setattr(NoteStore, "upsert_note_from_sync", never_applies)
+    _push_object(
+        sync_service,
+        _object_envelope(
+            sync_service,
+            "notes.note",
+            "upsert",
+            "edited-note",
+            envelope_id="env-phone-edit-edited-note",
+            object_revision=state.object_revision + 1,
+            base_server_cursor=state.latest_server_cursor,
+            base_object_revision=state.object_revision,
+            base_object_hash=state.object_hash,
+            payload={"title": "Phone edit", "content": "Edited", "conversation_id": None, "message_id": None},
+            payload_hash="sha256:phone-edit-edited-note",
+        ),
+    )
+    history = [("upsert", "edited-note", "applied"), ("upsert", "edited-note", "failed")]
+    assert _notes_log(sync_service) == history
+    _block_object_dataset(sync_service)
+
+    purged = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="edited-note", expected_version=trash_version,
+        reason="user_purged", sync_service=sync_service,
+    )
+
+    assert purged == NotePurgeResult(purged=True, tombstone_published=False)
+    assert chacha_db.get_note_by_id("edited-note", include_deleted=True) is None
+    assert _notes_log(sync_service) == history
+    assert _outbox(chacha_db) == []
 
 
 @pytest.mark.parametrize("domain", OBJECT_DOMAINS)
