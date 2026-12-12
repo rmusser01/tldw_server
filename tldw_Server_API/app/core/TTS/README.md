@@ -176,3 +176,24 @@ Additional References
 - tldw_Server_API/app/core/TTS/TTS-VOICE-CLONING.md:1
 - Docs/STT-TTS/TTS-SETUP-GUIDE.md:1
 - Docs/Product/TTS_Module_PRD.md:1
+
+### Long-form speech publication
+
+The speech worker writes one provider chunk at a time to private storage under
+the owner's outputs directory. Audiobook generation uses the same writer for
+temporary chapter segments and retains alignment data. Both paths await each
+off-thread write before advancing the provider iterator.
+
+The Jobs dispatch marker prevents automatic synthesis after an ambiguous
+provider call. A reclaimed speech job can still return its existing Collections
+output or finish a sealed recording. The worker checks the live lease before
+sealing the spool and publishing the completed audio. The public filename stays
+`tts_job_<id>.<format>`. The output filesystem must support same-directory
+rename and hard links. A colliding file belonging to another output is never
+replaced.
+
+If catalog registration fails, keep the hidden `.tts-<digest>.ready` directory
+with the job until recovery or retirement. The digest binds it to the owner,
+job ID and UUID. Retry the original job to recover it. A dispatch marker without
+a sealed recording or a matching output remains terminal. History is still
+best effort and a replay of an existing output does not add another entry.

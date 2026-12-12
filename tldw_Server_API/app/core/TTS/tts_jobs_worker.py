@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import json
 import os
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -59,6 +60,8 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
 from tldw_Server_API.app.core.TTS.gateway_preflight import gateway_route_provenance
 from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSError, is_retryable_error
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.TTS.tts_job_output import SpeechLeaseLost, SpeechOutput, SpeechWriteError
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.utils import (
     build_tts_segments_payload,
@@ -520,10 +523,64 @@ def _build_voice_info(request: OpenAISpeechRequest, metadata: dict[str, Any]) ->
     return voice_info or None
 
 
-async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
-    if job.get("progress_message") == TTS_PROVIDER_DISPATCH_STARTED:
-        raise _tts_replay_blocked()
+def _write_failure() -> TTSJobError:
+    return TTSJobError("write_failed", retryable=False, failure_code="tts_output_persistence_failed")
 
+
+async def _publish_speech(
+    output: SpeechOutput,
+    jm: JobManager,
+    on_created: Callable[[int], None],
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Finish history even if the worker is cancelled while committing an output."""
+    def record(outcome: tuple[dict[str, Any] | None, bool]) -> None:
+        result, created = outcome
+        if created and result is not None:
+            on_created(result["output_id"])
+
+    try:
+        outcome = await await_owned_worker(
+            asyncio.to_thread(output.publish, jm, CollectionsDatabase.for_user, metadata),
+            on_cancel_result=record,
+        )
+    except SpeechLeaseLost:
+        failure = TTSJobError(
+            "TTS dispatch lease is no longer active", retryable=False, failure_code="tts_dispatch_lease_lost"
+        )
+    except Exception as exc:  # noqa: BLE001 - never leak storage or driver details to Jobs
+        logger.bind(error_type=type(exc).__name__).error("TTS jobs worker output persistence failed")
+        failure = _write_failure()
+    else:
+        result, _ = outcome
+        if result is None:
+            raise _tts_replay_blocked()
+        record(outcome)
+        return result
+    raise failure
+
+
+def _close_history(history_db: Any) -> None:
+    if history_db is not None:
+        try:
+            history_db.close_connection()
+        except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
+            logger.bind(error_type=type(exc).__name__).debug("TTS jobs worker failed to close history database")
+
+
+async def _already_dispatched(jm: JobManager, job: dict[str, Any]) -> bool:
+    """A retained acquisition snapshot can predate the durable dispatch marker."""
+    if job.get("progress_message") == TTS_PROVIDER_DISPATCH_STARTED:
+        return True
+    if not job.get("uuid"):
+        return False
+    current = await asyncio.to_thread(jm.get_job, int(job["id"]))
+    if not current or current.get("uuid") != job["uuid"] or str(current.get("owner_user_id")) != str(job["owner_user_id"]):
+        raise _tts_replay_blocked()
+    return current.get("progress_message") == TTS_PROVIDER_DISPATCH_STARTED
+
+
+async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
     raw_payload = job.get("payload")
     if raw_payload is None:
         payload: dict[str, Any] = {}
@@ -583,6 +640,21 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
         raise TTSJobError("invalid user_id", retryable=False) from None
     if owner_user_id <= 0:
         raise TTSJobError("invalid user_id", retryable=False)
+
+    output = SpeechOutput(job, user_id, request.response_format)
+    jm = JobManager()
+    request_id = str(job.get("request_id") or payload.get("request_id") or "")
+    if await _already_dispatched(jm, job):
+        def record_recovered(output_id: int) -> None:
+            _, history_db, record = _history_recorder(
+                request, user_id, provider_hint, output.job_id, request_id, asyncio.get_running_loop().time()
+            )
+            try:
+                record("success", output_id=output_id, artifact_ids=[f"output:{output_id}"])
+            finally:
+                _close_history(history_db)
+
+        return await _publish_speech(output, jm, record_recovered)
 
     credential_scope = (
         None
@@ -673,12 +745,133 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
             if has_base_url != credential_scope["trusted_base_url_requested"]:
                 raise _credential_scope_failure()
 
-    jm = JobManager()
     tts_service = await get_tts_service_v2()
-    job_id = int(job.get("id") or 0)
-    request_id = str(job.get("request_id") or payload.get("request_id") or "")
+    job_id = output.job_id
     start_ts = asyncio.get_event_loop().time()
 
+    history_enabled, history_db, _record_history = _history_recorder(
+        request, user_id, provider_hint, job_id, request_id, start_ts
+    )
+
+    def _emit_progress(percent: float, message: str, eta_seconds: float | None = None) -> None:
+        if job_id <= 0:
+            return
+        with contextlib.suppress(_TTS_JOBS_NONCRITICAL_EXCEPTIONS):
+            # Phase labels remain event-only so no stale worker can erase the
+            # durable provider-dispatch marker with an unfenced progress write.
+            jm.update_job_progress(job_id, progress_percent=percent)
+        try:
+            attrs = {"progress_percent": percent, "progress_message": message}
+            if eta_seconds is not None:
+                attrs["eta_seconds"] = max(0.0, float(eta_seconds))
+            emit_job_event("job.progress", job={"id": job_id}, attrs=attrs)
+        except _TTS_JOBS_NONCRITICAL_EXCEPTIONS:
+            pass
+
+    try:
+        _emit_progress(5.0, "tts_started")
+        if not _persist_tts_dispatch_marker(jm, job, job_id=job_id):
+            raise TTSJobError(
+                "TTS dispatch lease is no longer active",
+                retryable=False,
+                failure_code="tts_dispatch_lease_lost",
+            )
+        try:
+            speech_iter = tts_service.generate_speech(
+                request,
+                provider=provider_hint,
+                fallback=False,
+                provider_overrides=provider_overrides,
+                user_id=user_id_int,
+            )
+            credentials_marked_used = False
+            last_update = start_ts
+            expected_chars_per_sec = 15.0
+            try:
+                expected_chars_per_sec = float(
+                    (request.extra_params or {}).get("audio_expected_chars_per_sec", expected_chars_per_sec)
+                )
+            except _TTS_JOBS_NONCRITICAL_EXCEPTIONS:
+                expected_chars_per_sec = 15.0
+            expected_sec = max(1.0, len(request.input or "") / max(1.0, expected_chars_per_sec))
+            try:
+                async for chunk in speech_iter:
+                    if chunk:
+                        await output.write(chunk)
+                        if credential_resolution is not None and not credentials_marked_used:
+                            credentials_marked_used = True
+                            await _mark_tts_credentials_used(credential_resolution)
+                    now = asyncio.get_event_loop().time()
+                    if now - last_update >= 1.0:
+                        elapsed = now - start_ts
+                        percent = min(80.0, (elapsed / expected_sec) * 80.0)
+                        eta = max(0.0, expected_sec - elapsed)
+                        _emit_progress(percent, "tts_synthesizing", eta_seconds=eta)
+                        last_update = now
+            finally:
+                await _close_tts_speech_iter(speech_iter)
+        except SpeechWriteError:
+            safe_failure = _write_failure()
+        except TTSError as exc:
+            safe_failure = _bounded_tts_job_failure(exc)
+        except Exception as exc:  # noqa: BLE001 - adapter boundary is sanitized below
+            safe_failure = _bounded_tts_job_failure(exc)
+        else:
+            safe_failure = None
+        if safe_failure is not None:
+            if history_enabled:
+                _record_history("failed", error_message=str(safe_failure))
+            raise safe_failure
+
+        if not output.size:
+            if history_enabled:
+                _record_history("failed", error_message="empty_audio")
+            raise TTSJobError("empty_audio", retryable=False)
+
+        _emit_progress(85.0, "tts_synthesis_complete")
+        _emit_progress(92.0, "tts_writing_output")
+        request_metadata = getattr(request, "_tts_metadata", None)
+        if not isinstance(request_metadata, dict):
+            request_metadata = {}
+        route = gateway_route_provenance(
+            requested_backend=request.backend,
+            requested_model=request.model,
+            metadata=request_metadata,
+        )
+        metadata = {
+            "artifact_type": "tts_audio",
+            "provider": route.get("actual_backend", provider_hint),
+            "model": route.get("actual_model", request.model),
+            "voice": request_metadata.get("voice") or request.voice,
+            "format": request.response_format,
+            **route,
+        }
+        def record_created(output_id: int) -> None:
+            _record_history("success", output_id=output_id, artifact_ids=[f"output:{output_id}"])
+
+        try:
+            result = await _publish_speech(output, jm, record_created, metadata)
+        except TTSJobError:
+            if history_enabled:
+                _record_history("failed", error_message="write_failed")
+            raise
+
+        _emit_progress(100.0, "tts_completed", eta_seconds=0.0)
+        return result
+    finally:
+        _close_history(history_db)
+        await output.aclose()
+
+
+def _history_recorder(
+    request: OpenAISpeechRequest,
+    user_id: str,
+    provider_hint: str | None,
+    job_id: int,
+    request_id: str,
+    start_ts: float,
+) -> tuple[bool, Any, Any]:
+    """Prepare best-effort history only for the worker creating an output."""
     history_cfg = _tts_history_config()
     history_enabled = history_cfg.get("enabled", False)
     history_db: Any | None = _open_media_db_for_history(user_id) if history_enabled else None
@@ -787,151 +980,7 @@ async def _handle_tts_job(job: dict[str, Any]) -> dict[str, Any]:
                 request_id or "unknown",
             )
 
-    def _emit_progress(percent: float, message: str, eta_seconds: float | None = None) -> None:
-        if job_id <= 0:
-            return
-        with contextlib.suppress(_TTS_JOBS_NONCRITICAL_EXCEPTIONS):
-            # Phase labels remain event-only so no stale worker can erase the
-            # durable provider-dispatch marker with an unfenced progress write.
-            jm.update_job_progress(job_id, progress_percent=percent)
-        try:
-            attrs = {"progress_percent": percent, "progress_message": message}
-            if eta_seconds is not None:
-                attrs["eta_seconds"] = max(0.0, float(eta_seconds))
-            emit_job_event("job.progress", job={"id": job_id}, attrs=attrs)
-        except _TTS_JOBS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-    try:
-        _emit_progress(5.0, "tts_started")
-        if not _persist_tts_dispatch_marker(jm, job, job_id=job_id):
-            raise TTSJobError(
-                "TTS dispatch lease is no longer active",
-                retryable=False,
-                failure_code="tts_dispatch_lease_lost",
-            )
-        try:
-            speech_iter = tts_service.generate_speech(
-                request,
-                provider=provider_hint,
-                fallback=False,
-                provider_overrides=provider_overrides,
-                user_id=user_id_int,
-            )
-            audio_bytes = bytearray()
-            credentials_marked_used = False
-            last_update = start_ts
-            expected_chars_per_sec = 15.0
-            try:
-                expected_chars_per_sec = float(
-                    (request.extra_params or {}).get("audio_expected_chars_per_sec", expected_chars_per_sec)
-                )
-            except _TTS_JOBS_NONCRITICAL_EXCEPTIONS:
-                expected_chars_per_sec = 15.0
-            expected_sec = max(1.0, len(request.input or "") / max(1.0, expected_chars_per_sec))
-            try:
-                async for chunk in speech_iter:
-                    if chunk:
-                        audio_bytes.extend(chunk)
-                        if credential_resolution is not None and not credentials_marked_used:
-                            credentials_marked_used = True
-                            await _mark_tts_credentials_used(credential_resolution)
-                    now = asyncio.get_event_loop().time()
-                    if now - last_update >= 1.0:
-                        elapsed = now - start_ts
-                        percent = min(80.0, (elapsed / expected_sec) * 80.0)
-                        eta = max(0.0, expected_sec - elapsed)
-                        _emit_progress(percent, "tts_synthesizing", eta_seconds=eta)
-                        last_update = now
-            finally:
-                await _close_tts_speech_iter(speech_iter)
-        except TTSError as exc:
-            safe_failure = _bounded_tts_job_failure(exc)
-        except Exception as exc:  # noqa: BLE001 - adapter boundary is sanitized below
-            safe_failure = _bounded_tts_job_failure(exc)
-        else:
-            safe_failure = None
-        if safe_failure is not None:
-            if history_enabled:
-                _record_history("failed", error_message=str(safe_failure))
-            raise safe_failure
-
-        if not audio_bytes:
-            if history_enabled:
-                _record_history("failed", error_message="empty_audio")
-            raise TTSJobError("empty_audio", retryable=False)
-
-        _emit_progress(85.0, "tts_synthesis_complete")
-        filename = f"tts_job_{job.get('id')}.{request.response_format}"
-
-        _emit_progress(92.0, "tts_writing_output")
-        output_failure: TTSJobError | None = None
-        try:
-            outputs_dir = DatabasePaths.get_user_outputs_dir(user_id)
-            with CollectionsDatabase.for_user(user_id=user_id) as cdb:
-                safe_name = cdb.resolve_output_storage_path(filename)
-                output_path = outputs_dir / safe_name
-                output_path.write_bytes(bytes(audio_bytes))
-                request_metadata = getattr(request, "_tts_metadata", None)
-                if not isinstance(request_metadata, dict):
-                    request_metadata = {}
-                route = gateway_route_provenance(
-                    requested_backend=request.backend,
-                    requested_model=request.model,
-                    metadata=request_metadata,
-                )
-                metadata = {
-                    "artifact_type": "tts_audio",
-                    "provider": route.get("actual_backend", provider_hint),
-                    "model": route.get("actual_model", request.model),
-                    "voice": request_metadata.get("voice") or request.voice,
-                    "format": request.response_format,
-                    **route,
-                }
-                row = cdb.create_output_artifact(
-                    type_="tts_audio",
-                    title=f"TTS Job {job.get('id')}",
-                    format_=request.response_format,
-                    storage_path=safe_name,
-                    metadata_json=json.dumps(metadata),
-                    job_id=int(job.get("id")),
-                )
-        except Exception as exc:  # noqa: BLE001 - persistence boundary is sanitized below
-            logger.bind(error_type=type(exc).__name__).error(
-                "TTS jobs worker output persistence failed"
-            )
-            if history_enabled:
-                _record_history("failed", error_message="write_failed")
-            output_failure = TTSJobError(
-                "write_failed",
-                retryable=False,
-                failure_code="tts_output_persistence_failed",
-            )
-        if output_failure is not None:
-            raise output_failure
-
-        if history_enabled:
-            artifact_ids: list[Any] | None = None
-            if getattr(row, "id", None) is not None:
-                artifact_ids = [f"output:{int(row.id)}"]
-            _record_history("success", output_id=row.id, artifact_ids=artifact_ids)
-
-        _emit_progress(100.0, "tts_completed", eta_seconds=0.0)
-        return {
-            "output_id": row.id,
-            "storage_path": row.storage_path,
-            "format": row.format,
-            "bytes": len(audio_bytes),
-            **route,
-        }
-    finally:
-        if history_db is not None:
-            try:
-                history_db.close_connection()
-            except Exception as exc:  # noqa: BLE001 - history is explicitly noncritical
-                logger.bind(error_type=type(exc).__name__).debug(
-                    "TTS jobs worker failed to close history database"
-                )
+    return history_enabled, history_db, _record_history
 
 
 async def run_tts_jobs_worker(stop_event: asyncio.Event | None = None) -> None:

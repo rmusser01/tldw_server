@@ -54,6 +54,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.TTS.adapter_registry import TTSProvider
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConverter
 from tldw_Server_API.app.core.TTS.gateway_preflight import gateway_route_provenance
+from tldw_Server_API.app.core.TTS.tts_job_output import AudioSpool, SpeechWriteError
 from tldw_Server_API.app.core.TTS.tts_request_resolution import normalize_tts_provider as normalize_tts_provider_name
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
@@ -1144,7 +1145,9 @@ async def _generate_tts_audio(
     speed: float | None,
     response_format: str,
     user_id: int | None,
+    spool: AudioSpool | None = None,
 ) -> tuple[bytes, dict | None, dict[str, Any]]:
+    """Send chapters directly to their spool. Preserve bytes for direct callers without one."""
     if backend:
         provider_hint = None
         resolved_model = str(model or "")
@@ -1175,9 +1178,13 @@ async def _generate_tts_audio(
         fallback=not bool(backend),
         user_id=user_id,
     )
-    chunks = b""
-    async for chunk in audio_iter:
-        chunks += chunk
+    chunks: list[bytes] = []
+    async with contextlib.aclosing(audio_iter):
+        async for chunk in audio_iter:
+            if spool is None:
+                chunks.append(chunk)
+            else:
+                await spool.write(chunk)
     metadata = getattr(request, "_tts_metadata", None)
     alignment = metadata.get("alignment") if isinstance(metadata, dict) else None
     route = gateway_route_provenance(
@@ -1185,7 +1192,28 @@ async def _generate_tts_audio(
         requested_model=resolved_model,
         metadata=metadata,
     )
-    return chunks, alignment, route
+    return b"".join(chunks), alignment, route
+
+
+async def _write_tts_segment(segment_path: Path, **options: Any) -> tuple[dict | None, dict[str, Any]]:
+    """Publish a complete segment only after all audio and final metadata have arrived."""
+    try:
+        async with AudioSpool(segment_path.parent) as spool:
+            generated = await _generate_tts_audio(spool=spool, **options)
+            # Older synthesizers return complete audio, sometimes without routing metadata.
+            if len(generated) == 3:
+                data, alignment, route = generated
+            else:
+                data, alignment = generated
+                route = {}
+            if data:
+                await spool.write(data)
+            if not spool.size:
+                raise AudiobookJobError("empty_audio", retryable=True)
+            await spool.publish_segment(segment_path)
+            return alignment, route
+    except SpeechWriteError as exc:
+        raise AudiobookJobError("write_failed", retryable=True) from exc
 
 
 def _merge_route_metadata(current: dict[str, Any], update: dict[str, Any]) -> None:
@@ -1514,7 +1542,13 @@ async def process_audiobook_job(
                 for seg_idx, segment in enumerate(segments):
                     if base_format not in SUPPORTED_TTS_FORMATS:
                         raise AudiobookJobError("unsupported_base_format", retryable=False)
-                    generated = await _generate_tts_audio(
+                    if len(segments) == 1:
+                        segment_path = base_path
+                    else:
+                        segment_filename = f"{chapter_prefix}_seg{seg_idx + 1}.{base_format}"
+                        segment_path = temp_outputs_dir / segment_filename
+                    seg_alignment, segment_route = await _write_tts_segment(
+                        segment_path,
                         text=segment.text,
                         model=item_tts_model,
                         provider=item_tts_provider,
@@ -1525,21 +1559,10 @@ async def process_audiobook_job(
                         response_format=base_format,
                         user_id=user_id,
                     )
-                    if len(generated) == 3:
-                        seg_audio_bytes, seg_alignment, segment_route = generated
-                    else:
-                        seg_audio_bytes, seg_alignment = generated
-                        segment_route = {}
                     if segment_route:
                         _merge_route_metadata(chapter_route, segment_route)
                     if not alignment_supported:
                         seg_alignment = None
-                    if len(segments) == 1:
-                        segment_path = base_path
-                    else:
-                        segment_filename = f"{chapter_prefix}_seg{seg_idx + 1}.{base_format}"
-                        segment_path = temp_outputs_dir / segment_filename
-                    await asyncio.to_thread(segment_path.write_bytes, seg_audio_bytes)
                     segment_paths.append(segment_path)
                     segment_offsets.append(segment.start_offset)
                     segment_alignments.append(seg_alignment)
