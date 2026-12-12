@@ -12,6 +12,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import KeywordsRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_search_cursor import (
     decode_email_cursor,
     email_cursor_scope,
@@ -198,6 +199,50 @@ def _email_like_clause(self, column_sql: str) -> str:
     )
 
 
+def _media_search_predicates(
+    db: Any,
+    tenant: str,
+    include_deleted: bool,
+    date_range: dict[str, datetime] | None,
+    required: list[str] | None,
+    excluded: list[str] | None,
+) -> tuple[list[str], list[Any]]:
+    """Apply media filters independently of the email query's OR groups."""
+    clauses = ["em.tenant_id = ?"]
+    params: list[Any] = [tenant]
+    if not include_deleted:
+        if db.backend_type == BackendType.POSTGRESQL:
+            clauses.extend(("COALESCE(m.deleted, FALSE) = FALSE", "COALESCE(m.is_trash, FALSE) = FALSE"))
+        else:
+            clauses.extend(("COALESCE(m.deleted, 0) = 0", "COALESCE(m.is_trash, 0) = 0"))
+    if date_range:
+        for key, predicate in (("start_date", "m.ingestion_date >= ?"), ("end_date", "m.ingestion_date <= ?")):
+            if key in date_range:
+                clauses.append(predicate)
+                params.append(date_range[key].isoformat())
+    if required or excluded:
+        filters, values = KeywordsRepository(db).filter_clauses(required, excluded)
+        clauses.extend(filters)
+        params.extend(values)
+    return clauses, params
+
+
+def _media_search_order(sort_by: str | None, cursor: str | None, backend: BackendType) -> str:
+    """Keep native email ordering unless the media caller selects a supported sort."""
+    if cursor is not None:
+        return " ORDER BY em.internal_date DESC NULLS LAST, em.id DESC "
+    if sort_by in ("title_asc", "title_desc"):
+        title = "LOWER(m.title)" if backend == BackendType.POSTGRESQL else "m.title COLLATE NOCASE"
+        direction = "ASC" if sort_by == "title_asc" else "DESC"
+        return f" ORDER BY {title} {direction}, m.id {direction}, em.id {direction} "
+    return {
+        "date_desc": " ORDER BY m.ingestion_date DESC, m.last_modified DESC, m.id DESC, em.id DESC ",
+        "date_asc": " ORDER BY m.ingestion_date ASC, m.last_modified ASC, m.id ASC, em.id ASC ",
+        "last_modified_asc": " ORDER BY m.last_modified ASC, m.id ASC, em.id ASC ",
+        "last_modified_desc": " ORDER BY m.last_modified DESC, m.id DESC, em.id DESC ",
+    }.get(sort_by or "", " ORDER BY em.internal_date DESC, em.id DESC ")
+
+
 def search_email_messages(
     self,
     *,
@@ -207,6 +252,10 @@ def search_email_messages(
     limit: int = 50,
     offset: int = 0,
     cursor: str | None = None,
+    date_range: dict[str, datetime] | None = None,
+    must_have_keywords: list[str] | None = None,
+    must_not_have_keywords: list[str] | None = None,
+    sort_by: str | None = None,
 ) -> tuple[list[dict[str, Any]], int] | tuple[list[dict[str, Any]], int, str | None]:
     """Search emails; omitted cursor returns (rows, total), otherwise adds next_cursor.
 
@@ -247,23 +296,12 @@ def search_email_messages(
             position = (date, message_id)
         parsed_groups = _parse_email_operator_query(self, query, as_of=as_of)
 
-        where_clauses = ["em.tenant_id = ?"]
-        if not include_deleted:
-            if self.backend_type == BackendType.POSTGRESQL:
-                where_clauses.extend(
-                    [
-                        "COALESCE(m.deleted, FALSE) = FALSE",
-                        "COALESCE(m.is_trash, FALSE) = FALSE",
-                    ]
-                )
-            else:
-                where_clauses.extend(
-                    [
-                        "COALESCE(m.deleted, 0) = 0",
-                        "COALESCE(m.is_trash, 0) = 0",
-                    ]
-                )
-        where_params: list[Any] = [resolved_tenant]
+        if cursor is not None and (date_range or must_have_keywords or must_not_have_keywords or sort_by):
+            raise InputError("Email cursor pagination does not support media search filters.")
+        where_clauses, where_params = _media_search_predicates(
+            self, resolved_tenant, include_deleted, date_range, must_have_keywords, must_not_have_keywords,
+        )
+        predicate_params = len(where_params)
 
         group_sql_clauses: list[str] = []
         count_group_sql_clauses: list[str] = []
@@ -447,9 +485,7 @@ def search_email_messages(
                     " AND (em.internal_date < ? OR (em.internal_date = ? AND em.id < ?) OR em.internal_date IS NULL)"
                 )
                 page_params.extend([date, date, message_id])
-        ordering = " ORDER BY em.internal_date DESC, em.id DESC "
-        if cursor is not None:
-            ordering = " ORDER BY em.internal_date DESC NULLS LAST, em.id DESC "
+        ordering = _media_search_order(sort_by, cursor, self.backend_type)
 
         with self.read_transaction() as conn:
             if self.backend_type == BackendType.POSTGRESQL:
@@ -473,7 +509,7 @@ def search_email_messages(
                 # composite primary key proves this within the same snapshot.
                 matched_labels = self._fetchone_with_connection(
                     conn, "SELECT COUNT(*) AS n FROM email_labels el WHERE el.tenant_id = ? "  # nosec B608 - fixed columns; values bound
-                    f"AND ({label_text_clause})", tuple(where_params[1:]),
+                    f"AND ({label_text_clause})", tuple(where_params[predicate_params:]),
                 )
                 if int((matched_labels or {}).get("n", 0)) > 1:
                     count_select = "SELECT COUNT(DISTINCT em.id) AS total"
