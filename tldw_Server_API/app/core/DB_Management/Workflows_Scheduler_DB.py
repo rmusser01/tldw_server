@@ -450,9 +450,16 @@ class WorkflowsSchedulerDB:
                 )
         return (getattr(res, "rowcount", 0) or 0) > 0
 
-    def get_schedule(self, id: str) -> WorkflowSchedule | None:
+    def _read_schedules(self, sql: str, params: tuple[Any, ...]) -> QueryResult:
+        """Read a single SQLite snapshot without reserving the WAL writer slot."""
+        if self.backend.config.backend_type == BackendType.SQLITE:
+            return self.backend.execute(sql, params)
+        # Preserve PostgreSQL's transaction-scoped checkout and cleanup.
         with self.backend.transaction() as conn:
-            res = self.backend.execute("SELECT * FROM workflow_schedules WHERE id = ?", (id,), connection=conn)
+            return self.backend.execute(sql, params, connection=conn)
+
+    def get_schedule(self, id: str) -> WorkflowSchedule | None:
+        res = self._read_schedules("SELECT * FROM workflow_schedules WHERE id = ?", (id,))
         rows = self._rows(res)
         if not rows:
             return None
@@ -492,8 +499,7 @@ class WorkflowsSchedulerDB:
         sql += " LIMIT ? OFFSET ?"
         # Both drivers bind OFFSET as a signed 64-bit integer.
         params.extend([limit, min(offset, 2**63 - 1)])
-        with self.backend.transaction() as conn:
-            res = self.backend.execute(sql, tuple(params), connection=conn)
+        res = self._read_schedules(sql, tuple(params))
         out: list[WorkflowSchedule] = []
         for r in self._rows(res):
             out.append(
@@ -526,8 +532,7 @@ class WorkflowsSchedulerDB:
             params.append(user_id)
         sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
-        with self.backend.transaction() as conn:
-            res = self.backend.execute(sql, tuple(params), connection=conn)
+        res = self._read_schedules(sql, tuple(params))
         out: list[WorkflowSchedule] = []
         for r in self._rows(res):
             out.append(
