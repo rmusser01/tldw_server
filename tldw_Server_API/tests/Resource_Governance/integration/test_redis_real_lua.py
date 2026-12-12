@@ -241,3 +241,24 @@ async def test_real_redis_requests_retry_after_monotonic(real_redis, rg_unique_n
     d3, _ = await rg.reserve(req)
     ra2 = int(d3.retry_after or 0)
     assert 0 <= ra2 <= ra1
+
+
+@pytest.mark.asyncio
+async def test_real_redis_retries_across_workers_share_one_charge(real_redis, rg_unique_ns):
+    class Policy:
+        def get_policy(self, policy_id):
+            return {"requests": {"rpm": 3}, "scopes": ["user"]}
+
+    clients = [RedisResourceGovernor(policy_loader=Policy(), ns=rg_unique_ns) for _ in range(4)]
+    request = RGRequest(entity="user:1", categories={"requests": {"units": 1}}, tags={"policy_id": "op"})
+    results = await asyncio.gather(*(gov.reserve(request, op_id="retry") for gov in clients))
+    assert results[0][0].allowed and results[0][1]
+    assert all(result == results[0] for result in results)
+    redis = await clients[0]._client_get()
+    assert await redis.zcard(f"{rg_unique_ns}:win:op:requests:user:1") == 1
+    other = RGRequest(entity="user:2", categories=request.categories, tags=request.tags)
+    _, handle = await clients[1].reserve(other, op_id="retry")
+    assert handle and handle != results[0][1]
+    changed = RGRequest(entity="user:1", categories={"requests": {"units": 2}}, tags=request.tags)
+    with pytest.raises(ValueError, match="different"):
+        await clients[2].reserve(changed, op_id="retry")

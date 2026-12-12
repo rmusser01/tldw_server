@@ -9,6 +9,8 @@ import math
 import os
 import time
 import uuid
+import weakref
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -21,6 +23,7 @@ from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
 from .daily_caps import check_daily_cap, consume_daily_cap
 from .governor import _EVICT_BATCH, _EVICT_INTERVAL_SEC, MemoryResourceGovernor, ResourceGovernor, RGDecision, RGRequest
 from .metrics_rg import _labels, ensure_rg_metrics_registered, rg_metrics_entity_label_enabled
+from .operation_replay import callback_key, check_replay, reservation_identity
 from .policy_eval import (
     clamp_token_units,
     effective_policy,
@@ -218,7 +221,7 @@ class RedisResourceGovernor(ResourceGovernor):
       - For requests: uses ZSET per (policy/category/scope/entity) with window=60s.
       - For tokens: uses fixed-window INCRBY + TTL of 60s as initial implementation.
       - Concurrency: per-lease ZSET storing expiry timestamps; purge on access.
-      - Idempotency: stored as 'rg:op:{op_id}' → JSON with {type, handle_id} and TTL.
+      - Idempotency: phase-scoped, hashed operation keys with expiring JSON receipts.
       - Handles: stored as 'rg:handle:{handle_id}' → JSON with policy/entity/categories/exp.
     """
 
@@ -272,6 +275,7 @@ class RedisResourceGovernor(ResourceGovernor):
         self._last_evict = self._time()
         # Handles issued by fallback-to-memory reserve paths
         self._fallback_handles: set[str] = set()
+        self._local_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         ensure_rg_metrics_registered()
         # Pin a metrics registry reference at construction time to avoid
         # writing to a different registry instance if modules reload in tests.
@@ -581,10 +585,6 @@ class RedisResourceGovernor(ResourceGovernor):
             s, v = entity.split(":", 1)
             return s.strip() or "entity", v.strip()
         return "entity", entity
-
-    @staticmethod
-    def _op_key(phase: str, op_id: str) -> str:
-        return f"{phase}:{op_id}"
 
     def _scope_pairs(self, policy: dict[str, Any], entity_scope: str, entity_value: str) -> list[tuple[str, str]]:
         return scope_pairs(policy, entity_scope, entity_value)
@@ -1358,11 +1358,57 @@ class RedisResourceGovernor(ResourceGovernor):
             return RGDecision(allowed=True, retry_after=None, details={"policy_id": policy_id, "categories": {}})
 
     async def reserve(self, req: RGRequest, op_id: str | None = None) -> tuple[RGDecision, str | None]:
+        """Serialize a logical retry across workers before checking any admission guards."""
+        if not op_id:
+            return await self._reserve_once(req, op_id)
+        scope, fingerprint = reservation_identity(req, op_id)
+        key = self._keys.op(scope)
+        client = await self._client_get()
+        async with self._operation_lock(client, key):
+            previous = None
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                previous = await client.get(key)
+            if previous:
+                record = json.loads(previous)
+                check_replay(record["fingerprint"], fingerprint)
+                return RGDecision(**record["decision"]), record["handle_id"]
+
+            decision, handle_id = await self._reserve_once(req, op_id)
+            if handle_id not in self._fallback_handles:
+                record = {"fingerprint": fingerprint, "decision": decision.__dict__, "handle_id": handle_id}
+                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                    await client.set(key, json.dumps(record), ex=86400)
+            return decision, handle_id
+
+    @contextlib.asynccontextmanager
+    async def _operation_lock(self, client: Any, key: str) -> AsyncIterator[None]:
+        """Constrain concurrent retries to one admission, including on the local test backend."""
+        lock = None
+        if callable(getattr(client, "lock", None)):
+            try:
+                lock = client.lock(key + ":lock", timeout=120, blocking_timeout=5, sleep=0.01, thread_local=False)
+                acquired = await lock.acquire()
+            except _RG_NONCRITICAL_EXCEPTIONS:
+                # Admission itself handles Redis unavailability according to the configured fail mode.
+                lock = None
+            else:
+                if not acquired:
+                    raise TimeoutError("resource operation still in progress")
+        if lock is None:
+            async with self._local_locks.setdefault(key, asyncio.Lock()):
+                yield
+            return
+        try:
+            yield
+        finally:
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                await lock.release()
+
+    async def _reserve_once(self, req: RGRequest, op_id: str | None) -> tuple[RGDecision, str | None]:
         # Use native logic for both real Redis and in-memory stub.
         self._maybe_evict_idle(self._time())
         client = await self._client_get()
         policy_id = req.tags.get("policy_id") or "default"
-        reserve_op_key = self._op_key("reserve", op_id) if op_id else None
         # Best-effort, test-only cleanup of prior window state when FakeTime≈0
         try:
             now0 = self._time()
@@ -1451,10 +1497,6 @@ class RedisResourceGovernor(ResourceGovernor):
                                     )
                                 except _RG_NONCRITICAL_EXCEPTIONS:
                                     pass
-                            # Persist idempotency record if requested
-                            if reserve_op_key:
-                                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                                    await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": decision_e.__dict__, "handle_id": None}), ex=86400)
                             return decision_e, None
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 logger.debug(
@@ -1533,22 +1575,10 @@ class RedisResourceGovernor(ResourceGovernor):
                                 )
                     except _RG_NONCRITICAL_EXCEPTIONS:
                         pass
-                # Persist idempotency record if requested
-                if reserve_op_key:
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                        await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": decision_e.__dict__, "handle_id": None}), ex=86400)
                 return decision_e, None
         except _RG_NONCRITICAL_EXCEPTIONS:
             # best-effort guard; fall through to normal path
             pass
-        if reserve_op_key:
-            try:
-                prev = await client.get(self._keys.op(reserve_op_key))
-                if prev:
-                    rec = json.loads(prev)
-                    return RGDecision(**rec["decision"]), rec.get("handle_id")
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                pass
 
         # Best-effort pre-reserve purge of expired leases for this policy to make
         # unique ns/policy deletions effective in tests.
@@ -1632,9 +1662,6 @@ class RedisResourceGovernor(ResourceGovernor):
                             continue
                 except _RG_NONCRITICAL_EXCEPTIONS:
                     pass
-            if reserve_op_key:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": dec.__dict__, "handle_id": None}), ex=86400)
             return dec, None
 
         # If any concurrency category (streams/jobs) is denied, short-circuit and
@@ -1647,13 +1674,6 @@ class RedisResourceGovernor(ResourceGovernor):
                 for name, info in cats_cc.items()
             )
             if has_concurrency_denial and any(cat in ("streams", "jobs") for cat in req.categories):
-                if reserve_op_key:
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                        await client.set(
-                            self._keys.op(reserve_op_key),
-                            json.dumps({"type": "reserve", "decision": dec.__dict__, "handle_id": None}),
-                            ex=86400,
-                        )
                 return dec, None
         except _RG_NONCRITICAL_EXCEPTIONS:
             # Never fail reserve due to diagnostics around concurrency categories.
@@ -1686,9 +1706,6 @@ class RedisResourceGovernor(ResourceGovernor):
                     "categories": {k: int((v or {}).get("units") or 0) for k, v in req.categories.items()},
                     "members": {},
                 }
-                if reserve_op_key:
-                    with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                        await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": dec.__dict__, "handle_id": handle_id}), ex=86400)
                 return dec, handle_id
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
@@ -1816,9 +1833,6 @@ class RedisResourceGovernor(ResourceGovernor):
                         else:
                             per_category[category] = {"allowed": True, "retry_after": 0}
                     denial_decision = RGDecision(allowed=False, retry_after=int(denial_retry_after or 1), details={"policy_id": policy_id, "categories": per_category})
-                    if reserve_op_key:
-                        with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                            await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": denial_decision.__dict__, "handle_id": None}), ex=86400)
                     return denial_decision, None
                 # Perform additions now using Redis ZSETs on the stub client
                 for category, cfg in req.categories.items():
@@ -1962,9 +1976,6 @@ class RedisResourceGovernor(ResourceGovernor):
                             )
                 except _RG_NONCRITICAL_EXCEPTIONS:
                     pass
-            if reserve_op_key:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": denial_decision.__dict__, "handle_id": None}), ex=86400)
             return denial_decision, None
 
         # Concurrency: acquire leases atomically after rate counters. If a
@@ -2108,9 +2119,6 @@ class RedisResourceGovernor(ResourceGovernor):
                 retry_after=int(failed_info.get("retry_after") or 1),
                 details={"policy_id": policy_id, "categories": per_category},
             )
-            if reserve_op_key:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": denial_decision.__dict__, "handle_id": None}), ex=86400)
             return denial_decision, None
 
         for cat, scopes in concurrency_members.items():
@@ -2139,9 +2147,6 @@ class RedisResourceGovernor(ResourceGovernor):
                             for mem in mems:
                                 bucket.pop(mem, None)
                     await self._zrem_members(key=key, members=mems)
-            if reserve_op_key:
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": daily_denial.__dict__, "handle_id": None}), ex=86400)
             return daily_denial, None
 
         # Persist handle
@@ -2234,9 +2239,6 @@ class RedisResourceGovernor(ResourceGovernor):
             "members": {cat: {f"{sc}:{ev}": mems for (sc, ev), mems in scopes.items()} for cat, scopes in added_members.items()},
         }
 
-        if reserve_op_key:
-            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                await client.set(self._keys.op(reserve_op_key), json.dumps({"type": "reserve", "decision": dec.__dict__, "handle_id": handle_id}), ex=86400)
         return dec, handle_id
 
     async def commit(self, handle_id: str, actuals: dict[str, int] | None = None, op_id: str | None = None) -> None:
@@ -2250,7 +2252,7 @@ class RedisResourceGovernor(ResourceGovernor):
             return
         # Use native logic for both real Redis and in-memory stub.
         client = await self._client_get()
-        commit_op_key = self._op_key("commit", op_id) if op_id else None
+        commit_op_key = callback_key("commit", handle_id, op_id) if op_id else None
         if commit_op_key:
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 prev = await client.get(self._keys.op(commit_op_key))
@@ -2425,7 +2427,7 @@ class RedisResourceGovernor(ResourceGovernor):
             return
         # Use native logic for both real Redis and in-memory stub.
         client = await self._client_get()
-        refund_op_key = self._op_key("refund", op_id) if op_id else None
+        refund_op_key = callback_key("refund", handle_id, op_id) if op_id else None
         if refund_op_key:
             with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
                 prev = await client.get(self._keys.op(refund_op_key))
