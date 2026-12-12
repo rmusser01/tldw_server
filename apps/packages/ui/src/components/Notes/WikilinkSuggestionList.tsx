@@ -42,7 +42,8 @@ const caretLineRect = (editor: HTMLElement): { top: number; bottom: number } | n
   const selection = editor.ownerDocument.getSelection()
   if (!selection?.rangeCount || !editor.contains(selection.anchorNode)) return null
   const range = selection.getRangeAt(0)
-  const caret = range.getClientRects()[0] ?? range.getBoundingClientRect()
+  // jsdom ranges have no geometry; the list then keeps its bottom fallback.
+  const caret = range.getClientRects?.()[0] ?? range.getBoundingClientRect?.()
   return caret && caret.height > 0 ? { top: caret.top, bottom: caret.bottom } : null
 }
 
