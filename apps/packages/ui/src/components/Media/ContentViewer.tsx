@@ -165,6 +165,17 @@ const parseTimestampToSeconds = (timestamp: string): number | null => {
 
 type InspectorTabKey = 'info' | 'claims' | 'intel' | 'versions'
 
+// Find matches in rendered views are painted with the CSS Custom Highlight API
+// (useTranscriptDisplay). Turbopack's CSS parser rejects ::highlight() and drops
+// the whole stylesheet, so these rules ship inline. Colours match the PDF
+// matches; the active match is also underlined so it doesn't rely on colour.
+const FIND_HIGHLIGHT_CSS = `
+::highlight(media-find) { background-color: rgba(255, 255, 0, 0.4); }
+::highlight(media-find-active) { background-color: rgba(255, 165, 0, 0.6); text-decoration: underline 2px; }
+.dark ::highlight(media-find) { background-color: rgba(255, 220, 50, 0.35); }
+.dark ::highlight(media-find-active) { background-color: rgba(255, 180, 50, 0.5); }
+`
+
 export const shouldShowMediaDeveloperTools = (
   env: Record<string, unknown> | null | undefined
 ): boolean => {
@@ -1211,7 +1222,8 @@ export function ContentViewer({
           </div>
 
           {/* Main Content */}
-          <div className="bg-surface border border-border rounded-lg mb-2 overflow-hidden">
+          {/* overflow-clip, not hidden: hidden would make this card the find bar's sticky container */}
+          <div className="bg-surface border border-border rounded-lg mb-2 overflow-clip">
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-surface2">
               <button
                 type="button"
@@ -1392,9 +1404,10 @@ export function ContentViewer({
             </div>
             {!collapsedSections.content && (
               <div className="p-3 bg-surface animate-in fade-in slide-in-from-top-1 duration-150">
+                {transcript.findBarOpen && <style>{FIND_HIGHLIGHT_CSS}</style>}
                 {transcript.findBarOpen && (
                   <div
-                    className="mb-3 rounded-md border border-border bg-surface2 px-2 py-1.5"
+                    className="sticky top-0 z-10 mb-3 rounded-md border border-border bg-surface2 px-2 py-1.5"
                     data-testid="content-find-bar"
                   >
                     <div className="flex flex-wrap items-center gap-2">
@@ -1428,6 +1441,8 @@ export function ContentViewer({
                       />
                       <span
                         className="whitespace-nowrap text-[11px] text-text-muted"
+                        aria-live="polite"
+                        aria-atomic="true"
                         data-testid="content-find-count"
                       >
                         {transcript.findMatchCount > 0 && transcript.activeFindMatchIndex >= 0
@@ -1681,6 +1696,7 @@ export function ContentViewer({
                   ) : rendering.effectiveRenderMode === 'html' ? (
                     rendering.displayContent ? (
                       <div
+                        ref={transcript.richFindRootRef}
                         className={`${rendering.richTextTypographyClass} break-words dark:prose-invert max-w-prose prose-p:leading-relaxed`}
                         dangerouslySetInnerHTML={{
                           __html: rendering.sanitizedRichContent
@@ -1694,7 +1710,7 @@ export function ContentViewer({
                       </p>
                     )
                   ) : (
-                    <div className="max-w-prose">
+                    <div ref={transcript.richFindRootRef} className="max-w-prose">
                       <Suspense
                         fallback={
                           <div
