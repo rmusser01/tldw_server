@@ -184,7 +184,8 @@ Notes:
 
 ### Retention and Redaction Policy
 
-- REST transcription resolves an effective STT policy before persistence and response emission.
+- REST transcription resolves policy before starting a transcription job or retaining audio. If the server cannot read organization membership or policy settings, retry the request after HTTP 503.
+- A policy lookup outage on `/audio/stream/transcribe` or `/audio/chat/stream` sends an error with code `stt_policy_unavailable` and closes the socket with code 1013. Reconnect when the service recovers. A successful lookup with no organization override uses the global defaults.
 - In multi-user mode, effective policy is `org override -> global STT defaults`.
 - In single-user mode, only the global STT defaults apply.
 - Request-level overrides may only be stricter than the effective policy:
@@ -427,7 +428,7 @@ When the quota backing store is unavailable, the server allows a bounded amount 
 Use these to build dashboards/alerts on fail-open frequency and potential quota-store outages.
 
   - Metadata fields (`segment_id`, `segment_start`, `segment_end`, `chunk_start`, `chunk_end`, `overlap`) allow clients to align transcripts on a timeline or build diarization overlays.
-  - WS final/full transcript frames follow the same effective redaction policy as REST responses. Partial frames are only allowed to bypass redaction when the effective policy explicitly permits unredacted partials.
+  - WebSocket `final`, `transcription` and `full_transcript` events use the same redaction policy as REST. The unredacted partials option applies only to interim `partial` text. Timed segment text remains subject to policy even when a frame lacks top-level text.
 
 #### WS Protocol Contract
 
