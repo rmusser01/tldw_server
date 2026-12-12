@@ -1330,6 +1330,10 @@ class KokoroAdapter(TTSAdapter):
         files fall back to the known English voice list. Rebuilt on every call.
         """
         path = self.voices_json
+        if not self.use_onnx and self.voice_dir and os.path.isdir(self.voice_dir):
+            # Match the directory used by the PyTorch loader, even if the
+            # shared configuration also points at an ONNX bundle.
+            path = self.voice_dir
         static_ids = set(self.VOICES.keys())
         dyn: list[VoiceInfo] = []
         found: set[str] = set()

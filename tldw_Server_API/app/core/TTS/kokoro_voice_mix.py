@@ -13,6 +13,7 @@ import math
 import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, TypeVar
 
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidInputError
@@ -70,8 +71,11 @@ def parse_recipe(recipe: str, known_voice_ids: Collection[str] | None = None) ->
 
 def format_recipe(terms: Sequence[MixTerm]) -> str:
     """Render terms back to recipe syntax, omitting weights equal to 1."""
+    # Fixed decimal notation keeps the float's round-trip precision without
+    # introducing exponents, which are outside the recipe grammar.
     return "+".join(
-        t.voice_id if t.weight == 1 else f"{t.voice_id}({t.weight:g})" for t in terms
+        t.voice_id if t.weight == 1 else f"{t.voice_id}({Decimal(str(t.weight)):f})"
+        for t in terms
     )
 
 
@@ -97,15 +101,21 @@ def describe_kokoro_voice(voice_id: str) -> dict[str, str]:
     }
 
 
-MIX_WEIGHT_MAX = 100.0  # keeps format_recipe's "{w:g}" out of exponent form
+MIX_WEIGHT_MAX = 100.0
 MIX_SPEED_MIN = 0.5
 MIX_SPEED_MAX = 2.0
 
 
 def _finite_number(value: Any, label: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a finite number")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{label} must be a finite number")
+    return number
 
 
 def normalize_voice_mix_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -130,7 +140,7 @@ def normalize_voice_mix_config(config: dict[str, Any]) -> dict[str, Any]:
         voices.append({"id": voice_id, "weight": weight})
     try:  # reuse the recipe rules: known voice, no duplicates
         parse_recipe(
-            "+".join(f"{v['id']}({v['weight']:g})" for v in voices), KOKORO_ENGLISH_VOICES
+            format_recipe([MixTerm(v["id"], v["weight"]) for v in voices]), KOKORO_ENGLISH_VOICES
         )
     except TTSInvalidInputError as exc:
         raise ValueError(str(exc)) from exc

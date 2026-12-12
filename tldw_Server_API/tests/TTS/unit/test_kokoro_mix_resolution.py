@@ -111,3 +111,14 @@ async def test_missing_user_db_is_uniform_not_found_and_starters_only(tmp_path, 
         await resolve_mix_voice("mix:abc", 5)
     assert all(e["starter"] for e in mix_catalog_entries(5, {"af_nicole", "af_aoede"}))
     assert not path.exists()
+
+
+async def test_resolved_single_voice_preserves_small_weight(db_with_mix) -> None:
+    """Saved single-voice recipes must still match the decimal recipe grammar."""
+    db, _ = db_with_mix
+    preset = db.create_audio_preset(
+        user_id="1", kind="voice_mix", name="Quiet",
+        config={"voices": [{"id": "af_nicole", "weight": 0.00001}]},
+        capability_assumptions={},
+    )
+    assert await resolve_mix_voice(f"mix:{preset['id']}", 1) == "af_nicole(0.00001)"

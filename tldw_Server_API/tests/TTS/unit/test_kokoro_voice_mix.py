@@ -8,6 +8,7 @@ from tldw_Server_API.app.core.TTS.kokoro_voice_mix import (
     describe_kokoro_voice,
     format_recipe,
     is_recipe,
+    normalize_voice_mix_config,
     parse_recipe,
 )
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidInputError
@@ -58,3 +59,23 @@ def test_describe_kokoro_voice_and_english_list():
     assert describe_kokoro_voice("bf_lily") == {
         "name": "Lily", "gender": "female", "language": "en-gb", "description": "British female voice"}
     assert len(KOKORO_ENGLISH_VOICES) == 28 and "am_santa" in KOKORO_ENGLISH_VOICES
+
+
+@pytest.mark.parametrize("weight", [0.00001, 0.123456789, 5e-324, 100.0])
+def test_saved_weight_round_trip(weight: float) -> None:
+    """The recipe must preserve both tiny and high-precision saved weights."""
+    voices = [{"id": "af_bella", "weight": weight}, {"id": "af_sky", "weight": 1}]
+    normalized = normalize_voice_mix_config({"voices": voices})
+    terms = [MixTerm(item["id"], item["weight"]) for item in normalized["voices"]]
+    assert parse_recipe(format_recipe(terms)) == [MixTerm("af_bella", weight), MixTerm("af_sky", 1)]
+
+
+@pytest.mark.parametrize("field", ["speed", "weight"])
+def test_oversized_integer_is_validation_error(field: str) -> None:
+    """A JSON integer outside float range must not escape preset validation."""
+    voice = {"id": "af_bella"}
+    config = {"voices": [voice]}
+    target = voice if field == "weight" else config
+    target[field] = 10**400
+    with pytest.raises(ValueError, match="finite number"):
+        normalize_voice_mix_config(config)

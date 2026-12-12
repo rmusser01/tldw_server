@@ -65,3 +65,19 @@ def test_unreadable_onnx_bundle_keeps_discovery_best_effort(tmp_path, content):
     adapter._load_dynamic_voices()
     assert adapter._dynamic_voices == []
     assert set(adapter.VOICES) <= set(adapter.known_voice_ids())
+
+
+def test_pytorch_prefers_installed_voice_directory_over_onnx_bundle(tmp_path) -> None:
+    """Availability should reflect the files that the selected backend loads."""
+    bundle = tmp_path / "onnx.bin"
+    _write_bundle(bundle, ["bf_lily"])
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    (voices / "af_nicole.pt").touch()
+    adapter = KokoroAdapter({
+        "kokoro_use_onnx": False,
+        "kokoro_voices_json": str(bundle),
+        "kokoro_voice_dir": str(voices),
+    })
+    adapter._load_dynamic_voices()
+    assert {v.id for v in adapter._dynamic_voices} == {"af_nicole"}
