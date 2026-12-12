@@ -6,16 +6,15 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistContentAlertRuleRow, WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistContentAlertRuleRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Watchlists import pipeline as wl_pipeline
 from tldw_Server_API.app.core.Watchlists.content_alerts import (
     _match_rule,
     _source_constraints_match,
     evaluate_content_alert_rules_for_item,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -475,3 +474,24 @@ def test_source_tag_constraints_compare_tag_identities() -> None:
 
     assert _source_constraints_match(rule, tagged)
     assert not _source_constraints_match(rule, untagged)
+
+
+@pytest.mark.parametrize("until, expected", [("2099-01-01T00:00:00Z", 0), ("2000-01-01T00:00:00Z", 1)])
+def test_notification_snooze_keeps_inbox_records(tmp_path, until, expected):
+    """Snooze suppresses only outbound attempts and ends automatically."""
+    db = _make_db(tmp_path)
+    watchlist, _, _, _, item = _seed_item(db)
+    db.create_content_alert_rule(
+        watchlist_id=watchlist.id, name="Trial", rule_kind="keyword", pattern="hospital",
+        metadata={"notification_snooze_until": until},
+    )
+    sent = []
+
+    class Capture:
+        def notify_or_batch(self, payload):
+            sent.append(payload)
+            return "logged"
+
+    created = evaluate_content_alert_rules_for_item(db, watchlist_id=watchlist.id, item=item, notifier=Capture())
+    assert len(created) == 1
+    assert len(sent) == expected

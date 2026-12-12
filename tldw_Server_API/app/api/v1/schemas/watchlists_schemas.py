@@ -137,6 +137,23 @@ class WatchlistsListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class WatchlistContentAlertExample(BaseModel):
+    """A bounded excerpt from a matching historical item."""
+
+    item_id: int
+    title: str | None
+    snippet: str
+
+
+class WatchlistContentAlertPreview(BaseModel):
+    """Sample counts before and after applying feed constraints and text matching."""
+
+    checked: int
+    eligible: int
+    matched: int
+    examples: list[WatchlistContentAlertExample]
+
+
 class WatchlistContentAlertRuleCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     rule_kind: WatchlistContentAlertRuleKind

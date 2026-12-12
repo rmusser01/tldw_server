@@ -425,3 +425,20 @@ def test_output_evidence_rejects_non_watchlists_and_cross_user_artifacts(client_
     user_state["id"] = 888
     cross_user_response = client.get(f"/api/v1/watchlists/outputs/{int(foreign.id)}/evidence")
     assert cross_user_response.status_code == 404, cross_user_response.text
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_explicit_selection_never_falls_back_or_drops_missing_items(
+    client_with_user: TestClient, empty: bool
+) -> None:
+    """An empty or partially unavailable selection cannot produce a different report."""
+    seeded = _seed_report_case(client_with_user)
+    response = client_with_user.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": [] if empty else [*seeded["included_item_ids"], 987654321],
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "items_not_found"

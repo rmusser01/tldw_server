@@ -3166,6 +3166,10 @@ class WatchlistsDatabase:
             "job_filters_json",
             "watchlist_id",
         ):
+            if key == "schedule_expr" and key in patch and not patch[key]:
+                # Explicit manual mode also invalidates the old projected run.
+                fields.extend(("schedule_expr = NULL", "next_run_at = NULL"))
+                continue
             if key in patch and patch[key] is not None:
                 fields.append(f"{key} = ?")
                 val = patch[key]
