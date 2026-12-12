@@ -42,6 +42,7 @@ Mirror the linked GitHub product-area migration issue. Closure requires zero cur
 - Created and completed TASK-45.44.10.4 to fix the merged PdfDocument design-system Alert translation binding discovered by the TypeScript check. PR: https://github.com/rmusser01/tldw_server/pull/1955.
 - Created and completed TASK-45.44.10.5 for the next narrow Document/Workspace slice: ReferencesTab server-unavailable/error EmptyState migration. PR: https://github.com/rmusser01/tldw_server/pull/1959. Verifier evidence after the slice reduces total baseline exceptions from 294 to 292 and Document/Workspace exceptions from 3 to 1.
 - Created and completed TASK-45.44.10.6 for the final current Document/Workspace slice: DocumentWorkspaceErrorBoundary Result migration. PR: https://github.com/rmusser01/tldw_server/pull/1961. Verifier evidence after the slice reduces total baseline exceptions from 292 to 291 and removes the Document/Workspace product-area bucket.
+2026-12-12 closeout ([#1667](https://github.com/rmusser01/tldw_server/issues/1667)): [#4450](https://github.com/rmusser01/tldw_server/pull/4450) removed the sole PDF search Unavailable fallback finding without changing the baseline. Its [rebased frontend and aggregate checks](https://github.com/rmusser01/tldw_server/actions/runs/48884662035) passed. This verifies the issue's reopened scope as clear. The closeout verifier confirms zero blocked findings, zero active exceptions, and zero stale rows in this area.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
