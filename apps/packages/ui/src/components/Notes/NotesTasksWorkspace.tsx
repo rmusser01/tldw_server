@@ -595,7 +595,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         ) : tasks.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-text-muted" data-testid="notes-tasks-empty">
             {t("option:notesSearch.tasksEmpty", {
-              defaultValue: "No tasks match the current filters. Add checkboxes (`- [ ]`) in any note or create a task above.",
+              defaultValue: "No tasks match the current filters. Start a line with - [ ] in any note, or use Add task.",
             })}
           </div>
         ) : (

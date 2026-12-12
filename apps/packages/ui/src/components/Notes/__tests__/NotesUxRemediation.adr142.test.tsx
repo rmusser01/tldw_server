@@ -457,7 +457,9 @@ describe("ADR-142 Notes UX Remediation", () => {
 
     mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
-    expect(await screen.findByTestId("notes-tasks-empty")).toBeInTheDocument()
+    const empty = await screen.findByTestId("notes-tasks-empty")
+    // Markdown shows as typed text, not raw backticks (R2-TSK-05).
+    expect(empty).toHaveTextContent("Start a line with - [ ] in any note, or use Add task.")
   })
 
   it("exposes aria-pressed on NotesTasksWorkspace status and link filter buttons", async () => {
