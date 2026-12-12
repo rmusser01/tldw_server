@@ -11,7 +11,9 @@ import sys
 import time
 import uuid
 from collections import Counter
-from itertools import combinations, groupby
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from itertools import batched, combinations, groupby
 from operator import itemgetter
 from sqlite3 import Error as SQLiteError
 from typing import Any, get_args
@@ -20,14 +22,15 @@ import numpy as np
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
+    ABTestArm,
     EmbeddingsABTestConfig,
     SignificanceMetric,
 )
-from tldw_Server_API.app.core.Chunking import Chunker, ChunkerConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -366,6 +369,208 @@ def get_collection_manager(
     )
 
 
+@dataclass
+class _ArmBuild:
+    """A fresh generation whose bytes are private until the DB reservation is published."""
+
+    arm: ABTestArm
+    arm_id: str
+    collection_name: str
+    started: float
+    revision: dict[str, str | None]
+    width: int = 0
+    ready: bool = False
+
+    def record(self, status: str) -> None:
+        """Emit one terminal metric for this generation."""
+        with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+            record_abtest_arm_build(
+                duration_seconds=time.monotonic() - self.started,
+                status=status,
+                provider=self.arm.provider,
+                model=self.arm.model,
+            )
+
+
+async def _reserve_abtest_build(
+    builds: list[_ArmBuild],
+    arm: ABTestArm,
+    started: float,
+    reserve: Callable[[], tuple[str, str]],
+) -> _ArmBuild:
+    """Track a reservation even when cancellation arrives during its DB commit."""
+    revision = _get_model_revision(arm.provider, arm.model)
+    reservation = asyncio.create_task(asyncio.to_thread(reserve))
+    interrupted = False
+    while not reservation.done():
+        try:
+            await asyncio.shield(reservation)
+        except asyncio.CancelledError:
+            interrupted = True
+    arm_id, name = reservation.result()
+    build = _ArmBuild(arm, arm_id, name, started, revision)
+    builds.append(build)
+    if interrupted:
+        raise asyncio.CancelledError
+    return build
+
+
+def _build_batch_limit(manager: ChromaDBManager, builds: list[_ArmBuild]) -> int:
+    """Respect the provider runtime, adapter capabilities and both Chroma SDK limit APIs."""
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import DEFAULT_MAX_BATCH_SIZE, MAX_BATCH_SIZE
+    from tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry import get_embeddings_registry
+
+    limits = [DEFAULT_MAX_BATCH_SIZE, MAX_BATCH_SIZE]
+    client = getattr(manager, "client", manager)
+    get_limit = getattr(client, "get_max_batch_size", None)
+    chroma_limit = get_limit() if callable(get_limit) else getattr(client, "max_batch_size", None)
+    if chroma_limit is not None:
+        limits.append(int(chroma_limit))
+    for provider in {build.arm.provider for build in builds}:
+        adapter = get_embeddings_registry().get_adapter(provider)
+        if adapter is not None:
+            limit = adapter.capabilities().get("max_batch_size")
+            if limit is not None:
+                limits.append(int(limit))
+    if min(limits) <= 0:
+        raise EmbeddingsABTestRunError("Invalid embedding batch limit", retryable=False)
+    return min(limits)
+
+
+def _abtest_sources(config: EmbeddingsABTestConfig, media_db: MediaDbLike) -> Iterator[tuple[int, str]]:
+    """Read each document on demand, retaining the test-only synthetic corpus fallback."""
+    found = False
+    for mid in config.media_ids:
+        item = media_db.get_media_by_id(int(mid))
+        if not item or not item.get("content"):
+            continue
+        text = item.get("content")
+        if isinstance(text, dict):
+            text = text.get("content", "")
+        found = True
+        yield int(mid), str(text or "")
+    if not found and env_flag_enabled("TESTING"):
+        for index, query in enumerate(config.queries):
+            yield 100000 + index, query.text
+
+
+_ChunkRow = tuple[str, str, dict[str, str]]
+
+
+def _abtest_chunks(
+    config: EmbeddingsABTestConfig,
+    sources: Iterator[tuple[int, str]],
+    counts: Counter[str],
+) -> Iterator[_ChunkRow]:
+    """Partition one source at a time and keep chunk indices local to that source."""
+    options = config.chunking
+    chunker = Chunker(
+        config=ChunkerConfig(
+            default_method=options.method,
+            default_max_size=options.size,
+            default_overlap=options.overlap,
+            language=options.language or "en",
+        )
+    )
+    for mid, text in sources:
+        counts["doc_count"] += 1
+        chunks = chunker.chunk_text_with_metadata(
+            text=text,
+            method=options.method,
+            max_size=options.size,
+            overlap=options.overlap,
+        )
+        for index, chunk in enumerate(chunks):
+            counts["chunk_count"] += 1
+            yield (
+                f"mid{mid}_ch{index}",
+                chunk.text,
+                {
+                    "media_id": str(mid),
+                    "chunk_index": str(index),
+                    "chunk_start": str(getattr(chunk.metadata, "start_char", index * (options.size - options.overlap))),
+                    "chunk_end": str(getattr(chunk.metadata, "end_char", (index + 1) * options.size)),
+                },
+            )
+        del chunks
+
+
+async def _stage_abtest_batch(
+    db: EvaluationsDatabase,
+    manager: ChromaDBManager,
+    build: _ArmBuild,
+    rows: tuple[_ChunkRow, ...],
+    user_id: str,
+    owner: str | None,
+) -> None:
+    """Write one bounded batch only if this generation still owns its reservation."""
+    arm = build.arm
+    texts = [text for _, text, _ in rows]
+    vectors = await _embed_texts(arm.provider, arm.model, texts, metadata={"user_id": str(user_id)})
+    if len(vectors) != len(rows):
+        raise EmbeddingsABTestRunError("Embedding count does not match the A/B chunk batch")
+    width = build.width or len(vectors[0])
+    if not width or any(len(vector) != width for vector in vectors):
+        raise EmbeddingsABTestRunError("Inconsistent vector dimensions in the A/B collection")
+    build.width = width
+    metadata = dict(build.revision, embedding_model=arm.model, embedding_provider=arm.provider)
+    write = functools.partial(
+        manager.store_in_chroma,
+        collection_name=build.collection_name,
+        texts=texts,
+        embeddings=vectors,
+        ids=[key for key, _, _ in rows],
+        metadatas=[dict(fields, **metadata) for _, _, fields in rows],
+    )
+    # Recheck ownership under the existing publication lock for every upsert.
+    # Leaving the arm building keeps partial collections ineligible for reuse.
+    if not await asyncio.to_thread(
+        db.finish_abtest_arm_build,
+        arm_id=build.arm_id,
+        owner=owner,
+        collection_name=build.collection_name,
+        status="building",
+        dimensions=width,
+        stats={},
+        publish=write,
+    ):
+        raise EmbeddingsABTestRunError("A/B collection build was released before publication", retryable=False)
+
+
+def _fail_abtest_builds(
+    db: EvaluationsDatabase,
+    manager: ChromaDBManager,
+    builds: list[_ArmBuild],
+    owner: str | None,
+    error: str,
+) -> None:
+    """Remove partial writes inside the same ownership check that marks each arm failed."""
+
+    def discard(name: str) -> None:
+        try:
+            _delete_collection_if_present(manager, name)
+        except _ABTEST_CLEANUP_EXCEPTIONS:
+            # Keep the failed reference so normal replacement or cleanup can retry deletion.
+            logger.warning("A/B partial collection deletion deferred to cleanup for {}", name)
+
+    for build in builds:
+        if build.ready:
+            continue
+        try:
+            db.finish_abtest_arm_build(
+                arm_id=build.arm_id,
+                owner=owner,
+                collection_name=build.collection_name,
+                status="failed",
+                dimensions=build.arm.dimensions,
+                stats={"error": error},
+                publish=functools.partial(discard, build.collection_name) if build.width else None,
+            )
+        except _ABTEST_CLEANUP_EXCEPTIONS:
+            logger.warning("Could not record failed A/B build for arm {}", build.arm_id)
+        build.record("failed")
+
+
 async def build_collections_vector_only(
     db: EvaluationsDatabase,
     config: EmbeddingsABTestConfig,
@@ -375,11 +580,13 @@ async def build_collections_vector_only(
     *,
     manager_factory: Any | None = None,
 ) -> list[dict[str, str]]:
-    """Chunk, embed, and store vectors per arm into per-user collections.
+    """Reuse finished arms, then stream a shared chunk sequence into all remaining arms.
 
     Returns list of {arm_id, collection_name} for each arm.
     """
     from tldw_Server_API.app.core.config import settings as app_settings
+
+    config = config.with_default_chunking()
     embedding_config = _resolve_abtest_embedding_config(app_settings)
 
     manager = get_collection_manager(
@@ -406,159 +613,99 @@ async def build_collections_vector_only(
         except (TypeError, ValueError):
             continue
 
-    # Prepare chunker
-    cconf = ChunkerConfig(
-        default_method=config.chunking.method,
-        default_max_size=config.chunking.size,
-        default_overlap=config.chunking.overlap,
-        language=config.chunking.language or "en",
-    )
-    chunker = Chunker(config=cconf)
-
     test_row = db.get_abtest(test_id) or {}
     created_by = test_row.get("created_by")
-
-    # Load corpus content
-    corpus_texts: list[tuple[int, str]] = []  # (media_id, text)
-    for mid in config.media_ids:
-        item = media_db.get_media_by_id(int(mid))
-        if not item or not item.get("content"):
-            continue
-        text = item.get("content")
-        if isinstance(text, dict):
-            text = text.get("content", "")
-        corpus_texts.append((int(mid), str(text or "")))
-
-    # Test-mode fallback: if no media_ids provided, synthesize a tiny corpus
-    # from the queries themselves so reranking logic can be exercised.
+    builds: list[_ArmBuild] = []
     try:
-        if not corpus_texts and env_flag_enabled("TESTING"):
-            # Use index-based synthetic media IDs to avoid collisions
-            corpus_texts = [(100000 + i, q.text) for i, q in enumerate(config.queries or [])]
-    except _ABTEST_NONCRITICAL_EXCEPTIONS:
-        pass
+        for i, arm in enumerate(config.arms):
+            collection_name = f"user_{user_id}_abtest_{test_id}_arm_{i}"
+            collection_hash = _compute_collection_hash(config, i)
+            arm_logger = logger.bind(
+                test_id=test_id,
+                arm_index=i,
+                provider=arm.provider,
+                model=arm.model,
+            )
+            arm_start = time.monotonic()
+            arm_logger.info("Embeddings A/B collection build starting")
+            arm_id = None
+            if config.reuse_existing:
+                for candidate in _abtest_reuse_candidates(
+                    db, existing_arms.get(i), test_id, collection_hash, created_by
+                ):
+                    arm_id = await asyncio.to_thread(
+                        db.claim_reusable_abtest_arm,
+                        test_id=test_id,
+                        arm_index=i,
+                        candidate=candidate,
+                        owner=created_by,
+                        collection_hash=collection_hash,
+                        pipeline_hash=pipeline_hash,
+                        dimensions=arm.dimensions,
+                        collection_exists=functools.partial(_collection_exists, manager),
+                        remove_collection=remove_collection,
+                    )
+                    if arm_id:
+                        break
+            if arm_id:
+                arm_logger = arm_logger.bind(arm_id=arm_id)
+                results.append({"arm_id": arm_id, "collection_name": candidate["collection_name"]})
+                with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+                    record_abtest_arm_build(
+                        duration_seconds=time.monotonic() - arm_start,
+                        status="reused",
+                        provider=arm.provider,
+                        model=arm.model,
+                    )
+                arm_logger.info("Embeddings A/B collection reused")
+                continue
 
-    for i, arm in enumerate(config.arms):
-        collection_name = f"user_{user_id}_abtest_{test_id}_arm_{i}"
-        collection_hash = _compute_collection_hash(config, i)
-        arm_logger = logger.bind(
-            test_id=test_id,
-            arm_index=i,
-            provider=arm.provider,
-            model=arm.model,
-        )
-        arm_start = time.monotonic()
-        arm_logger.info("Embeddings A/B collection build starting")
-        arm_id = None
-        if config.reuse_existing:
-            for candidate in _abtest_reuse_candidates(db, existing_arms.get(i), test_id, collection_hash, created_by):
-                arm_id = await asyncio.to_thread(
-                    db.claim_reusable_abtest_arm, test_id=test_id, arm_index=i, candidate=candidate, owner=created_by,
-                    collection_hash=collection_hash, pipeline_hash=pipeline_hash, dimensions=arm.dimensions,
-                    collection_exists=functools.partial(_collection_exists, manager), remove_collection=remove_collection,
-                )
-                if arm_id:
-                    break
-        if arm_id:
-            arm_logger = arm_logger.bind(arm_id=arm_id)
-            results.append({"arm_id": arm_id, "collection_name": candidate["collection_name"]})
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
-                record_abtest_arm_build(
-                    duration_seconds=time.monotonic() - arm_start,
-                    status="reused",
-                    provider=arm.provider,
-                    model=arm.model,
-                )
-            arm_logger.info("Embeddings A/B collection reused")
-            continue
+            reserve = functools.partial(
+                db.start_abtest_arm_build,
+                test_id=test_id,
+                arm_index=i,
+                owner=created_by,
+                collection_name=collection_name,
+                provider=arm.provider,
+                model_id=arm.model,
+                dimensions=arm.dimensions,
+                collection_hash=collection_hash,
+                pipeline_hash=pipeline_hash,
+                remove_collection=remove_collection,
+            )
+            build = await _reserve_abtest_build(builds, arm, arm_start, reserve)
+            results.append({"arm_id": build.arm_id, "collection_name": build.collection_name})
 
-        arm_id, collection_name = await asyncio.to_thread(
-            db.start_abtest_arm_build, test_id=test_id, arm_index=i, owner=created_by,
-            collection_name=collection_name, provider=arm.provider, model_id=arm.model,
-            dimensions=arm.dimensions, collection_hash=collection_hash, pipeline_hash=pipeline_hash,
-            remove_collection=remove_collection,
-        )
-        arm_logger = arm_logger.bind(arm_id=arm_id)
+        if not builds:
+            return results
 
-        try:
-            # Chunk entire corpus
-            all_texts: list[str] = []
-            metadatas: list[dict[str, str]] = []
-            ids: list[str] = []
-            for (mid, text) in corpus_texts:
-                chunks = chunker.chunk_text_with_metadata(
-                    text=text,
-                    method=config.chunking.method,
-                    max_size=config.chunking.size,
-                    overlap=config.chunking.overlap,
-                )
-                for idx, ch in enumerate(chunks):
-                    all_texts.append(ch.text)
-                    ids.append(f"mid{mid}_ch{idx}")
-                    md = {
-                        "media_id": str(mid),
-                        "chunk_index": str(idx),
-                        "chunk_start": str(getattr(ch.metadata, 'start_char', idx * (config.chunking.size - config.chunking.overlap))),
-                        "chunk_end": str(getattr(ch.metadata, 'end_char', (idx + 1) * config.chunking.size)),
-                        "embedding_model": arm.model,
-                        "embedding_provider": arm.provider,
-                    }
-                    md.update(_get_model_revision(arm.provider, arm.model))
-                    metadatas.append(md)
+        limit = await asyncio.to_thread(_build_batch_limit, manager, builds)
+        counts = Counter(doc_count=0, chunk_count=0)
+        rows = _abtest_chunks(config, _abtest_sources(config, media_db), counts)
+        for batch in batched(rows, limit):
+            for build in builds:
+                await _stage_abtest_batch(db, manager, build, batch, user_id, created_by)
 
-            # Embed and store
-            user_metadata = {"user_id": str(user_id)}
-            vectors = await _embed_texts(arm.provider, arm.model, all_texts, metadata=user_metadata) if all_texts else []
-            emb_dim = len(vectors[0]) if vectors else (arm.dimensions or 0)
-
-            publish = None
-            if vectors:
-                publish = functools.partial(
-                    manager.store_in_chroma, texts=all_texts, embeddings=vectors, ids=ids,
-                    metadatas=metadatas, collection_name=collection_name,
-                )
+        for build in builds:
             if not await asyncio.to_thread(
-                db.finish_abtest_arm_build, arm_id=arm_id, owner=created_by, collection_name=collection_name,
-                status="ready", dimensions=emb_dim or arm.dimensions, publish=publish,
-                stats={"chunk_count": len(all_texts), "embedding_dim": emb_dim, "doc_count": len(corpus_texts)},
-                metadata=_get_model_revision(arm.provider, arm.model),
+                db.finish_abtest_arm_build,
+                arm_id=build.arm_id,
+                owner=created_by,
+                collection_name=build.collection_name,
+                status="ready",
+                dimensions=build.width or build.arm.dimensions,
+                stats=dict(counts, embedding_dim=build.width or build.arm.dimensions or 0),
+                metadata=build.revision,
             ):
                 raise EmbeddingsABTestRunError("A/B collection build was released before publication", retryable=False)
-
-            results.append({"arm_id": arm_id, "collection_name": collection_name})
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
-                record_abtest_arm_build(
-                    duration_seconds=time.monotonic() - arm_start,
-                    status="built",
-                    provider=arm.provider,
-                    model=arm.model,
-                )
-            arm_logger.info("Embeddings A/B collection build completed")
-        except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-            with contextlib.suppress(*_ABTEST_CLEANUP_EXCEPTIONS):
-                await asyncio.to_thread(
-                    db.finish_abtest_arm_build,
-                    arm_id=arm_id,
-                    owner=created_by,
-                    collection_name=collection_name,
-                    status="failed",
-                    dimensions=arm.dimensions,
-                    stats={"error": str(exc)},
-                )
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
-                record_abtest_arm_build(
-                    duration_seconds=time.monotonic() - arm_start,
-                    status="failed",
-                    provider=arm.provider,
-                    model=arm.model,
-                )
-            arm_logger.warning(f"Embeddings A/B collection build failed: {exc}")
-            if isinstance(exc, EmbeddingsABTestRunError):
-                raise
-            raise EmbeddingsABTestRunError(
-                f"Failed to build collection for arm {arm.provider}/{arm.model}: {exc}",
-                retryable=True,
-            ) from exc
+            build.ready = True
+            build.record("built")
+            logger.info("Embeddings A/B collection build completed for {}", build.arm_id)
+    except (Exception, asyncio.CancelledError) as exc:
+        await asyncio.to_thread(_fail_abtest_builds, db, manager, builds, created_by, str(exc))
+        if isinstance(exc, EmbeddingsABTestRunError) or not isinstance(exc, _ABTEST_NONCRITICAL_EXCEPTIONS):
+            raise
+        raise EmbeddingsABTestRunError(f"Failed to build A/B collection: {exc}", retryable=True) from exc
 
     return results
 
