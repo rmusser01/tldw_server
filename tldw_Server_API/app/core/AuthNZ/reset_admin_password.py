@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditEventType
 from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock, write_account_audit
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, replace_password_and_revoke_sessions
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import get_users_db
@@ -53,8 +53,8 @@ async def reset_user_password(
         return False
 
     # Validate password length against configured minimum
-    _pw_svc = PasswordService()
-    if len(new_password) < _pw_svc.min_length:
+    password_service = PasswordService()
+    if len(new_password) < password_service.min_length:
         print("[reset-password] Password does not meet the configured minimum requirements.")
         return False
 
@@ -72,12 +72,11 @@ async def reset_user_password(
         user_id = user["id"]
         user_role = user.get("role", "unknown")
 
-        # Hash new password
-        password_service = PasswordService()
         new_hash = password_service.hash_password(new_password)
-
-        # Update password in database (works for both SQLite and PostgreSQL)
-        await users_db.update_user(user_id, password_hash=new_hash)
+        async with users_db.db_pool.transaction() as connection:
+            await replace_password_and_revoke_sessions(
+                connection, user_id=user_id, new_password_hash=new_hash, now_utc=datetime.now(timezone.utc),
+            )
         password_changed = True
         # The operator at the console is the recovery path for a locked account.
         unlocked_at = await clear_lock(user_id)
@@ -109,8 +108,10 @@ async def reset_user_password(
                 " could not be cleared. Check server logs for details."
             )
         else:
-            print("[reset-password] Failed to reset password. Check server logs for details.")
-        logger.opt(exception=True).error("reset_user_password failed: %s", e)
+            print(
+                "[reset-password] Password reset and session sign-out did not complete. Check server logs and retry."
+            )
+        logger.bind(error_type=type(e).__name__).error("reset_user_password failed")
         return False
 
 
