@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
@@ -28,6 +28,68 @@ class AuthnzMonitoringRepo:
     def _is_postgres_backend(self) -> bool:
         """Return True when the underlying DatabasePool is using PostgreSQL."""
         return bool(getattr(self.db_pool, "pool", None))
+
+    async def api_key_minute_peaks(
+        self, *, start: datetime, end: datetime, use_request_log: bool
+    ) -> list[dict[str, Any]]:
+        """Return ten highest relative peaks with totals over all observed active keys.
+
+        The middleware and optional audit stream can cover the same request.
+        Read exactly one source. Audit lifecycle events never count as usage.
+        """
+        start, end = _strip_tzinfo(start), _strip_tzinfo(end)
+        source = (
+            "SELECT key_id, ts FROM usage_log WHERE ts >= ? AND ts < ?"
+            if use_request_log else
+            "SELECT api_key_id, created_at FROM api_key_audit_log "
+            "WHERE action = 'used' AND created_at >= ? AND created_at < ?"
+        )
+        query = """
+            WITH observations(key_id, stamp) AS ({source}),
+            minutes AS (
+                SELECT key_id, {minute} AS minute_start, COUNT(*) AS hits
+                FROM observations
+                WHERE key_id IS NOT NULL {bounds}
+                GROUP BY key_id, minute_start
+            ), peaks AS (
+                SELECT k.id, k.rate_limit, MAX(m.hits) AS peak, SUM(m.hits) AS observations
+                FROM minutes m JOIN api_keys k ON k.id = m.key_id
+                WHERE k.status = 'active'
+                GROUP BY k.id, k.rate_limit
+            )
+            SELECT id, rate_limit, peak, COUNT(*) OVER () AS key_count,
+                   CAST(SUM(observations) OVER () AS BIGINT) AS total,
+                   SUM(CASE WHEN rate_limit > 0 AND peak * 5 > CAST(rate_limit AS BIGINT) * 4 THEN 1 ELSE 0 END)
+                       OVER () AS alert_count
+            FROM peaks
+            ORDER BY CASE WHEN rate_limit > 0 THEN 1.0 * peak / rate_limit ELSE 0 END DESC, id
+            LIMIT 10
+        """
+        try:
+            if self._is_postgres_backend():
+                sql = query.format(source=source, minute="date_trunc('minute', stamp)", bounds="")
+                rows = await self.db_pool.fetchall(sql, (start, end))
+            else:
+                # Index the calendar-date range first, allowing for offsets. The
+                # exact UTC predicate accepts both space and T separators and
+                # preserves fractions immediately before a minute boundary.
+                sql = query.format(
+                    source=source,
+                    minute="substr(tldw_utc_iso(stamp), 1, 16)",
+                    bounds="AND tldw_utc_iso(stamp) >= ? AND tldw_utc_iso(stamp) < ?",
+                )
+                async with self.db_pool.acquire() as conn:
+                    await conn.enable_utc_timestamp_comparison()
+                    cursor = await conn.execute(sql, (
+                        (start.date() - timedelta(days=1)).isoformat(),
+                        (end.date() + timedelta(days=2)).isoformat(),
+                        start.replace(tzinfo=timezone.utc).isoformat(timespec="microseconds"),
+                        end.replace(tzinfo=timezone.utc).isoformat(timespec="microseconds"),
+                    ))
+                    rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+        except Exception as exc:
+            raise AuthnzMonitoringError("api_key_minute_peaks", detail=type(exc).__name__) from exc
 
     async def insert_metric_audit_log(self, action: str, details_json: str, created_at: datetime) -> None:
         """
