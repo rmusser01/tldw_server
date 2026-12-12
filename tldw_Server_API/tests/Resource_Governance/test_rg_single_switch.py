@@ -106,6 +106,31 @@ async def _rg_switch_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, fai
 
 
 @pytest.mark.asyncio
+async def test_disabled_diagnostic_requests_do_not_retain_governors(tmp_path, monkeypatch) -> None:
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+    from tldw_Server_API.app.api.v1.endpoints import resource_governor
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    monkeypatch.setenv("RG_ENABLED", "false")
+    app = await _rg_switch_app(tmp_path, monkeypatch)
+    app.include_router(resource_governor.router, prefix="/api/v1")
+    app.dependency_overrides[get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=1, roles=["admin"])
+    monkeypatch.setattr(resource_governor, "_get_app", lambda: app)
+    loader = app.state.rg_policy_loader
+    initial_listeners = len(loader._on_change)
+    with TestClient(app) as client:
+        for _ in range(3):
+            result = client.get(
+                "/api/v1/resource-governor/diag/peek",
+                params={"entity": "ip:diagnostic", "categories": "requests", "policy_id": "test.rg"},
+            )
+            assert result.status_code == 200
+            assert result.json()["data"]["requests"]["remaining"] == 1
+    assert app.state.rg_governor is None
+    assert len(loader._on_change) == initial_listeners
+
+
+@pytest.mark.asyncio
 async def test_disabled_middleware_never_lazily_attaches_governor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A governed route under a disabled switch must never see a governor, ever, at ingress."""
     monkeypatch.setenv("RG_ENABLED", "false")
