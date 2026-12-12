@@ -12,6 +12,33 @@ from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
+@pytest.fixture
+def local_tokenizers(monkeypatch):
+    """Use real BPE and model lookup without downloading tokenizer vocabularies."""
+    import tiktoken
+
+    from tldw_Server_API.app.core.LLM_Calls import tokenizer_resolver
+
+    ranks = {bytes([index]): index for index in range(256)}
+    ranks[b" token"] = 256
+    encodings = {
+        name: tiktoken.Encoding(
+            name=name,
+            pat_str=r" token|ab|[\s\S]",
+            mergeable_ranks=vocabulary,
+            special_tokens={"<|endoftext|>": 500},
+        )
+        for name, vocabulary in (
+            ("cl100k_base", ranks),
+            ("o200k_base", {**ranks, b"ab": 257}),
+        )
+    }
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", encodings)
+    # Bypass the shared resolver cache so these vocabularies stay local to this test.
+    resolver = tokenizer_resolver._resolve_tiktoken_encoding_or_default_cached
+    monkeypatch.setattr(tokenizer_resolver, "_resolve_tiktoken_encoding_or_default_cached", resolver.__wrapped__)
+
+
 async def _dispatch(step: str, **config: Any) -> dict[str, Any]:
     """Apply catalog defaults before invoking the actual registered adapter."""
     spec = registry.get_spec(step)
@@ -33,7 +60,7 @@ async def _dispatch(step: str, **config: Any) -> dict[str, Any]:
         (1, 99.99, None, 8191, True),
     ],
 )
-async def test_context_budget(count, percentage, reserve, budget, fits):
+async def test_context_budget(local_tokenizers, count, percentage, reserve, budget, fits):
     """The percentage and the explicit completion reserve both constrain the prompt."""
     options = {} if reserve is None else {"reserve_tokens": reserve}
     result = await _dispatch(
@@ -45,17 +72,17 @@ async def test_context_budget(count, percentage, reserve, budget, fits):
     assert result["excess_tokens"] == max(count - budget, 0)
 
 
-async def test_encoding_overrides_model_and_unknown_model_preserves_fallback():
-    """Use text whose segmentation differs between the two actual encodings."""
-    text = "お誕生日おめでとう"
+async def test_encoding_overrides_model_and_unknown_model_preserves_fallback(local_tokenizers):
+    """Only the second vocabulary merges the two bytes into a single token."""
+    text = "ab"
     result = await _dispatch("context_window_check", text=text, encoding="o200k_base")
-    assert result["token_count"] == 8
+    assert result["token_count"] == 1
     assert result["encoding"] == "o200k_base"
     assert result["available_tokens"] == 7372
     for model in (None, "unknown-workflow-model"):
         legacy = await registry.get_adapter("context_window_check")({"model": model, "text": text}, {})
         assert legacy["context_limit"] == 8192
-        assert legacy["token_count"] == 9
+        assert legacy["token_count"] == 2
         assert legacy["encoding"] == "cl100k_base"
 
 
@@ -78,15 +105,16 @@ async def test_tokenizer_data_missing_does_not_leak_exception(monkeypatch):
     assert "private" not in str(result)
 
 
-async def test_invalid_explicit_encoding_does_not_switch_to_model_default():
+async def test_invalid_explicit_encoding_does_not_switch_to_model_default(local_tokenizers):
     result = await _dispatch("context_window_check", text="hello", encoding="not-an-encoding")
     assert result["error"] == "invalid_encoding"
     assert result["fits"] is False
 
 
-async def test_special_tokens_count_as_document_text():
+async def test_special_tokens_count_as_document_text(local_tokenizers):
     result = await _dispatch("context_window_check", text="<|endoftext|>", encoding="cl100k_base")
-    assert result["token_count"] > 1
+    assert result["token_count"] == len("<|endoftext|>")
+    assert result["approximate"] is False
 
 
 @pytest.mark.parametrize("setting", [{"reserve_tokens": -1}, {"max_percentage": 110}, {"max_percentage": "nan"}])
@@ -162,6 +190,8 @@ async def test_non_catalog_metric_is_rejected_on_direct_dispatch():
 
 
 @pytest.mark.parametrize("model,percentage,expected", [("gpt-4o", 16.15, 20672), ("claude-3-sonnet", 0.29, 580)])
-async def test_percentage_floor_does_not_drop_tokens_at_exact_decimal_boundaries(model, percentage, expected):
+async def test_percentage_floor_does_not_drop_tokens_at_exact_decimal_boundaries(
+    local_tokenizers, model, percentage, expected
+):
     result = await _dispatch("context_window_check", model=model, text="Text", max_percentage=percentage)
     assert result["available_tokens"] == expected
