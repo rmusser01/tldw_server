@@ -23,24 +23,9 @@ class AuthnzDataSubjectRequestsRepo:
         return bool(getattr(self.db_pool, "pool", None))
 
     async def ensure_schema(self) -> None:
-        """Ensure the DSR table exists for the current backend."""
-        if self._is_postgres_backend():
-            from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
-                ensure_data_subject_requests_table_pg,
-            )
-
-            await ensure_data_subject_requests_table_pg(self.db_pool)
-            return
-
-        from pathlib import Path
-
-        from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
-
-        db_fs_path = getattr(self.db_pool, "_sqlite_fs_path", None) or getattr(
-            self.db_pool, "db_path", None
-        )
-        if db_fs_path:
-            ensure_authnz_tables(Path(str(db_fs_path)))
+        """Prepare the request store on first use of this pool generation."""
+        await self.db_pool.initialize()
+        await self.db_pool.data_subject_requests_schema.ensure(self.db_pool)
 
     @classmethod
     def _normalize_record(cls, row: Any) -> dict[str, Any]:

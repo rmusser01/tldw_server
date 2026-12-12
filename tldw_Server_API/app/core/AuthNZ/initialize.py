@@ -535,13 +535,12 @@ async def setup_database():
     db_url = settings.DATABASE_URL
     db_path = _resolve_sqlite_db_path(db_url)
     if db_path is not None:
-
         # Ensure directory exists
         db_path.parent.mkdir(parents=True, exist_ok=True)
         print(f"   Database path: {db_path}")
 
         # Check migration status
-        status = check_migration_status(db_path)
+        status = await asyncio.to_thread(check_migration_status, db_path)
         print(f"   Current version: {status['current_version']}")
         print(f"   Latest version: {status['latest_version']}")
 
@@ -549,7 +548,7 @@ async def setup_database():
             print(f"   Pending migrations: {len(status['pending_migrations'])}")
 
             # Apply migrations
-            ensure_authnz_tables(db_path)
+            await asyncio.to_thread(ensure_authnz_tables, db_path)
             print("✅ Database migrations applied")
         else:
             print("✅ Database is up to date")
@@ -594,6 +593,7 @@ async def setup_database():
             if not await ensure_sharing_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres sharing tables")
 
+            await pool.data_subject_requests_schema.ensure(pool)
             if not await ensure_admin_webhook_canonical_tables_pg(pool):
                 raise RuntimeError("Failed to ensure Postgres canonical admin webhook tables")
 
