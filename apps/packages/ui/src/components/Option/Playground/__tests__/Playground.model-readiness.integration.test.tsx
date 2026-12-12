@@ -183,7 +183,7 @@ describe("Playground model readiness chip (CC-01, #3111)", { timeout: 90_000 }, 
 
   // The switch button disappears once the new model is selected; focus must
   // not fall to the page, and the change must be announced.
-  it("CC-01: a one-click switch moves focus to the model chip and announces the new model", async () => {
+  it("CC-01: activating the switch returns focus to the picker and announces the new model in the shared region", async () => {
     const server = twoProviderServer({
       status: "circuit_open",
       success_count: 0,
@@ -191,23 +191,23 @@ describe("Playground model readiness chip (CC-01, #3111)", { timeout: 90_000 }, 
       consecutive_failures: 6
     })
     const view = await renderPlayground({ server, persistedModel: `ollama:${OLLAMA_MODEL}` })
+    const region = screen.getByTestId("live-announcer-polite")
+    expect(region).toBeEmptyDOMElement()
 
     const switchButton = await screen.findByRole(
       "button",
       { name: `Switch to ${FAKE_MODEL} (Custom OpenAI API)` },
       HARNESS_WAIT
     )
-    await view.user.click(switchButton)
+    switchButton.focus()
+    await view.user.keyboard("{Enter}")
 
     await waitFor(
       () => expect(screen.queryByTestId("model-readiness-switch")).toBeNull(),
       HARNESS_WAIT
     )
-    expect(document.activeElement).toBe(screen.getByTestId("model-selector"))
-    await waitFor(() =>
-      expect(screen.getByTestId("model-readiness-announcement")).toHaveTextContent(
-        `Switched to ${FAKE_MODEL} (Custom OpenAI API)`
-      )
-    )
+    expect(modelChip()).toHaveFocus()
+    expect(screen.getByTestId("live-announcer-polite")).toBe(region)
+    expect(within(region).getAllByText(`Switched to ${FAKE_MODEL} (Custom OpenAI API)`)).toHaveLength(1)
   })
 })
