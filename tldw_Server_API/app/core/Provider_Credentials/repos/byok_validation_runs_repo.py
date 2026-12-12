@@ -8,7 +8,8 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, row_dict
+from tldw_Server_API.app.core.DB_Management.sqlite_schema_helpers import ensure_sqlite_column_exists
 
 
 _SQLITE_BYOK_VALIDATION_RUNS_DDL = (
@@ -25,6 +26,7 @@ _SQLITE_BYOK_VALIDATION_RUNS_DDL = (
         requested_by_user_id INTEGER,
         requested_by_label TEXT,
         job_id TEXT,
+        attempt_key TEXT NOT NULL DEFAULT '',
         scope_summary TEXT NOT NULL,
         error_message TEXT,
         created_at TIMESTAMP NOT NULL,
@@ -67,6 +69,18 @@ class AuthnzByokValidationRunsRepo:
 
             for statement in _SQLITE_BYOK_VALIDATION_RUNS_DDL:
                 await self.db_pool.execute(statement)
+            columns = await self.db_pool.fetchall("PRAGMA table_info(byok_validation_runs)")
+            if any(row["name"] == "attempt_key" for row in columns):
+                return
+            # Recheck after acquiring the writer in case another initializer just upgraded.
+            async with self.db_pool.transaction() as conn:
+                await ensure_sqlite_column_exists(
+                    fetchall=conn.execute_fetchall,
+                    execute=conn.execute,
+                    table_name="byok_validation_runs",
+                    column_name="attempt_key",
+                    column_definition="TEXT NOT NULL DEFAULT ''",
+                )
         except Exception:
             logger.error("AuthnzByokValidationRunsRepo.ensure_schema failed")
             raise
@@ -100,19 +114,6 @@ class AuthnzByokValidationRunsRepo:
                 data[ts_field] = value.isoformat()
 
         return data
-
-    @staticmethod
-    def _command_touched_rows(result: Any) -> bool:
-        """Return True when an UPDATE command affected at least one row."""
-        if isinstance(result, str):
-            parts = result.split()
-            if parts and parts[-1].isdigit():
-                return int(parts[-1]) > 0
-            return True
-        rowcount = getattr(result, "rowcount", None)
-        if isinstance(rowcount, int):
-            return rowcount != 0
-        return True
 
     def _normalize_timestamp(self, value: str | None) -> str | datetime | None:
         """Normalize timestamps for the active backend."""
@@ -207,31 +208,30 @@ class AuthnzByokValidationRunsRepo:
             logger.error("AuthnzByokValidationRunsRepo.list_runs failed")
             raise
 
-    async def mark_running(self, run_id: str, *, job_id: str | None) -> dict[str, Any] | None:
-        """Mark a run as running and attach a job id."""
-        started_at = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
-        try:
-            result = await self.db_pool.execute(
-                """
-                UPDATE byok_validation_runs
-                SET status = 'running',
-                    job_id = ?,
-                    started_at = COALESCE(started_at, ?)
-                WHERE id = ?
-                """,
-                (job_id, started_at, run_id),
+    async def mark_running(self, run_id: str, *, job_id: str, attempt_key: str) -> bool:
+        """Claim a queued run or supersede an earlier delivery of the same Jobs row."""
+        started = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
+        result = await self.db_pool.execute(
+            """
+            UPDATE byok_validation_runs
+            SET status = 'running', job_id = ?, attempt_key = ?, started_at = ?,
+                completed_at = NULL, error_message = NULL
+            WHERE id = ? AND (
+                (status = 'queued' AND (job_id IS NULL OR job_id = ?))
+                OR (status IN ('running', 'failed') AND job_id = ?
+                    AND attempt_key <> ? AND ? <> '')
             )
-            if not self._command_touched_rows(result):
-                return None
-            return await self.get_run(run_id)
-        except Exception:
-            logger.error("AuthnzByokValidationRunsRepo.mark_running failed")
-            raise
+            """,
+            (job_id, attempt_key, started, run_id, job_id, job_id, attempt_key, attempt_key),
+        )
+        return affected_rows(result) == 1
 
     async def mark_complete(
         self,
         run_id: str,
         *,
+        job_id: str,
+        attempt_key: str,
         keys_checked: int,
         valid_count: int,
         invalid_count: int,
@@ -249,37 +249,39 @@ class AuthnzByokValidationRunsRepo:
                     invalid_count = ?,
                     error_count = ?,
                     completed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'running' AND job_id = ? AND attempt_key = ?
                 """,
-                (keys_checked, valid_count, invalid_count, error_count, completed_at, run_id),
+                (keys_checked, valid_count, invalid_count, error_count, completed_at, run_id, job_id, attempt_key),
             )
-            if not self._command_touched_rows(result):
+            if affected_rows(result) != 1:
                 return None
             return await self.get_run(run_id)
         except Exception:
             logger.error("AuthnzByokValidationRunsRepo.mark_complete failed")
             raise
 
-    async def mark_failed(self, run_id: str, *, error_message: str) -> dict[str, Any] | None:
-        """Mark a run failed and persist a bounded error message."""
-        completed_at = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
-        try:
-            result = await self.db_pool.execute(
-                """
-                UPDATE byok_validation_runs
-                SET status = 'failed',
-                    error_message = ?,
-                    completed_at = ?
-                WHERE id = ?
-                """,
-                (error_message, completed_at, run_id),
+    async def mark_failed(
+        self,
+        run_id: str,
+        *,
+        error_message: str,
+        job_id: str | None = None,
+        attempt_key: str = "",
+    ) -> dict[str, Any] | None:
+        """An enqueue failure applies only before claim. Worker failures require ownership."""
+        completed = self._normalize_timestamp(datetime.now(dt_timezone.utc).isoformat())
+        result = await self.db_pool.execute(
+            """
+            UPDATE byok_validation_runs
+            SET status = 'failed', error_message = ?, completed_at = ?
+            WHERE id = ? AND (
+                (status = 'queued' AND job_id IS NULL AND ? = 1)
+                OR (status = 'running' AND job_id = ? AND attempt_key = ?)
             )
-            if not self._command_touched_rows(result):
-                return None
-            return await self.get_run(run_id)
-        except Exception:
-            logger.error("AuthnzByokValidationRunsRepo.mark_failed failed")
-            raise
+            """,
+            (error_message, completed, run_id, int(job_id is None), job_id, attempt_key),
+        )
+        return await self.get_run(run_id) if affected_rows(result) == 1 else None
 
     async def has_active_run(self) -> bool:
         """Return True when any BYOK validation run is queued or running."""

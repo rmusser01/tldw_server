@@ -87,9 +87,9 @@ async def test_byok_validation_runs_repo_sqlite_lists_newest_first_and_updates_s
         scope_summary="org=42, provider=openai",
     )
 
-    await repo.mark_running(str(first["id"]), job_id="job-byok-openai")
+    await repo.mark_running(str(first["id"]), job_id="job-byok-openai", attempt_key="one")
     await repo.mark_complete(
-        str(first["id"]),
+        str(first["id"]), job_id="job-byok-openai", attempt_key="one",
         keys_checked=14,
         valid_count=11,
         invalid_count=2,
@@ -103,8 +103,11 @@ async def test_byok_validation_runs_repo_sqlite_lists_newest_first_and_updates_s
         requested_by_label="second-admin@example.com",
         scope_summary="global",
     )
-    await repo.mark_running(str(second["id"]), job_id="job-byok-global")
-    await repo.mark_failed(str(second["id"]), error_message="validation worker failed")
+    await repo.mark_running(str(second["id"]), job_id="job-byok-global", attempt_key="one")
+    await repo.mark_failed(
+        str(second["id"]), job_id="job-byok-global", attempt_key="one",
+        error_message="validation worker failed",
+    )
 
     listed, total = await repo.list_runs(limit=20, offset=0)
     assert total == 2
@@ -173,11 +176,11 @@ async def test_byok_validation_runs_repo_sqlite_enforces_single_active_run(
             scope_summary="org=84, provider=anthropic",
         )
 
-    await repo.mark_running(str(first_run["id"]), job_id="job-byok-active")
+    await repo.mark_running(str(first_run["id"]), job_id="job-byok-active", attempt_key="one")
     assert await repo.has_active_run() is True
 
     await repo.mark_complete(
-        str(first_run["id"]),
+        str(first_run["id"]), job_id="job-byok-active", attempt_key="one",
         keys_checked=8,
         valid_count=8,
         invalid_count=0,

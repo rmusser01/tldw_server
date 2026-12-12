@@ -113,10 +113,13 @@ async def test_maintenance_rotation_runs_repo_sqlite_lists_newest_first_and_upda
         key_source="env:jobs_crypto_rotate",
     )
 
-    await repo.mark_running(str(first["id"]), job_id="job-dry-run")
-    await repo.mark_complete(str(first["id"]), affected_count=14)
-    await repo.mark_running(str(second["id"]), job_id="job-execute")
-    await repo.mark_failed(str(second["id"]), error_message="rotation worker failed")
+    await repo.mark_running(str(first["id"]), job_id="job-dry-run", attempt_key="one")
+    await repo.mark_complete(str(first["id"]), job_id="job-dry-run", attempt_key="one", affected_count=14)
+    await repo.mark_running(str(second["id"]), job_id="job-execute", attempt_key="one")
+    await repo.mark_failed(
+        str(second["id"]), job_id="job-execute", attempt_key="one",
+        error_message="rotation worker failed",
+    )
 
     listed, total = await repo.list_runs(limit=20, offset=0)
     assert total == 2
@@ -194,10 +197,10 @@ async def test_maintenance_rotation_runs_repo_sqlite_enforces_single_active_exec
             key_source="env:jobs_crypto_rotate",
         )
 
-    await repo.mark_running(str(first_execute["id"]), job_id="job-active-execute")
+    await repo.mark_running(str(first_execute["id"]), job_id="job-active-execute", attempt_key="one")
     assert await repo.has_active_execute_run() is True
 
-    await repo.mark_complete(str(first_execute["id"]), affected_count=88)
+    await repo.mark_complete(str(first_execute["id"]), job_id="job-active-execute", attempt_key="one", affected_count=88)
     assert await repo.has_active_execute_run() is False
 
     replacement = await repo.create_run(
