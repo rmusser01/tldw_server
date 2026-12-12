@@ -2107,6 +2107,9 @@ async def resume_batch_endpoint(
 
         start_time = time.time()
 
+        # Track checkpoint state for incremental saves via per-query callback
+        # Keep original indices on resume so retries cannot shift completed work.
+
         results = await _unified_pipeline.unified_batch_pipeline(
             queries=remaining_queries,
             max_concurrent=max_concurrent,
