@@ -22,7 +22,9 @@ def timers(monkeypatch: pytest.MonkeyPatch) -> list[threading.Timer]:
         def start(self) -> None:
             started.append(self)
 
-    monkeypatch.setattr(streams, "threading", SimpleNamespace(Timer=CapturedTimer, RLock=threading.RLock))
+    module = SimpleNamespace(**vars(threading))
+    module.Timer = CapturedTimer
+    monkeypatch.setattr(streams, "threading", module)
     return started
 
 
