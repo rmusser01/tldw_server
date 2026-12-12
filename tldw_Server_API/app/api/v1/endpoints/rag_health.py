@@ -347,7 +347,7 @@ async def get_metrics_summary() -> dict[str, Any]:
     dependencies=[Depends(RequirePermission(SYSTEM_LOGS))],
 )
 async def get_cost_summary() -> dict[str, Any]:
-    """Report process-lifetime costs and warn only on spend since UTC midnight."""
+    """Get summary of LLM API costs."""
     try:
         # Lazy import to avoid hard dependency during module import
         try:
