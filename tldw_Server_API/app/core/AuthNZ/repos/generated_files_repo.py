@@ -67,6 +67,8 @@ RETENTION_POLICY_USER_DEFAULT = "user_default"
 RETENTION_POLICY_PERMANENT = "permanent"
 RETENTION_POLICY_TRANSIENT = "transient"
 RETENTION_POLICY_CUSTOM = "custom"
+# Internal, not user-selectable. Bytes may already be gone after the first purge commit.
+RETENTION_POLICY_PURGE_PENDING = "purge_pending"
 
 
 def is_vn_item_source_ref(source_feature: str, source_ref: str | None) -> bool:
@@ -564,7 +566,7 @@ class AuthnzGeneratedFilesRepo:
                 update_sql_template = """
                     UPDATE generated_files
                     SET {set_clause_sql}
-                    WHERE id = {file_id_param}
+                    WHERE id = {file_id_param} AND COALESCE(retention_policy, '') <> 'purge_pending'
                 """
                 update_sql = update_sql_template.format_map(locals())  # nosec B608
 
@@ -619,6 +621,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = FALSE, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
                         WHERE id = $1 AND is_deleted = TRUE
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         file_id,
                     )
@@ -629,6 +632,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = 0, deleted_at = NULL, updated_at = ?
                         WHERE id = ? AND is_deleted = 1
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         (now_iso, file_id),
                     )
@@ -636,6 +640,16 @@ class AuthnzGeneratedFilesRepo:
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.restore_file failed: {exc}")
             raise
+
+    async def other_file_categories_at_path(
+        self, user_id: int, storage_path: str, file_id: int,
+    ) -> set[str]:
+        """Find sibling registrations, including soft-deleted files that may be restored."""
+        rows = await self.db_pool.fetchall(
+            "SELECT DISTINCT file_category FROM generated_files WHERE user_id = ? AND storage_path = ? AND id <> ?",
+            user_id, storage_path, file_id,
+        )
+        return {row["file_category"] for row in rows}
 
     async def hard_delete_file(self, file_id: int) -> bool:
         """Permanently delete a file record."""
