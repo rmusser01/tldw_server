@@ -1883,6 +1883,9 @@ const SidepanelChatContent = ({
       openingHistorySelection.activate("opening-history")
       openingHistorySelection.beginLoad()
       const isCurrentLoad = openingHistorySelection.fence()
+      const reportOpenFailure = () => notification.error({
+        message: t('common:chatSidebar.local.openError', 'Could not open this chat. Select it again to retry.'),
+      });
       try {
         const chatData = await getFullChatData(targetHistoryId);
         if (!current() || !isCurrentLoad()) return false;
@@ -1891,10 +1894,7 @@ const SidepanelChatContent = ({
           (chatData.historyInfo.server_scope_key &&
             chatData.historyInfo.server_scope_key !== owner.ownerKey)
         ) {
-          notification.error({
-            message: t('common:error', 'Error'),
-            description: t('common:serverChatLoadError', 'Failed to load conversation.'),
-          });
+          reportOpenFailure();
           return false;
         }
 
@@ -1949,13 +1949,9 @@ const SidepanelChatContent = ({
           },
           snapshot
         )
-      } catch (err: any) {
+      } catch {
         if (!current()) return false;
-        notification.error({
-          message: t("common:error", "Error"),
-          description:
-            err?.message || t('common:serverChatLoadError', 'Failed to load conversation.'),
-        });
+        reportOpenFailure();
         return false;
       } finally {
         if (owner.isCurrent() && generation === loadGenerationRef.current && loadingGenerationRef.current === generation) {
@@ -2126,12 +2122,10 @@ const SidepanelChatContent = ({
           },
           snapshot
         )
-      } catch (err: any) {
+      } catch {
         if (!current()) return false;
         notification.error({
-          message: t("common:error", "Error"),
-          description:
-            err?.message || t('common:serverChatLoadError', 'Failed to load conversation.'),
+          message: t('common:serverChatLoadError', 'Failed to load server chat. Check your connection and try again.'),
         });
         return false;
       } finally {
