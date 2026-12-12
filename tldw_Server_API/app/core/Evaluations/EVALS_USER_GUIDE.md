@@ -236,6 +236,16 @@ Top token probability: 0.452 # Confidence
 Concentration: medium        # How focused the distribution is
 ```
 
+If a provider returns text without token probabilities, the result keeps the
+generated text and reports `analysis.status` as `unavailable`. A measured
+distribution has status `available`, even when its entropy is zero.
+
+`WordBenchRunner.compare_distributions` counts all requests in `total_prompts`
+and separates `measured_prompts`, `unavailable_prompts` and `failed_prompts`.
+Only measured distributions contribute to averages, concentration counts and
+certainty rankings. Without any measurements, the averages and the most and
+least certain prompts are `null` in JSON.
+
 ### WordBench Use Cases
 
 - **Bias Detection**: Analyze token preferences in different contexts
