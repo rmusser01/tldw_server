@@ -4659,9 +4659,10 @@ async def _verify_claims_with_fva_for(
         ClaimsEngine,
         ClaimType,
     )
+    from tldw_Server_API.app.core.Claims_Extraction.claims_schemas import FVAClaimFailure
     from tldw_Server_API.app.core.Claims_Extraction.fva_pipeline import (
-        FVAConfig,
         FVAPipeline,
+        get_fva_config_from_settings,
     )
     from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
         MultiDatabaseRetriever,
@@ -4673,14 +4674,16 @@ async def _verify_claims_with_fva_for(
 
     # Parse FVA configuration
     config_dict = fva_config or {}
-    fva_cfg = FVAConfig(
-        enabled=config_dict.get("enabled", True),
-        confidence_threshold=config_dict.get("confidence_threshold", 0.7),
-        contested_threshold=config_dict.get("contested_threshold", 0.4),
-        max_concurrent_falsifications=config_dict.get("max_concurrent_falsifications", 5),
-        falsification_timeout_seconds=config_dict.get("timeout_seconds", 30.0),
-        force_falsification_claim_types=config_dict.get("force_claim_types") or [],
-    )
+    overrides = {
+        key: config_dict[key]
+        for key in ("enabled", "confidence_threshold", "contested_threshold", "max_concurrent_falsifications")
+        if key in config_dict
+    }
+    if "timeout_seconds" in config_dict:
+        overrides["falsification_timeout_seconds"] = config_dict["timeout_seconds"]
+    if "force_claim_types" in config_dict:
+        overrides["force_falsification_claim_types"] = config_dict["force_claim_types"] or []
+    fva_cfg = get_fva_config_from_settings(overrides)
 
     # Set up budget if specified
     budget: ClaimsJobBudget | None = None
@@ -4755,6 +4758,10 @@ async def _verify_claims_with_fva_for(
     # Convert results to response format
     results: list[dict[str, Any]] = []
     for fva_result in batch_result.results:
+        if isinstance(fva_result, FVAClaimFailure):
+            results.append(fva_result.model_dump())
+            continue
+
         # Build supporting evidence items
         supporting_evidence: list[dict[str, Any]] = []
         if fva_result.adjudication:
