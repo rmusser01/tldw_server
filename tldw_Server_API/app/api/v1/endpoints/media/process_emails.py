@@ -10,6 +10,7 @@ from loguru import logger
 from starlette.responses import JSONResponse
 
 import tldw_Server_API.app.core.Ingestion_Media_Processing.Email.Email_Processing_Lib as email_lib  # type: ignore
+from tldw_Server_API.app.api.v1.API_Deps import validations_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
@@ -134,7 +135,7 @@ async def process_emails_endpoint(
     validator: FileValidator = getattr(
         media_mod,
         "file_validator_instance",
-        FileValidator(),
+        validations_deps.file_validator_instance,
     )
 
     # Determine allowed extensions based on form toggles.
