@@ -1071,7 +1071,7 @@ async def test_audio_extract_adapter_from_previous_step(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_audio_extract_adapter_aac_codec(monkeypatch, tmp_path):
-    """Test audio extract adapter uses copy codec for AAC format."""
+    """Test audio extract adapter encodes AAC regardless of source codec."""
     from tldw_Server_API.app.core.Workflows.adapters.audio import run_audio_extract_adapter
 
     monkeypatch.setenv("TEST_MODE", "1")
@@ -1096,9 +1096,9 @@ async def test_audio_extract_adapter_aac_codec(monkeypatch, tmp_path):
         result = await run_audio_extract_adapter(config, context)
 
         assert result.get("extracted") is True
-        # For AAC format, should use copy codec
+        # The source may use a different codec.
         assert "-acodec" in captured_cmd
-        assert "copy" in captured_cmd
+        assert captured_cmd[captured_cmd.index("-acodec") + 1] == "aac"
 
 
 # ============================================================================
