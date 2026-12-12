@@ -70,6 +70,12 @@ Administration dashboard for the tldw_server platform. This UI is intended for s
 - **State:** React state + URL search params for shareable, bookmarkable views
 - **Observability:** Sentry (client, server, edge configs), structured JSON logger, X-Request-ID correlation via middleware
 
+### Live admin events
+
+`GET /api/v1/admin/events/stream?categories=acp` streams `acp_session_created` and `acp_session_closed` from the ACP session creation and close endpoints. Only `acp` currently has built-in publishers. Omit the filter to receive all events. A `connected` frame and heartbeat comments every 15 seconds indicate a live connection even if the filter matches nothing.
+
+Subscribers receive events from their own API worker process only. Other workers do not forward events, and reconnecting does not replay history. Each subscription buffers the latest 256 matching events. Refresh the ACP session list to reconcile state after a disconnect or when running multiple workers.
+
 ## Getting Started
 
 ### Prerequisites
