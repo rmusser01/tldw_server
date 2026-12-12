@@ -126,9 +126,9 @@ async def get_skills_service(
         )
 
     user_id = principal.user_id
-    user_base_dir = DatabasePaths.get_user_base_directory(user_id)
+    user_base_dir = await asyncio.to_thread(DatabasePaths.get_user_base_directory, user_id)
 
-    return _get_cached_skills_service(user_id, user_base_dir, chacha_db)
+    return await asyncio.to_thread(_get_cached_skills_service, user_id, user_base_dir, chacha_db)
 
 
 def _get_cached_skills_service(
