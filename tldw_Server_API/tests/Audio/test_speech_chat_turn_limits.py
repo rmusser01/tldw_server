@@ -5,7 +5,6 @@ import base64
 import io
 import json
 import threading
-from contextlib import nullcontext
 
 import httpx
 import numpy as np
@@ -66,7 +65,7 @@ async def test_encoded_budget_includes_whitespace_and_excess_padding(monkeypatch
 async def test_rejects_invalid_metadata_before_read_or_stt(monkeypatch, case):
     audio = _wav(channels=9 if case == "channels" else 2)
     if case == "duration":
-        monkeypatch.setenv("AUDIO_CHAT_MAX_DURATION_SEC", "0.05")
+        audio = _wav(frames=120 * 16000 + 1)
     elif case == "samples":
         monkeypatch.setattr(service, "_MAX_AUDIO_SAMPLES", 3199, raising=False)
     elif case == "truncated":
@@ -86,23 +85,24 @@ async def test_rejects_invalid_metadata_before_read_or_stt(monkeypatch, case):
 @pytest.mark.parametrize("reported", [1, 2000])
 def test_checks_actual_frames_even_with_unreliable_metadata(monkeypatch, reported):
     """Stop at one excess frame, or reject an early EOF on a truncated clip."""
-    stream = sf.SoundFile(io.BytesIO(_wav()))
-    stream_type = type(stream)
-    original_read = stream.read
+    audio = _wav()
     consumed = 0
 
-    def read(*args, **kwargs):
-        nonlocal consumed
-        block = original_read(*args, **kwargs)
-        consumed += len(block)
-        return block
+    class MisreportedAudio(sf.SoundFile):
+        @property
+        def frames(self) -> int:
+            return reported
 
-    monkeypatch.setattr(stream_type, "frames", property(lambda _: reported))
-    monkeypatch.setattr(stream, "read", read)
-    monkeypatch.setattr(sf, "SoundFile", lambda *args, **kwargs: nullcontext(stream))
+        def read(self, *args, **kwargs):
+            nonlocal consumed
+            block = super().read(*args, **kwargs)
+            consumed += len(block)
+            return block
+
+    monkeypatch.setattr(sf, "SoundFile", MisreportedAudio)
     monkeypatch.setenv("AUDIO_CHAT_MAX_DURATION_SEC", "0.05" if reported == 1 else "1")
-    with stream, pytest.raises(HTTPException) as exc:
-        service._load_audio_to_mono_np(b"stub")
+    with pytest.raises(HTTPException) as exc:
+        service._load_audio_to_mono_np(audio)
     assert exc.value.status_code == 400
     assert consumed == (801 if reported == 1 else 1600)
 
