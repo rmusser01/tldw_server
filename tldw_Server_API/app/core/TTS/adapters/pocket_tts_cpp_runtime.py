@@ -1,23 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import hashlib
 import contextlib
+import hashlib
+import json
+import os
 import secrets
+import tempfile
 import threading
 import time
-import tempfile
 import uuid
-import os
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Optional
 
+from anyio import CancelScope
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.TTS.audio_converter import AudioConverter
 from tldw_Server_API.app.core.TTS.tts_exceptions import TTSModelNotFoundError
-
 
 PROVIDER_KEY = "pocket_tts_cpp"
 PROVIDER_MANAGED_VOICE_TOKEN_KEY = "_pocket_tts_cpp_voice_trust_token"  # nosec B105
@@ -323,6 +325,61 @@ def get_active_provider_managed_voice_paths(runtime_dir: Optional[Path] = None) 
     return active_paths
 
 
+async def _read_diagnostic_tail(stream: asyncio.StreamReader) -> bytes:
+    """Keep draining verbose native diagnostics without retaining the entire stream."""
+    tail = bytearray()
+    while chunk := await stream.read(4096):
+        tail.extend(chunk)
+        del tail[:-4096]
+    return bytes(tail)
+
+
+async def discard_cli_stdout(stream: asyncio.StreamReader) -> None:
+    """Drain unread audio so a paused pipe cannot prevent child reaping."""
+    while await stream.read(64 * 1024):
+        pass
+
+
+@contextlib.asynccontextmanager
+async def supervise_cli(command: list[str]) -> AsyncIterator[asyncio.subprocess.Process]:
+    """Own both pipes until the CLI is reaped, including cancelled HTTP requests."""
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    diagnostics = asyncio.create_task(_read_diagnostic_tail(process.stderr))
+    try:
+        yield process
+    finally:
+        with CancelScope(shield=True):
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+            # An exited child can still leave buffered stdout behind on early close.
+            try:
+                await discard_cli_stdout(process.stdout)
+            finally:
+                await process.wait()
+                await diagnostics
+
+
+async def _has_later_output(stdout: asyncio.StreamReader, timeout: float) -> bool:
+    """Reject a single initial burst. Timeouts are inconclusive and may be retried."""
+    if not await asyncio.wait_for(stdout.read(4096), timeout):
+        raise RuntimeError("PocketTTS.cpp probe returned no audio")
+
+    drain_window = min(max(timeout * 0.05, 0.01), 0.05)
+    try:
+        async with asyncio.timeout(drain_window):
+            while await stdout.read(4096):
+                pass
+            return False
+    except TimeoutError:
+        pass
+
+    observation_window = min(max(timeout * 0.25, 0.05), 0.5)
+    return bool(await asyncio.wait_for(stdout.read(4096), observation_window))
+
+
 async def probe_cli_streaming_incremental(
     *,
     binary_path: Path,
@@ -364,83 +421,14 @@ async def probe_cli_streaming_incremental(
         profile=profile,
     )
 
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    start = time.monotonic()
-    try:
-        if process.stdout is None:
-            return False
-
-        try:
-            first_chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=timeout)
-        except asyncio.TimeoutError:
-            logger.info("PocketTTS.cpp CLI streaming probe timed out waiting for first chunk")
-            return False
-
-        if not first_chunk:
-            logger.info("PocketTTS.cpp CLI streaming probe produced no stdout bytes")
-            return False
-
-        first_byte_elapsed = time.monotonic() - start
-
-        drain_window = min(max(timeout * 0.05, 0.01), 0.05)
-        drain_deadline = time.monotonic() + drain_window
-        while True:
-            remaining_drain = drain_deadline - time.monotonic()
-            if remaining_drain <= 0:
-                break
-            try:
-                drain_chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=remaining_drain)
-            except asyncio.TimeoutError:
-                break
-            if not drain_chunk:
-                logger.info("PocketTTS.cpp CLI streaming probe reached EOF before later stdout progress")
-                return False
-
-        observation_window = min(max(timeout * 0.25, 0.05), 0.5)
-        try:
-            later_chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=observation_window)
-        except asyncio.TimeoutError:
-            logger.info("PocketTTS.cpp CLI streaming probe produced no later stdout bytes within observation window")
-            return False
-
-        if not later_chunk:
-            logger.info("PocketTTS.cpp CLI streaming probe reached EOF without later stdout progress")
-            return False
-
-        try:
-            _, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            logger.info("PocketTTS.cpp CLI streaming probe timed out waiting for process exit")
-            return False
-
-        total_elapsed = time.monotonic() - start
-        if process.returncode != 0:
-            stderr_text = stderr.decode("utf-8", errors="ignore").strip()
-            logger.info(
-                "PocketTTS.cpp CLI streaming probe exited with returncode={} stderr={}",
-                process.returncode,
-                stderr_text,
-            )
-            return False
-
-        incremental = True
-        logger.info(
-            "PocketTTS.cpp CLI streaming probe result={} ttfb_ms={} total_ms={}",
-            incremental,
-            round(first_byte_elapsed * 1000, 2),
-            round(total_elapsed * 1000, 2),
-        )
+    async with supervise_cli(command) as process:
+        incremental = await _has_later_output(process.stdout, timeout)
+        async with asyncio.timeout(timeout):
+            await discard_cli_stdout(process.stdout)
+            returncode = await process.wait()
+        if returncode != 0:
+            raise RuntimeError(f"PocketTTS.cpp probe failed with exit code {returncode}")
         return incremental
-    finally:
-        if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            with contextlib.suppress(Exception):
-                await process.communicate()
 
 
 def get_runtime_dir(*, voice_manager, user_id: int) -> Path:
@@ -558,20 +546,104 @@ async def _write_runtime_file(path: Path, payload: bytes) -> None:
     await asyncio.to_thread(_write_runtime_file_sync, path, payload)
 
 
+def _voice_cache_lock(runtime_dir: Path) -> FileLock:
+    """Coordinate publication and pruning across workers sharing an owner's cache."""
+    return FileLock(runtime_dir / ".voice-cache.lock", timeout=0)
+
+
+def _cached_voice_intact(path: Path, revision: str, ttl_hours: int | None) -> bool:
+    """Validate both the source recipe and the normalized bytes before reuse."""
+    manifest = path.with_suffix(".wav.sha256")
+    try:
+        if path.is_symlink() or manifest.is_symlink() or not path.is_file():
+            return False
+        if ttl_hours and ttl_hours > 0 and time.time() - path.stat().st_mtime > ttl_hours * 3600:
+            return False
+        with manifest.open("rb") as record:
+            expected = record.read(130)
+        if not expected.startswith(revision.encode() + b" "):
+            return False
+        with path.open("rb") as audio:
+            digest = hashlib.file_digest(audio, "sha256").hexdigest()
+        return expected == f"{revision} {digest}".encode()
+    except OSError:
+        return False
+
+
+def _publish_custom_voice(path: Path, revision: str, normalized: bytes) -> None:
+    """Publish the WAV before its integrity record. A partial pair is a cache miss."""
+    digest = hashlib.sha256(normalized).hexdigest()
+    _write_runtime_file_sync(path, normalized)
+    _write_runtime_file_sync(path.with_suffix(".wav.sha256"), f"{revision} {digest}".encode())
+
+
+@contextlib.asynccontextmanager
+async def cached_custom_voice(
+    *,
+    runtime_dir: Path,
+    user_id: int,
+    voice_id: str,
+    voice_bytes: bytes,
+    sample_rate: int = 24000,
+    cache_ttl_hours: int | None = None,
+) -> AsyncIterator[Path]:
+    """Hold the publication lock until the caller has registered its voice lease."""
+    if not voice_id or Path(voice_id).name != voice_id or '\\' in voice_id:
+        raise ValueError("Invalid PocketTTS.cpp voice identifier")
+    source_digest = hashlib.sha256(voice_bytes).hexdigest()
+    recipe = (user_id, voice_id, source_digest, sample_rate, "mono-pcm16-v1")
+    revision = hashlib.sha256(json.dumps(recipe).encode()).hexdigest()
+    stable = runtime_dir / f"custom_{voice_id}.wav"
+    alternate = runtime_dir / f"revision_{revision}.wav"
+    lock = _voice_cache_lock(runtime_dir)
+    async with asyncio.timeout(60):
+        while not lock.acquire():
+            await asyncio.sleep(0.02)
+    try:
+        for path in (stable, alternate):
+            if await asyncio.to_thread(_cached_voice_intact, path, revision, cache_ttl_hours):
+                yield path
+                return
+
+        active = get_active_provider_managed_voice_paths(runtime_dir)
+        path = alternate if stable.resolve() in active else stable
+        if path.resolve() in active:
+            raise RuntimeError("PocketTTS.cpp cache revision is still in use")
+        normalized = await normalize_reference_audio_to_wav(voice_bytes, sample_rate=sample_rate, channels=1)
+        write = asyncio.create_task(asyncio.to_thread(_publish_custom_voice, path, revision, normalized))
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:
+            # A thread cannot be cancelled in the middle of publishing the pair.
+            with CancelScope(shield=True):
+                await write
+            raise
+        yield path
+    finally:
+        lock.release()
+
+
 async def materialize_custom_voice_reference(
     *,
     voice_manager,
     user_id: int,
     voice_id: str,
     cache_max_bytes: Optional[int] = None,
+    cache_ttl_hours: int | None = None,
+    sample_rate: int = 24000,
 ) -> Path:
-    """Materialize a stored custom voice into the provider runtime cache."""
+    """Materialize an uploaded voice. Service callers lease it before pruning."""
     runtime_dir = get_runtime_dir(voice_manager=voice_manager, user_id=user_id)
-    target_path = runtime_dir / f"custom_{voice_id}.wav"
     voice_bytes = await voice_manager.load_voice_reference_audio(user_id, voice_id)
-    normalized_bytes = await normalize_reference_audio_to_wav(voice_bytes)
-    await _write_runtime_file(target_path, normalized_bytes)
-    return target_path
+    async with cached_custom_voice(
+        runtime_dir=runtime_dir,
+        user_id=user_id,
+        voice_id=voice_id,
+        voice_bytes=voice_bytes,
+        sample_rate=sample_rate,
+        cache_ttl_hours=cache_ttl_hours,
+    ) as path:
+        return path
 
 
 async def materialize_direct_voice_reference(
@@ -605,6 +677,23 @@ def prune_materialized_voice_cache(
     if not runtime_dir.exists():
         return []
 
+    lock = _voice_cache_lock(runtime_dir)
+    if not lock.acquire():
+        # A custom materialization will prune after registering its lease.
+        return []
+    try:
+        return _prune_unleased_files(runtime_dir, cache_ttl_hours, cache_max_bytes, protected_paths)
+    finally:
+        lock.release()
+
+
+def _prune_unleased_files(
+    runtime_dir: Path,
+    cache_ttl_hours: int | None,
+    cache_max_bytes: int | None,
+    protected_paths: set[Path] | None,
+) -> list[Path]:
+    """Evict WAVs and their integrity records under the cache publication lock."""
     removed: list[Path] = []
     files: list[tuple[Path, float, int]] = []
     now = time.time()
@@ -628,6 +717,7 @@ def prune_materialized_voice_cache(
             try:
                 path.unlink()
                 removed.append(path)
+                path.with_suffix(".wav.sha256").unlink(missing_ok=True)
             except OSError as exc:
                 logger.warning(
                     "Failed pruning expired PocketTTS.cpp cache file (exception_type={})",
@@ -656,6 +746,7 @@ def prune_materialized_voice_cache(
             path.unlink()
             removed.append(path)
             total_bytes -= size
+            path.with_suffix(".wav.sha256").unlink(missing_ok=True)
         except OSError as exc:
             logger.warning(
                 "Failed pruning oversized PocketTTS.cpp cache file (exception_type={})",

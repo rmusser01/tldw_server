@@ -103,6 +103,12 @@ Remote capability reporting defaults to conservative values until `capability_ov
 
 See `TTS-DEPLOYMENT.md` for Apple Silicon smoke-test steps.
 
+### PocketTTS.cpp CLI and custom voices
+
+The CLI drains diagnostics concurrently with audio and retains at most 4 KiB without exposing the diagnostics in errors. Cancelled requests and closed streams stop and reap the child. A failed or timed-out streaming probe falls back for that request and retries on later requests.
+
+Uploaded custom voices reuse a normalized WAV in the owner's runtime directory. The cache checks the source content, conversion settings, output checksum and configured expiry. A changed upload gets a separate file while the previous revision is in use. Direct references remain transient by default.
+
 ### IndexTTS2 Adapter
 
 IndexTTS2 extends the local pipeline with expressive zero-shot voice cloning and optional emotion conditioning.
