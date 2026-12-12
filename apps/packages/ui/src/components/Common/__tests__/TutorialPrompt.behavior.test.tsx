@@ -282,6 +282,30 @@ describe("TutorialPrompt behavior", () => {
     expect(infoMock).toHaveBeenCalledTimes(1)
   })
 
+  it("waits for its prompt target when it differs from the first step", async () => {
+    getPrimaryTutorialForRouteMock.mockReturnValueOnce({
+      id: "test-prompt-target-tour",
+      labelKey: "tutorials:testPromptTarget",
+      labelFallback: "Test tour",
+      descriptionKey: "tutorials:testPromptTargetDescription",
+      descriptionFallback: "Open a saved item",
+      requireFirstTargetForPrompt: true,
+      promptTarget: "#test-prompt-row",
+      steps: [{ target: "#test-prompt-list" }]
+    })
+    const renderPrompt = (hasRow: boolean) => (
+      <MemoryRouter initialEntries={["/media"]}>
+        <TutorialPrompt />
+        <div id="test-prompt-list">{hasRow && <div id="test-prompt-row">Item</div>}</div>
+      </MemoryRouter>
+    )
+    const view = render(renderPrompt(false))
+    act(() => vi.advanceTimersByTime(2000))
+    expect(infoMock).not.toHaveBeenCalled()
+    await act(async () => view.rerender(renderPrompt(true)))
+    expect(infoMock).toHaveBeenCalledTimes(1)
+  })
+
   it("honors page-owned guides even when the route has a trailing slash", () => {
     render(
       <MemoryRouter initialEntries={["/notes/"]}>

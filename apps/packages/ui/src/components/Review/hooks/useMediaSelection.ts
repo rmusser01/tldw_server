@@ -1569,7 +1569,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       if (items.length === 0) {
         message.warning(
           t("review:mediaPage.bulkOpenInMultiReviewNone", {
-            defaultValue: "Select items to open in multi-review."
+            defaultValue: "Select items to open in Compare."
           })
         )
         return

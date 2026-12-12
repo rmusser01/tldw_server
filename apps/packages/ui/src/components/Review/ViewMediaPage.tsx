@@ -1646,7 +1646,7 @@ const MediaPageContent: React.FC = () => {
           <div className="shrink-0 border-b border-border/80 bg-surface px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="m-0 text-text text-base font-semibold">
-                {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Library' })}
+                {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Inspector' })}
               </h1>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-medium tabular-nums text-text-muted">
@@ -1958,7 +1958,7 @@ const MediaPageContent: React.FC = () => {
                         data-testid="media-collection-open-multi"
                       >
                           {t('review:mediaPage.collectionOpenMultiReview', {
-                          defaultValue: 'Open in multi-review'
+                          defaultValue: 'Open in Compare'
                         })}
                         </button>
                       </div>
