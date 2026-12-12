@@ -4,27 +4,76 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, model_validator
 
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
 
 
 class EvaluationsConfig(BaseAdapterConfig):
-    """Config for evaluations adapter."""
+    """Evaluation operations. Existing steps may use eval_type instead of action."""
 
-    eval_type: Literal["geval", "rag", "llm_judge", "custom"] = Field(
-        "geval", description="Evaluation type"
+    action: Literal["geval", "rag", "response_quality", "get_run", "list_runs"] = Field(
+        "geval",
+        validation_alias=AliasChoices("action", "eval_type"),
+        description="Evaluate an answer or read the workflow owner's runs.",
     )
-    input_text: str | None = Field(None, description="Input/query text (templated)")
-    output_text: str | None = Field(None, description="Model output text (templated)")
-    reference_text: str | None = Field(None, description="Reference/expected text")
-    context: str | None = Field(None, description="Context for RAG evaluation")
-    criteria: list[str] | None = Field(
-        None, description="Evaluation criteria (relevance, coherence, etc.)"
+    input_text: str | None = Field(
+        None, description="GEval source, RAG question or quality prompt, unless supplied explicitly."
     )
-    provider: str | None = Field(None, description="LLM provider for evaluation")
-    model: str | None = Field(None, description="Model for evaluation")
-    rubric: dict[str, Any] | None = Field(None, description="Custom evaluation rubric")
+    response: str | None = Field(
+        None,
+        validation_alias=AliasChoices("response", "summary", "output_text"),
+        description="Candidate answer (templated). Defaults to the previous step's text.",
+    )
+    context: str | None = Field(
+        None,
+        validation_alias=AliasChoices("context", "source_text"),
+        description="GEval source or a single RAG context (templated).",
+    )
+    criteria: list[str] | str | None = Field(
+        None,
+        validation_alias=AliasChoices("criteria", "metrics"),
+        description="GEval or RAG metrics, as a list or comma-separated names.",
+    )
+    question: str | None = Field(
+        None, validation_alias=AliasChoices("question", "query"), description="RAG question (templated)."
+    )
+    retrieved_contexts: list[str] | None = Field(
+        None,
+        validation_alias=AliasChoices("retrieved_contexts", "contexts"),
+        description="RAG contexts. Defaults to context or the previous step's documents.",
+    )
+    reference_answer: str | None = Field(
+        None,
+        validation_alias=AliasChoices("reference_answer", "ground_truth", "reference_text"),
+        description="RAG ground truth (templated).",
+    )
+    prompt: str | None = Field(None, description="Original prompt for response quality (templated).")
+    expected_format: str | None = Field(None, description="Expected format for response quality.")
+    custom_criteria: dict[str, str] | None = Field(
+        None,
+        validation_alias=AliasChoices("custom_criteria", "rubric"),
+        description="Additional response quality criteria keyed by name.",
+    )
+    api_name: str | None = Field(
+        None,
+        validation_alias=AliasChoices("api_name", "api_provider", "provider"),
+        description="Evaluation provider (templated). Defaults to openai.",
+    )
+    model: str | None = Field(None, description="Evaluation model (templated).")
+    threshold: float = Field(0.6, description="Minimum score to pass.")
+    run_id: str | None = Field(None, description="Required for get_run.")
+    eval_id: str | None = Field(None, description="Filter list_runs by evaluation ID.")
+    status: str | None = Field(None, description="Filter list_runs by run status.")
+    limit: int = Field(20, ge=1, description="Maximum number of runs to list.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _omit_null_defaults(cls, data: Any) -> Any:
+        """Old catalog exports include null fields alongside populated runtime aliases."""
+        if isinstance(data, dict):
+            return {key: value for key, value in data.items() if value is not None}
+        return data
 
 
 _QuizInputTemplate = Annotated[str, Field(pattern=r"^\s*\{\{[\s\S]+\}\}\s*$")]
