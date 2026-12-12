@@ -6592,10 +6592,7 @@ def get_authnz_migrations() -> list[Migration]:
         Migration(111, "Retain revocable recipient share links", migration_111_create_share_library_links),
         Migration(112, "Index users.previous_email for the previous-address lookups", migration_112_add_users_previous_email_index),
         Migration(113, "Track MCP Hub permission profile revisions", migration_113_mcp_permission_profile_revisions),
-        Migration(
-            114, "Keep revoked workspace shares and canonical sharing settings",
-            migration_114_sharing_keys, foreign_keys_off=True,
-        ),
+        Migration(114, "Keep revoked workspace shares and canonical sharing settings", migration_114_sharing_keys, foreign_keys_off=True),
     ]
 
 
