@@ -368,6 +368,14 @@ Response:
 
 ## Start a run (one‑shot or session)
 POST `/api/v1/sandbox/runs`
+
+REST and MCP `sandbox.run` accept up to 32 inline files. Give each file a relative
+`path` and standard padded base64 `content_b64`. Decoded data is limited to 1 MiB
+per file and 4 MiB per request. Lower workspace and upload limits take precedence.
+The server checks the whole batch before decoding or queuing a run. For larger
+inputs, stream the files to `POST /api/v1/sandbox/sessions/{session_id}/files`
+and run the command in that session.
+
 Headers: `Idempotency-Key: <uuid>` (recommended)
 Body (1.0):
 ```

@@ -66,10 +66,16 @@ class _FakeSandboxService:
         return self.session_owners.get(str(session_id))
 
 
-@pytest.mark.asyncio
-async def test_sandbox_run_requires_authenticated_context() -> None:
+def _sandbox_module() -> SandboxModule:
+    """Use the same capture service for run binding and inline file tests."""
     module = SandboxModule(ModuleConfig(name="sandbox"))
     module._svc = _FakeSandboxService()
+    return module
+
+
+@pytest.mark.asyncio
+async def test_sandbox_run_requires_authenticated_context() -> None:
+    module = _sandbox_module()
 
     with pytest.raises(PermissionError):
         await module.execute_tool(
@@ -86,8 +92,7 @@ async def test_sandbox_run_requires_authenticated_context() -> None:
 
 @pytest.mark.asyncio
 async def test_sandbox_run_binds_authenticated_context_user_id() -> None:
-    module = SandboxModule(ModuleConfig(name="sandbox"))
-    module._svc = _FakeSandboxService()
+    module = _sandbox_module()
     ctx = RequestContext(
         request_id="req-1",
         user_id="77",
@@ -111,8 +116,7 @@ async def test_sandbox_run_binds_authenticated_context_user_id() -> None:
 
 @pytest.mark.asyncio
 async def test_sandbox_run_rejects_unowned_session_id() -> None:
-    module = SandboxModule(ModuleConfig(name="sandbox"))
-    module._svc = _FakeSandboxService()
+    module = _sandbox_module()
     module._svc.sessions["sess-1"] = Session(
         id="sess-1",
         runtime=RuntimeType.docker,
@@ -143,8 +147,7 @@ async def test_sandbox_run_rejects_unowned_session_id() -> None:
 
 @pytest.mark.asyncio
 async def test_sandbox_run_inherits_owned_session_defaults() -> None:
-    module = SandboxModule(ModuleConfig(name="sandbox"))
-    module._svc = _FakeSandboxService()
+    module = _sandbox_module()
     module._svc.sessions["sess-2"] = Session(
         id="sess-2",
         runtime=RuntimeType.docker,
@@ -189,8 +192,7 @@ async def test_sandbox_run_inherits_owned_session_defaults() -> None:
 
 
 def _admin_override_module() -> SandboxModule:
-    module = SandboxModule(ModuleConfig(name="sandbox"))
-    module._svc = _FakeSandboxService()
+    module = _sandbox_module()
     module._svc.sessions["sess-admin"] = Session(
         id="sess-admin",
         runtime=RuntimeType.docker,
@@ -265,8 +267,7 @@ async def test_sandbox_run_allows_platform_admin_override(claims: dict) -> None:
 
 @pytest.mark.asyncio
 async def test_sandbox_run_refreshes_session_defaults_after_prelock_work(monkeypatch) -> None:
-    module = SandboxModule(ModuleConfig(name="sandbox"))
-    module._svc = _FakeSandboxService()
+    module = _sandbox_module()
     module._svc.sessions["sess-refresh"] = Session(
         id="sess-refresh",
         runtime=RuntimeType.docker,
@@ -317,3 +318,41 @@ async def test_sandbox_run_refreshes_session_defaults_after_prelock_work(monkeyp
     assert spec.timeout_sec == 77
     assert spec.env == {"SESSION_TOKEN": "new"}
     assert spec.trust_level == TrustLevel.trusted
+
+
+@pytest.mark.asyncio
+async def test_inline_run_decodes_once_per_file_off_loop(monkeypatch):
+    import asyncio
+    import base64
+    import threading
+
+    module = _sandbox_module()
+    ctx = RequestContext(request_id="inline", user_id="77", client_id="test", session_id=None, metadata={})
+    loop_thread = threading.get_ident()
+    calls = []
+    decode = base64.b64decode
+
+    def record(*args, **kwargs):
+        calls.append(threading.get_ident())
+        return decode(*args, **kwargs)
+
+    monkeypatch.setattr(base64, "b64decode", record)
+    args = {"base_image": "python", "command": ["echo"], "files": [{"path": "a", "content_b64": "AP8="}]}
+    module.validate_tool_arguments("sandbox.run", args)
+    await asyncio.gather(*(module.execute_tool("sandbox.run", args, context=ctx) for _ in range(4)))
+    assert len(calls) == 4
+    assert loop_thread not in calls
+    assert [s.files_inline for s in module._svc.specs] == [[("a", bytes([0, 255]))]] * 4
+
+
+@pytest.mark.asyncio
+async def test_inline_rejections_preserve_mcp_errors_and_skip_runner():
+    module = _sandbox_module()
+    args = {"base_image": "python", "command": ["echo"], "files": [{"path": "x", "content_b64": "%%%!"}]}
+    ctx = RequestContext(request_id="invalid", user_id="77", client_id="test", session_id=None, metadata={})
+    with pytest.raises(ValueError, match="must be valid base64"):
+        await module.execute_tool("sandbox.run", args, context=ctx)
+    args["files"] = [{"path": "x", "content_b64": "YQ=="}] * 33
+    with pytest.raises(ValueError, match="files"):
+        await module.execute_tool("sandbox.run", args, context=ctx)
+    assert module._svc.specs == []

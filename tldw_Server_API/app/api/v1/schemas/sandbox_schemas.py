@@ -11,6 +11,7 @@ except ImportError:  # pragma: no cover - pydantic v1 fallback
     from pydantic import root_validator as model_validator  # type: ignore
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+from tldw_Server_API.app.core.Sandbox.inline_files import MAX_ENCODED_LENGTH, MAX_FILES, MAX_PATH_LENGTH
 from tldw_Server_API.app.core.Sandbox.run_status_taxonomy import (
     RunStatusOperatorAction,
     RunStatusReasonCategory,
@@ -273,8 +274,8 @@ class RunResources(BaseModel):
 
 
 class RunFile(BaseModel):
-    path: str
-    content_b64: str
+    path: str = Field(max_length=MAX_PATH_LENGTH)
+    content_b64: str = Field(max_length=MAX_ENCODED_LENGTH)
 
 
 class SandboxRunCreateRequest(BaseModel):
@@ -288,7 +289,9 @@ class SandboxRunCreateRequest(BaseModel):
     timeout_sec: int | None = Field(default=300, ge=1, le=3600)
     resources: RunResources | None = None
     network_policy: Literal["deny_all", "allowlist"] | None = Field(default=None)
-    files: list[RunFile] | None = Field(default=None, description="Inline small files to write before run")
+    files: list[RunFile] | None = Field(
+        default=None, max_length=MAX_FILES, description="Inline files up to 1 MiB each and 4 MiB total"
+    )
     capture_patterns: list[str] | None = Field(default=None, description="Glob patterns for artifact capture")
     # Spec 1.1: interactive stdin over WS (backward compatible; ignored when runtime does not support it)
     interactive: bool | None = Field(default=None, description="Enable interactive mode with stdin over WS (spec 1.1)")
