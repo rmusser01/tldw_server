@@ -63,6 +63,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 # Import additional services
+from tldw_Server_API.app.core.Evaluations.response_quality_plan import quality_checks
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 
 # Import unified service
@@ -1393,6 +1394,30 @@ async def evaluate_rag(
             await await_owned_worker(credential_runtime.close())
 
 
+def _quality_input_tokens(item: dict[str, Any]) -> int:
+    """Reserve every planned judge input. The text-only adapter has no token receipt."""
+    response = item.get("response", "")
+    checks = quality_checks(
+        item.get("prompt", ""), response, item.get("expected_format"), item.get("evaluation_criteria")
+    )
+    return sum(
+        _estimate_tokens_from_texts(
+            response, check.rubric, check.system,
+            provider=item.get("api_name") or "openai", model=item.get("model") or item.get("target_model"),
+        )
+        for check in checks
+    )
+
+
+def _batch_result(eval_type: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Expose partial and unavailable quality results in both batch schedules."""
+    data = result.get("results", {})
+    status = "completed"
+    if eval_type == "response_quality" and isinstance(data, dict):
+        status = data.get("status", status)
+    return {"evaluation_id": result.get("evaluation_id"), "status": status, "results": data}
+
+
 @router.post("/response-quality", response_model=ResponseQualityResponse, dependencies=[Depends(check_evaluation_rate_limit)])
 async def evaluate_response_quality(
     request: ResponseQualityRequest,
@@ -1413,13 +1438,7 @@ async def evaluate_response_quality(
         await enforce_llm_quota(current_user.id, provider=_eval_provider_name(request.api_name))
         # Per-user usage limits
         limiter = _user_rate_limiter.get_user_rate_limiter_for_user(current_user.id)
-        tokens_est = _estimate_tokens_from_texts(
-            request.prompt,
-            request.response,
-            request.expected_format,
-            provider=getattr(request, "api_name", None),
-            model=request.model,
-        )
+        tokens_est = await asyncio.to_thread(_quality_input_tokens, request.model_dump())
         allowed, meta = await limiter.check_rate_limit(str(current_user.id), endpoint="evals:response_quality", is_batch=False, tokens_requested=tokens_est)
         if not allowed:
             retry_after = meta.get("retry_after", 60)
@@ -1551,7 +1570,9 @@ async def evaluate_response_quality(
 
         resp_payload = ResponseQualityResponse(
             metrics=metrics,
-            overall_quality=result["results"].get("overall_quality", 0.0),
+            overall_quality=result["results"].get("overall_quality"),
+            status=result["results"].get("status", "completed"),
+            unavailable_metrics=result["results"].get("unavailable_metrics", []),
             format_compliance=format_compliance,
             issues=result["results"].get("issues", []),
             improvements=result["results"].get("improvements", [])
@@ -1766,13 +1787,7 @@ async def batch_evaluate(
                     model=model_hint,
                 )
             elif etype == "response_quality":
-                tokens_total += _estimate_tokens_from_texts(
-                    (item.get("prompt") if isinstance(item, dict) else None),
-                    (item.get("response") if isinstance(item, dict) else None),
-                    (item.get("expected_format") if isinstance(item, dict) else None),
-                    provider=provider_hint,
-                    model=model_hint,
-                )
+                tokens_total += await asyncio.to_thread(_quality_input_tokens, item)
             elif etype == "propositions":
                 extracted = []
                 reference = []
@@ -2008,11 +2023,12 @@ async def batch_evaluate(
                             if not request.continue_on_error:
                                 fail_fast_cancelled = True
                         else:
-                            results_by_index[item_index] = {
-                                "evaluation_id": result.get("evaluation_id"),
-                                "status": "completed",
-                                "results": result.get("results", {})
-                            }
+                            row = _batch_result(eval_type, result)
+                            results_by_index[item_index] = row
+                            if row["status"] == "unavailable":
+                                failed_count += 1
+                                if not request.continue_on_error:
+                                    fail_fast_cancelled = True
 
                     if fail_fast_cancelled:
                         remaining_tasks = list(in_flight.keys())
@@ -2170,11 +2186,12 @@ async def batch_evaluate(
                         failed_count += 1
                         continue
 
-                    results.append({
-                        "evaluation_id": result.get("evaluation_id"),
-                        "status": "completed",
-                        "results": result.get("results", {})
-                    })
+                    row = _batch_result(eval_type, result)
+                    results.append(row)
+                    if row["status"] == "unavailable":
+                        failed_count += 1
+                        if not request.continue_on_error:
+                            break
 
                 except asyncio.CancelledError:
                     raise

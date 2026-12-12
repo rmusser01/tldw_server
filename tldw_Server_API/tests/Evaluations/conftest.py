@@ -1117,20 +1117,11 @@ def mock_llm_for_requires_llm(request, monkeypatch):
                 ]
             }
 
-        # Mock the response quality evaluator
-        async def mock_response_quality_evaluate(*args, **kwargs):
-            return {
-                "metrics": {
-                    "relevance": 0.9,
-                    "completeness": 0.85,
-                    "accuracy": 0.88,
-                    "clarity": 0.92
-                },
-                "overall_score": 0.89,
-                "format_compliance": True,
-                "issues": [],
-                "suggestions": ["Consider adding more detail"]
-            }
+        # Keep the real metric aggregation, including the unavailable-score path.
+        def mock_quality_analyze(api_name, response, rubric, *args, **kwargs):
+            if "COMPLIANT:" in rubric:
+                return "COMPLIANT: yes\nISSUES: none"
+            return "4"
 
         # Mock the LLM calls in Summarization_General_Lib
         def mock_analyze(*args, **kwargs):
@@ -1146,8 +1137,8 @@ def mock_llm_for_requires_llm(request, monkeypatch):
             mock_rag_evaluate
         )
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Evaluations.response_quality_evaluator.ResponseQualityEvaluator.evaluate",
-            mock_response_quality_evaluate
+            "tldw_Server_API.app.core.Evaluations.response_quality_evaluator.analyze",
+            mock_quality_analyze
         )
         monkeypatch.setattr(
             "tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib.analyze",
