@@ -6,6 +6,7 @@ Tests database operations, API endpoints, and template application.
 
 import json
 import os
+from contextlib import contextmanager
 import pytest
 from pathlib import Path
 from typing import Dict, Any, List
@@ -313,6 +314,9 @@ class TestTemplateInitialization:
         db_path = str(tmp_path / "chunking-templates.db")
 
         class FakeDb:
+            def list_chunking_templates(self, **kwargs):
+                return []
+
             def seed_builtin_templates(self, templates):
                 events.append(("seed", templates))
                 return len(templates)
@@ -357,30 +361,20 @@ class TestTemplateInitialization:
         events = []
         db_path = str(tmp_path / "chunking-templates.db")
 
-        class FakeDb:
-            def get_chunking_template(self, name):
-                events.append(("get", name))
-                return {
-                    "name": name,
-                    "is_builtin": True,
-                    "template_json": json.dumps({"name": name, "version": 1}),
-                }
+        managed = template_init.managed_media_database
 
-            def update_chunking_template(self, **kwargs):
-                events.append(("update", kwargs["name"]))
-                return True
-
-        class FakeManagedDbContext:
-            def __init__(self, **kwargs):
-                events.append(("managed", kwargs))
-
-            def __enter__(self):
+        @contextmanager
+        def tracked_database(**kwargs):
+            events.append(("managed", kwargs))
+            with managed(**kwargs) as owned:
                 events.append("enter")
-                return FakeDb()
-
-            def __exit__(self, exc_type, exc, tb):
-                events.append("exit")
-                return False
+                owned.create_chunking_template(
+                    name="built-in", template_json=json.dumps({"name": "built-in", "version": 1}), is_builtin=True
+                )
+                yield owned
+                saved = owned.get_chunking_template(name="built-in")
+                events.append(("update", saved["name"], json.loads(saved["template_json"])["version"]))
+            events.append("exit")
 
         monkeypatch.setattr(
             template_init,
@@ -394,11 +388,7 @@ class TestTemplateInitialization:
                 }
             ],
         )
-        monkeypatch.setattr(
-            template_init,
-            "managed_media_database",
-            lambda client_id, **kwargs: FakeManagedDbContext(client_id=client_id, **kwargs),
-        )
+        monkeypatch.setattr(template_init, "managed_media_database", tracked_database)
 
         count = template_init.update_builtin_templates(
             db_path=db_path,
@@ -409,8 +399,7 @@ class TestTemplateInitialization:
         assert events == [
             ("managed", {"client_id": "template-test", "db_path": db_path, "initialize": False}),
             "enter",
-            ("get", "built-in"),
-            ("update", "built-in"),
+            ("update", "built-in", 2),
             "exit",
         ]
 
@@ -421,7 +410,15 @@ class TestTemplateInitialization:
         class FakeDb:
             def list_chunking_templates(self, **kwargs):
                 events.append(("list", kwargs))
-                return [{"name": "built-in"}]
+                return [
+                    {
+                        "name": "built-in",
+                        "template_json": json.dumps({"name": "built-in"}),
+                        "is_builtin": True,
+                        "description": "",
+                        "tags": [],
+                    }
+                ]
 
         class FakeManagedDbContext:
             def __init__(self, **kwargs):
@@ -435,7 +432,9 @@ class TestTemplateInitialization:
                 events.append("exit")
                 return False
 
-        monkeypatch.setattr(template_init, "initialize_chunking_templates", lambda **_kwargs: 0)
+        monkeypatch.setattr(
+            template_init, "load_builtin_templates", lambda: [{"name": "built-in", "template": {"name": "built-in"}}]
+        )
         monkeypatch.setattr(
             template_init,
             "managed_media_database",
@@ -448,6 +447,7 @@ class TestTemplateInitialization:
         assert events == [
             ("managed", {"client_id": "system", "db_path": db_path, "initialize": False}),
             "enter",
+            ("list", {"include_builtin": True, "include_custom": False}),
             ("list", {"include_builtin": True, "include_custom": False}),
             "exit",
         ]
