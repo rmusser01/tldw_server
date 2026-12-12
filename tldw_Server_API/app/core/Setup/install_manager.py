@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     build_audio_selection_key,
     get_audio_bundle_catalog,
 )
+from tldw_Server_API.app.core.Setup.cuda_probe import probe_cuda
 from tldw_Server_API.app.core.Setup.install_schema import DEFAULT_WHISPER_MODELS, InstallPlan
 from tldw_Server_API.app.core.exceptions import SetupSubprocessError
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
@@ -356,34 +357,8 @@ def _cuda_available() -> bool:
     if _truthy(os.getenv("TLDW_SETUP_FORCE_GPU")):
         return True
 
-    nvidia_smi = shutil.which("nvidia-smi")
-    if not nvidia_smi:
-        return False
-
-    try:
-        probe = subprocess.run(  # nosec B603 - vetted command list, no shell
-            [nvidia_smi, "-L"],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("CUDA probe via nvidia-smi failed: {}", exc)
-        return False
-
-    if probe.returncode != 0:
-        logger.debug(
-            "CUDA probe via nvidia-smi returned non-zero exit code {}",
-            probe.returncode,
-        )
-        return False
-
-    stdout = (probe.stdout or "").strip()
-    if not stdout or "GPU" not in stdout:
-        logger.debug("CUDA probe via nvidia-smi did not report any GPUs")
-        return False
-    return True
+    # Unknown hardware must not opt a minimal installation into GPU packages.
+    return probe_cuda() is True
 
 
 def cuda_available() -> bool:
