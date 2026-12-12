@@ -98,8 +98,9 @@ tldw-evals benchmark run simple_bench --api anthropic --api-key YOUR_KEY
 ### Advanced Options
 
 ```bash
-# Resume from previous run
-tldw-evals benchmark run mmlu_pro --resume-from partial_results.json
+# Save each completed batch of ten samples, then resume an interrupted run
+tldw-evals benchmark run mmlu_pro --save-progress --output partial_results.json
+tldw-evals benchmark run mmlu_pro --resume-from partial_results.json --save-progress --output partial_results.json
 
 # Run with parallel processing
 tldw-evals benchmark run simple_bench --parallel 8
@@ -107,6 +108,12 @@ tldw-evals benchmark run simple_bench --parallel 8
 # Validate benchmark before running
 tldw-evals benchmark validate mmlu_pro --samples 5
 ```
+
+### Resuming a benchmark
+
+Use the same benchmark, provider, evaluator settings and selected samples. The CLI records the source `id` or `question_id` with each result, plus fingerprints of the sample and run. Identified samples can change order. Numeric and text IDs are distinct. Rows without an ID use their original position only when the selected data and contents still match. Each successful write replaces the previous file atomically.
+
+The CLI rejects mismatched or unreadable progress before evaluating any samples. Older nonempty files lack enough information to verify a match, even when the benchmark name agrees. Keep those results and start a new run without `--resume-from`, using a different `--output` file. A matching empty checkpoint can safely start from the beginning. Specialized benchmark recipes do not support resuming.
 
 ### Using Different APIs
 
@@ -441,7 +448,7 @@ ls -la data/my_questions.json
 tldw-evals benchmark run benchmark --parallel 1 --limit 50
 
 # Process in chunks
-tldw-evals benchmark run benchmark --limit 100 --save-progress
+tldw-evals benchmark run benchmark --limit 100 --save-progress --output partial_results.json
 ```
 
 ### Getting Help
