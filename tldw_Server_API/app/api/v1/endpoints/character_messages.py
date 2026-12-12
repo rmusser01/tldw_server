@@ -72,8 +72,10 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    applied_message_object as _applied_message_object,  # the old name, kept for its callers
+)
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.models import normalize_sync_timestamp
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
     SyncServerOriginIdempotencyConflictError,
@@ -193,33 +195,6 @@ def _active_message_sync_service(
     if scope.scope_type == "workspace":
         return None
     return get_active_server_origin_sync_service_for_user(str(current_user.id))
-
-
-def _applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str) -> AppliedServerOriginObject:
-    """Describe a stored message as the ``chat.message`` append other devices receive.
-
-    The payload has the same fields as a Sync-routed append and is read back from
-    the row, so the parent and timestamp are the ones the owner transaction
-    stored. Owner-only history provenance is not part of it.
-    """
-    row = db.get_message_by_id(message_id)
-    if row is None:
-        raise CharactersRAGDBError(f"Message {message_id} is unavailable for Sync capture.")
-    timestamp = row.get("timestamp")
-    return AppliedServerOriginObject(
-        domain="chat.message",
-        operation="append",
-        object_id=message_id,
-        parent_id=str(row["conversation_id"]),
-        payload={
-            "conversation_id": str(row["conversation_id"]),
-            "parent_message_id": row.get("parent_message_id"),
-            "sender": row["sender"],
-            "content": row.get("content") or "",
-            "timestamp": timestamp if isinstance(timestamp, str) else normalize_sync_timestamp(timestamp),
-            "client_id": owner_id,
-        },
-    )
 
 
 def _publish_history_messages(
