@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Audio.dictation_error_taxonomy import (
 )
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
+from tldw_Server_API.app.core.Audio.transcript_limits import TranscriptLimitError
 from tldw_Server_API.app.core.Audio.transcription_service import _map_openai_audio_model_to_whisper
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
@@ -1265,8 +1266,10 @@ async def create_transcription(
                     if seg_embeddings_model:
                         configs["EMBEDDINGS_MODEL"] = seg_embeddings_model
 
-                    segmenter = await TreeSegmenter.create_async(configs=configs, entries=entries)
-                    transitions = segmenter.segment_meeting(K=seg_K)
+                    segmenter = await TreeSegmenter.create_async(
+                        configs=configs, entries=entries, user_id=str(current_user.id)
+                    )
+                    transitions = await asyncio.to_thread(segmenter.segment_meeting, K=seg_K)
                     segs = segmenter.get_segments()
                     response_data["segmentation"] = {
                         "transitions": transitions,
@@ -1459,8 +1462,10 @@ async def segment_transcript(
             TreeSegmenter,
         )
 
-        segmenter = await TreeSegmenter.create_async(configs=configs, entries=entries)
-        transitions = segmenter.segment_meeting(K=req.K)
+        segmenter = await TreeSegmenter.create_async(
+            configs=configs, entries=entries, user_id=str(current_user.id)
+        )
+        transitions = await asyncio.to_thread(segmenter.segment_meeting, K=req.K)
         segs = segmenter.get_segments()
 
         return TranscriptSegmentationResponse(
@@ -1471,6 +1476,8 @@ async def segment_transcript(
 
     except HTTPException:
         raise
+    except TranscriptLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Transcript segmentation failed")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Transcript segmentation failed") from e
