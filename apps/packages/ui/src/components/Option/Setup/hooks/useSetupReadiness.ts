@@ -94,9 +94,14 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
   const [provisioning, setProvisioning] = React.useState(false)
   const [verifying, setVerifying] = React.useState(false)
 
+  const selectedOperation = React.useRef<{ mode: SetupReadinessClientMode; id: string } | null>(null)
+  const statusRequest = React.useRef(0)
+
   const refreshStatus = React.useCallback(async () => {
-    const nextStatus = await getSetupReadinessStatus({ mode })
-    setStatus(nextStatus)
+    const request = ++statusRequest.current
+    const operationId = selectedOperation.current?.mode === mode ? selectedOperation.current.id : undefined
+    const nextStatus = await getSetupReadinessStatus({ mode, operationId })
+    if (request === statusRequest.current) setStatus(nextStatus)
     return nextStatus
   }, [mode])
 
@@ -105,10 +110,9 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
       setLoading(true)
       const [nextProfiles, nextStatus] = await Promise.all([
         getSetupReadinessProfiles({ mode }),
-        getSetupReadinessStatus({ mode })
+        refreshStatus()
       ])
       setProfiles(nextProfiles)
-      setStatus(nextStatus)
       setGuard(null)
       setError(null)
       setErrorKey(null)
@@ -121,7 +125,7 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
     } finally {
       setLoading(false)
     }
-  }, [mode])
+  }, [mode, refreshStatus])
 
   React.useEffect(() => {
     void refresh()
@@ -183,6 +187,11 @@ export const useSetupReadiness = (options: UseSetupReadinessOptions = {}) => {
           { ...request, confirmed: request.confirmed ?? true },
           { mode }
         )
+        selectedOperation.current = { mode, id: result.operation_id }
+        setStatus((previous) => ({
+          ...previous, operation_id: result.operation_id, operation_status: result.operation_status,
+          readiness_status: result.status
+        }))
         setProvisionResult(result)
         setVerification(null)
         setGuard(null)

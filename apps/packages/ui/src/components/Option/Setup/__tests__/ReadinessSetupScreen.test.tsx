@@ -327,4 +327,17 @@ describe("ReadinessSetupScreen", () => {
 
     expect(mocks.useSetupReadiness).toHaveBeenCalledWith({ mode: "admin" })
   })
+
+  it("displays the polled operation state and recovery after a reload", () => {
+    mocks.useSetupReadiness.mockReturnValue({
+      ...baseHookState,
+      status: {
+        ...baseHookState.status, operation_id: "operation-1", operation_status: "failed",
+        last_provision: { recovery: "Review the configuration and submit provisioning again." }
+      }
+    })
+    render(<ReadinessSetupScreen />)
+    expect(screen.getByText(/provision status: failed/i)).toBeInTheDocument()
+    expect(screen.getByText(/submit provisioning again/i)).toBeInTheDocument()
+  })
 })

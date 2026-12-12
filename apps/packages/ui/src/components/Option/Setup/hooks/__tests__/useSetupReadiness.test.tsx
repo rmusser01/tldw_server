@@ -70,7 +70,7 @@ describe("useSetupReadiness", () => {
       if (String(init.path).endsWith("/profiles")) {
         return Promise.resolve(createResponse(profilesPayload))
       }
-      if (String(init.path).endsWith("/status")) {
+      if (String(init.path).split("?")[0].endsWith("/status")) {
         return Promise.resolve(createResponse(statusPayload))
       }
       throw new Error(`Unexpected request: ${init.path}`)
@@ -117,7 +117,7 @@ describe("useSetupReadiness", () => {
           })
         )
       }
-      if (String(init.path).endsWith("/status")) {
+      if (String(init.path).split("?")[0].endsWith("/status")) {
         return Promise.resolve(
           createResponse({
             ...statusPayload,
@@ -143,7 +143,7 @@ describe("useSetupReadiness", () => {
       if (String(init.path).endsWith("/profiles")) {
         return Promise.resolve(createResponse(profilesPayload))
       }
-      if (String(init.path).endsWith("/status")) {
+      if (String(init.path).split("?")[0].endsWith("/status")) {
         return Promise.resolve(createResponse(statusPayload))
       }
       if (String(init.path).endsWith("/preview")) {
@@ -195,6 +195,7 @@ describe("useSetupReadiness", () => {
     const provisionRequest = requests.find(
       (request) => request.path === "/api/v1/setup/readiness/provision"
     )
+    expect(requests.map((request) => request.path)).toContain("/api/v1/setup/readiness/status?operation_id=operation-1")
     expect(provisionRequest).toBeTruthy()
     expect(JSON.parse(provisionRequest?.body || "{}")).toEqual({
       preview_id: "preview-1",
@@ -211,7 +212,7 @@ describe("useSetupReadiness", () => {
       if (path.endsWith("/profiles")) {
         return Promise.resolve(createResponse(profilesPayload))
       }
-      if (path.endsWith("/status")) {
+      if (path.split("?")[0].endsWith("/status")) {
         statusCalls += 1
         if (statusCalls === 1) return Promise.resolve(createResponse(statusPayload))
         if (statusCalls === 2) {
@@ -289,5 +290,30 @@ describe("useSetupReadiness", () => {
     expect(result.current.status?.operation_status).toBe("completed")
     expect(warnSpy).toHaveBeenCalled()
     warnSpy.mockRestore()
+  })
+
+  it("ignores a pending global refresh after accepting an operation", async () => {
+    let globalReads = 0
+    let release: () => void = () => {}
+    mocks.bgRequest.mockImplementation(({ path }) => {
+      if (path.endsWith("/profiles")) return Promise.resolve(createResponse(profilesPayload))
+      if (path.endsWith("/provision")) return Promise.resolve(createResponse({
+        operation_id: "new", operation_status: "queued", status: "provisioning"
+      }))
+      if (path.endsWith("?operation_id=new")) return Promise.resolve(createResponse({
+        ...statusPayload, operation_id: "new", operation_status: "completed", readiness_status: "ready"
+      }))
+      if (++globalReads === 1) return Promise.resolve(createResponse(statusPayload))
+      return new Promise(resolve => {
+        release = () => resolve(createResponse({ ...statusPayload, operation_id: "old" }))
+      })
+    })
+    const { result } = renderHook(() => useSetupReadiness())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    let oldRefresh: ReturnType<typeof result.current.refresh>
+    act(() => { oldRefresh = result.current.refresh() })
+    await act(async () => { await result.current.provision() })
+    await act(async () => { release(); await oldRefresh })
+    expect(result.current.status?.operation_id).toBe("new")
   })
 })

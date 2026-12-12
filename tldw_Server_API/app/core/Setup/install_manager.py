@@ -19,6 +19,7 @@ from configparser import ConfigParser
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 from loguru import logger
@@ -27,7 +28,7 @@ from tldw_Server_API.app.api.v1.endpoints.audio import audio_health
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.Setup import audio_profile_service
 from tldw_Server_API.app.core.Setup import audio_readiness_store
-from tldw_Server_API.app.core.Setup import setup_manager
+from tldw_Server_API.app.core.Setup import readiness_store, setup_manager
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     AUDIO_BUNDLE_CATALOG_VERSION,
     AudioBundle,
@@ -39,7 +40,7 @@ from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     get_audio_bundle_catalog,
 )
 from tldw_Server_API.app.core.Setup.install_schema import DEFAULT_WHISPER_MODELS, InstallPlan
-from tldw_Server_API.app.core.exceptions import SetupSubprocessError
+from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError, SetupSubprocessError
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 
 CONFIG_ROOT = setup_manager.CONFIG_RELATIVE_PATH.parent
@@ -53,6 +54,7 @@ _VCS_COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$", re.IGNORECASE)
 
 
 _LATEST_STATUS_DATA: dict[str, Any] | None = None
+_STATUS_LOCK = RLock()
 _INSTALLED_DEPENDENCIES: set[str] = set()
 
 
@@ -107,10 +109,10 @@ def _write_json_file_atomically(path: Path, data: dict[str, Any]) -> None:
             suffix='.tmp',
             delete=False,
         ) as handle:
+            tmp_path = handle.name
             json.dump(data, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-            tmp_path = handle.name
         os.replace(tmp_path, path)
     except Exception:
         if tmp_path:
@@ -467,9 +469,8 @@ def _tts_provider_usable(
 class InstallationStatus:
     """Persist installation progress to a status file."""
 
-    def __init__(self, plan: InstallPlan) -> None:
+    def __init__(self, plan: InstallPlan, *, operation_id: str | None = None) -> None:
         self.path = _resolve_status_file()
-        self._persist_failed = False
         self.data: dict[str, Any] = {
             'plan': model_dump_compat(plan),
             'status': 'in_progress',
@@ -478,6 +479,8 @@ class InstallationStatus:
             'steps': [],
             'errors': [],
         }
+        if operation_id is not None:
+            self.data["operation_id"] = operation_id
         self._save()
 
     def step(self, name: str, status: str, detail: str | None = None) -> None:
@@ -504,21 +507,9 @@ class InstallationStatus:
         self._save()
 
     def _save(self) -> None:
-        if not self.path:
-            return
-
-        try:
-            _write_json_file_atomically(self.path, self.data)
-        except Exception:  # noqa: BLE001
-            if not self._persist_failed:
-                logger.warning(
-                    'Failed to persist setup install status to {}; continuing in-memory.',
-                    self.path,
-                    exc_info=True,
-                )
-            self._persist_failed = True
-            self.path = None
-        _record_latest_status(self.data)
+        snapshot = _publish_install_snapshot(self.data, self.path)
+        if snapshot.get("operation_id"):
+            readiness_store.get_setup_readiness_store().apply_install_progress(snapshot)
 
 
 class DownloadBlockedError(RuntimeError):
@@ -556,21 +547,54 @@ def _pip_allowed() -> bool:
     return flag.strip().lower() not in {'1', 'true', 'yes', 'y', 'on'}
 
 
-def _record_latest_status(data: dict[str, Any]) -> None:
+def _snapshot_order(data: dict[str, Any]) -> tuple[str, bool, int, str]:
+    """Prefer the newest install and monotonic progress within it, including pre-upgrade JSON."""
+    updated = data.get("updated_at") or data.get("completed_at")
+    updated = updated if isinstance(updated, str) else ""
+    started = data.get("started_at")
+    steps = data.get("steps")
+    return (
+        started if isinstance(started, str) else updated,
+        data.get("status") in {"failed", "completed"},
+        len(steps) if isinstance(steps, list) else 0,
+        updated,
+    )
+
+
+def _read_install_snapshot(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        logger.warning("Failed to read install status from {}", path)
+    return None
+
+
+def _publish_install_snapshot(data: dict[str, Any], path: Path | None) -> dict[str, Any]:
+    """Publish each transition, keeping the latest-started install in the legacy view."""
     global _LATEST_STATUS_DATA
-    _LATEST_STATUS_DATA = json.loads(json.dumps(data))
+    snapshot = json.loads(json.dumps(data))
+    snapshot["updated_at"] = _utc_now()
+    with _STATUS_LOCK:
+        if _LATEST_STATUS_DATA is None or _snapshot_order(snapshot) >= _snapshot_order(_LATEST_STATUS_DATA):
+            _LATEST_STATUS_DATA = snapshot
+        if path is not None:
+            try:
+                with readiness_store._readiness_file_lock(path):
+                    current = _read_install_snapshot(path)
+                    if current is None or _snapshot_order(snapshot) >= _snapshot_order(current):
+                        _write_json_file_atomically(path, snapshot)
+            except (OSError, SetupLockTimeoutError):
+                logger.warning("Failed to persist setup install status to {}; continuing in memory", path)
+    return snapshot
 
 
 def _persist_install_status_snapshot(data: dict[str, Any]) -> None:
-    """Persist an install status snapshot with the same shape used by InstallationStatus."""
-
-    path = _resolve_status_file()
-    if path:
-        try:
-            _write_json_file_atomically(path, data)
-        except Exception:  # noqa: BLE001
-            logger.warning('Failed to persist qualified setup install status to {}', path, exc_info=True)
-    _record_latest_status(data)
+    """Publish qualified audio bundle steps through the same status writer."""
+    _publish_install_snapshot(data, _resolve_status_file())
 
 
 # --- HTTPX network error detection -------------------------------------------
@@ -603,26 +627,18 @@ def _is_requests_network_error(exc: Exception) -> bool:
 def get_install_status_snapshot() -> dict[str, Any] | None:
     """Return the most recent install status if available."""
 
+    latest = _LATEST_STATUS_DATA
     for root in _candidate_status_dirs():
-        path = root / STATUS_FILENAME if root else None
-        if not path or not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding='utf-8'))
-            _record_latest_status(data)
-            return json.loads(json.dumps(data))
-        except Exception:  # noqa: BLE001
-            logger.exception('Failed to read install status from {}', path)
+        data = _read_install_snapshot(root / STATUS_FILENAME)
+        if data is not None and (latest is None or _snapshot_order(data) > _snapshot_order(latest)):
+            latest = data
+    return json.loads(json.dumps(latest)) if latest is not None else None
 
-    if _LATEST_STATUS_DATA is not None:
-        return json.loads(json.dumps(_LATEST_STATUS_DATA))
-
-    return None
 
 def _utc_now() -> str:
     return datetime.utcnow().isoformat() + 'Z'
 
-def execute_install_plan(plan_payload: dict[str, Any]) -> dict[str, Any] | None:
+def execute_install_plan(plan_payload: dict[str, Any], *, operation_id: str | None = None) -> dict[str, Any] | None:
     """Background entry point to execute an installation plan."""
     try:
         validate = getattr(InstallPlan, 'model_validate', None) or getattr(InstallPlan, 'parse_obj', None)
@@ -638,16 +654,11 @@ def execute_install_plan(plan_payload: dict[str, Any]) -> dict[str, Any] | None:
         return
 
     readiness = audio_readiness_store.get_audio_readiness_store()
-    readiness.update(
-        status='provisioning',
-        remediation_items=[],
-        last_verification=None,
-    )
-
-    status = InstallationStatus(plan)
+    status = InstallationStatus(plan, operation_id=operation_id)
     errors: list[str] = []
 
     try:
+        readiness.update(status="provisioning", remediation_items=[], last_verification=None)
         _install_dependencies(plan, status, errors)
         _install_stt(plan, status, errors)
         _install_tts(plan, status, errors)
