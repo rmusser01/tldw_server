@@ -1190,4 +1190,83 @@ describe("Conversation prompt editor through real model settings Save", () => {
     await waitFor(() => expect(useStoreChatModelSettings.getState().systemPrompt).toBe("Selected template instructions"))
     expect(inputs.character?.id).toBe("testbot")
   })
+
+  // /chat passes onOpenInstructions: the sheet owns this chat's instructions.
+  describe("Chat settings link to Instructions", () => {
+    const LINK_TEXT = "This chat's instructions are set in Instructions."
+    const renderLinked = () => {
+      const openInstructions = vi.fn()
+      const Owner = () => {
+        const dialog = useModelSettingsOverlayState()
+        return <>
+          <button onClick={() => dialog.setOpen(true)}>Open model editor</button>
+          {dialog.present && <section data-testid="native-model-editor">
+            <CurrentChatModelSettings open={dialog.open} setOpen={dialog.setOpen} useDrawer
+              afterClose={dialog.afterClose} onOpenInstructions={openInstructions} />
+          </section>}
+        </>
+      }
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      settingsClients.add(client)
+      render(<QueryClientProvider client={client}><ConfigProvider theme={{ token: { motion: false } }}><Owner /></ConfigProvider></QueryClientProvider>)
+      fireEvent.click(getSettingsButton("Open model editor"))
+      return { openInstructions }
+    }
+
+    it("links to Instructions instead of a second prompt box when asked", async () => {
+      const { openInstructions } = renderLinked()
+      fireEvent.click(await waitFor(() => getSettingsTab("Conversation")))
+      expect(await screen.findByText(LINK_TEXT)).toBeInTheDocument()
+      expect(screen.queryByPlaceholderText("Enter System Prompt")).toBeNull()
+      expect(openInstructions).not.toHaveBeenCalled()
+
+      fireEvent.click(getSettingsButton("Edit in Instructions"))
+
+      await waitFor(() => expect(screen.queryByTestId("native-model-editor")).toBeNull())
+      expect(openInstructions).toHaveBeenCalledOnce()
+    })
+
+    it("asks before discarding when leaving for Instructions", async () => {
+      const { openInstructions } = renderLinked()
+      fireEvent.click(await waitFor(() => getSettingsTab("Model")))
+      fireEvent.change(await screen.findByLabelText("modelSettings.form.temperature.label"), { target: { value: "0.31" } })
+      fireEvent.click(getSettingsTab("Conversation"))
+      fireEvent.click(await waitFor(() => getSettingsButton("Edit in Instructions")))
+
+      expect((await screen.findAllByText("Discard unsaved settings?")).length).toBeGreaterThan(0)
+      fireEvent.click(getSettingsButton("Keep editing"))
+      await waitFor(() => expect(screen.queryAllByText("Discard unsaved settings?")).toHaveLength(0))
+      expect(screen.getByTestId("native-model-editor")).toBeInTheDocument()
+      expect(openInstructions).not.toHaveBeenCalled()
+
+      // A plain close after the declined link must not open Instructions.
+      fireEvent.click(getSettingsButton("Close"))
+      await screen.findAllByText("Discard unsaved settings?")
+      fireEvent.click(getSettingsButton("Discard"))
+      await waitFor(() => expect(screen.queryByTestId("native-model-editor")).toBeNull())
+      expect(openInstructions).not.toHaveBeenCalled()
+    })
+
+    it("Save leaves the system prompt alone", async () => {
+      inputs.selectedSystemPrompt = "library-prompt"
+      renderLinked()
+      fireEvent.click(await waitFor(() => getSettingsTab("Model")))
+      await waitFor(() => expect(screen.getByLabelText("modelSettings.form.temperature.label")).toHaveValue("0.7"))
+      fireEvent.click(getSettingsTab("Conversation"))
+      await screen.findByText(LINK_TEXT)
+
+      fireEvent.click(getMainSaveButton())
+
+      await waitFor(() => expect(screen.queryByTestId("native-model-editor")).toBeNull())
+      expect(useStoreChatModelSettings.getState().systemPrompt).toBeUndefined()
+      expect(useStoreChatModelSettings.getState().temperature).toBe(0.7)
+    })
+
+    it("keeps the prompt box without the link", async () => {
+      const { editor } = await mountSettings()
+      expect(editor).toBeInTheDocument()
+      expect(screen.queryByText(LINK_TEXT)).toBeNull()
+      expect(screen.queryByRole("button", { name: "Edit in Instructions" })).toBeNull()
+    })
+  })
 })

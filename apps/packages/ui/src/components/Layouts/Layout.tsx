@@ -28,6 +28,8 @@ import { QuickChatHelperButton } from "@/components/Common/QuickChatHelper"
 import { NotesDockHost } from "@/components/Common/NotesDock"
 import { Sidebar } from "../Option/Sidebar"
 import { Header } from "./Header"
+import { CHAT_PATH } from "@/routes/route-paths"
+import { dispatchOpenInstructions } from "@/utils/instructions-events"
 import { QuickIngestModalHost } from "@/components/Layouts/QuickIngestButton"
 import { useMigration } from "../../hooks/useMigration"
 import { useStorageMigrations } from "@/hooks/useStorageMigrations"
@@ -85,6 +87,10 @@ type OptionLayoutProps = {
 
 const SHORTCUT_LOADING_MIN_MS = 0
 const SHORTCUT_LOADING_MAX_MS = 2500
+
+// /chat's Instructions sheet owns the system prompt; Chat settings links there.
+const openInstructionsFromChatSettings = () =>
+  dispatchOpenInstructions({ source: "chat-settings", returnFocusSelector: "#textarea-message" })
 
 const OptionLayoutEffects = () => {
   const isLayoutEffectsOwner = useLayoutEffectsOwner()
@@ -571,6 +577,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 open={openModelSettings}
                 setOpen={setOpenModelSettings}
                 afterClose={modelSettingsDialog.afterClose}
+                onOpenInstructions={location.pathname === CHAT_PATH ? openInstructionsFromChatSettings : undefined}
                 useDrawer
                 isOCREnabled={useOCR}
               />

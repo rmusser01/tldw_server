@@ -40,6 +40,8 @@ interface ConversationTabProps {
   selectedSystemPrompt: string | null
   onSystemPromptChange: (value: string) => void
   onResetSystemPrompt?: () => void | Promise<void>
+  /** Where this chat's instructions are edited instead (the /chat Instructions sheet). */
+  onOpenInstructions?: () => void
   uploadedFiles: UploadedFile[]
   onRemoveFile: (id: string) => void
   serverChatId: string | null
@@ -361,6 +363,7 @@ export function ConversationTab({
   selectedSystemPrompt,
   onSystemPromptChange,
   onResetSystemPrompt,
+  onOpenInstructions,
   uploadedFiles,
   onRemoveFile,
   serverChatId,
@@ -854,6 +857,16 @@ export function ConversationTab({
 
   return (
     <div className="space-y-4">
+      {onOpenInstructions ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-border p-3 text-sm">
+          <span>
+            {t("common:modelSettings.conversation.instructionsElsewhere", "This chat's instructions are set in Instructions.")}
+          </span>
+          <Button size="small" onClick={onOpenInstructions}>
+            {t("common:modelSettings.conversation.editInInstructions", "Edit in Instructions")}
+          </Button>
+        </div>
+      ) : (
       <Form.Item
         help={t("common:modelSettings.conversation.modelDefaultPromptHelp", {
           defaultValue:
@@ -905,6 +918,7 @@ export function ConversationTab({
           )}
         </div>
       </Form.Item>
+      )}
 
       {uploadedFiles.length > 0 && (
         <div className="mb-4">
