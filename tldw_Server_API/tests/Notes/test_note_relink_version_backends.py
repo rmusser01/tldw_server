@@ -146,3 +146,33 @@ def test_linking_or_unlinking_one_keyword_advances_the_version_when_the_links_ch
     assert (_tags(db, note_id), _version(db, note_id)) == ([], 3)
     assert not notes_endpoint._relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=False)
     assert _version(db, note_id) == 3
+
+
+
+def test_a_single_tag_relink_racing_an_edit_still_links_and_advances(db: CharactersRAGDB, monkeypatch) -> None:
+    """The single-tag routes take no expected-version, so an edit that commits just
+    before their version write must not fail them: the version moves on from there."""
+    note_id = db.add_note(title="Tagged", content="Body")
+    keyword_id = db.add_keyword("Alpha")
+    edited = False
+
+    def edit_first(write):
+        def wrapper(*args, **kwargs):
+            nonlocal edited
+            if not edited:
+                edited = True
+                db.update_note(note_id, {"content": "Edited elsewhere"}, expected_version=1)
+            return write(*args, **kwargs)
+
+        return wrapper
+
+    # Whichever write the route uses to move the version, another edit lands just before it.
+    for name in ("bump_note_version", "advance_note_version"):
+        if hasattr(db.note_store, name):
+            monkeypatch.setattr(db.note_store, name, edit_first(getattr(db.note_store, name)))
+
+    assert notes_endpoint._relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=True)
+
+    assert edited
+    assert (_tags(db, note_id), _version(db, note_id)) == (["Alpha"], 3)
+    assert db.get_note_by_id(note_id)["content"] == "Edited elsewhere"
