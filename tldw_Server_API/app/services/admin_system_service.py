@@ -1246,37 +1246,37 @@ async def get_billing_analytics(db) -> dict:
         return {"analytics_available": False}
 
 
-async def get_all_dependencies_health() -> dict:
-    """Probe all external service dependencies and return combined health status.
+_DB_HEALTH_TIMEOUT_SECONDS = 5.0
 
-    Calls the existing health endpoints for each service and returns a unified view.
-    """
-    import asyncio
+
+async def get_all_dependencies_health() -> dict:
+    """Check database and ACP availability independently."""
     import time
 
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 
-    services = []
-
-    # Database health
     async def _check_db() -> dict:
+        """Include pool lookup, connection acquisition and one read in the deadline."""
         start = time.monotonic()
         try:
-            pool = await get_db_pool()
-            if pool:
-                services.append(True)  # Just mark as checked
-            return {
-                "name": "Database",
-                "status": "healthy",
-                "latency_ms": round((time.monotonic() - start) * 1000),
-            }
-        except Exception as exc:
-            return {
-                "name": "Database",
-                "status": "down",
-                "latency_ms": round((time.monotonic() - start) * 1000),
-                "error": str(exc)[:200],
-            }
+            async with asyncio.timeout(_DB_HEALTH_TIMEOUT_SECONDS):
+                pool = await get_db_pool()
+                result = await pool.fetchval("SELECT 1") if pool is not None else None
+            error = None if result == 1 else "Database unavailable"
+        except TimeoutError:
+            error = "Database health check timed out"
+        except Exception:
+            # A driver exception can include private connection details.
+            error = "Database unavailable"
+
+        response = {
+            "name": "Database",
+            "status": "down" if error else "healthy",
+            "latency_ms": round((time.monotonic() - start) * 1000),
+        }
+        if error:
+            response["error"] = error
+        return response
 
     # ACP Session Store health
     async def _check_acp() -> dict:
