@@ -21,6 +21,7 @@ evaluate user's self-monitoring rules.
 from __future__ import annotations
 
 import re
+import sqlite3
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -246,6 +247,7 @@ class SelfMonitoringService:
         result = SelfMonitoringCheckResult()
         action_priority = {"notify": 1, "redact": 2, "block": 3}
         best_priority = 0
+        redact_patterns: list[re.Pattern[str]] = []
 
         for rule, include_pats, exclude_pats, _gp in compiled_rules:
             # Phase filtering
@@ -271,32 +273,36 @@ class SelfMonitoringService:
                     break
             if excluded:
                 continue
-            # Dedup check
-            if self._should_skip_dedup(rule, user_id, conversation_id, session_id):
+            escalation_info, notify = self._record_matched_rule(
+                rule, user_id=user_id, session_id=session_id, conversation_id=conversation_id,
+                chat_type=chat_type, phase=phase, matched_pattern=matched_pattern,
+                snippet=self._build_context_snippet(text, rule),
+            )
+            effective_action = escalation_info["effective_action"]
+            if not notify and effective_action not in {"block", "redact"}:
                 continue
-            # Escalation check
-            escalation_info = self._check_escalation(rule, user_id, session_id)
-            effective_action = escalation_info.get("effective_action", rule.action)
+            if effective_action == "redact":
+                redact_patterns.extend(include_pats)
 
-            # Build alert
-            snippet = self._build_context_snippet(text, rule)
-            alert_info: dict[str, Any] = {
-                "rule_id": rule.id,
-                "rule_name": rule.name,
-                "category": rule.category,
-                "severity": rule.severity,
-                "matched_pattern": matched_pattern,
-                "action": effective_action,
-                "display_mode": rule.display_mode,
-                "context_note": rule.context_note,
-                "notification_channels": rule.notification_channels,
-                "crisis_resources_enabled": rule.crisis_resources_enabled,
-            }
             if escalation_info.get("escalated"):
-                alert_info["escalation_info"] = escalation_info
                 result.escalation_triggered = True
+            if notify:
+                alert_info: dict[str, Any] = {
+                    "rule_id": rule.id,
+                    "rule_name": rule.name,
+                    "category": rule.category,
+                    "severity": rule.severity,
+                    "matched_pattern": matched_pattern,
+                    "action": effective_action,
+                    "display_mode": rule.display_mode,
+                    "context_note": rule.context_note,
+                    "notification_channels": rule.notification_channels,
+                    "crisis_resources_enabled": rule.crisis_resources_enabled,
+                }
+                if escalation_info.get("escalated"):
+                    alert_info["escalation_info"] = escalation_info
 
-            result.alerts.append(alert_info)
+                result.alerts.append(alert_info)
             result.triggered = True
 
             # Track highest priority action
@@ -311,10 +317,59 @@ class SelfMonitoringService:
                         "You configured this rule to block this type of content."
                     )
 
-            # Record the alert in DB
-            try:
+            # Crisis resources are part of the admitted notification.
+            if notify and rule.crisis_resources_enabled:
+                result.crisis_resources = CRISIS_RESOURCES
+
+        if result.action == "redact":
+            # Match against the original text so one replacement cannot manufacture
+            # a match for another pattern. Emit one marker for overlapping spans.
+            spans = sorted({match.span() for pat in redact_patterns for match in pat.finditer(text)})
+            merged: list[tuple[int, int]] = []
+            for start, end in spans:
+                if merged and start < merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+            parts = []
+            offset = 0
+            for start, end in merged:
+                parts.extend((text[offset:start], "[SELF-REDACTED]"))
+                offset = end
+            parts.append(text[offset:])
+            result.redacted_text = "".join(parts)
+        return result
+
+    def _record_matched_rule(
+        self,
+        rule: SelfMonitoringRule,
+        *,
+        user_id: str,
+        session_id: str | None,
+        conversation_id: str | None,
+        chat_type: str | None,
+        phase: str,
+        matched_pattern: str,
+        snippet: str | None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Record one admitted trigger and return the action independently of notification."""
+        escalation_info = {"escalated": False, "effective_action": rule.action}
+        notify = True
+        try:
+            with self._db.self_monitoring_trigger_transaction() as conn:
+                notify = not self._should_skip_dedup(
+                    rule, user_id, conversation_id, session_id, connection=conn,
+                )
+                # Frequency gates the stored trigger and notification. Repeated messages
+                # still receive the current enforcement action without advancing its counters.
+                escalation_info = self._check_escalation(
+                    rule, user_id, session_id, connection=conn, count_trigger=notify,
+                )
+                if not notify:
+                    return escalation_info, False
                 channels_used = list(rule.notification_channels or [])
                 self._db.create_self_monitoring_alert(
+                    connection=conn,
                     user_id=user_id,
                     rule_id=rule.id,
                     rule_name=rule.name,
@@ -327,34 +382,16 @@ class SelfMonitoringService:
                     session_id=session_id,
                     chat_type=chat_type,
                     phase=phase,
-                    action_taken=effective_action,
+                    action_taken=escalation_info["effective_action"],
                     notification_sent="in_app" in channels_used,
                     notification_channels_used=channels_used,
                     crisis_resources_shown=rule.crisis_resources_enabled,
                     display_mode=rule.display_mode,
                     escalation_info=escalation_info if escalation_info.get("escalated") else None,
                 )
-            except _SELFMON_NONCRITICAL_EXCEPTIONS:
-                logger.warning("Failed to record self-monitoring alert")
-
-            # Crisis resources
-            if rule.crisis_resources_enabled:
-                result.crisis_resources = CRISIS_RESOURCES
-
-        # If any rule triggers redact, compute redacted text
-        if result.action == "redact":
-            redacted = text
-            for rule, include_pats, _exclude_pats, _gp in compiled_rules:
-                if rule.action != "redact":
-                    continue
-                for pat in include_pats:
-                    try:
-                        redacted = pat.sub("[SELF-REDACTED]", redacted)
-                    except re.error:
-                        continue
-            result.redacted_text = redacted
-
-        return result
+        except _SELFMON_NONCRITICAL_EXCEPTIONS:
+            logger.warning("Failed to record self-monitoring alert")
+        return escalation_info, notify
 
     def _should_skip_dedup(
         self,
@@ -362,6 +399,8 @@ class SelfMonitoringService:
         user_id: str,
         conversation_id: str | None,
         session_id: str | None,
+        *,
+        connection: sqlite3.Connection | None = None,
     ) -> bool:
         """Check notification frequency for dedup."""
         freq = rule.notification_frequency
@@ -370,6 +409,7 @@ class SelfMonitoringService:
         try:
             if freq == "once_per_conversation" and conversation_id:
                 return self._db.has_recent_alert(
+                    connection=connection,
                     user_id=user_id,
                     rule_id=rule.id,
                     conversation_id=conversation_id,
@@ -377,12 +417,14 @@ class SelfMonitoringService:
             if freq == "once_per_day":
                 since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
                 return self._db.has_recent_alert(
+                    connection=connection,
                     user_id=user_id,
                     rule_id=rule.id,
                     since_iso=since,
                 )
             if freq == "once_per_session" and session_id:
                 return self._db.has_recent_alert(
+                    connection=connection,
                     user_id=user_id,
                     rule_id=rule.id,
                     session_id=session_id,
@@ -396,6 +438,9 @@ class SelfMonitoringService:
         rule: SelfMonitoringRule,
         user_id: str,
         session_id: str | None,
+        *,
+        connection: sqlite3.Connection | None = None,
+        count_trigger: bool = True,
     ) -> dict[str, Any]:
         """Check and update escalation state for a rule trigger."""
         info: dict[str, Any] = {"escalated": False, "effective_action": rule.action}
@@ -405,9 +450,13 @@ class SelfMonitoringService:
             return info
 
         try:
-            return self._db.update_escalation_for_trigger(rule, user_id, session_id)
+            return self._db.update_escalation_for_trigger(
+                rule, user_id, session_id, connection=connection, count_trigger=count_trigger,
+            )
         except _SELFMON_NONCRITICAL_EXCEPTIONS:
             logger.debug("Escalation check failed")
+            if connection is not None:
+                raise
 
         return info
 
