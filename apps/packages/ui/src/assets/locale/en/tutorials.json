@@ -132,7 +132,7 @@
       "label": "Knowledge Basics",
       "description": "Search your indexed sources and review grounded answers with citations",
       "searchTitle": "Ask a Question",
-      "searchContent": "Ask a question your saved sources can answer, such as “What decisions were made in the last meeting?”",
+      "searchContent": "Type a question about your saved sources in this text field. For example, “What decisions were made in the last meeting?”",
       "sourcesTitle": "Choose Sources",
       "sourcesContent": "Select which source groups to query so answers stay scoped to what you care about.",
       "contextTitle": "Search Context Bar",

@@ -223,6 +223,59 @@ it("leaves a text-only answer in Help when no target is appropriate", async () =
   expect(useTutorialStore.getState().activeRun).toBeNull()
 })
 
+it("cancels once, keeps the draft editable and only retries on explicit submit", async () => {
+  let resolve!: (value: Response) => void
+  const request = vi
+    .spyOn(tldwClient, "createChatCompletion")
+    .mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done
+        })
+    )
+    .mockResolvedValue(answer("t1"))
+  await askForKnowledge()
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  // Chrome runs the default activation after React can switch the button
+  // back to submit. jsdom alone does not reproduce that event timing.
+  const cancel = screen.getByRole("button", { name: "Cancel question" })
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true })
+  fireEvent(cancel, click)
+  expect(click.defaultPrevented).toBe(true)
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  await act(async () => resolve(answer("t1")))
+  expect(request).toHaveBeenCalledOnce()
+  expect(screen.getByRole("textbox")).not.toHaveAttribute("readonly")
+  expect(screen.getByRole("textbox")).toHaveValue("Where do I check citations?")
+  expect(useTutorialStore.getState().activeRun).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Ask guide" }))
+  expect(await screen.findByText("Try Knowledge.")).toBeVisible()
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it("identifies the Knowledge text field without disclosing its contents", async () => {
+  const { askGuide } = await import("../guide-answer")
+  const request = vi
+    .spyOn(tldwClient, "createChatCompletion")
+    .mockResolvedValue(answer("Ask a Question"))
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 20, 130, 28)
+  )
+  render(<input id="knowledge-search-input" defaultValue="Private draft" />)
+  const { point } = await askGuide({
+    model: "llama.cpp:local",
+    pathname: "/knowledge",
+    completedTutorialIds: [],
+    translate: (_key, fallback) => fallback,
+    question: "How can I query my sources?",
+    signal: new AbortController().signal
+  })
+  const prompt = JSON.stringify(request.mock.calls[0][0].messages)
+  expect(prompt).toMatch(/text field/i)
+  expect(prompt).not.toMatch(/Private draft|knowledge-search-input/)
+  expect(point?.element).toBe(screen.getByRole("textbox"))
+})
+
 it("removes a pending guide question on an account change", async () => {
   let resolve!: (value: Response) => void
   const request = vi.spyOn(tldwClient, "createChatCompletion").mockImplementation(
