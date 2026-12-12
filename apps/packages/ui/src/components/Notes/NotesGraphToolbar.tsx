@@ -17,7 +17,10 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 
 import NotesGraphSettingsPopover from "./NotesGraphSettingsPopover"
-import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
+import type {
+  NotesGraphLayout,
+  NotesGraphRecency
+} from "./hooks/useNotesGraphWorkspace"
 
 type GraphSearchResult = { id: string; label: string }
 
@@ -30,8 +33,8 @@ type NotesGraphToolbarProps = {
   maxNodes: number
   maxNodeCap: number
   layout: NotesGraphLayout
-  /** "tag": a tag-filtered library graph, which is neither Focused nor All notes. */
-  scope: "focused" | "all" | "tag"
+  /** "filtered": a library graph narrowed by tag or date, which is neither Focused nor All notes. */
+  scope: "focused" | "all" | "filtered"
   allNotes: {
     activeNoteCount: number
     effectiveNoteCap: number
@@ -49,6 +52,11 @@ type NotesGraphToolbarProps = {
   isRefreshing: boolean
   /** Graph filters (NL-11), shown after the scope buttons. */
   filterControls?: React.ReactNode
+  /** The Updated filter (#3558); without onRecencyChange the toolbar shows none. */
+  recency?: NotesGraphRecency | null
+  /** The server ignores the Updated filter: it is off, not shown as applied. */
+  recencyUnsupported?: boolean
+  onRecencyChange?: (recency: NotesGraphRecency | null) => void
   onSearchChange: (value: string) => void
   onViewModeChange: (mode: "canvas" | "relationships") => void
   onSelectSearchResult: (nodeId: string) => void
@@ -104,7 +112,21 @@ const EDGE_OPTIONS: Array<{
   }
 ]
 
+const RECENCY_OPTIONS: Array<{
+  value: NotesGraphRecency
+  defaultLabel: string
+}> = [
+  { value: "week", defaultLabel: "Past week" },
+  { value: "month", defaultLabel: "Past month" },
+  { value: "quarter", defaultLabel: "Past 3 months" },
+  { value: "year", defaultLabel: "Past year" }
+]
+// A native select fires change on every arrow key; wait for the reader to
+// settle before refetching the graph, as the tag filter does (NL-11 review).
+const RECENCY_SETTLE_MS = 300
+
 const EDGE_MENU_ID = "notes-graph-edge-menu"
+const RECENCY_UNSUPPORTED_ID = "notes-graph-recency-unsupported-reason"
 const iconButtonClassName =
   "flex-none border border-border bg-surface text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
 
@@ -130,6 +152,9 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   canExpand,
   isRefreshing,
   filterControls,
+  recency = null,
+  recencyUnsupported = false,
+  onRecencyChange,
   onSearchChange,
   onViewModeChange,
   onSelectSearchResult,
@@ -158,6 +183,24 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   const edgeMenuRef = React.useRef<HTMLDivElement | null>(null)
   const searchContainerRef = React.useRef<HTMLDivElement | null>(null)
   const iconSize = 16
+  const recencyLabel = t("option:notesSearch.graphFilterRecency", {
+    defaultValue: "Updated"
+  })
+  const [pendingRecency, setPendingRecency] = React.useState<
+    NotesGraphRecency | null | undefined
+  >(undefined)
+  const onRecencyChangeRef = React.useRef(onRecencyChange)
+  React.useEffect(() => {
+    onRecencyChangeRef.current = onRecencyChange
+  }, [onRecencyChange])
+  React.useEffect(() => {
+    if (pendingRecency === undefined) return
+    const timer = window.setTimeout(() => {
+      setPendingRecency(undefined)
+      onRecencyChangeRef.current?.(pendingRecency)
+    }, RECENCY_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [pendingRecency])
 
   React.useEffect(() => {
     setSearchMenuDismissed(false)
@@ -342,6 +385,53 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
         </div>
 
         {filterControls}
+
+        {onRecencyChange ? (
+          <div className="flex min-h-11 flex-none items-end border border-border bg-surface px-2 py-1">
+            <label className="flex flex-col gap-0.5 text-xs text-text-muted">
+              {recencyLabel}
+              <select
+                aria-label={recencyLabel}
+                aria-describedby={
+                  recencyUnsupported ? RECENCY_UNSUPPORTED_ID : undefined
+                }
+                className="h-8 max-w-[160px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={recencyUnsupported}
+                value={
+                  recencyUnsupported
+                    ? ""
+                    : (pendingRecency === undefined ? recency : pendingRecency) ??
+                      ""
+                }
+                onChange={(event) =>
+                  setPendingRecency(
+                    (event.target.value as NotesGraphRecency) || null
+                  )
+                }>
+                <option value="">
+                  {t("option:notesSearch.graphFilterRecencyAny", {
+                    defaultValue: "Any time"
+                  })}
+                </option>
+                {RECENCY_OPTIONS.map(({ value, defaultLabel }) => (
+                  <option key={value} value={value}>
+                    {t(`option:notesSearch.graphFilterRecencyOption.${value}`, {
+                      defaultValue: defaultLabel
+                    })}
+                  </option>
+                ))}
+              </select>
+              {recencyUnsupported ? (
+                <span id={RECENCY_UNSUPPORTED_ID} className="sr-only">
+                  {t("option:notesSearch.graphFilterRecencyUnsupported", {
+                    defaultValue:
+                      "This server can't filter the graph by date, so the Updated filter is off."
+                  })}
+                </span>
+              ) : null}
+            </label>
+          </div>
+        ) : null}
 
         {semanticAvailable || semanticEnabled ? (
           <fieldset className="flex min-h-11 min-w-0 flex-wrap items-end gap-2 border border-border bg-surface px-2 py-1">
