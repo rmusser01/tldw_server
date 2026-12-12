@@ -387,7 +387,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const controlsRef = React.useRef<HTMLDivElement>(null)
-  const controlsHaveMoreBelow = useHasContentBelow(controlsRef)
+  const { overflows: controlsOverflow, moreBelow: controlsHaveMoreBelow } = useHasContentBelow(controlsRef)
   const showMoreControls = React.useCallback(() => {
     const controls = controlsRef.current
     if (!controls) return
@@ -1177,32 +1177,30 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 </>
               )}
             </div>
-            {controlsHaveMoreBelow && (
-              // Zero-height sticky anchor: the cue overlays the bottom of the
-              // controls instead of adding height to them (NO-01).
-              <div
-                className="pointer-events-none sticky bottom-0 -mx-4 h-0"
-                data-testid="notes-sidebar-controls-more"
-              >
-                <div className="absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-surface via-surface/90 to-transparent pb-1 pt-6">
-                  {/* A pointer affordance: keyboard focus already scrolls the
-                      controls, and this cue unmounts once they are shown. */}
-                  <Button
-                    size="small"
-                    type="link"
-                    className="pointer-events-auto text-xs"
-                    onClick={showMoreControls}
-                    tabIndex={-1}
-                    aria-hidden="true"
-                  >
-                    {t('option:notesSearch.controlsMoreBelow', {
-                      defaultValue: 'More filters below'
-                    })}
-                  </Button>
-                </div>
-              </div>
-            )}
           </div>
+          {/* Below the controls, not over them, so it never covers one (NO-01, R2-ORG-02).
+              The strip stays while the controls overflow, so the list does not jump when the cue goes. */}
+          {controlsOverflow && (
+            <div className="flex h-6 shrink-0 justify-center border-b border-border" data-testid="notes-sidebar-controls-more-slot">
+              {controlsHaveMoreBelow && (
+                // A pointer affordance: keyboard focus already scrolls the
+                // controls, and this cue unmounts once they are shown.
+                <Button
+                  size="small"
+                  type="link"
+                  className="text-xs"
+                  onClick={showMoreControls}
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  data-testid="notes-sidebar-controls-more"
+                >
+                  {t('option:notesSearch.controlsMoreBelow', {
+                    defaultValue: 'More filters below'
+                  })}
+                </Button>
+              )}
+            </div>
+          )}
 
           {undoBanner}
 
