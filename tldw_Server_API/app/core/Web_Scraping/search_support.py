@@ -59,8 +59,8 @@ def extract_domain(url: str) -> str:
         parsed_uri = urlparse(url)
         domain = parsed_uri.netloc
         return domain.replace('www.', '')
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logging.warning(f"Failed to extract domain from URL {url}: {str(e)}")
+    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
+        logging.warning("Failed to extract domain from search result URL")
         return url
 
 
@@ -113,7 +113,7 @@ def _enforce_provider_outbound_policy(
 
 def _set_processing_error(output_dict: dict[str, Any], message: str) -> None:
     output_dict["processing_error"] = message
-    logging.error(message)
+    logging.error("Web search result processing failed")
 
 
 _WEBSEARCH_SENSITIVE_LOG_KEYS = {

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
@@ -10,7 +9,6 @@ from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
     _enforce_provider_outbound_policy,
-    _redact_websearch_log_value,
     _set_processing_error,
     get_loaded_config,
 )
@@ -67,7 +65,6 @@ def search_web_google(
     try:
         # Load Search API URL from config file
         search_url = get_loaded_config()['search_engines']['google_search_api_url']
-        logging.info(f"Using search URL: {search_url}")
 
         # Initialize params dictionary
         query_value = search_query
@@ -159,14 +156,7 @@ def search_web_google(
             if sort_expression == "date" or sort_expression.startswith("date:"):
                 params["sort"] = sort_expression
             else:
-                logging.debug(
-                    "Ignoring sort_results_by={!r}: not a Google CSE date sort expression",
-                    sort_results_by,
-                )
-
-        logging.info(
-            f"Prepared parameters for Google Search: {_redact_websearch_log_value(params)}"
-        )
+                logging.debug("Ignoring unsupported Google sort expression")
 
         _enforce_provider_outbound_policy(search_url, source="websearch_google")
 
@@ -178,16 +168,16 @@ def search_web_google(
 
         return google_search_results
 
-    except ValueError as ve:
-        logging.error(f"Configuration error: {str(ve)}")
+    except ValueError:
+        logging.error("Google search configuration error")
         raise
 
-    except (NetworkError, RetryExhaustedError) as re:
-        logging.error(f"Error during API request: {str(re)}")
+    except (NetworkError, RetryExhaustedError):
+        logging.error("Google search request failed")
         raise
 
-    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS as e:
-        logging.error(f"Unexpected error occurred: {str(e)}")
+    except _WEBSEARCH_NONCRITICAL_EXCEPTIONS:
+        logging.error("Google search failed")
         raise
 
 
@@ -199,11 +189,6 @@ def parse_google_results(raw_results: dict, output_dict: dict) -> None:
         raw_results (Dict): Raw Google API response.
         output_dict (Dict): Dictionary to store processed results.
     """
-    # Lower verbosity: only log raw payload at debug level.
-    logging.opt(lazy=True).debug(
-        "Raw results received: {}",
-        lambda: json.dumps(_redact_websearch_log_value(raw_results), indent=2),
-    )
     try:
         # Initialize results list if not present
         if "results" not in output_dict:
