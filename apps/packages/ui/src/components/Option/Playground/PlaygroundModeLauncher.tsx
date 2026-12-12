@@ -93,6 +93,8 @@ export const PlaygroundModeLauncher: React.FC<PlaygroundModeLauncherProps> =
         <button
           type="button"
           onClick={() => {
+            // The menu closes next, so the sheet returns focus to Modes, not to this hidden item.
+            triggerRef.current?.focus()
             onOpenCharacterScene()
             onModeAnnouncement(
               t(

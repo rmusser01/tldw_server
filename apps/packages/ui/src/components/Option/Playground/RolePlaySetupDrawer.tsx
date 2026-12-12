@@ -1195,7 +1195,12 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 variant="dropdown"
                 selection={selectedIdentity}
                 onSelectionChange={(selection) => stage(() => {
-                  setStagedIdentity(selection)
+                  // The chat's own character keeps it as it is; re-applying it as tracked could start a new chat no row labelled.
+                  const current = beforeState.identity
+                  const same = Boolean(
+                    selection && current?.id && current.kind === selection.kind && current.id === String(selection.id)
+                  )
+                  setStagedIdentity(same ? null : selection)
                   setClearIdentity(false)
                 })}
                 noneOption={{
@@ -1216,10 +1221,15 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               {/* Tracked: the sheet passes no selectionModePreference, so its character picks apply as tracked. */}
               {startsNewChat({ kind: "character", id: "", name: "", metadata: { selectionMode: "tracked" } }) ? (
                 <p className="text-xs text-text-subtle">
-                  {t(
-                    "playground:composer.switchStartsNewChat",
-                    "Switching character starts a new chat. This one stays in History, and your draft comes with you."
-                  )}
+                  {switchChat.temporaryChat
+                    ? t(
+                        "playground:composer.switchStartsNewChatTemporary",
+                        "Switching character starts a new chat, and this temporary chat isn't kept."
+                      )
+                    : t(
+                        "playground:composer.switchStartsNewChat",
+                        "Switching character starts a new chat. This one stays in History, and your draft comes with you."
+                      )}
                 </p>
               ) : null}
             </div>
