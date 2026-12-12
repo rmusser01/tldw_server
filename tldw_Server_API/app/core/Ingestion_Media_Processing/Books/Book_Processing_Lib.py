@@ -63,6 +63,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     managed_media_database,
 )
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Ingestion_Media_Processing.metric_labels import ingestion_labels, metric_format
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
@@ -727,14 +728,13 @@ def process_epub(
             return result
         file_path = str(safe_path)
         result["processing_source"] = file_path
-    log_counter("epub_processing_attempt", labels={"file_path": file_path, "extractor": extraction_method})
+    log_counter("epub_processing_attempt", labels=ingestion_labels(extractor=extraction_method))
 
     extracted_text: Optional[str] = None
     ebook_obj: Optional[epub.EpubBook] = None
 
     try:
         logging.info(f"Processing EPUB file from {file_path} using extractor '{extraction_method}'")
-        log_counter("epub_processing_attempt", labels={"file_path": file_path})
 
         # 1. Extract Content and Metadata
         extracted_text = ""
@@ -834,7 +834,7 @@ def process_epub(
                      # processed_chunks remains empty or None, which is appropriate.
                 else:
                      logging.info(f"Total chunks created: {len(processed_chunks)}")
-                     log_histogram("epub_chunks_created", len(processed_chunks), labels={"file_path": file_path})
+                     log_histogram("epub_chunks_created", len(processed_chunks))
 
                 result["chunks"] = processed_chunks # Assign the list of chunk dictionaries
 
@@ -875,7 +875,7 @@ def process_epub(
         # Resolve API key at call-time within provider functions; don't require here
         if perform_analysis and api_name and processed_chunks:
             logging.info(f"Summarization enabled for {len(processed_chunks)} chunks of EPUB '{final_title}'.")
-            log_counter("epub_summarization_attempt", value=len(processed_chunks), labels={"file_path": file_path, "api_name": api_name})
+            log_counter("epub_summarization_attempt", value=len(processed_chunks), labels=ingestion_labels(api_name=api_name))
             chunk_summaries = []
             summarized_chunks_for_result = [] # Keep track of chunks with summaries added
 
@@ -931,13 +931,13 @@ def process_epub(
                             final_analysis = "\n\n---\n\n".join(chunk_summaries) # Fallback
                             result["warnings"].append("Recursive summarization yielded empty result.")
                         else:
-                             log_counter("epub_recursive_summarization_success", labels={"file_path": file_path})
+                             log_counter("epub_recursive_summarization_success")
 
                     except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as rec_summ_err:
                          logging.error(f"Recursive summarization failed for {file_path}: {rec_summ_err}", exc_info=True)
                          final_analysis = f"[Recursive Summarization Error: {str(rec_summ_err)}]\n\n" + "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive summarization failed: {str(rec_summ_err)}")
-                         log_counter("epub_recursive_summarization_error", labels={"file_path": file_path, "error": str(rec_summ_err)})
+                         log_counter("epub_recursive_summarization_error", labels=ingestion_labels(error=rec_summ_err))
                 else:
                     # Simple join if not recursive or only one summary
                     final_analysis = "\n\n---\n\n".join(chunk_summaries)
@@ -947,7 +947,7 @@ def process_epub(
                         logging.info("Using single chunk analysis as final analysis.")
 
             result["analysis"] = final_analysis # Store final combined analysis
-            log_counter("epub_chunks_summarized", value=len(chunk_summaries), labels={"file_path": file_path})
+            log_counter("epub_chunks_summarized", value=len(chunk_summaries))
             logging.info(f"Summarization processing completed for EPUB '{final_title}'.")
 
         elif not perform_analysis:
@@ -969,34 +969,34 @@ def process_epub(
             result["status"] = "Success"
 
         if result["status"] != "Error": # Don't log success/warning if it already failed
-             log_counter(f"epub_processing_{result['status'].lower()}", labels={"file_path": file_path})
+             log_counter(f"epub_processing_{result['status'].lower()}", labels=ingestion_labels(extractor=extraction_method))
 
     except FileNotFoundError:
         logging.error(f"EPUB file not found: {file_path}")
         result["status"] = "Error"
         result["error"] = "File not found"
-        log_counter("epub_processing_error", labels={"file_path": file_path, "error": "FileNotFoundError"})
+        log_counter("epub_processing_error", labels={"error": "FileNotFoundError"})
     except ValueError as ve: # Catch errors from extraction/parsing
          logging.error(f"Value error processing EPUB {file_path}: {str(ve)}", exc_info=False) # Don't need full trace for expected parse errors
          result["status"] = "Error"
          result["error"] = str(ve)
-         log_counter("epub_processing_error", labels={"file_path": file_path, "error": "ValueError"})
+         log_counter("epub_processing_error", labels={"error": "ValueError"})
     except RuntimeError as rterr: # Catch critical runtime errors from extraction
          logging.error(f"RuntimeError processing EPUB {file_path}: {str(rterr)}", exc_info=True)
          result["status"] = "Error"
          result["error"] = str(rterr)
-         log_counter("epub_processing_error", labels={"file_path": file_path, "error": "RuntimeError"})
+         log_counter("epub_processing_error", labels={"error": "RuntimeError"})
     except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as e:
         logging.exception(f"Unexpected error processing EPUB {file_path}: {str(e)}")
         result["status"] = "Error"
         result["error"] = "Ebook processing failed"
-        log_counter("epub_processing_error", labels={"file_path": file_path, "error": type(e).__name__})
+        log_counter("epub_processing_error", labels=ingestion_labels(error=e))
 
 
     end_time = datetime.now()
     processing_time = (end_time - start_time).total_seconds()
     # Ensure status for logging duration is the final one
-    log_histogram("epub_processing_duration", processing_time, labels={"file_path": file_path, "status": result["status"]})
+    log_histogram("epub_processing_duration", processing_time, labels=ingestion_labels(extractor=extraction_method, status=result["status"]))
 
     # Final logging
     if result["status"] == "Success":
@@ -1070,7 +1070,7 @@ def process_zip_of_epubs(
         with tempfile.TemporaryDirectory(prefix="epub_zip_") as temp_dir:
             temp_dir_path_obj = Path(temp_dir)
             logging.info(f"Extracting ZIP file {zip_file_path} to temporary directory {temp_dir_path_obj}")
-            log_counter("zip_processing_attempt", labels={"zip_path": zip_file_path})
+            log_counter("zip_processing_attempt")
 
             try:
                 with zipfile.ZipFile(zip_file_path, 'r') as zip_ref:
@@ -1149,7 +1149,7 @@ def process_zip_of_epubs(
                  }]
 
             epub_files = list(temp_dir_path_obj.rglob('*.epub'))
-            log_histogram("epub_files_in_zip", len(epub_files), labels={"zip_path": zip_file_path})
+            log_histogram("epub_files_in_zip", len(epub_files))
             logging.info(f"Found {len(epub_files)} EPUB files in ZIP.")
 
             if not epub_files:
@@ -1192,12 +1192,12 @@ def process_zip_of_epubs(
                      })
 
             logging.info(f"Completed processing all EPUB files in the ZIP: {zip_file_path}")
-            log_counter("zip_processing_success", labels={"zip_path": zip_file_path})
+            log_counter("zip_processing_success")
 
     except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as e:
         # Catch errors related to Temp dir creation or other unexpected issues
         logging.exception(f"Error processing ZIP file {zip_file_path}: {str(e)}")
-        log_counter("zip_processing_error", labels={"zip_path": zip_file_path, "error": str(e)})
+        log_counter("zip_processing_error", labels=ingestion_labels(error=e))
         # Return a single error result for the whole zip if setup fails
         return [{
             "status": "Error", "input_ref": zip_file_path, "media_type": "zip",
@@ -1286,7 +1286,8 @@ def _process_markup_or_plain_text(
             "summarized_recursively": summarize_recursively if perform_analysis else False,
         }
     }
-    log_counter(f"{file_type}_processing_attempt", labels={"file_path": file_path})
+    format_label = metric_format(file_type)
+    log_counter(f"{format_label}_processing_attempt")
 
     markdown_content: Optional[str] = None
     extracted_title: Optional[str] = None
@@ -1411,7 +1412,7 @@ def _process_markup_or_plain_text(
                      result["warnings"].append("Chunking yielded no results; using full text.")
                 else:
                      logging.info(f"Total chunks created: {len(processed_chunks)}")
-                     log_histogram(f"{file_type}_chunks_created", len(processed_chunks), labels={"file_path": file_path})
+                     log_histogram(f"{format_label}_chunks_created", len(processed_chunks))
 
                 result["chunks"] = processed_chunks
 
@@ -1430,7 +1431,7 @@ def _process_markup_or_plain_text(
         # `processed_chunks` is guaranteed to be non-empty list here if markdown_content was valid.
         if perform_analysis and api_name:
             logging.info(f"Summarization enabled for {len(processed_chunks)} chunks of {file_type}.")
-            log_counter(f"{file_type}_summarization_attempt", value=len(processed_chunks), labels={"file_path": file_path, "api_name": api_name})
+            log_counter(f"{format_label}_summarization_attempt", value=len(processed_chunks), labels=ingestion_labels(api_name=api_name))
             chunk_summaries = []
             summarized_chunks_for_result = []
 
@@ -1474,17 +1475,17 @@ def _process_markup_or_plain_text(
                             final_analysis = "\n\n---\n\n".join(chunk_summaries)
                             result["warnings"].append("Recursive summarization yielded empty result.")
                         else:
-                             log_counter(f"{file_type}_recursive_summarization_success", labels={"file_path": file_path})
+                             log_counter(f"{format_label}_recursive_summarization_success")
                     except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as rec_summ_err:
                          logging.error(f"Recursive summarization failed for {file_path}: {rec_summ_err}")
                          final_analysis = f"[Recursive Summarization Error: {rec_summ_err}]\n\n" + "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive summarization failed: {rec_summ_err}")
-                         log_counter(f"{file_type}_recursive_summarization_error", labels={"file_path": file_path, "error": str(rec_summ_err)})
+                         log_counter(f"{format_label}_recursive_summarization_error", labels=ingestion_labels(error=rec_summ_err))
                 else:
                     final_analysis = "\n\n---\n\n".join(chunk_summaries)
 
             result["analysis"] = final_analysis
-            log_counter(f"{file_type}_chunks_summarized", value=len(chunk_summaries), labels={"file_path": file_path})
+            log_counter(f"{format_label}_chunks_summarized", value=len(chunk_summaries))
             logging.info("Summarization processing completed.")
         # Log summarization skipped reasons
         elif not perform_analysis:
@@ -1499,31 +1500,30 @@ def _process_markup_or_plain_text(
             result["status"] = "Warning"
         else:
             result["status"] = "Success"
-        # Removed redundant log_counter here; the one at the end covers all statuses.
 
     except FileNotFoundError:
         logging.error(f"{file_type.capitalize()} file not found: {file_path}")
         result["status"] = "Error"
         result["error"] = "File not found"
-        log_counter(f"{file_type}_processing_error", labels={"file_path": file_path, "error": "FileNotFoundError"})
+        log_counter(f"{format_label}_processing_error", labels={"error": "FileNotFoundError"})
     except ValueError as ve:
          logging.error(f"Processing value error for {file_type} file {file_path}: {str(ve)}")
          result["status"] = "Error"
          result["error"] = str(ve)
-         log_counter(f"{file_type}_processing_error", labels={"file_path": file_path, "error": "ValueError"})
+         log_counter(f"{format_label}_processing_error", labels={"error": "ValueError"})
     except _BOOK_PROCESSING_NONCRITICAL_EXCEPTIONS as e:
         logging.exception(f"Error processing {file_type} file {file_path}: {str(e)}")
         result["status"] = "Error"
         result["error"] = "Document processing failed"
-        log_counter(f"{file_type}_processing_error", labels={"file_path": file_path, "error": type(e).__name__})
+        log_counter(f"{format_label}_processing_error", labels=ingestion_labels(error=e))
 
     end_time = datetime.now()
     processing_time = (end_time - start_time).total_seconds()
-    log_histogram(f"{file_type}_processing_duration", processing_time, labels={"file_path": file_path})
+    log_histogram(f"{format_label}_processing_duration", processing_time)
     # Use final_title_for_logging which is guaranteed to be defined
     logging.info(f"{file_type.capitalize()} file '{final_title_for_logging}' processed with status: {result['status']}.")
-    # This log_counter correctly reflects the final status (Success, Warning, or Error)
-    log_counter(f"{file_type}_processing_{result['status'].lower()}", labels={"file_path": file_path})
+    if result["status"] != "Error":  # Errors already carry their category above.
+        log_counter(f"{format_label}_processing_{result['status'].lower()}")
 
     if not result["warnings"]: # Convert empty list to None for cleaner output if desired
         result["warnings"] = None

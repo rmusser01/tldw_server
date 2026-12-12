@@ -40,6 +40,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.job_progress import
     check_pdf_job,
 )
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+from tldw_Server_API.app.core.Ingestion_Media_Processing.metric_labels import ingestion_labels
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import logging
 
@@ -323,7 +324,7 @@ def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] 
     Extract text from a PDF file and convert it to Markdown, preserving formatting.
     """
     try:
-        log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
+        log_counter("pdf_text_extraction_attempt", labels={"parser": "pymupdf"})
         start_time = datetime.now()
 
         markdown_parts: list[str] = []
@@ -384,13 +385,13 @@ def extract_text_and_format_from_pdf(pdf_path, *, page_markdown: dict[int, str] 
 
         end_time = datetime.now()
         processing_time = (end_time - start_time).total_seconds()
-        log_histogram("pdf_text_extraction_duration", processing_time, labels={"file_path": pdf_path})
-        log_counter("pdf_text_extraction_success", labels={"file_path": pdf_path})
+        log_histogram("pdf_text_extraction_duration", processing_time, labels={"parser": "pymupdf"})
+        log_counter("pdf_text_extraction_success", labels={"parser": "pymupdf"})
 
         return markdown_text
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error extracting text and formatting from PDF: {str(e)}")
-        log_counter("pdf_text_extraction_error", labels={"file_path": pdf_path, "error": str(e)})
+        log_counter("pdf_text_extraction_error", labels=ingestion_labels(parser="pymupdf", error=e))
         raise
 
 
@@ -437,7 +438,7 @@ def docling_parse_pdf(pdf_path: str, *, page_markdown: dict[int, str] | None = N
     if not DOCLING_AVAILABLE:
         raise ImportError("Docling library is not installed.")
     try:
-        log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path, "parser": parser_name})
+        log_counter("pdf_text_extraction_attempt", labels={"parser": parser_name})
         start_time = datetime.now()
 
         # Avoid OCR-dependent backends (EasyOCR -> torch) in constrained
@@ -463,13 +464,13 @@ def docling_parse_pdf(pdf_path: str, *, page_markdown: dict[int, str] | None = N
 
         end_time = datetime.now()
         processing_time = (end_time - start_time).total_seconds()
-        log_histogram("pdf_text_extraction_duration", processing_time, labels={"file_path": pdf_path, "parser": parser_name})
-        log_counter("pdf_text_extraction_success", labels={"file_path": pdf_path, "parser": parser_name})
+        log_histogram("pdf_text_extraction_duration", processing_time, labels={"parser": parser_name})
+        log_counter("pdf_text_extraction_success", labels={"parser": parser_name})
         return markdown_text
 
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error extracting text ({parser_name}) from PDF {pdf_path}: {str(e)}", exc_info=True)
-        log_counter("pdf_text_extraction_error", labels={"file_path": pdf_path, "parser": parser_name, "error": str(e)})
+        log_counter("pdf_text_extraction_error", labels=ingestion_labels(parser=parser_name, error=e))
         raise
 
 
@@ -478,7 +479,7 @@ def pymupdf4llm_parse_pdf(pdf_path, *, page_markdown: dict[int, str] | None = No
     Extract text from a PDF file and convert it to Markdown, preserving formatting.
     """
     try:
-        log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
+        log_counter("pdf_text_extraction_attempt", labels={"parser": "pymupdf4llm"})
         start_time = datetime.now()
 
         if page_markdown is None:
@@ -490,13 +491,13 @@ def pymupdf4llm_parse_pdf(pdf_path, *, page_markdown: dict[int, str] | None = No
 
         end_time = datetime.now()
         processing_time = (end_time - start_time).total_seconds()
-        log_histogram("pdf_text_extraction_duration", processing_time, labels={"file_path": pdf_path})
-        log_counter("pdf_text_extraction_success", labels={"file_path": pdf_path})
+        log_histogram("pdf_text_extraction_duration", processing_time, labels={"parser": "pymupdf4llm"})
+        log_counter("pdf_text_extraction_success", labels={"parser": "pymupdf4llm"})
 
         return markdown_text
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error extracting text and formatting from PDF: {str(e)}")
-        log_counter("pdf_text_extraction_error", labels={"file_path": pdf_path, "error": str(e)})
+        log_counter("pdf_text_extraction_error", labels=ingestion_labels(parser="pymupdf4llm", error=e))
         raise
 
 
@@ -505,14 +506,14 @@ def extract_metadata_from_pdf(pdf_path):
     Extract metadata from a PDF file using PyMuPDF.
     """
     try:
-        log_counter("pdf_metadata_extraction_attempt", labels={"file_path": pdf_path})
+        log_counter("pdf_metadata_extraction_attempt")
         with pymupdf.open(pdf_path) as doc:
             metadata = doc.metadata
-        log_counter("pdf_metadata_extraction_success", labels={"file_path": pdf_path})
+        log_counter("pdf_metadata_extraction_success")
         return metadata
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error extracting metadata from PDF: {str(e)}")
-        log_counter("pdf_metadata_extraction_error", labels={"file_path": pdf_path, "error": str(e)})
+        log_counter("pdf_metadata_extraction_error", labels=ingestion_labels(error=e))
         return {}
 
 
@@ -792,7 +793,7 @@ def process_pdf(
             "vlm": None,
         }
     }
-    log_counter("pdf_processing_attempt", labels={"file_name": filename, "parser": parser})
+    log_counter("pdf_processing_attempt", labels=ingestion_labels(parser=parser))
 
     if base_dir is not None and isinstance(file_input, (str, Path)):
         candidate_path = Path(file_input)
@@ -1256,7 +1257,7 @@ def process_pdf(
                      result["warnings"].append("Chunking yielded no results; using full text.")
                 else:
                      logging.info(f"Chunking successful for {filename}. Total chunks created: {len(processed_chunks)}")
-                     log_histogram("pdf_chunks_created", len(processed_chunks), labels={"file_name": filename})
+                     log_histogram("pdf_chunks_created", len(processed_chunks))
 
                 result["chunks"] = processed_chunks # Store the list of chunks
 
@@ -1283,7 +1284,7 @@ def process_pdf(
         # Allow analysis to proceed without explicit api_key (resolved from server config)
         if perform_analysis and api_name and processed_chunks:
             logging.info(f"Summarization enabled for {len(processed_chunks)} chunks of {filename} using API: {api_name}.")
-            log_counter("pdf_summarization_attempt", value=len(processed_chunks), labels={"file_name": filename, "api_name": api_name})
+            log_counter("pdf_summarization_attempt", value=len(processed_chunks), labels=ingestion_labels(api_name=api_name))
 
             final_summary: str | None = None
             chunk_summaries = []  # Store summaries of individual chunks
@@ -1369,7 +1370,7 @@ def process_pdf(
                              final_summary = combined_summaries_text # Fallback
                              result["warnings"] = (result["warnings"] or []) + ["Recursive summarization yielded empty result."]
                         else:
-                             log_counter("pdf_recursive_summarization_success", labels={"file_name": filename})
+                             log_counter("pdf_recursive_summarization_success")
 
                     except _PDF_NONCRITICAL_EXCEPTIONS as rec_summ_err:
                         # Handle errors during the recursive summarization step
@@ -1377,7 +1378,7 @@ def process_pdf(
                         # Fallback: Use the joined chunk summaries as the final analysis, but mark the error
                         final_summary = f"[Recursive Summarization Error: {str(rec_summ_err)}]\n\n" + combined_summaries_text
                         result["warnings"] = (result["warnings"] or []) + [f"Recursive summarization failed: {str(rec_summ_err)}"]
-                        log_counter("pdf_recursive_summarization_error", labels={"file_name": filename, "error": str(rec_summ_err)})
+                        log_counter("pdf_recursive_summarization_error", labels=ingestion_labels(error=rec_summ_err))
 
                 else:
                     # Not recursive, or only one chunk analysis: simply join them
@@ -1390,7 +1391,7 @@ def process_pdf(
 
             # Store the final generated summary (or None if none was generated)
             result["analysis"] = final_summary
-            log_counter("pdf_chunks_summarized", value=len(chunk_summaries), labels={"file_name": filename})
+            log_counter("pdf_chunks_summarized", value=len(chunk_summaries))
             logging.info(f"Summarization processing completed for {filename}.")
 
         # --- Log reasons if summarization was skipped ---
@@ -1434,12 +1435,12 @@ def process_pdf(
         logging.error(f"File not found error for {filename}: {fnf_err}", exc_info=True)
         result["status"] = "Error"
         result["error"] = str(fnf_err)
-        log_counter("pdf_processing_error", labels={"file_name": filename, "parser": parser, "error": "FileNotFoundError"})
+        log_counter("pdf_processing_error", labels=ingestion_labels(parser=parser, error="FileNotFoundError"))
     except OSError as io_err: # Catch temp file creation errors
         logging.error(f"IO error during temp file handling for {filename}: {io_err}", exc_info=True)
         result["status"] = "Error"
         result["error"] = f"Temporary file error: {io_err}"
-        log_counter("pdf_processing_error", labels={"file_name": filename, "parser": parser, "error": "IOError"})
+        log_counter("pdf_processing_error", labels=ingestion_labels(parser=parser, error="IOError"))
     # --- Catch PDF library errors that indicate fundamental file issues (but weren't caught during specific steps) ---
     except (RuntimeError, pymupdf.FileDataError, pymupdf.EmptyFileError) as pdf_lib_err:
         # --- MODIFICATION END ---
@@ -1467,7 +1468,7 @@ def process_pdf(
         logging.error(log_msg, exc_info=True)
         result["status"] = "Error"
         # Use the determined err_type_label for consistent metrics
-        log_counter("pdf_processing_error", labels={"file_name": filename, "parser": parser, "error": err_type_label})
+        log_counter("pdf_processing_error", labels=ingestion_labels(parser=parser, error=err_type_label))
         current_status_before_cleanup = result["status"] # Store status before cleanup attempt
 
     except _PDF_NONCRITICAL_EXCEPTIONS as e:
@@ -1477,7 +1478,7 @@ def process_pdf(
         # Ensure error field is populated
         result["error"] = result["error"] or f"Unexpected error: {str(e)}"
         current_status_before_cleanup = "Error" # Ensure this reflects the error
-        log_counter("pdf_processing_error", labels={"file_name": filename, "parser": parser, "error": type(e).__name__})
+        log_counter("pdf_processing_error", labels=ingestion_labels(parser=parser, error=e))
 
     # --- Finally Block: Cleanup ---
     finally:
@@ -1556,13 +1557,13 @@ def process_pdf(
     # --- Final Logging and Return ---
     end_time = datetime.now()
     processing_time = (end_time - start_time).total_seconds() # Calculate duration as seconds
-    log_histogram("pdf_processing_duration", processing_time, labels={"file_name": filename, "parser": result['parser_used'], "status": result["status"]})
+    log_histogram("pdf_processing_duration", processing_time, labels=ingestion_labels(parser=result["parser_used"], status=result["status"]))
     # Log success or final error/warning status
     if result["status"] == "Success":
-        log_counter("pdf_processing_success", labels={"file_name": filename, "parser": result['parser_used']})
+        log_counter("pdf_processing_success", labels=ingestion_labels(parser=result["parser_used"]))
         logging.info(f"Successfully processed PDF: {filename} (Parser: {result['parser_used']}) in {processing_time:.2f}s")
     elif result["status"] == "Warning":
-        log_counter("pdf_processing_warning", labels={"file_name": filename, "parser": result['parser_used']}) # Add warning counter
+        log_counter("pdf_processing_warning", labels=ingestion_labels(parser=result["parser_used"])) # Add warning counter
         logging.warning(f"Processed PDF with warnings: {filename} (Parser: {result['parser_used']}) in {processing_time:.2f}s. Warnings: {result['warnings']}")
     else: # Error status
         # Error counter is logged within the except blocks where the error type is known
