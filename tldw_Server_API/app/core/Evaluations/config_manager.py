@@ -9,6 +9,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import math
 import os
 import threading
 from dataclasses import dataclass, field
@@ -88,7 +89,12 @@ class CircuitBreakerConfig:
 
 def _validate_numbers(*values: int | float) -> None:
     """Reject malformed numeric limits while retaining the existing integer and float inputs."""
-    if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in values):
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+        for value in values
+    ):
         raise ValueError("Expected numeric limit settings")
 
 
@@ -189,13 +195,15 @@ class EvaluationsConfigManager:
                     raise ValueError("Expected a non-empty evaluations configuration mapping")
 
                 environment = candidate.get("environments", {}).get(self.environment, {})
-                self._deep_merge(candidate, environment)
+                if not isinstance(environment, dict):
+                    raise ValueError("Expected an evaluations environment mapping")
                 overrides = yaml.safe_load(raw_env) if raw_env else {}
                 if not isinstance(overrides, dict):
                     raise ValueError("EVALUATIONS_CONFIG_OVERRIDES must be a mapping")
                 merged, sources = merge_config_layers(
                     [
                         ("yaml", candidate),
+                        ("yaml", environment),
                         ("config", section_to_nested_dict(section)),
                         ("env", overrides),
                     ]
@@ -219,14 +227,6 @@ class EvaluationsConfigManager:
             # YAML exceptions can contain raw settings or credentials.
             logger.bind(error_type=type(exc).__name__).error("Failed to load evaluations configuration")
             return False
-
-    def _deep_merge(self, base: dict[str, Any], override: dict[str, Any]):
-        """Recursively merge override config into base config."""
-        for key, value in override.items():
-            if key in base and isinstance(base[key], dict) and isinstance(value, dict):
-                self._deep_merge(base[key], value)
-            else:
-                base[key] = value
 
     @staticmethod
     def _parse_rate_limit_configs(config: dict[str, Any]) -> dict[str, RateLimitTierConfig]:

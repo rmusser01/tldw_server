@@ -46,6 +46,8 @@ def _read(manager: config.EvaluationsConfigManager) -> tuple[Any, ...]:
     "broken",
     [
         {"rate_limiting": []},
+        {"rate_limiting": {"tiers": {"free": {"burst_size": float("nan")}}}},
+        {"circuit_breakers": {"providers": {"default": {"timeout_seconds": float("inf")}}}},
         {"rate_limiting": {"tiers": {"broken": []}}},
         {"rate_limiting": {"tiers": {"free": {"total_tokens_per_day": "many"}}}},
         {"circuit_breakers": {"providers": {"default": []}}},
