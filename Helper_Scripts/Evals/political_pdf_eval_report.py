@@ -205,6 +205,10 @@ def verification_metrics(report: Any, text: str, evidence: dict[str, str], *, ex
     statuses = {"supported", "unsupported", "contradicted", "uncited", "not_checked", "error"}
     counts: Counter = Counter()
     valid = type(report.get("version")) is int and report["version"] == 1 and all(isinstance(report.get(key), str) and report[key].strip() for key in ("provider", "model")) and report.get("text_sha256") == hashlib.sha256(text.encode()).hexdigest()
+    if (report.get("provider"), report.get("model")) == ("openai", "gpt-6-luna"):
+        context = report.get("context")
+        valid &= (isinstance(context, dict) and context.get("reasoning_effort") == "medium"
+                  and context.get("max_completion_tokens") == 16384)
     if expected_identity is not None:
         valid &= (report.get("provider"), report.get("model")) == expected_identity
     previous_end, ids = 0, set()

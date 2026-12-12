@@ -131,7 +131,7 @@ def report(text, *, status="unsupported", reason="Buying at least 64 is not main
         "findings": [{"id": "C1", "text": text, "start": 0, "end": len(text),
                       "evidence_ids": list(evidence) if evaluated else [], "status": status, "reason": reason}],
         "evidence": {key: {"text_sha256": hashlib.sha256(value["text"].encode()).hexdigest()} for key, value in evidence.items()},
-        "limits": {}, "context": {"support_protocol": "propositions-v2"},
+        "limits": {}, "context": {"support_protocol": "propositions-v3"},
     }
 
 
@@ -297,7 +297,7 @@ async def test_resume_retains_terminal_receipts_without_rejudging(generation, mo
 
             return await verify_cited_text(
                 text, evidence_by_id, provider="openai", model="test-model", analyze_fn=judge,
-                context={"support_protocol": "propositions-v2"},
+                context={"support_protocol": "propositions-v3"},
             )
         return report(text, status=status, reason=reason, evidence=evidence_by_id)
 

@@ -72,7 +72,7 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v2"
+_SUPPORT_PROTOCOL = "propositions-v3"
 
 
 def verification_is_current(
@@ -123,13 +123,14 @@ async def verify_section_text(
     chat_fn: Any, on_provider_success: Any = None, context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reuse the Job's already resolved credential and the accounted chat gateway."""
-    from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_cited_text
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import verification_options, verify_cited_text
 
     async def analyze(api_endpoint, input_data, prompt, api_key, system_message, temp=None, **kwargs):
         response = await chat_fn(
             api_endpoint=settings.provider, model=settings.model,
             messages_payload=[{"role": "user", "content": prompt or str(input_data)}],
-            system_message=system_message, temp=0, max_tokens=settings.max_tokens, streaming=False,
+            system_message=system_message, temp=0, streaming=False,
+            **verification_options(settings.provider, settings.model, settings.max_tokens),
             **{PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials},
             **({"response_format": {"type": "json_object"}} if settings.provider in {"openai", "deepseek"} else {}),
         )

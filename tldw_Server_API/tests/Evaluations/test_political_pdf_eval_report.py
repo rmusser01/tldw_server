@@ -452,6 +452,7 @@ def test_summary_markdown_shows_verified_overview_counts_separately_from_chapter
     if status != "missing":
         receipt = _strict_report(text, status if status == "unsupported" else "supported")
         receipt["model"] = "other-model" if status == "stale" else "gpt-6-luna"
+        receipt["context"].update(reasoning_effort="medium", max_completion_tokens=16384)
         analysis["synthesis_verification"] = receipt
     if status == "retained":
         analysis["synthesis_error_code"] = "unknown_evidence_reference"
@@ -980,3 +981,14 @@ def test_legacy_parent_review_rejects_changed_packet_identity_without_writing(ru
     with pytest.raises(ValueError, match="changed"):
         _report(run_dir)
     assert before == {name: (run_dir / name).read_bytes() for name in before}
+
+
+def test_luna_evaluation_requires_production_reasoning_receipt():
+    from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
+
+    receipt = _strict_report("Fact. [P1]")
+    receipt["model"] = "gpt-6-luna"
+    args = (receipt, "Fact. [P1]", {"P1": "Exact source."})
+    assert not verification_metrics(*args)["integrity_valid"]
+    receipt["context"].update(reasoning_effort="medium", max_completion_tokens=16384)
+    assert verification_metrics(*args)["integrity_valid"]

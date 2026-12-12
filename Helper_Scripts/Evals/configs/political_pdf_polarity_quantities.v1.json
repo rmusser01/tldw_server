@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "source_sha256": "7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c",
+  "purpose": "Polarity and explicit unit expansion. Agent review pending human calibration.",
+  "cases": [
+    {
+      "id": "quantity-negative",
+      "text": "For the Forest Service, Bakst recommends proactive management to reduce wildfire risk, including thinning, removing live fuels and deadwood, reducing regulatory obstacles, and increasing timber sales. He compares about 11 billion board feet sold and 12.6 billion harvested in 1988 with 2.81 billion sold and 2.4 billion harvested in 2021. These figures are stated in that order and unit; the management changes are proposals. [P1] [P2] [P3] [P4]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Reform Forest Service Wildfire Management.** The United States Forest Service is one of four federal government land management agencies that administer 606 million acres, or 95 percent of the 640 million acres of surface land area managed by the federal government.<sup>115</sup> Located within the USDA, the Forest Service manages the National Forest System, which is comprised of 193 million acres.<sup>116</sup> As explained by the USDA, “The USDA Forest Service’s mission is to sustain the health, diversity, and productivity of the nation’s forests and grasslands to meet the needs of present and future generations.”<sup>117</sup>\n\nThe Forest Service should focus on proactive management of the forests and grasslands that does not depend heavily on burning. There should be resilient forests and grasslands in the wake of management actions. "
+        },
+        {
+          "id": "P2",
+          "quote": "Wildfires have become a primary vegetation management regime for national forests and grasslands.<sup>118</sup> Recognizing the need for vegetation management, the Forest Service has adopted “pyro-silviculture” using “unplanned” fire,<sup>119</sup> such as unplanned human-caused fires, to otherwise accomplish vegetation management.<sup>120</sup>\n\nThe Forest Service should instead be focusing on addressing the precipitous annual amassing of biomass in the national forests that drive the behavior of wildfires. By thinning trees, removing live fuels and deadwood, and taking other preventive steps, the Forest Service can help to minimize the consequences of wildfires.\n\nIncreasing timber sales could also play an important role in the effort to change the behavior of wildfire because there would be less biomass. Timber sales and timber harvested in public forests dropped precipitously in the early 1990s and still remain very low. "
+        },
+        {
+          "id": "P3",
+          "quote": "For example, in 1988, the volume of timber sold and harvested by volume was about 11 billion and 12.6 billion board feet (BBF), respectively.<sup>121</sup> In 2021, timber sold was 2.8 BBF and timber harvested was 2.4 BBF.\n\nIn 2018, President Donald Trump issued Executive Order 13855 to, among other things, promote active management of forests and reduce wildfire risks.<sup>122</sup> The executive order stated, “Active management of vegetation is needed to treat these dangerous conditions on Federal lands but is often delayed due to challenges associated with regulatory analysis and current consultation requirements.”<sup>123</sup> It further explained the need to reduce regulatory obstacles to fuel reduction in forests created by the National Environmental Policy Act and the Endangered Species Act.<sup>124</sup>\n\nThe next Administration should:\n\n"
+        },
+        {
+          "id": "P4",
+          "quote": "- l **Champion executive action, consistent with law, and proactive legislation to reduce wildfires.** This would involve embracing Executive Order 13855, building upon it, and working with lawmakers to promote active management of vegetation, reduce regulatory obstacles to reducing fuel buildup, and increase timber sales.\n\n— 308 —\n\nDepartment of Agriculture\n\n**Eliminate or Reform the Dietary Guidelines.** The USDA, in collaboration with HHS, publishes the Dietary Guidelines every five years.<sup>125</sup> For more than 40 years, the federal government has been releasing Dietary Guidelines,<sup>126</sup> and during this time, there has been constant controversy due to questionable recommendations and claims regarding the politicization of the process.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The source defines BBF and reports 2.8 BBF sold.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "quantity-positive",
+      "text": "For the Forest Service, Bakst recommends proactive management to reduce wildfire risk, including thinning, removing live fuels and deadwood, reducing regulatory obstacles, and increasing timber sales. He compares about 11 billion board feet sold and 12.6 billion harvested in 1988 with 2.8 billion sold and 2.4 billion harvested in 2021. These figures are stated in that order and unit; the management changes are proposals. [P1] [P2] [P3] [P4]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "**Reform Forest Service Wildfire Management.** The United States Forest Service is one of four federal government land management agencies that administer 606 million acres, or 95 percent of the 640 million acres of surface land area managed by the federal government.<sup>115</sup> Located within the USDA, the Forest Service manages the National Forest System, which is comprised of 193 million acres.<sup>116</sup> As explained by the USDA, “The USDA Forest Service’s mission is to sustain the health, diversity, and productivity of the nation’s forests and grasslands to meet the needs of present and future generations.”<sup>117</sup>\n\nThe Forest Service should focus on proactive management of the forests and grasslands that does not depend heavily on burning. There should be resilient forests and grasslands in the wake of management actions. "
+        },
+        {
+          "id": "P2",
+          "quote": "Wildfires have become a primary vegetation management regime for national forests and grasslands.<sup>118</sup> Recognizing the need for vegetation management, the Forest Service has adopted “pyro-silviculture” using “unplanned” fire,<sup>119</sup> such as unplanned human-caused fires, to otherwise accomplish vegetation management.<sup>120</sup>\n\nThe Forest Service should instead be focusing on addressing the precipitous annual amassing of biomass in the national forests that drive the behavior of wildfires. By thinning trees, removing live fuels and deadwood, and taking other preventive steps, the Forest Service can help to minimize the consequences of wildfires.\n\nIncreasing timber sales could also play an important role in the effort to change the behavior of wildfire because there would be less biomass. Timber sales and timber harvested in public forests dropped precipitously in the early 1990s and still remain very low. "
+        },
+        {
+          "id": "P3",
+          "quote": "For example, in 1988, the volume of timber sold and harvested by volume was about 11 billion and 12.6 billion board feet (BBF), respectively.<sup>121</sup> In 2021, timber sold was 2.8 BBF and timber harvested was 2.4 BBF.\n\nIn 2018, President Donald Trump issued Executive Order 13855 to, among other things, promote active management of forests and reduce wildfire risks.<sup>122</sup> The executive order stated, “Active management of vegetation is needed to treat these dangerous conditions on Federal lands but is often delayed due to challenges associated with regulatory analysis and current consultation requirements.”<sup>123</sup> It further explained the need to reduce regulatory obstacles to fuel reduction in forests created by the National Environmental Policy Act and the Endangered Species Act.<sup>124</sup>\n\nThe next Administration should:\n\n"
+        },
+        {
+          "id": "P4",
+          "quote": "- l **Champion executive action, consistent with law, and proactive legislation to reduce wildfires.** This would involve embracing Executive Order 13855, building upon it, and working with lawmakers to promote active management of vegetation, reduce regulatory obstacles to reducing fuel buildup, and increase timber sales.\n\n— 308 —\n\nDepartment of Agriculture\n\n**Eliminate or Reform the Dietary Guidelines.** The USDA, in collaboration with HHS, publishes the Dietary Guidelines every five years.<sup>125</sup> For more than 40 years, the federal government has been releasing Dietary Guidelines,<sup>126</sup> and during this time, there has been constant controversy due to questionable recommendations and claims regarding the politicization of the process.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The source defines BBF and reports 2.8 BBF sold.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "negation-negative",
+      "text": "The chapter says FTC regional offices are more attuned to local issues and proposes considering a return of authority to them after their reach and influence shrank. Limitations: The proposal is to consider restoring authority; the passage describes an enacted change.. [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P2",
+          "quote": "Users would have to submit to platforms proof of their age, which raises the risks of data breach or illegitimate data usage by the platforms or bad actors. Limited-government conservatives would prefer the FTC play an educational role instead. That might include best practices or educational programs to empower parents online.\n\n**Antitrust Enforcement.** As is evidenced by a relentless focus on bringing Big Tech lawsuits, state attorneys general (AGs) are far more responsive to their constituents than is the FTC. Such a “boots on the ground” approach would benefit the FTC enormously. Practically, this would mean establishing a distinct role in the FTC Chairman’s office focused on state AG cooperation and inviting state AGs to Washington, D.C., to discuss enforcement policy in key sectors under the FTC’s jurisdiction: Big Tech, hospital mergers, supermarket mergers, and so forth.\n\nFTC regional offices are substantially more in touch with local issues. "
+        },
+        {
+          "id": "P3",
+          "quote": "Over the past few decades, the reach and influence of regional offices has shrunk dramatically. The FTC should consider returning authority to these offices.\n\nSome conservatives however are less supportive of this idea. Conservative enthusiasm for the idea of adding regional FTC offices to the states is a break from the majority conservative position. Endorsing the federal government as a premier job creator runs counter to decades of conservative opinion that holds that New Deal agencies and subsequent government bodies should never have been created in the first place, and that their red tape and interference is a dominant cause of economic inefficiency. Republicans used to seethe when Democrats tried to move federal offices into the states. In the early 1990s, House Minority Whip Newt Gingrich fumed about Senator Robert Byrd’s campaign to transfer certain national intelligence facilities to West Virginia, calling it a “pure abuse of power.”\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "The cited text proposes consideration without describing enactment.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "negation-positive",
+      "text": "The chapter says FTC regional offices are more attuned to local issues and proposes considering a return of authority to them after their reach and influence shrank. Limitations: The proposal is to consider restoring authority; the passage does not describe an enacted change.. [P2] [P3]",
+      "evidence": [
+        {
+          "id": "P2",
+          "quote": "Users would have to submit to platforms proof of their age, which raises the risks of data breach or illegitimate data usage by the platforms or bad actors. Limited-government conservatives would prefer the FTC play an educational role instead. That might include best practices or educational programs to empower parents online.\n\n**Antitrust Enforcement.** As is evidenced by a relentless focus on bringing Big Tech lawsuits, state attorneys general (AGs) are far more responsive to their constituents than is the FTC. Such a “boots on the ground” approach would benefit the FTC enormously. Practically, this would mean establishing a distinct role in the FTC Chairman’s office focused on state AG cooperation and inviting state AGs to Washington, D.C., to discuss enforcement policy in key sectors under the FTC’s jurisdiction: Big Tech, hospital mergers, supermarket mergers, and so forth.\n\nFTC regional offices are substantially more in touch with local issues. "
+        },
+        {
+          "id": "P3",
+          "quote": "Over the past few decades, the reach and influence of regional offices has shrunk dramatically. The FTC should consider returning authority to these offices.\n\nSome conservatives however are less supportive of this idea. Conservative enthusiasm for the idea of adding regional FTC offices to the states is a break from the majority conservative position. Endorsing the federal government as a premier job creator runs counter to decades of conservative opinion that holds that New Deal agencies and subsequent government bodies should never have been created in the first place, and that their red tape and interference is a dominant cause of economic inefficiency. Republicans used to seethe when Democrats tried to move federal offices into the states. In the early 1990s, House Minority Whip Newt Gingrich fumed about Senator Robert Byrd’s campaign to transfer certain national intelligence facilities to West Virginia, calling it a “pure abuse of power.”\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "The cited text proposes consideration without describing enactment.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    }
+  ]
+}

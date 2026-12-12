@@ -17,7 +17,15 @@ from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import MAX_C
 
 from .analyze_types import ClaimsAnalyzeCallable
 from .citation_syntax import CITATION_RUN, extract_citation_ids
-from .claims_engine import CITATION_CHECKS, PERMISSION_TERM, Claim, HybridClaimVerifier
+from .claims_engine import CITATION_CHECKS, NEGATION_TERM, PERMISSION_TERM, Claim, HybridClaimVerifier
+
+
+def verification_options(provider: str, model: str | None, max_tokens: int) -> dict[str, Any]:
+    """Keep interactive and background Claims calls on the same Luna reasoning budget."""
+    if provider == "openai" and model == "gpt-6-luna":
+        return {"max_tokens": 16384, "extra_body": {"reasoning_effort": "medium"}}
+    return {"max_tokens": max_tokens}
+
 
 LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_evidence_chars": 16_000,
           "concurrency": 4, "timeout_seconds": 120, "total_timeout_seconds": 120}
@@ -151,16 +159,18 @@ def _strict_response(raw: Any, claim_text: str = "") -> dict[str, Any]:
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
-        if not failed and PERMISSION_TERM.search(claim_text):
+        for term_pattern in (PERMISSION_TERM, NEGATION_TERM):
+            if failed or not term_pattern.search(claim_text):
+                continue
             # The judge may silently rewrite the claim using specifics from the evidence.
             # A sentence can cover several actions with additional, shorter comparisons.
-            uncovered = {term.start() for term in PERMISSION_TERM.finditer(claim_text)}
+            uncovered = {term.start() for term in term_pattern.finditer(claim_text)}
             for item in comparisons:
                 anchor = item["claim"]
-                if len(anchor.split()) < 2 or not PERMISSION_TERM.search(anchor):
+                if len(anchor.split()) < 2 or not term_pattern.search(anchor):
                     continue
                 for match in re.finditer(re.escape(anchor), claim_text):
-                    uncovered.difference_update(term.start() for term in PERMISSION_TERM.finditer(
+                    uncovered.difference_update(term.start() for term in term_pattern.finditer(
                         claim_text, match.start(), match.end(),
                     ))
                 if not uncovered:
@@ -341,6 +351,9 @@ async def verify_cited_text(
     verdict = "supported" if complete and supported == len(findings) else "unverified"
     if any(row["status"] in {"unsupported", "contradicted", "uncited"} for row in findings):
         verdict = "needs_revision"
+    options = verification_options(provider, model, 4096)
+    if "extra_body" in options:
+        context = {**(context or {}), **options["extra_body"], "max_completion_tokens": options["max_tokens"]}
     report = {"version": 1, "text_sha256": _sha(text), "verdict": verdict, "provider": provider, "model": model,
         "coverage": {"total": len(findings), "evaluated": evaluated, "supported": supported,
             "uncovered": len(findings) - evaluated, "complete": complete},

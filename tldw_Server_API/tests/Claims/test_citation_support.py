@@ -223,7 +223,10 @@ async def test_linked_note_context_guides_attribution_without_forcing_judgment(l
 
     async def analyze(*args, **kwargs):
         seen.append(args[2])
-        return response(label)
+        raw = response(label)
+        message = raw["choices"][0]["message"]
+        message["content"] = message["content"].replace("Action", "This excerpt does not name an author.")
+        return raw
 
     quote = "The reference supplies transfer details."
     source = ("# Agency\n**Ada Example**\nThe agency should change.[53]\n"
@@ -774,3 +777,41 @@ def test_permission_anchors_cover_every_occurrence_even_with_extra_comparisons()
     assert _strict_response(raw, sentence)["label"] == "supported"
     with pytest.raises(ValueError, match="judge_response_invalid"):
         _strict_response(raw, sentence + " Consent is also required to read data.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount,expected", [("2.8", "supported"), ("2.81", "unsupported"), ("28", "unsupported")])
+async def test_defined_board_feet_abbreviation_requires_exact_amount(amount, expected):
+    report = await verify_cited_text(
+        f"In 2021 sales were {amount} billion board feet. [P1]",
+        {"P1": {"text": "Units are billion board feet (BBF). In 2021 sales were 2.8 BBF."}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected
+
+
+def test_negation_must_survive_judge_comparison():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+
+    claim = "The passage does not describe an enacted change."
+    with pytest.raises(ValueError, match="judge_response_invalid"):
+        _strict_response(response(), claim)
+    raw = response()
+    message = raw["choices"][0]["message"]
+    message["content"] = message["content"].replace('"claim": "Action"', f'"claim": "{claim}"')
+    assert _strict_response(raw, claim)["label"] == "supported"
+
+
+def test_luna_claims_reasoning_survives_adapter(monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import verification_options
+    from tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter import OpenAIAdapter
+
+    model = "gpt-6-luna"
+    adapter = OpenAIAdapter()
+    monkeypatch.setattr(adapter, "_resolve_base_url", lambda request: "https://api.openai.com/v1")
+    request = {"model": model, "messages": [], **verification_options("openai", model, 4096)}
+    payload = adapter._finalize_openai_payload(adapter._build_openai_payload(request), request)
+    assert payload["reasoning_effort"] == "medium"
+    assert payload["max_completion_tokens"] == 16384
+    assert verification_options("openai", "other", 4096) == {"max_tokens": 4096}
+    assert verification_options("custom", model, 2048) == {"max_tokens": 2048}

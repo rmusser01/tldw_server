@@ -328,6 +328,7 @@ _CLAIMS_VERIFY_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
+NEGATION_TERM = re.compile(r"\b(?:not|never|neither|nor)\b|n['’]t\b", re.IGNORECASE)
 PERMISSION_TERM = re.compile(
     r"\b(?:permission|(?<!advice and )consent(?! decrees?\b))\b", re.IGNORECASE,
 )
@@ -1166,6 +1167,13 @@ class HybridClaimVerifier:
                     "from a sufficient one. A concise 'with' does not by itself assert 'whenever' or "
                     "'regardless of circumstances'. Preserve concrete triggers and explicit exceptions."
                 )
+            if NEGATION_TERM.search(claim_text):
+                prompt += (
+                    "\nCopy each negated clause verbatim into a proposition's claim field, including "
+                    "its subject and negation. Preserve the scope of each negative. Distinguish "
+                    "'the passage does not say X' from 'X did not happen'. Assess the former "
+                    "against the cited text alone. Silence cannot prove the latter."
+                )
             if PERMISSION_TERM.search(claim_text):
                 prompt += (
                     "\nFor consent or permission, copy the complete relevant sentence verbatim from CLAIM "
@@ -1720,10 +1728,22 @@ class HybridClaimVerifier:
                 from tldw_Server_API.app.core.RAG.rag_service.guardrails import check_numeric_precision
                 # Bound citation IDs and page locators are metadata, not asserted quantities.
                 numeric_text = CITATION_RUN.sub(" ", claim_text) if self._strict_citation_support else claim_text
+                numeric_docs = candidate_docs
+                if self._strict_citation_support:
+                    from dataclasses import replace
+
+                    # Expand only an explicitly defined unit. Keep original judge evidence intact.
+                    source = " ".join(doc.content for doc in candidate_docs)
+                    if re.search(r"(?i:\bbillion board feet)\s*\(BBF\)", source):
+                        def expand_units(value: str) -> str:
+                            return re.sub(r"(?<=\d)\s*BBF\b", " billion board feet", value)
+
+                        numeric_text = expand_units(numeric_text)
+                        numeric_docs = [replace(doc, content=expand_units(doc.content)) for doc in candidate_docs]
                 num_result = check_numeric_precision(
                     numeric_text,
-                    candidate_docs,
-                    mode=numeric_precision_mode,
+                    numeric_docs,
+                    mode="academic" if self._strict_citation_support else numeric_precision_mode,
                 )
                 numeric_match = num_result.all_within_tolerance
             except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:

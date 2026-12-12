@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+import tldw_Server_API.app.core.Research_Workspace.capabilities as _capabilities
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     User,
@@ -32,7 +33,6 @@ from tldw_Server_API.app.core.Research_Workspace.artifact_generation import (
     ResearchWorkspaceArtifactVerificationError,
     generate_research_workspace_artifact,
 )
-import tldw_Server_API.app.core.Research_Workspace.capabilities as _capabilities
 
 router = APIRouter(prefix="/research-workspace", tags=["research-workspace"])
 
@@ -153,13 +153,16 @@ async def get_citation_analyzer(
     runtime = ProviderCredentialRuntime(user_id=user_id, team_ids=team_ids, org_ids=org_ids,
         trusted_base_url_override=trusted_override, override_snapshot_resolver=capture_provider_override_call_snapshot)
 
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import verification_options
+
     async def analyze(provider, input_data, prompt, api_key, system_message, temp=None, **kwargs):
         model = kwargs.get("model_override")
         credentials = await runtime.resolve(provider, model=model)
         with llm_call_context(user_id=user_id):
             response = await chat_service.perform_chat_api_call_async(
                 api_endpoint=provider, model=model, messages_payload=[{"role": "user", "content": prompt}],
-                system_message=system_message, temp=0, max_tokens=4096, streaming=False,
+                system_message=system_message, temp=0, streaming=False,
+                **verification_options(provider, model, 4096),
                 **{PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: credentials},
                 **({"response_format": kwargs["response_format"]} if kwargs.get("response_format") else {}),
             )
