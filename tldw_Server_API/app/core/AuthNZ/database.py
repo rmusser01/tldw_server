@@ -60,7 +60,6 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
-from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
@@ -1975,6 +1974,8 @@ async def _get_db_pool_locked(current_settings: Settings) -> DatabasePool:
         auth_mode_changed = previous_settings.AUTH_MODE != current_settings.AUTH_MODE
         db_url_changed = previous_settings.DATABASE_URL != current_settings.DATABASE_URL
         if auth_mode_changed or db_url_changed:
+            from tldw_Server_API.app.core.DB_Management.connection_diagnostics import database_url_backend_label
+
             previous_backend = database_url_backend_label(previous_settings.DATABASE_URL)
             current_backend = database_url_backend_label(current_settings.DATABASE_URL)
             logger.info(
