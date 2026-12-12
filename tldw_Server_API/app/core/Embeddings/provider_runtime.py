@@ -1196,6 +1196,13 @@ async def create_embeddings_batch_async(
 
     # Process uncached texts
     if uncached_texts:
+        # Local transformers pad every item to the longest sequence in its batch.
+        # Approximate token length without tokenizing twice. Scatter back through
+        # the paired indices below so cache keys and media spans retain their order.
+        if provider == "huggingface" and not config.get("api_url") and len(uncached_texts) > MAX_BATCH_SIZE:
+            uncached_indices.sort(key=lambda index: len(texts[index]), reverse=True)
+            uncached_texts = [texts[index] for index in uncached_indices]
+
         # Process in batches with circuit breaker (or synthesize in test mode for OpenAI)
         all_new_embeddings = []
         if (
