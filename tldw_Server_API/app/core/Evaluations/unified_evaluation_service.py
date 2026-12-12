@@ -1303,9 +1303,9 @@ class UnifiedEvaluationService:
     ) -> dict[str, Any]:
         """Evaluate proposition extraction against a reference set."""
         try:
-            from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_props
+            from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions_async
             start = time.time()
-            result = eval_props(extracted=extracted, reference=reference, method=method, threshold=threshold)
+            result = await evaluate_propositions_async(extracted, reference, method, threshold)
             evaluation_time = time.time() - start
 
             # Structure results as a dict

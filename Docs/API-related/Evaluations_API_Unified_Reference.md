@@ -550,7 +550,11 @@ curl -X POST "http://localhost:8000/api/v1/evaluations/batch" \
 ### Propositions Evaluation
 `POST /api/v1/evaluations/propositions`
 
-Evaluates proposition extraction quality with precision/recall/F1, density, and length metrics.
+Each nonblank extracted claim takes its highest-scoring unused reference at or above the threshold. Ties go to the earlier reference. Repeated claims can match repeated references one-to-one. Whitespace-only claims do not count. Two empty sets score 1, and just one empty set scores 0.
+
+The default is TF-IDF cosine similarity (`semantic`) at 0.7. If scikit-learn is unavailable or the corpus has no vectorizable words, scoring uses case-insensitive whitespace token sets (`jaccard`) at the same threshold. Zero is a valid threshold. Cosine scores within 1e-12 of 1 count as 1 to absorb floating-point roundoff. The response reports the requested and effective methods in `details`. The numeric `method` field is 1 for semantic scoring and 0 for Jaccard. The legacy `matched_reference_indices` field counts matched references.
+
+A request may include up to 4,096 claims across both lists, 8,192 characters per claim, 250,000 total characters and 1,000,000 comparisons. Comparison count is the product of the two list lengths. For proposition batches, sum these counts across items. The limits include blank claims and apply before scoring. Requests over budget return HTTP 422. A busy tokenization or scoring worker can return HTTP 503 on the single evaluation route.
 
 Request (example):
 ```json
@@ -575,25 +579,24 @@ curl -X POST "http://localhost:8000/api/v1/evaluations/propositions" \
       }'
 ```
 
-Example response:
+Example response for the curl request with scikit-learn available
 ```json
 {
   "precision": 0.50,
-  "recall": 1.00,
-  "f1": 0.67,
+  "recall": 0.50,
+  "f1": 0.50,
   "matched": 1,
   "total_extracted": 2,
   "total_reference": 2,
-  "claim_density_per_100_tokens": 2.3,
-  "avg_prop_len_tokens": 7.8,
+  "claim_density_per_100_tokens": 33.33333333333333,
+  "avg_prop_len_tokens": 3.0,
   "dedup_rate": 0.0,
   "details": {
-    "matches": [
-      {"extracted": "Cells contain nuclei", "reference": "Cells contain nuclei", "score": 1.0}
-    ],
-    "misses": [
-      {"extracted": "Mitochondria produce ATP", "closest": "Mitochondria produce energy", "score": 0.65}
-    ]
+    "matched_reference_indices": 1,
+    "threshold": 0.7,
+    "method": 1.0,
+    "requested_method": "semantic",
+    "effective_method": "semantic"
   },
   "metadata": {"evaluation_id": "eval_01HZZZZ", "evaluation_time": 0.21}
 }
