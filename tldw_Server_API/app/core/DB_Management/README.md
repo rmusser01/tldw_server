@@ -62,9 +62,9 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Per-user base dir: `USER_DB_BASE_DIR` (from `tldw_Server_API.app.core.config`) used by `db_path_utils.DatabasePaths` for media/notes/prompts/evals/workflows trees; defaults to `Databases/user_databases/` under the project root. Override via environment variable or `Config_Files/config.txt` as needed.
   - General app config merges env + config files via `load_comprehensive_config`.
 - Concurrency & Performance:
+  - SQLite checkouts reuse the calling thread’s handle. Thread exit and explicit invalidation detach it. Shutdown rejects new checkouts and lets live owners finish.
+  - Media, Collections and ChaCha wrappers release shared SQLite backends by identity. The factory removes ownership on targeted eviction or registry reset and owns pool shutdown.
   - SQLite: WAL mode, busy_timeout, thread-local pooled connections; memory DBs keep a persistent connection to retain state.
-    - A cached checkout uses the calling thread's handle. Thread exit and explicit invalidation detach its handle. Shutdown rejects new checkouts and leaves other live owners free to finish.
-    - Media, Collections and ChaCha wrappers release shared SQLite backends by identity. The factory removes ownership on targeted eviction or registry reset and owns pool shutdown.
   - Postgres: pooled connections via backend factory; transactions via context managers.
   - Collections serializes schema setup the first time each migration-capable worker opens a database. Allow one extra PostgreSQL connection per starting migration worker for its advisory lock. Subsequent adapters in the same process reuse the schema result. In a split-role deployment, run initialization with the migration role before starting DML-only workers.
   - Each Collections opener reconciles that user's catalog templates and pending legacy audiobook settings. Reconciliation preserves user-edited or locked templates and records the examined audiobook revision. Changing a project's settings makes an unresolved identifier eligible for repair again.
