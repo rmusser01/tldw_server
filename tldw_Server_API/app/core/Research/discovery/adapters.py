@@ -353,6 +353,17 @@ def _normalize_records(
     return [_normalize_record(record, provider=provider) for record in records]
 
 
+def _publication_date(record: Mapping[str, Any]) -> str | None:
+    """Keep provider precision, including year-only values and PubMed seasons."""
+    for key in ("published_at", "pub_date", "published_date", "publicationDate", "published", "date", "year"):
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        if type(value) is int and 1000 <= value <= 9999:
+            return str(value)
+    return None
+
+
 def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any]:
     provider_ids = _provider_ids(record, provider=provider)
     abstract = _text(
@@ -375,6 +386,7 @@ def _normalize_record(record: dict[str, Any], *, provider: str) -> dict[str, Any
     normalized = {
         "title": _text(record.get("title")) or "",
         "authors": _authors(record.get("authors")),
+        "published_at": _publication_date(record),
         "abstract": abstract,
         "snippet": _text(record.get("snippet")) or abstract,
         "doi": doi,
