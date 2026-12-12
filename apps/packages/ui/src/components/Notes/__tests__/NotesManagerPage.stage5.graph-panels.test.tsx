@@ -224,6 +224,8 @@ const seedAndSaveNote = async () => {
 
 describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)

@@ -159,6 +159,8 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     vi.clearAllMocks()
     capabilityState.hasNotes = true
     window.localStorage.clear()
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
     mockSetSetting.mockResolvedValue(undefined)

@@ -260,7 +260,7 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
         <Typography.Text type="secondary" className="block text-xs text-text-muted" data-testid="notes-attachments-sync-readonly">
           {t("option:notesSearch.attachmentsSyncUnavailable", {
             defaultValue:
-              "Canonical attachment registry requires Sync-backed attachment storage. Inline file uploads still work from the editor toolbar.",
+              "This list needs Sync file storage, which isn't set up on this server. You can still add files from the editor toolbar.",
           })}
         </Typography.Text>
       ) : permissionDenied ? (

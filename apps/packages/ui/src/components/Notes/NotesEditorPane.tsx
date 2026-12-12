@@ -69,6 +69,7 @@ import {
 import { NOTES_TITLE_SUGGEST_STRATEGY_SETTING } from '@/services/settings/ui-settings'
 import { setSetting } from '@/services/settings/registry'
 import NotesServerUnavailableBanner from './NotesServerUnavailableBanner'
+import { resolveKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 
 // Headings and lists need the typography styles to be visible: Tailwind's
 // preflight resets <h2> to body text and removes list bullets. Matches the
@@ -600,7 +601,27 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
 
   const { t } = useTranslation(['option', 'common'])
   const [conflictDiffOpen, setConflictDiffOpen] = React.useState(false)
-  const [inspectorOpen, setInspectorOpen] = React.useState(true)
+  // Closed until the note has tasks or links; once the user opens or closes it, that choice sticks (R2-WRI-04).
+  // ponytail: attached files don't open it, their count lives in NotesAttachmentsPanel; lift it if owners ask.
+  const [inspectorChoice, setInspectorChoice] = React.useState<boolean | null>(() => {
+    try {
+      const stored = localStorage.getItem('notes-inspector-open')
+      return stored === null ? null : stored === 'true'
+    } catch {
+      return null
+    }
+  })
+  const inspectorOpen =
+    inspectorChoice ?? (noteTasks.length > 0 || noteRelations.manualLinks.length > 0 || noteRelations.backlinks.length > 0)
+  const setInspectorOpen = (open: boolean) => {
+    try {
+      localStorage.setItem('notes-inspector-open', String(open))
+    } catch {
+      /* storage unavailable: the choice lasts this visit */
+    }
+    setInspectorChoice(open)
+  }
+  const hasSourceHistory = Boolean(onRestoreSourceHistory) || resolveKnowledgeNoteProvenance(sourceHistory).provenance != null
   const inspectorToggleRef = React.useRef<HTMLButtonElement>(null)
   const [inspectorTab, setInspectorTab] = React.useState<NotesInspectorTab>('all')
   const [richWikilinkQuery, setRichWikilinkQuery] = React.useState<ActiveWikilinkQuery | null>(null)
@@ -993,7 +1014,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         studioBadgeLabel={studioBadgeLabel}
         showInspectorToggle={!showEmptyState && (selectedId != null || shouldShowToc)}
         inspectorOpen={inspectorOpen}
-        onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+        onToggleInspector={() => setInspectorOpen(!inspectorOpen)}
         inspectorToggleRef={inspectorToggleRef}
       />
       <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
@@ -1960,7 +1981,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           hasLinks={selectedId != null}
           hasTasks={selectedId != null && (noteTasks.length > 0 || Boolean(onOpenTasksWorkspace))}
           hasFiles={selectedId != null && Boolean(attachmentsSlot)}
-          hasSources={Boolean(sourceHistory || onRestoreSourceHistory)}
+          hasSources={hasSourceHistory}
           outlineContent={
             shouldShowToc ? (
               <div className="rounded-lg border border-border bg-surface2 p-2">
@@ -2347,7 +2368,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                   <span className="text-[11px] text-text-muted">{noteTasks.length}</span>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-1.5">
-                  {onReconcileTasks && (
+                  {onReconcileTasks && noteTasks.length > 0 && (
                     <Button
                       size="small"
                       loading={tasksReconciling}
@@ -2372,7 +2393,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
           }
           filesContent={attachmentsSlot}
           sourcesContent={
-            sourceHistory || onRestoreSourceHistory ? (
+            hasSourceHistory ? (
               <div className="rounded-lg border border-border bg-surface2 p-3" data-testid="notes-inspector-sources">
                 <KnowledgeNoteHistory note={sourceHistory} />
                 {onRestoreSourceHistory && (

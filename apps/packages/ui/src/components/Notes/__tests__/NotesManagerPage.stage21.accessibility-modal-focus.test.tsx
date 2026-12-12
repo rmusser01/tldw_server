@@ -245,6 +245,8 @@ const openConnections = async () => {
 
 describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff", () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)

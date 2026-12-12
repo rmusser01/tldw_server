@@ -486,10 +486,27 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
   it("returns focus to the inspector toggle when the inspector closes itself (R2-VIS-02)", async () => {
     renderNotesRoute(["/notes?note=11"])
     await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+    fireEvent.click(screen.getByRole("button", { name: "Toggle note inspector" }))
 
     fireEvent.click(screen.getByRole("button", { name: "Hide inspector" }))
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Toggle note inspector" })).toHaveFocus())
+  })
+
+  it("keeps the Inspector closed on a plain note and remembers it once opened (R2-WRI-04)", async () => {
+    const view = renderNotesRoute(["/notes?note=11"])
+    await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+    expect(screen.queryByTestId("notes-inspector-rail")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle note inspector" }))
+    expect(screen.getByTestId("notes-inspector-rail")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Reconcile now" })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("notes-inspector-tab-sources")).not.toBeInTheDocument()
+
+    view.unmount()
+    renderNotesRoute(["/notes?note=12"])
+    await waitFor(() => expect(editor()).toHaveValue("Beta body"))
+    expect(screen.getByTestId("notes-inspector-rail")).toBeInTheDocument()
   })
 
   it.each([

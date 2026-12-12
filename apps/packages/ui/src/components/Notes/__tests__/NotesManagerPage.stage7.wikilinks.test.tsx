@@ -218,6 +218,8 @@ const renderPage = () => {
 // antd-heavy page: each interaction can take seconds on a loaded runner.
 describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
