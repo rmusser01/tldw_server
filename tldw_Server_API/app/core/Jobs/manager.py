@@ -6146,6 +6146,7 @@ class JobManager:
         job_type: str | None = None,
         batch_group: str | None = None,
         missing_batch_group: bool = False,
+        include_ungrouped: bool = False,
         created_after: datetime | str | None = None,
         created_before: datetime | str | None = None,
         after_id: int | None = None,
@@ -6164,11 +6165,15 @@ class JobManager:
             batch_group: Optional indexed batch grouping key.
             missing_batch_group: Keep only rows with no batch group (jobs created
                 before the column was populated).
+            include_ungrouped: Include historical NULL/empty groups alongside
+                batch_group in the same ordered page for payload matching.
             limit: Max rows to return (default 100).
             after_id: Exclusive (created_after, id) cursor when listing oldest first.
             before_id: Exclusive (created_before, id) cursor when listing newest first.
             Dates without a cursor id are inclusive.
         """
+        if include_ungrouped and (not batch_group or missing_batch_group):
+            raise BadRequestError("include_ungrouped requires a batch group and excludes missing_batch_group")
         sort_col = sort_by if sort_by in {"created_at", "priority", "status"} else "created_at"
         sort_ord = "DESC" if str(sort_order).lower() == "desc" else "ASC"
         if after_id is not None and (
@@ -6200,7 +6205,10 @@ class JobManager:
                     query += " AND job_type = %s"
                     params.append(job_type)
                 if batch_group:
-                    query += " AND batch_group = %s"
+                    if include_ungrouped:
+                        query += " AND (batch_group = %s OR batch_group IS NULL OR batch_group = '')"
+                    else:
+                        query += " AND batch_group = %s"
                     params.append(batch_group)
                 if missing_batch_group:
                     query += " AND (batch_group IS NULL OR batch_group = '')"
@@ -6253,7 +6261,10 @@ class JobManager:
                     query += " AND job_type = ?"
                     params.append(job_type)
                 if batch_group:
-                    query += " AND batch_group = ?"
+                    if include_ungrouped:
+                        query += " AND (batch_group = ? OR batch_group IS NULL OR batch_group = '')"
+                    else:
+                        query += " AND batch_group = ?"
                     params.append(batch_group)
                 if missing_batch_group:
                     query += " AND (batch_group IS NULL OR batch_group = '')"
