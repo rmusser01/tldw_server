@@ -806,7 +806,7 @@ async def test_start_workflows_scheduler_enabled_with_y(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_schedule_queues_virtual_key_intent_when_enabled_with_y(monkeypatch):
+async def test_run_schedule_mints_virtual_key_when_enabled_with_y(saved_schedule_target, monkeypatch):
     monkeypatch.setenv("WORKFLOWS_MINT_VIRTUAL_KEYS", "y")
     core_scheduler = _CoreSchedulerStub(task_id="task-vk")
     _patch_core_scheduler(monkeypatch, core_scheduler)
@@ -816,7 +816,7 @@ async def test_run_schedule_queues_virtual_key_intent_when_enabled_with_y(monkey
         sid = svc.create(
             tenant_id="default",
             user_id="1",
-            workflow_id=3,
+            workflow_id=saved_schedule_target(),
             name="vk-y",
             cron="*/5 * * * *",
             timezone="UTC",
@@ -854,6 +854,7 @@ async def test_run_schedule_queues_virtual_key_intent_when_enabled_with_y(monkey
         _args, kwargs = core_scheduler.submissions[-1]
         payload = kwargs.get("payload")
         assert isinstance(payload, dict)
+        # The request queues the intent. Only the admitted worker may mint a key.
         assert payload["virtual_key_schedule_id"] == sid
         assert "secrets" not in payload
     finally:
