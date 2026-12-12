@@ -9,6 +9,9 @@ import threading
 from typing import Any
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders import (
+    parse_embedded_json as _try_parse_json,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRBlock,
     OCRResult,
@@ -322,15 +325,22 @@ def _build_result_from_output(
     meta: dict[str, Any],
 ) -> OCRResult:
     fmt = normalize_ocr_format(output_format)
+    preset = (prompt_preset or "").lower()
+    fallback = "markdown" if preset in ("doc", "table") else "text"
     if fmt == "unknown":
-        preset = (prompt_preset or "").lower()
-        fmt = "markdown" if preset in ("doc", "table") else "text"
+        fmt = fallback
 
-    parsed = None
-    if fmt == "json" or (prompt_preset or "").lower() == "json":
+    if fmt == "json" or preset == "json":
         parsed = _try_parse_json(raw_output)
-
-    if parsed is not None:
+        if parsed is None:
+            actual = fallback if fmt == "json" else fmt
+            return OCRResult(
+                text=raw_output or "",
+                format=actual,
+                raw=raw_output,
+                meta=meta,
+                warnings=[f"JSON output requested but could not be parsed. Returning {actual}."],
+            )
         result = OCRResult(text=_extract_text_from_parsed(parsed), format="json", raw=parsed, meta=meta)
         _fill_blocks_tables_from_parsed(result, parsed)
         if not result.text:
@@ -338,39 +348,6 @@ def _build_result_from_output(
         return result
 
     return OCRResult(text=raw_output or "", format=fmt, raw=raw_output, meta=meta)
-
-
-def _try_parse_json(raw_text: str) -> Any | None:
-    if not raw_text:
-        return None
-    txt = raw_text.strip()
-    if not txt:
-        return None
-
-    # Try full string first
-    try:
-        return json.loads(txt)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-
-    # Try to extract a JSON object or array from the output
-    obj_start = txt.find("{")
-    obj_end = txt.rfind("}")
-    if obj_start != -1 and obj_end != -1 and obj_end > obj_start:
-        try:
-            return json.loads(txt[obj_start : obj_end + 1])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-
-    arr_start = txt.find("[")
-    arr_end = txt.rfind("]")
-    if arr_start != -1 and arr_end != -1 and arr_end > arr_start:
-        try:
-            return json.loads(txt[arr_start : arr_end + 1])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            pass
-
-    return None
 
 
 def _extract_text_from_parsed(parsed: Any) -> str:
