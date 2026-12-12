@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ExternalConnection, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     POSTGRES_CORE_INDEX_STATEMENTS,
     require_moodboard_migration_complete,
@@ -1569,3 +1570,43 @@ def _initialize_schema_postgres(ctx):
                 current_version,
                 target_version,
             )
+
+
+def ensure_chat_auxiliary_tables_postgres(ctx) -> None:
+    """Validate the current target on open and repair older lazy relations under the migration lock."""
+    def ready(conn: Any) -> bool:
+        return ctx.backend.execute(
+            """SELECT NOT EXISTS (
+                   SELECT 1 FROM (VALUES
+                        ('conversation_settings', 'r'), ('message_metadata', 'r'),
+                        ('persona_live_voice_session_summaries', 'r'), ('persona_setup_events', 'r'),
+                        ('idx_persona_live_voice_session_summaries_persona_time', 'i'),
+                        ('idx_persona_setup_events_event_key', 'i'), ('idx_persona_setup_events_persona_created', 'i')
+                   ) AS required(name, kind)
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                       WHERE n.nspname = current_schema() AND c.relname = required.name AND c.relkind::text = required.kind
+                   )
+               )""",
+            connection=conn,
+        ).scalar
+
+    with ctx.backend.transaction() as conn:
+        if ready(conn):
+            return
+    with postgres_schema_migration(ctx.backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
+        if ready(conn):
+            return
+        owns_marker = ctx.backend.execute(
+            "SELECT pg_has_role(current_user, relowner, 'USAGE') "
+            "FROM pg_catalog.pg_class WHERE oid = 'db_schema_version'::regclass",
+            connection=conn,
+        ).scalar
+        if not owns_marker:
+            raise SchemaError("Chat auxiliary relations require schema-owner initialization.")
+        ctx.db.ensure_message_metadata_table(connection=conn, force=True)
+        ctx.db._ensure_conversation_settings_table(connection=conn)
+        ctx.db._ensure_persona_live_voice_session_summaries_table(connection=conn)
+        # The persona store uses its facade transaction so an existing caller keeps ownership.
+        with chacha_operation(independent=True, bindings=(ExternalConnection(ctx.db, conn, ctx.backend),)):
+            ctx.db._ensure_persona_setup_events_table(force=True)

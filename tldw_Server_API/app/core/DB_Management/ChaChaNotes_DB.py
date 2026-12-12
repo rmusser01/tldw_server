@@ -1068,7 +1068,10 @@ class CharactersRAGDB:
 
         def _ensure_conversation_settings_table(self, *, connection: Any | None = None) -> None: ...
 
-        def _ensure_persona_live_voice_session_summaries_table(self, *, connection: Any | None = None) -> None: ...
+        def _ensure_persona_live_voice_session_summaries_table(
+            self, *, connection: Any | None = None, force: bool = False
+        ) -> None: ...
+        def _ensure_persona_setup_events_table(self, *, force: bool = False) -> None: ...
 
         def add_keyword(self, keyword_text: str) -> int | None: ...
 
@@ -2609,9 +2612,10 @@ class CharactersRAGDB:
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
 
     @contextlib.contextmanager
-    def savepoint_transaction(self) -> Iterator[Any]:
+    def savepoint_transaction(self, *, conn: Any | None = None) -> Iterator[Any]:
         """Keep one compound operation atomic, including within a caller-owned transaction."""
-        with self.transaction(preserve_existing=True) as conn:
+        transaction = contextlib.nullcontext(conn) if conn is not None else self.transaction(preserve_existing=True)
+        with transaction as conn:
             conn.execute("SAVEPOINT chacha_compound_write")
             try:
                 yield conn
@@ -3218,9 +3222,12 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
 
         conn.execute(SINK_RECEIPT_DDL)
-        self.ensure_message_metadata_table()
-        self._ensure_persona_live_voice_session_summaries_table()
+        self.ensure_message_metadata_table(force=True)
+        self._ensure_persona_live_voice_session_summaries_table(force=True)
+        self._ensure_persona_setup_events_table(force=True)
         self._ensure_conversation_settings_table()
+        if target_version >= 20:
+            self._ensure_skill_registry_table(initialize_sqlite=True)
         self.ensure_chat_grammars_table()
         if legacy_target == target_version:
             if target_version >= 85:
@@ -3305,6 +3312,8 @@ class CharactersRAGDB:
     def _initialize_schema_postgres(self):
         """Bootstrap or migrate the ChaCha schema on PostgreSQL."""
         result = schema_bootstrap._initialize_schema_postgres(self.ctx)
+        schema_bootstrap.ensure_chat_auxiliary_tables_postgres(self.ctx)
+        self._message_metadata_table_ready = True
         self.ensure_chat_grammars_table()
         return result
 
@@ -3705,9 +3714,11 @@ class CharactersRAGDB:
             ).fetchone()
             return row is not None
 
-    def _ensure_skill_registry_table(self) -> None:
-        """Ensure the skill_registry table exists for the active backend."""
+    def _ensure_skill_registry_table(self, *, initialize_sqlite: bool = False) -> None:
+        """Install the local schema at bootstrap or verify PostgreSQL owner isolation at access."""
         if self.backend_type == BackendType.SQLITE:
+            if not initialize_sqlite:
+                return
             self.execute_query(
                 """
                 CREATE TABLE IF NOT EXISTS skill_registry (
