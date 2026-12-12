@@ -795,3 +795,42 @@ async def test_empty_media_trash_excludes_staged_clone_rows() -> None:
         ).fetchone()["count"] == 1
     finally:
         db.close_connection()
+
+
+@pytest.mark.parametrize(
+    ("stage", "error", "status"),
+    [
+        ("query", InputError, 400),
+        ("query", ValueError, 422),
+        ("query", DatabaseError, 500),
+        ("query", RuntimeError, 500),
+        ("response", ValueError, 500),
+    ],
+)
+def test_search_endpoint_diagnostics_omit_exception_and_response_data(
+    monkeypatch: pytest.MonkeyPatch, stage: str, error: type[Exception], status: int
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints.media import listing
+    from tldw_Server_API.app.core.DB_Management.media_db import api
+
+    def fail(*args, **kwargs):
+        raise error("privatecanaryexception")
+
+    if stage == "response":
+        rows = [{"id": 11, "title": "privatecanarytitle", "type": "document"}]
+        monkeypatch.setattr(api, "search_media", lambda *args, **kwargs: (rows, 1))
+        monkeypatch.setattr(listing, "generate_etag", fail)
+    else:
+        monkeypatch.setattr(api, "search_media", fail)
+
+    with _build_media_auxiliary_client(_FakeMediaAuxDb()) as (client, _db):
+        output: list[str] = []
+        sink = listing.logger.add(output.append, level="DEBUG", format="{message} {extra}", diagnose=True)
+        try:
+            response = client.post("/api/v1/media/search", json={"query": "privatecanaryterm"})
+        finally:
+            listing.logger.remove(sink)
+    assert response.status_code == status
+    logs = "".join(output)
+    assert "search" in logs.lower()
+    assert "privatecanary" not in logs and "exc_info" not in logs
