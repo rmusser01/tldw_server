@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.deepseek_ocr import (
-    DeepSeekOCRBackend,
-)
+import json
+import os
+
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.chatllm_ocr import (
     ChatLLMOCRBackend,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.deepseek_ocr import (
+    DeepSeekOCRBackend,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.dolphin_ocr import (
     DolphinOCRBackend,
@@ -28,7 +31,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.backends.tesseract_
     TesseractCLIBackend,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
-import os
 
 try:
     # Optional config override
@@ -65,11 +67,18 @@ def _resolve_priority_from_config() -> list[str] | None:
         if not pr:
             return None
         if isinstance(pr, str):
-            # comma-separated list
-            return [s.strip() for s in pr.split(",") if s.strip()]
-        if isinstance(pr, list):
-            return [str(s).strip() for s in pr if str(s).strip()]
-        return None
+            # Never treat a broken JSON array as CSV. That could opt in a
+            # provider named between the commas in a malformed setting.
+            if pr.lstrip().startswith("["):
+                try:
+                    pr = json.loads(pr)
+                except (ValueError, RecursionError):
+                    return None
+            else:
+                pr = pr.split(",")
+        if not isinstance(pr, list) or not all(isinstance(key, str) for key in pr):
+            return None
+        return [key.strip() for key in pr if key.strip()] or None
     except Exception:
         return None
 
@@ -105,73 +114,47 @@ def get_backend(name: str | None = None) -> OCRBackend | None:
     name = "deepseek"   -> DeepSeek OCR backend, if available
     name = "dolphin"    -> Dolphin backend, if available
     """
-    candidates = []
     if name and name not in ("auto", "auto_high_quality"):
         cls = _BACKENDS.get(name)
         if cls and cls.available():
             return cls()
         return None
 
-    # Auto resolution
-    preferred_order: list[str] | None = None
-    if name == "auto_high_quality":
-        preferred_order = _resolve_priority_from_config()
-        if not preferred_order:
-            preferred_order = [
-                "llamacpp",
-                "chatllm",
-                "nemotron_parse",
-                "hunyuan",
-                "deepseek",
-                "points",
-                "dots",
-                "dolphin",
-                "tesseract",
-            ]
+    high_quality = name == "auto_high_quality"
+    configured = _resolve_priority_from_config()
+    if configured:
+        preferred = configured
+    elif high_quality:
+        preferred = [
+            "llamacpp",
+            "chatllm",
+            "nemotron_parse",
+            "hunyuan",
+            "deepseek",
+            "points",
+            "dots",
+            "tesseract",
+        ]
     else:
-        # Try config override for normal auto
-        preferred_order = _resolve_priority_from_config()
-        if not preferred_order:
-            preferred_order = [
-                "tesseract",
-                "nemotron_parse",
-                "points",
-                "deepseek",
-                "hunyuan",
-                "dots",
-                "dolphin",
-                "llamacpp",
-                "chatllm",
-            ]
+        preferred = [
+            "tesseract",
+            "nemotron_parse",
+            "points",
+            "deepseek",
+            "hunyuan",
+            "dots",
+            "llamacpp",
+            "chatllm",
+        ]
 
-    if preferred_order:
-        for key in preferred_order:
-            cls = _BACKENDS.get(key)
-            if (
-                cls
-                and _is_auto_eligible(
-                    key,
-                    high_quality=name == "auto_high_quality",
-                )
-                and cls.available()
-            ):
-                return cls()
-        # fallback to discovery order below
-
-    # Default: first available in registration order
-    for cls in _BACKENDS.values():
-        if getattr(cls, "name", None) in _AUTO_EXCLUDE:
+    # Check each candidate once, then try remaining registered providers.
+    for key in dict.fromkeys([*preferred, *_BACKENDS]):
+        if key in _AUTO_EXCLUDE and key not in (configured or ()):
             continue
-        if not _is_auto_eligible(
-            getattr(cls, "name", ""),
-            high_quality=name == "auto_high_quality",
-        ):
-            continue
-        if cls.available():
-            candidates.append(cls)
-    if not candidates:
-        return None
-    return candidates[0]()
+        cls = _BACKENDS.get(key)
+        if cls and _is_auto_eligible(key, high_quality=high_quality) and cls.available():
+            return cls()
+    return None
 
 
 def list_backends() -> dict[str, dict[str, bool]]:
@@ -184,4 +167,11 @@ def list_backends() -> dict[str, dict[str, bool]]:
         except Exception:
             ok = False
         out[k] = {"available": ok}
+        if k in _AUTO_EXCLUDE:
+            opted_in = k in (_resolve_priority_from_config() or ())
+            out[k].update(
+                opt_in_only=True,
+                auto_eligible=opted_in,
+                auto_high_quality_eligible=opted_in,
+            )
     return out
