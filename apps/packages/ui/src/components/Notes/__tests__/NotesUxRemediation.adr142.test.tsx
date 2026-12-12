@@ -324,6 +324,27 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(screen.getByRole("combobox", { name: "Priority" })).toBeInTheDocument()
   })
 
+  it("says tasks failed to load and offers Retry instead of an empty list (R2-TSK-02)", async () => {
+    mockBgRequest.mockRejectedValue(new Error("boom"))
+
+    renderWithQuery(
+      <NotesTasksWorkspace
+        isOnline
+        notes={[{ id: "note-1", title: "Roadmap", version: 1 }]}
+        selectedNoteId="note-1"
+        onSelectNote={vi.fn()}
+        onBackToNotes={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load tasks.")
+    expect(screen.queryByTestId("notes-tasks-empty")).not.toBeInTheDocument()
+
+    mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByTestId("notes-tasks-empty")).toBeInTheDocument()
+  })
+
   it("exposes aria-pressed on NotesTasksWorkspace status and link filter buttons", async () => {
     mockBgRequest.mockResolvedValue({ tasks: [], reconciliation: { status: "clean" } })
 

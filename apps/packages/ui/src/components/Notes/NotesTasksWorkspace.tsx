@@ -510,6 +510,18 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             <Spin size="small" />
             <span>{t("common:loading.title", { defaultValue: "Loading..." })}</span>
           </div>
+        ) : tasksQuery.isError ? (
+          // A failed fetch is not "no tasks" (R2-TSK-02).
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-lg border border-danger/40 bg-danger/10 p-4 text-sm text-danger"
+            data-testid="notes-tasks-error"
+          >
+            <span>{t("option:notesSearch.tasksLoadError", { defaultValue: "Couldn't load tasks." })}</span>
+            <Button size="small" loading={tasksQuery.isFetching} onClick={() => void tasksQuery.refetch()}>
+              {t("common:retry", { defaultValue: "Retry" })}
+            </Button>
+          </div>
         ) : tasks.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-text-muted" data-testid="notes-tasks-empty">
             {t("option:notesSearch.tasksEmpty", {
