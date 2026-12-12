@@ -54,6 +54,16 @@ Make sure the machine can run the installer and any local speech backends you wa
    - macOS: `brew install espeak-ng`
    - Ubuntu/Debian: `sudo apt-get install -y espeak-ng`
 
+### Check the NVIDIA device inventory
+
+Both `tldw-setup init --dry-run --json` and `tldw-setup verify --dry-run --json` report `facts.cuda` using a local `nvidia-smi -L` check with a three-second timeout.
+
+- `true` means the tool listed an NVIDIA GPU.
+- `false` means the tool reported an empty inventory.
+- `null` means the tool was missing, failed, timed out, or produced an unrecognized result.
+
+This check does not load a model or verify that a particular CUDA runtime works. The installer defaults to CPU packages when detection is inconclusive. `TLDW_SETUP_FORCE_CPU` and `TLDW_SETUP_FORCE_GPU` affect package selection only.
+
 ## Recommended Flow
 
 1. Start the API server:

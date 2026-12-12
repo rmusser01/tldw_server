@@ -128,6 +128,12 @@ def test_dependencies_trigger_pip_install(monkeypatch):
             commands.append(cmd)
             return
 
+        # The test selects pip explicitly even in uv-managed environments without pip.
+        def pip_probe(command, **kwargs):
+            assert command == [sys.executable, "-m", "pip", "--version"]
+            return types.SimpleNamespace(returncode=0)
+
+        monkeypatch.setattr(install_manager.subprocess, "run", pip_probe)
         monkeypatch.setattr(install_manager, '_run_subprocess', fake_subprocess)
 
         install_manager.execute_install_plan(plan)
@@ -436,6 +442,18 @@ def test_cuda_available_accepts_verified_nvidia_smi(monkeypatch):
     monkeypatch.setattr(install_manager.subprocess, "run", fake_run)
 
     assert install_manager._cuda_available() is True
+
+
+@pytest.mark.parametrize(("cpu", "gpu", "expected"), [("1", "0", False), ("0", "1", True), ("1", "1", False)])
+def test_cuda_package_overrides_do_not_need_an_inventory_probe(monkeypatch, cpu, gpu, expected):
+    monkeypatch.setenv("TLDW_SETUP_FORCE_CPU", cpu)
+    monkeypatch.setenv("TLDW_SETUP_FORCE_GPU", gpu)
+
+    def unexpected_probe(_name):
+        pytest.fail("forced package selection should not inspect the device inventory")
+
+    monkeypatch.setattr(install_manager.shutil, "which", unexpected_probe)
+    assert install_manager.cuda_available() is expected
 
 
 def test_install_kitten_tts_prefetch_uses_configured_cache_dir(monkeypatch):
