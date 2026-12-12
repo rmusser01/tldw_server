@@ -168,13 +168,16 @@ async def get_scraping_progress(
         if not service._initialized:
             raise HTTPException(status_code=503, detail="Service not initialized")
 
-        progress = service.scraper.get_progress(
-            task_id, owner_user_id=str(current_user.id)
-        )
-        if not progress:
+        # Only verified platform administrators may bypass the owner's lookup.
+        admin = is_platform_admin(current_user)
+        progress = service.scraper.get_progress(task_id, owner_user_id=None if admin else str(current_user.id))
+        if not progress or (admin and not progress.get("owner_user_id")):
             raise HTTPException(status_code=404, detail="Task not found or no progress available")
 
-        return {"task_id": task_id, "progress": public_progress(progress), "status": "in_progress"}
+        snapshot = public_progress(progress)
+        terminal = snapshot.get("service_status")
+        status = terminal if terminal in ("completed", "cancelled", "failed") else "in_progress"
+        return {"task_id": task_id, "progress": snapshot, "status": status}
     except HTTPException:
         raise
     except _WEB_SCRAPING_ENDPOINT_EXCEPTIONS as e:
