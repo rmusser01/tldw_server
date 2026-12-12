@@ -342,8 +342,24 @@ The hostname must resolve from the `tldw_server` process or container. The scope
 - Runtime transcription requests do not auto-install `parakeet-mlx`; install dependencies during setup/deployment.
 - Design reference: `Docs/Design/STT_Parakeet_MLX_Parity.md`
 
-## [external_providers]
-- Reserved for plugging in external providers (YAML/INI sub-configs).
+## [external_providers.myapi]
+
+To select an OpenAI-compatible audio API with `external:myapi`, add the following named section to `config.txt`.
+
+```ini
+[external_providers.myapi]
+base_url = https://speech.example.test/v1/audio/transcriptions
+model = whisper-1
+timeout = 300
+max_retries = 3
+verify_ssl = true
+response_format = json
+temperature = 0
+```
+
+Set `EXTERNAL_TRANSCRIPTION_MYAPI_API_KEY` in the environment. The optional file keys are `api_key`, `language` and `prompt`. Each nonblank `EXTERNAL_TRANSCRIPTION_<UPPERCASE_NAME>_<UPPERCASE_KEY>` value overrides just its matching file option. For example, setting only `EXTERNAL_TRANSCRIPTION_MYAPI_BASE_URL` retains all other options, including credentials. Use a trusted destination.
+
+`timeout` is a positive number of seconds. `max_retries` follows the existing total-attempt limit with a minimum of one request. Set it to 0 or 1 to disable retries. `temperature` accepts 0 through 2. Invalid numbers and unrecognized `verify_ssl` flags prevent dispatch. Programmatic registrations take precedence until removed.
 
 ## [TTS-Settings]
 General and provider-specific:

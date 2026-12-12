@@ -1174,11 +1174,6 @@
     "import_time": 0,
     "reason": null
   },
-  "core/Ingestion_Media_Processing/Audio/Audio_Transcription_External_Provider.py": {
-    "reads": 10,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Ingestion_Media_Processing/Audio/Audio_Transcription_Lib.py": {
     "reads": 9,
     "import_time": 7,

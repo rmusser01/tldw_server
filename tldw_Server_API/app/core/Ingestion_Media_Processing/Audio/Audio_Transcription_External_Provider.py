@@ -17,8 +17,7 @@
 import asyncio
 import contextlib
 import io
-import os
-from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Any, Optional, Union
 from urllib.parse import urljoin, urlparse
@@ -27,6 +26,7 @@ import numpy as np
 import soundfile as sf
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.stt import ExternalProviderConfig
 from tldw_Server_API.app.core.exceptions import (
     NetworkError,
     RetryExhaustedError,
@@ -50,23 +50,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import open_
 logger = logger
 
 
-@dataclass
-class ExternalProviderConfig:
-    """Configuration for external transcription provider."""
-    base_url: str
-    api_key: Optional[str] = None
-    model: str = "whisper-1"
-    timeout: float = 300.0  # 5 minutes default
-    max_retries: int = 3
-    verify_ssl: bool = True
-    custom_headers: Optional[dict[str, str]] = None
-    response_format: str = "json"
-    temperature: float = 0.0
-    language: Optional[str] = None
-    prompt: Optional[str] = None
-
-
-# Global cache for provider configurations
+# Only explicit registrations override live configuration. The file parser has its own cache.
 _provider_configs: dict[str, ExternalProviderConfig] = {}
 EXTERNAL_PROVIDER_RUNTIME_EXCEPTIONS = (
     OSError,
@@ -91,58 +75,13 @@ async def _close_response(resp: Any) -> None:
 
 
 def load_external_provider_config(provider_name: str = "default") -> Optional[ExternalProviderConfig]:
-    """
-    Load external provider configuration from config file or environment.
-
-    Args:
-        provider_name: Name of the provider configuration to load
-
-    Returns:
-        ExternalProviderConfig or None if not configured
-    """
+    """Prefer an explicit registration, otherwise resolve the current named STT settings."""
     if provider_name in _provider_configs:
         return _provider_configs[provider_name]
 
-    # Try to load from environment variables
-    env_prefix = f"EXTERNAL_TRANSCRIPTION_{provider_name.upper()}_"
+    from tldw_Server_API.app.core.config import get_external_stt_config
 
-    # Initialize external_config
-    external_config = {}
-
-    base_url = os.getenv(f"{env_prefix}BASE_URL")
-    if not base_url:
-        # Try loading from config file
-        try:
-            from tldw_Server_API.app.core.Config_Management.config_utils import load_comprehensive_config
-            config_data = load_comprehensive_config()
-
-            external_config = config_data.get('STT-Settings', {}).get('external_providers', {}).get(provider_name, {})
-            if external_config:
-                base_url = external_config.get('base_url')
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
-            logger.debug(f"Could not load config for external provider {provider_name}: {e}")
-            return None
-
-    if not base_url:
-        return None
-
-    config = ExternalProviderConfig(
-        base_url=base_url,
-        api_key=os.getenv(f"{env_prefix}API_KEY") or external_config.get('api_key'),
-        model=os.getenv(f"{env_prefix}MODEL") or external_config.get('model', 'whisper-1'),
-        timeout=float(os.getenv(f"{env_prefix}TIMEOUT", "300")) or external_config.get('timeout', 300),
-        max_retries=int(os.getenv(f"{env_prefix}MAX_RETRIES", "3")) or external_config.get('max_retries', 3),
-        verify_ssl=os.getenv(f"{env_prefix}VERIFY_SSL", "true").lower() == "true",
-        response_format=os.getenv(f"{env_prefix}RESPONSE_FORMAT") or external_config.get('response_format', 'json'),
-        temperature=float(os.getenv(f"{env_prefix}TEMPERATURE", "0")) or external_config.get('temperature', 0),
-        language=os.getenv(f"{env_prefix}LANGUAGE") or external_config.get('language'),
-        prompt=os.getenv(f"{env_prefix}PROMPT") or external_config.get('prompt')
-    )
-
-    # Cache the configuration
-    _provider_configs[provider_name] = config
-
-    return config
+    return get_external_stt_config(provider_name)
 
 
 def validate_external_provider_config(config: ExternalProviderConfig) -> tuple[bool, Optional[str]]:
@@ -160,12 +99,14 @@ def validate_external_provider_config(config: ExternalProviderConfig) -> tuple[b
         parsed = urlparse(config.base_url)
         if not parsed.scheme or not parsed.netloc:
             return False, "Invalid base URL format"
-    except (ValueError, TypeError, AttributeError) as e:
-        return False, f"Invalid base URL: {e}"
+    except (ValueError, TypeError, AttributeError):
+        return False, "Invalid base URL format"
 
     # Validate timeout
-    if config.timeout <= 0:
-        return False, "Timeout must be positive"
+    if not math.isfinite(config.timeout) or config.timeout <= 0:
+        return False, "Timeout must be positive and finite"
+    if type(config.max_retries) is not int or config.max_retries < 0:
+        return False, "Max retries must be a nonnegative integer"
 
     # Validate temperature
     if not 0 <= config.temperature <= 2:
@@ -232,7 +173,11 @@ async def transcribe_with_external_provider_async(
             "Planned external STT execution requires frozen configuration"
         )
     if config is None:
-        config = load_external_provider_config(provider_name)
+        try:
+            config = load_external_provider_config(provider_name)
+        except ValueError:
+            logger.warning("Invalid external transcription provider settings")
+            return "[Error: Invalid external provider configuration]"
         if config is None:
             return f"[Error: External provider '{provider_name}' not configured]"
     if execution_plan is not None:
@@ -379,7 +324,8 @@ async def transcribe_with_external_provider_async(
                     return resp.text
 
                 if status_code == 429:
-                    return f"[Error: Rate limit exceeded after {config.max_retries} attempts]"
+                    unit = "attempt" if retry_policy.attempts == 1 else "attempts"
+                    return f"[Error: Rate limit exceeded after {retry_policy.attempts} {unit}]"
 
                 logger.warning(f"External transcription provider returned status {status_code}")
                 return f"[Error: API returned {status_code}]"
@@ -544,7 +490,7 @@ def add_external_provider(name: str, config: ExternalProviderConfig) -> bool:
 
 def list_external_providers() -> list[str]:
     """
-    List configured external providers.
+    List explicitly registered external providers.
 
     Returns:
         List of provider names
