@@ -71,6 +71,7 @@ from tldw_Server_API.app.core.Utils.backoff import (
 from tldw_Server_API.app.core.Utils.backoff import (
     parse_retry_after_seconds as _parse_retry_after_delay_seconds,
 )
+from tldw_Server_API.app.core.Utils.download_integrity import DownloadTransfer, strong_etag
 
 try:
     import httpx
@@ -122,6 +123,7 @@ except ImportError:  # pragma: no cover - optional dependency
 
 from tldw_Server_API.app.core.exceptions import (  # noqa: E402
     DownloadError,
+    DownloadQuotaError,
     EgressPolicyError,
     JSONDecodeError,
     NetworkError,
@@ -7066,6 +7068,11 @@ def download(
     max_bytes_total: int | None = None,
     require_content_type: str | None = None,
 ) -> Path:
+    """Publish only a complete, validated response by replacing the destination.
+
+    A partial file can resume with a full checksum or a strong If-Range ETag.
+    Retries reuse strong response ETags. Unverified partials restart in full.
+    """
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
     dns_pin_cache: dict[str, tuple[str, ...]] = {}
@@ -7081,6 +7088,8 @@ def download(
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
+    if_range = next((v for k, v in (headers or {}).items() if k.lower() == "if-range"), None)
+    transfer = DownloadTransfer(tmp_path, resume, checksum, checksum_alg, max_bytes_total, strong_etag(if_range))
     retry = retry or RetryPolicy()
 
     need_close = False
@@ -7096,22 +7105,11 @@ def download(
         for attempt in range(1, attempts + 1):
             _validate_egress_or_raise(url, dns_pin_cache=dns_pin_cache)
             req_headers = _inject_trace_headers(headers)
-            # Basic resume support
-            existing = 0
-            if resume and tmp_path.exists():
-                try:
-                    existing = tmp_path.stat().st_size
-                except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
-                    existing = 0
-                if existing > 0:
-                    req_headers = dict(req_headers)
-                    req_headers["Range"] = f"bytes={existing}-"
-            # Enforce disk quota if resuming
-            if max_bytes_total is not None and existing > max_bytes_total:
-                raise DownloadError("Disk quota exceeded before download")  # noqa: TRY003
-
+            if resume:
+                req_headers = _force_identity_accept_encoding(req_headers)
             last_exc: BaseException | None = None
             try:
+                transfer.prepare(req_headers)
                 # Optional cert pinning
                 try:
                     pins_map = cert_pinning or _get_client_cert_pins(sc)
@@ -7149,43 +7147,9 @@ def download(
                             ctype = (resp.headers.get("content-type") or "").lower()
                             if require_content_type.lower() not in ctype:
                                 raise DownloadError("Unexpected Content-Type")  # noqa: TRY003
-                        hasher = hashlib.new(checksum_alg) if checksum else None
-                        mode = "ab" if (resume and existing > 0 and resp.status_code == 206) else "wb"
-                        with open(tmp_path, mode) as f:
-                            written = existing if (resume and mode == "ab") else 0
-                            for chunk in resp.iter_bytes():
-                                if not chunk:
-                                    continue
-                                if max_bytes_total is not None and written + len(chunk) > max_bytes_total:
-                                    raise DownloadError("Disk quota exceeded")  # noqa: TRY003
-                                f.write(chunk)
-                                if hasher is not None:
-                                    hasher.update(chunk)
-                                written += len(chunk)
-                        # Validate checksum
-                        if checksum and hasher is not None:
-                            hex_val = hasher.hexdigest()
-                            if hex_val.lower() != checksum.lower():
-                                raise DownloadError("Checksum validation failed")  # noqa: TRY003
-                        # Validate content-length if present (when not resuming)
-                        clen = resp.headers.get("content-length")
-                        if clen and not resume:
-                            try:
-                                if tmp_path.stat().st_size != int(clen):
-                                    raise DownloadError("Content-Length mismatch")  # noqa: TRY003
-                            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:  # noqa: TRY203
-                                raise
-                        tmp_path.replace(dest_path)
-                        # per-request structured log
-                        _log_outbound_request(
-                            method="GET",
-                            url=resp.request.url if hasattr(resp.request, "url") else url,
-                            status_code=int(resp.status_code),
-                            start_time=t0,
-                            attempt=attempt,
-                            last_retry_delay_s=sleep_s,
-                        )
-                        return dest_path
+                        if resume and _uses_compressed_content_encoding(resp.headers):
+                            raise DownloadError("Unexpected Content-Encoding for resumable download")
+                        transfer.write(resp)
                     else:
                         should, rsn = _should_retry("GET", resp.status_code, None, retry)
                         if not should or attempt == attempts:
@@ -7212,14 +7176,25 @@ def download(
                             except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                                 pass
                         continue
-            except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS as e:
+                tmp_path.replace(dest_path)
+                # per-request structured log
+                _log_outbound_request(
+                    method="GET",
+                    url=resp.request.url if hasattr(resp.request, "url") else url,
+                    status_code=int(resp.status_code),
+                    start_time=t0,
+                    attempt=attempt,
+                    last_retry_delay_s=sleep_s,
+                )
+                return dest_path
+            except _HTTPCLIENT_REQUEST_EXCEPTIONS as e:
                 last_exc = e
 
             if last_exc is not None:
                 should, rsn = _should_retry("GET", None, last_exc, retry)
-                if not should or attempt == attempts:
+                if not should or attempt == attempts or isinstance(last_exc, DownloadQuotaError):
                     try:
-                        if tmp_path.exists() and (not resume or attempt == attempts):
+                        if tmp_path.exists():
                             tmp_path.unlink()
                     except _HTTPCLIENT_NONCRITICAL_EXCEPTIONS:
                         pass
@@ -7236,6 +7211,10 @@ def download(
                     if isinstance(last_exc, DownloadError):
                         raise last_exc
                     raise DownloadError(str(last_exc))
+                if isinstance(last_exc, DownloadError):
+                    # Invalid bytes or metadata cannot be the prefix of another attempt.
+                    tmp_path.unlink(missing_ok=True)
+                    transfer.etag = None
                 with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                     get_metrics_registry().increment("http_client_retries_total", 1, labels={"reason": rsn})
                 delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
