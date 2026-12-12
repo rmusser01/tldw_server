@@ -102,6 +102,8 @@ class ConfigProcessRunner:
                         await asyncio.shield(cleanup)
                     except asyncio.CancelledError:
                         cancelled = True
+                if cleanup.cancelled():
+                    _fatal()
                 cleanup.result()
                 if cancelled:
                     raise asyncio.CancelledError

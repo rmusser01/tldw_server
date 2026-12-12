@@ -1,5 +1,5 @@
 ---
-id: TASK-16166
+id: TASK-16345
 title: Fence evaluations configuration writes for Stage 2
 status: In Progress
 labels:
@@ -34,6 +34,7 @@ Prepare the first successor to PR #3696 against current dev. Fence existing SQLi
 Requester approved the four-PR split on 2026-12-10. PR 1 only; leave original #3696 unchanged and do not transfer its Change summary waiver. Planning base: dev abf356d739c46b1eb0c049a28cb9e121322d27c1. The linked plan is written for requester review and execution selection before code changes.
 ADR required: yes. Existing proposed Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md in #3696 is the reference; check a free ID before publication and mirror it. Preserve accepted ADR-020, ADR-064 and ADR-120.
 Planning baseline: 29 passed, zero skips/errors, in test_evaluation_admission.py, test_user_rate_limiter_minute_exact_and_reset.py and test_no_evaluation_cost_caps.py. Isolated fsrs==6.3.3 and offline tokenizer cache preserved the test network guard; shared venv unchanged. No runtime or test source edited. Bandit not applicable to this docs-only planning commit under ADR-005; required for implementation.
+Renumbered due to competing open PRs. Native execution approved. Current base c347e1c797; implemented single-transaction implicit resets, expiring explicit reservations, fresh snapshots instead of redundant cache, bounded subprocesses. Proposed ADR-304 records supervised rollout and storage ownership.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

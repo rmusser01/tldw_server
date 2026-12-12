@@ -1,6 +1,8 @@
 """Real SQLite interleavings for evaluations entitlements."""
 
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 
@@ -90,3 +92,23 @@ def test_abort_and_exhaustion(repo):
         c.commit()
         with pytest.raises(OverflowError):
             repo.reserve("7")
+
+
+def test_renewal_under_sqlite_writer_lock(repo, monkeypatch):
+    repo.apply("7", repo.reserve("7"), replace(PAID, expires_at="2000-01-01"))
+    attempted = threading.Event()
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(lambda sql: attempted.set() if sql == "BEGIN IMMEDIATE" else None)
+        return conn
+
+    with closing(connect(repo.db_path)) as renewal, ThreadPoolExecutor(1) as pool:
+        renewal.execute("UPDATE user_rate_limits SET expires_at=NULL WHERE user_id='7'")
+        monkeypatch.setattr(sqlite3, "connect", traced)
+        pending = pool.submit(repo.ensure, "7", FREE)
+        assert attempted.wait(2)
+        renewal.commit()
+        assert pending.result().config == PAID
+    assert repo.read("7").applied_generation == 1

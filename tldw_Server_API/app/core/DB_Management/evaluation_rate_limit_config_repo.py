@@ -3,7 +3,7 @@
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from time import time
@@ -37,6 +37,7 @@ class ConfigState:
     config: StoredRateLimitConfig | None
     reserved_generation: int
     applied_generation: int
+    reserved_until: float = field(default=0, compare=False)
 
 
 class RateLimitConfigRepository:
@@ -59,7 +60,7 @@ class RateLimitConfigRepository:
                 raise RuntimeError("Incomplete entitlement ledger")
 
     @staticmethod
-    def _read(conn: sqlite3.Connection, user_id: str) -> tuple[ConfigState, float]:
+    def _read(conn: sqlite3.Connection, user_id: str) -> ConfigState:
         meta = conn.execute(
             """SELECT reserved_generation,applied_generation,reserved_until
             FROM user_rate_limit_config_generations WHERE user_id=?""",
@@ -73,11 +74,11 @@ class RateLimitConfigRepository:
         if row and not meta:
             raise RuntimeError("Missing entitlement generation")
         reserved, applied, until = meta or (0, 0, 0)
-        return ConfigState(StoredRateLimitConfig(*row) if row else None, reserved, applied), until
+        return ConfigState(StoredRateLimitConfig(*row) if row else None, reserved, applied, until)
 
     def read(self, user_id: str) -> ConfigState:
         with self._transaction() as conn:
-            return self._read(conn, user_id)[0]
+            return self._read(conn, user_id)
 
     @staticmethod
     def _reserve(conn: sqlite3.Connection, user_id: str, state: ConfigState) -> int:
@@ -94,7 +95,7 @@ class RateLimitConfigRepository:
 
     def reserve(self, user_id: str) -> int:
         with self._transaction(True) as conn:
-            return self._reserve(conn, user_id, self._read(conn, user_id)[0])
+            return self._reserve(conn, user_id, self._read(conn, user_id))
 
     @staticmethod
     def _store(conn: sqlite3.Connection, user_id: str, n: int, config: StoredRateLimitConfig) -> ConfigState:
@@ -118,18 +119,18 @@ class RateLimitConfigRepository:
 
     def apply(self, user_id: str, n: int, config: StoredRateLimitConfig) -> ConfigState | None:
         with self._transaction(True) as conn:
-            state, until = self._read(conn, user_id)
-            if state.reserved_generation != n or state.applied_generation >= n or until <= time():
+            state = self._read(conn, user_id)
+            if state.reserved_generation != n or state.applied_generation >= n or state.reserved_until <= time():
                 return None
             return self._store(conn, user_id, n, config)
 
     def ensure(self, user_id: str, free: StoredRateLimitConfig) -> ConfigState | None:
         """Recheck the committed grant under the write lock before resetting."""
         with self._transaction(True) as conn:
-            state, until = self._read(conn, user_id)
+            state = self._read(conn, user_id)
             now = time()
             if state.config and state.config.active(now):
                 return state
-            if until > now:
+            if state.reserved_until > now:
                 return None
             return self._store(conn, user_id, self._reserve(conn, user_id, state), free)

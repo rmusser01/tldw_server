@@ -106,3 +106,29 @@ async def test_malformed_result_is_not_success(monkeypatch):
     with pytest.raises(worker.ConfigProcessError) as err:
         await worker.ConfigProcessRunner().run("reserve", {})
     assert "private" not in str(err.value)
+
+
+async def test_cancelled_cleanup_escalates(monkeypatch):
+    monkeypatch.setattr(worker, "_ready", True)
+    exits = []
+    monkeypatch.setattr(worker.os, "_exit", exits.append)
+    runner = worker.ConfigProcessRunner()
+
+    async def cancelled(launch):
+        await launch
+        raise asyncio.CancelledError
+
+    async def launched(*args, **kw):
+        class Child:
+            returncode = 0
+
+            async def communicate(self, data):
+                return b"1", None
+
+        return Child()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launched)
+    monkeypatch.setattr(runner, "_cleanup", cancelled)
+    with pytest.raises(worker.ConfigProcessError):
+        await runner.run("reserve", {})
+    assert exits == [70]

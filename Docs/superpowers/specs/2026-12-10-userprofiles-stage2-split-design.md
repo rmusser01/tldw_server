@@ -27,7 +27,7 @@ for task boundaries and qualification scope, not as proof against current dev.
 
 ## PR 1: Evaluations Configuration Writes
 
-Tracking: TASK-16166. [PR 1 implementation plan](../plans/2026-12-10-evaluations-config-fencing-pr1.md).
+Tracking: TASK-16345. [PR 1 implementation plan](../plans/2026-12-10-evaluations-config-fencing-pr1.md).
 
 Port the generation-fenced configuration writer against dev's current database
 owner and limiter, using Task 12 and `60fc34981e` as references. Route active
@@ -39,8 +39,8 @@ of scope. Provision generation state only through the managed existing-store
 paths. PR 1 hands off the upgrade capability and does not add profile startup
 discovery or change dev's existing default-store initialization.
 
-Qualify existing-store upgrade, stale and concurrent reservations, applied
-generation cache invalidation, expiry/default/upgrade paths, cancellation,
+Qualify existing-store upgrade, stale and concurrent reservations, fresh
+committed snapshots instead of a second cache, expiry/default/upgrade paths, cancellation,
 worker deadlines and reap. Preserve any stronger current dev controls. This
 PR changes a live evaluations path but leaves profile callers alone.
 
