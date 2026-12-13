@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { mountEmoteSurfaces, visualScope } from "./mounted-emote-surfaces"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
-import { waitFor } from "@testing-library/react"
+import { formatSelectedHistory } from "@/db/dexie/helpers"
+import { act, waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { HistoryBookmark } from "@/db/dexie/types"
@@ -302,9 +304,14 @@ beforeEach(() => {
   useStoreMessageOption.getState().startNewChatDraft()
 })
 describe("saved Roleplay user workflow", () => {
-  it.each(["fresh", "snapshot", "wrong-fork", "source-host", "replay", "foreign", "wrong-receipt-actor", "stopped", "wrong-message", "wrong-text", "invalid-offset"] as const)(
+  it.each([
+    "fresh", "snapshot", "wrong-fork", "source-host", "replay", "foreign", "wrong-receipt-actor",
+    "stopped", "wrong-message", "wrong-history", "wrong-text", "invalid-offset"
+  ] as const)(
     "only presents a new receipt from the admitted character (%s)", async (mode) => {
-      const mounted = await prepare()
+      const owner = mode === "fresh" ? visualScope : scope
+      const mounted = await prepare(owner)
+      const surfaces = mode === "fresh" ? await mountEmoteSurfaces(metadata.id, "joy") : null
       const address = mode === "wrong-fork" ? "snapshot:other"
         : mode === "snapshot" || mode === "source-host" ? "snapshot:roleplay-chat" : "12"
       io.detail.mockResolvedValue({
@@ -314,7 +321,7 @@ describe("saved Roleplay user workflow", () => {
       })
       const present = vi.fn()
       const remove = subscribeCharacterVisualHost({
-        ownerKey: chatDraftOwnerKey(scope),
+        ownerKey: chatDraftOwnerKey(owner),
         conversationId: metadata.id,
         characterId: mode === "source-host" ? "12" : address,
         accepts: (label) => label === "joy",
@@ -335,8 +342,14 @@ describe("saved Roleplay user workflow", () => {
         const installed = mounted.controller.getCurrent()
         const input = io.complete.mock.calls[0][1].tldw_roleplay_resume_v1.input_message_id
         const storedId = mode === "wrong-message" ? "not-this-reply" : id
+        if (installed.capture?.status !== "captured") throw new Error("expected installed capture")
         installed.capture = {
           ...installed.capture,
+          snapshot: {
+            ...installed.capture.snapshot,
+            nodes: [{ id: storedId, revision: "1", role: "assistant", parent_id: input, settled: true }],
+            fences: { ...installed.capture.snapshot.fences, history: mode === "wrong-history" ? "12" : "11" }
+          },
           status: "captured",
           view: installed.view!,
           rows: [{ id: storedId, revision: "1", role: "assistant", parent_id: input, settled: true }],
@@ -348,14 +361,17 @@ describe("saved Roleplay user workflow", () => {
             ] }
           }]
         } as typeof installed.capture
+        if (surfaces) useStoreMessageOption.setState(formatSelectedHistory(installed.capture))
         return ok
       })
       try {
-        await sendSavedRoleplay(mounted.params)
+        await act(async () => { await sendSavedRoleplay(mounted.params) })
+        await surfaces?.expectResult("Original-roleplay reply", "unknown")
         if (mode === "fresh" || mode === "snapshot")
           expect(present).toHaveBeenCalledExactlyOnceWith("joy", expect.any(Function))
         else expect(present).not.toHaveBeenCalled()
       } finally {
+        surfaces?.unmount()
         remove()
       }
     }

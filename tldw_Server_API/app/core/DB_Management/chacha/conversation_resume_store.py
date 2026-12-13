@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +26,19 @@ if TYPE_CHECKING:
         RoleplayResumeMessageBuilder,
     )
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+def is_native_character_fork(conversation_id: str, record: Mapping[str, Any]) -> bool:
+    """Recognize a stored fork binding only for its own conversation address."""
+    return bool(
+        conversation_id
+        and record.get("assistant_kind") == "character"
+        and record.get("character_id") is None
+        and record.get("assistant_id") == "snapshot:" + conversation_id
+        and record.get("required_projection_version") == "native-fork-v1"
+        and record.get("native_creation_operation_kind") == "native_fork_v1"
+        and record.get("native_creation_operation_id")
+    )
 
 
 _SNAPSHOT_COLUMNS = (
@@ -1121,14 +1134,7 @@ class ConversationResumeStore:
                     "assistant_kind": record.get("assistant_kind"),
                     "assistant_id": record.get("assistant_id"),
                     "assistant_binding_mode": (
-                        "snapshot_v1"
-                        if record.get("assistant_kind") == "character"
-                        and record.get("character_id") is None
-                        and record.get("assistant_id") == "snapshot:" + str(record["conversation_id"])
-                        and record.get("required_projection_version") == "native-fork-v1"
-                        and record.get("native_creation_operation_kind") == "native_fork_v1"
-                        and record.get("native_creation_operation_id")
-                        else None
+                        "snapshot_v1" if is_native_character_fork(str(record["conversation_id"]), record) else None
                     ),
                     "persona_memory_mode": record.get("persona_memory_mode"),
                     "scope_type": record.get("scope_type"),

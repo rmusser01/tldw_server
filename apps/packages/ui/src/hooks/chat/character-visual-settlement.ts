@@ -23,7 +23,7 @@ export function settleCharacterVisualTurn(
   origin: HistoryViewSelectionV1,
   inputId: string,
   resultId: string,
-  evidence: { streamed: CharacterEmoteEvent[] } | { savedText: string }
+  evidence: { savedText: string } & ({ streamed: CharacterEmoteEvent[] } | { historyVersion: number })
 ) {
   const { view, capture } = controller.getCurrent()
   if (
@@ -41,6 +41,7 @@ export function settleCharacterVisualTurn(
   if (
     !row?.settled || row.role !== "assistant" || row.parent_id !== inputId ||
     row.id !== resultId || content?.id !== resultId || content.revision !== row.revision ||
+    content.message !== evidence.savedText ||
     (metadata?.generation_status != null && metadata.generation_status !== "complete") ||
     !Array.isArray(events) || !events.length || events.length > EMOTE_EVENT_LIMIT ||
     !events.every((event, i) => isValidCharacterEmoteEvent(event) &&
@@ -54,7 +55,7 @@ export function settleCharacterVisualTurn(
         events.some((event, i) => event.state !== evidence.streamed[i].state ||
           event.at_char !== evidence.streamed[i].at_char)) return turn.cancel()
   } else {
-    if (content.message !== evidence.savedText) return turn.cancel()
+    if (capture.snapshot.fences.history !== String(evidence.historyVersion)) return turn.cancel()
     events.forEach((event, i) => turn.event(event, i))
   }
 

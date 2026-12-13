@@ -1,5 +1,6 @@
 import "./native-plasmo-storage-fixture"
 // @vitest-environment jsdom
+import { mountEmoteSurfaces, visualScope } from "./mounted-emote-surfaces"
 import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
 import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -68,7 +69,7 @@ const requestScope = {
   },
   userId: 1
 }
-const snapshot = (scope = requestScope): ServicePromptSnapshot => ({
+const snapshot = (scope: ServicePromptSnapshot["requestScope"] = requestScope): ServicePromptSnapshot => ({
   requestScope: scope,
   definitions: {},
   capability: "unchecked",
@@ -181,7 +182,11 @@ it("refuses a native snapshot for another account before creation", async () => 
 // Real H1/parser/store/scene/journal; capture and provider I/O use declared
 // canonical rows. The transaction fixture is not an IndexedDB/API acceptance test.
 describe("native admitted reasoning progress", () => {
-  const mountAdmitted = async (detached = false, emote?: "snapshot" | "foreign" | "fresh" | "interrupted" | "partial" | "missing-terminal" | "plain") => {
+  const mountAdmitted = async (
+    detached = false,
+    emote?: "snapshot" | "foreign" | "fresh" | "interrupted" | "partial" | "edited" | "missing-terminal" | "plain",
+    scope: ServicePromptSnapshot["requestScope"] = requestScope
+  ) => {
     const { memory } = await import("./local-history-fixture")
     for (const table of Object.values(memory)) if (table?.rows) table.rows.clear()
     sessionStorage.clear()
@@ -270,7 +275,7 @@ describe("native admitted reasoning progress", () => {
       }
     })
     io.snapshot.mockImplementation(async (_ids, options) => ({
-      ...snapshot(),
+      ...snapshot(scope),
       scopeSignal: options.signal,
       scopeInvalidatedSignal: auth.signal
     }))
@@ -284,7 +289,7 @@ describe("native admitted reasoning progress", () => {
       kind: "native" as const,
       owner_key: ownerKey,
       conversation_id: chatId,
-      request_scope: requestScope,
+      request_scope: scope,
       scope: { type: "global" as const },
       validate_lease: () => !auth.signal.aborted
     }
@@ -294,7 +299,7 @@ describe("native admitted reasoning progress", () => {
     const controller: HistorySelectionController = {
       ...selection.result.current,
       draftAccount: {
-        requestScope,
+        requestScope: scope,
         isCurrent: owner.validate_lease,
         retryVerification: vi.fn()
       }
@@ -378,7 +383,7 @@ describe("native admitted reasoning progress", () => {
         parent_id: inputId,
         role: "assistant",
         settled: true,
-        text: emote ? "Hello Answer" : "<think>Plan the reply</think>Answer"
+        text: emote === "edited" ? "Changed answer" : emote ? "Hello Answer" : "<think>Plan the reply</think>Answer"
       })
       const receipt = { tldw_message_id: "new-assistant", tldw_conversation_id: chatId }
       yield receipt
@@ -506,7 +511,9 @@ describe("native admitted reasoning progress", () => {
           moodLabel: "sad-smile",
           metadataExtra: { emote_events: [{ state: "sad-smile", at_char: 0 }] }
         })
-        expect(io.stream.mock.calls[0][0].character_id).toBe(mounted.params.characterId)
+        const payload = io.stream.mock.calls[0][0]
+        if (mode === "snapshot") expect(payload).not.toHaveProperty("character_id")
+        else expect(payload.character_id).toBe(mounted.params.characterId)
       }
     } finally {
       mounted.release()
@@ -515,12 +522,14 @@ describe("native admitted reasoning progress", () => {
     }
   })
 
-  it.each(["fresh", "snapshot", "interrupted", "partial", "missing-terminal"] as const)(
+  it.each(["fresh", "snapshot", "interrupted", "partial", "edited", "missing-terminal"] as const)(
     "releases a matching Buddy cue only for successful native settlement (%s)", async (mode) => {
-      const mounted = await mountAdmitted(false, mode)
+      const owner = mode === "fresh" ? visualScope : requestScope
+      const mounted = await mountAdmitted(false, mode, owner)
+      const surfaces = mode === "fresh" ? await mountEmoteSurfaces("native-reasoning-chat", "sad-smile") : null
       const present = vi.fn()
       const unsubscribe = subscribeCharacterVisualHost({
-        ownerKey: chatDraftOwnerKey(requestScope),
+        ownerKey: chatDraftOwnerKey(owner),
         conversationId: "native-reasoning-chat",
         characterId: mode === "snapshot" ? "snapshot:native-reasoning-chat" : "12",
         accepts: () => true,
@@ -537,6 +546,7 @@ describe("native admitted reasoning progress", () => {
         expect(useStoreMessageOption.getState().messages.at(-1)?.moodLabel).toBe("sad-smile")
         if (mode === "fresh" || mode === "snapshot") {
           expect(present).toHaveBeenCalledExactlyOnceWith("sad-smile", expect.any(Function))
+          await surfaces?.expectResult("Hello Answer", "sad-smile")
           expect(present.mock.calls[0][1]()).toBe(true)
           mounted.auth.abort()
           expect(present.mock.calls[0][1]()).toBe(false)
@@ -545,6 +555,7 @@ describe("native admitted reasoning progress", () => {
         }
       } finally {
         mounted.release()
+        surfaces?.unmount()
         unsubscribe()
         mounted.selection.unmount()
       }

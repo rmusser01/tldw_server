@@ -690,10 +690,11 @@ export const sendNativeHistoryCharacter = async (
     )
     if (existing) request.messages = existingInputMessages
     const characterId = String(params.characterId ?? savedCharacterId ?? "")
-    const emotes = /^[1-9][0-9]*$/.test(characterId) || isSnapshotAddress(characterId, owner)
-      ? createCharacterEmoteStream()
-      : null
-    if (emotes) request.character_id = characterId
+    // A fork's local address identifies the attached host. The server resolves
+    // its frozen character from owned history, without a live card override.
+    const liveCard = /^[1-9][0-9]*$/.test(characterId)
+    const emotes = liveCard || isSnapshotAddress(characterId, owner) ? createCharacterEmoteStream() : null
+    if (liveCard) request.character_id = characterId
     const prepared = prepareHistoryContext(request, preparingIsCurrent)
     const selection = finalizeHistorySelection(
       owner,
@@ -924,7 +925,7 @@ export const sendNativeHistoryCharacter = async (
       if (visualTurn && emotes && completed && resultFollowed && admission && authValid()) {
         settleCharacterVisualTurn(
           visualTurn, controller, originOwner, originView,
-          admission.input_message_id, resultId, { streamed: emotes.events }
+          admission.input_message_id, resultId, { streamed: emotes.events, savedText: content }
         )
       } else visualTurn?.cancel()
     } catch (error) {

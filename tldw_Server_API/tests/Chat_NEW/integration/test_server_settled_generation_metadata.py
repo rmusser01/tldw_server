@@ -771,9 +771,12 @@ def test_b02_admitted_preparation_failure_refunds_and_records_failure(governed_s
     assert "private-b02-configuration-marker" not in response.text  # nosec B101 - Accounting carries only sanitized failure data.
 
 
-@pytest.mark.parametrize("character, interrupted", [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    "character, interrupted, snapshot",
+    [(True, False, False), (True, True, False), (False, False, False), (True, False, True)],
+)
 def test_native_emotes_require_owned_character_and_survive_partial_settlement(
-    settled_api, monkeypatch: pytest.MonkeyPatch, character: bool, interrupted: bool,
+    settled_api, monkeypatch: pytest.MonkeyPatch, character: bool, interrupted: bool, snapshot: bool,
 ) -> None:
     """The saved reply owns cleaned text and metadata, while raw deltas reach live consumers."""
     from tldw_Server_API.app.core.Character_Chat.character_conversation_factory import create_character_conversation
@@ -788,6 +791,16 @@ def test_native_emotes_require_owned_character_and_survive_partial_settlement(
         cid = create_character_conversation(
             db, conversation_data={"character_id": character_id}, provider="openai", model="gpt-4o-mini",
         )
+        if snapshot:
+            # Keep the frozen behavior, but bind the conversation like a native fork.
+            # Its snapshot address is not a valid live character_id override.
+            with db.transaction() as conn:
+                conn.execute(
+                    "UPDATE conversations SET character_id = NULL, assistant_kind = 'character', assistant_id = ?, "
+                    "required_projection_version = 'native-fork-v1', native_creation_operation_kind = 'native_fork_v1', "
+                    "native_creation_operation_id = ? WHERE id = ?",
+                    (f"snapshot:{cid}", f"fork-{cid}", cid),
+                )
     prompts = []
     parts = ["Emo", "te: happy\n😀\nEmote: sad smile\n", "Emote: sad smile\n```\nEmote: example\n```\nDone"]
 
@@ -803,7 +816,7 @@ def test_native_emotes_require_owned_character_and_survive_partial_settlement(
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call", provider)
     selection = _selection(client, cid, headers, "native-character-emotes")
     body = _completion_body(cid, versioned_selection=selection)
-    if character:
+    if character and not snapshot:
         body["character_id"] = str(character_id)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text  # nosec B101 - Real admission and settlement.

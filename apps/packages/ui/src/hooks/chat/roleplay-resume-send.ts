@@ -186,14 +186,17 @@ export const sendSavedRoleplay = async (
           { validate_lease: authCurrent }
         )
         if (
-          visualTurn && freshCompletion && !loadedRecovery &&
+          visualTurn && freshCompletion && !loadedRecovery && response.tldw_roleplay_resume_v1.fence &&
           !params.signal.aborted && authCurrent() &&
           (characterId === String(response.character_id) || isSnapshotAddress(characterId, owner))
         ) {
           settleCharacterVisualTurn(
             visualTurn, params.controller, owner, originView,
             protocol!.append!.message_id, response.assistant_message_id!,
-            { savedText: response.assistant_content }
+            {
+              savedText: response.assistant_content,
+              historyVersion: response.tldw_roleplay_resume_v1.fence.history_version
+            }
           )
           visualTurn = undefined
         }
