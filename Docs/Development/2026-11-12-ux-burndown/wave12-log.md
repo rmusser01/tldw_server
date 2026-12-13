@@ -2,7 +2,7 @@
 
 Wave 12 of the /notes and /chat burn-down (#3101). Scope and agreed interfaces: `wave12-outbox-scope.md`. Owner decisions 20 and 33–37 are in the plan.
 
-- Branch: `ux/burndown-wave12`, built from `44a07ccc53` and now on Wave 14 (#4812), restacked as §9 describes. The SHAs in this log are the restacked ones.
+- Branch `ux/burndown-wave12` started at `44a07ccc53`. Sections 1 to 9 refer to the restack on Wave 14 (#4812). Section 10 covers the rebase after Wave 14 merged.
 - All five lanes are on the branch with the integration commits below. Lane 12D was built separately and cherry-picked after the first integration pass (§5); the second pass fitted it in (§2, items 7–10).
 - "Sync doc" is `Docs/Design/2026-10-04-d7-sync-v2-native-history.md`. Paths are under `tldw_Server_API/app/` unless they start with `tldw_Server_API/tests/` or `Docs/`.
 
@@ -332,3 +332,13 @@ Dev had moved the completion code in the meantime (`737bd05266`, `daf2a4ef97`). 
 - **The fingerprint** (`8b76fcd731`) was regenerated. Wave 12 still changes no path.
 
 **For 12c:** dev's `85357a118a` raises `SyncNoteAlreadyExistsError` when a server note create conflicts with a note Sync already holds. The outbox publishes no note creates yet. When 12c adds them, the drain must settle such a row, not retry it.
+
+## 10. Integration after Wave 14 merged (TASK-16409)
+
+PR #5050 replays the 72 Wave 12 commits after `96570c1880` on dev `09031e44e0`. Only the generated OpenAPI fingerprint conflicted. It was regenerated from the server. Both contract checks passed with 2,306 paths and 3,576 schemas.
+
+The startup delay now uses SystemRandom once per worker. The test fixture sets the database error's cause directly. The structure check also caught a missing SQLite helper after #5049. TASK-16402 restores that method without changing the search expressions, the PostgreSQL dispatcher or the manifest. All 669 tests across the 25 affected modules passed on the combined source with seed 5050, including SQLite and PostgreSQL.
+
+**Upgrade compatibility.** The separate historical catalog work in #4766 uses the same SQLite v93 and PostgreSQL v99 for different changes. Its preflight rejected both SQLite databases upgraded by this PR. That work needs a migration from these outbox catalogs that preserves pending entries and existing history before it can land.
+
+**ADR assessment.** This integration keeps the applied capture design in [section 4.2](../../Design/2026-10-04-d7-sync-v2-native-history.md#42-a-durable-record-of-unpublished-rows-transactional-outbox) and the ownership rules in [ADR-080](../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md). It uses the contract process in [ADR-069](../../ADR/069-frontend-api-contract-package.md). Compound Sync mutation batches remain governed by [ADR-034](../../ADR/034-durable-server-origin-sync-mutation-batches.md). The rebase adds no new architectural rule.
