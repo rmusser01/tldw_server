@@ -11,6 +11,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings.messages import validate_schema
+from tldw_Server_API.app.core.Embeddings.redis_pipeline import admin_receipt_key, prepare_admin_requeue
 from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 
 # Retained source IDs remain spent. After deletion keep a bounded retry window.
@@ -35,7 +36,7 @@ _DROP = {
 # Check receipt write access before XADD and record its outcome before cleanup.
 _PUBLISH = """
 local source, live, sidecar, receipt = unpack(KEYS)
-local id, remove, digest, warning, ttl = unpack(ARGV, 1, 5)
+local id, remove, digest, warning, ttl, root, proof = unpack(ARGV, 1, 7)
 local saved = redis.call('GET', receipt)
 local function cleanup()
     if remove == '1' then
@@ -46,18 +47,18 @@ local function cleanup()
 end
 local previous, live_id, warned
 if saved then
-    previous, live_id, warned = string.match(saved, '^(%x+) (%d+%-%d+) ([01])$')
+    previous, live_id, warned, root = string.match(saved, '^(%x+) (%d+%-%d+) ([01]) (.*)$')
     if not previous then return redis.error_reply('Invalid requeue receipt') end
     if digest ~= previous then return {'conflict'} end
     if remove == '0' or redis.call('TTL', receipt) >= 0 then
-        return {'success', live_id, warned}
+        return {'success', live_id, warned, root}
     end
 end
 local rows = redis.call('XRANGE', source, id, id, 'COUNT', 1)
 if #rows == 0 or rows[1][1] ~= id then
     if not saved then return {'not_found'} end
     cleanup()
-    return {'success', live_id, warned}
+    return {'success', live_id, warned, root}
 end
 local state = redis.call('HGET', sidecar, 'state')
 if not state then
@@ -72,22 +73,30 @@ if state and state ~= 'approved_for_requeue' then return {'blocked', state} end
 -- current quarantine state before cleanup, without issuing another XADD.
 if saved then
     cleanup()
-    return {'success', live_id, warned}
+    return {'success', live_id, warned, root}
 end
-if #ARGV <= 5 then return redis.error_reply('Missing live fields') end
+if #ARGV <= 7 then return redis.error_reply('Missing live fields') end
+-- A worker may still own an admission from before replay receipts existed.
+-- Never replace its proof with an unrelated live entry.
+if proof ~= '' and redis.call('EXISTS', KEYS[5]) == 1 then return {'conflict'} end
 if redis.acl_check_cmd then
+    if proof ~= '' and not redis.acl_check_cmd('SET', KEYS[5], proof) then
+        return redis.error_reply('Embedding admin receipt write denied')
+    end
     if not redis.acl_check_cmd('SET', receipt, digest) or (remove == '1' and (
         not redis.acl_check_cmd('XDEL', source, id) or not redis.acl_check_cmd('DEL', sidecar)
         or not redis.acl_check_cmd('EXPIRE', receipt, ttl))) then
         return redis.error_reply('Requeue permission denied')
     end
 else
+    if proof ~= '' then redis.call('SET', KEYS[5], proof, 'XX') end
     redis.call('SET', receipt, digest, 'XX')
 end
-live_id = redis.call('XADD', live, '*', unpack(ARGV, 6))
-redis.call('SET', receipt, digest .. ' ' .. live_id .. ' ' .. warning)
+live_id = redis.call('XADD', live, '*', unpack(ARGV, 8))
+if proof ~= '' then redis.call('SET', KEYS[5], live_id .. ' ' .. proof) end
+redis.call('SET', receipt, digest .. ' ' .. live_id .. ' ' .. warning .. ' ' .. root)
 cleanup()
-return {'success', live_id, warning}
+return {'success', live_id, warning, root}
 """
 
 _SET_STATE = """
@@ -105,6 +114,7 @@ class Outcome:
     status: str
     live_entry_id: str | None = None
     warning: str | None = None
+    root_job_uuid: str | None = None
 
 
 def _pairs(fields: dict[str, Any]) -> list[Any]:
@@ -172,15 +182,18 @@ def _publish_in_memory(
     digest: str,
     warning: str,
     wire: dict[str, Any],
+    root: str,
+    proof: str,
+    proof_key: str,
 ) -> list[str]:
     """Mirror the Lua operation under the process-local adapter lock."""
     saved = core.get(receipt)
     if saved:
-        previous, live_id, warning = saved.split(" ")
+        previous, live_id, warning, root = saved.split(" ", 3)
         if previous != digest:
             return ["conflict"]
         if not remove or core.ttl(receipt) >= 0:
-            return ["success", live_id, warning]
+            return ["success", live_id, warning, root]
     entries = core.xrange(source, entry_id, entry_id)
     if not entries and not saved:
         return ["not_found"]
@@ -194,13 +207,17 @@ def _publish_in_memory(
     if not saved:
         if not wire:
             raise ValueError("Missing live fields")
+        if proof and core.get(proof_key) is not None:
+            return ["conflict"]
         live_id = core.xadd(live, wire)
-        core.set(receipt, f"{digest} {live_id} {warning}")
+        if proof:
+            core.set(proof_key, f"{live_id} {proof}")
+        core.set(receipt, f"{digest} {live_id} {warning} {root}")
     if remove:
         core.xdel(source, entry_id)
         core.delete(sidecar)
         core.expire(receipt, _REPLAY_SECONDS)
-    return ["success", live_id, warning]
+    return ["success", live_id, warning, root]
 
 
 async def requeue(
@@ -221,24 +238,33 @@ async def requeue(
     if source == live:
         raise ValueError("Source and destination must be distinct")
     fields = await client.xrange(source, min=entry_id, max=entry_id, count=1)
+    failed = fields[0][1] if fields else {}
     wire, warned = _prepare(
-        fields[0][1] if fields else {}, overrides or {}, stage=stage, entry_id=entry_id, source=source, bulk=bulk
+        failed, overrides or {}, stage=stage, entry_id=entry_id, source=source, bulk=bulk
     )
+    root = failed.get("root_job_uuid") or ""
+    wire, proof = prepare_admin_requeue(source, entry_id, failed, wire)
+    proof_key = admin_receipt_key(live, wire["_embedding_admin_retry"]) if proof else ""
     identity = json.dumps([live, overrides or {}], sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(identity.encode()).hexdigest()
     keys = (source, live, sidecar, f"dlqrequeue:{source}:{entry_id}")
     warning = "1" if warned else "0"
     if isinstance(client, InMemoryAsyncRedis):
         result = client.run_atomic(
-            lambda core: _publish_in_memory(core, *keys, entry_id, remove, digest, warning, wire),
+            lambda core: _publish_in_memory(
+                core, *keys, entry_id, remove, digest, warning, wire, root, proof, proof_key
+            ),
             notify_stream=live,
         )
     else:
+        if proof:
+            keys = (*keys, proof_key)
         result = await client.eval(
-            _PUBLISH, len(keys), *keys, entry_id, int(remove), digest, warning, _REPLAY_SECONDS, *_pairs(wire)
+            _PUBLISH, len(keys), *keys, entry_id, int(remove), digest, warning, _REPLAY_SECONDS,
+            root, proof, *_pairs(wire)
         )
     if result[0] == "success":
-        return Outcome("success", result[1], _WARNING if result[2] == "1" else None)
+        return Outcome("success", result[1], _WARNING if result[2] == "1" else None, result[3] or None)
     if result[0] == "blocked":
         state = result[1] if result[1] in ("quarantined", "ignored") else "invalid"
         return Outcome(f"blocked:{state}")

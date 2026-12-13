@@ -1132,6 +1132,8 @@ async def requeue_dlq_item(
             "message": "requeued", "from": dlq_stream, "to": live_stream, "entry_id": entry_id,
             "live_entry_id": outcome.live_entry_id,
         }
+        if outcome.root_job_uuid:
+            out["root_job_uuid"] = outcome.root_job_uuid
         warning = outcome.warning
         if warning:
             out["warning"] = warning
@@ -1199,6 +1201,8 @@ async def requeue_dlq_bulk(
             res = {"entry_id": eid, "status": outcome.status}
             if outcome.live_entry_id:
                 res["live_entry_id"] = outcome.live_entry_id
+            if outcome.root_job_uuid:
+                res["root_job_uuid"] = outcome.root_job_uuid
             if outcome.warning:
                 res["warning"] = outcome.warning
             results.append(res)

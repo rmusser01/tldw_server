@@ -548,7 +548,9 @@ def test_admin_recovers_a_real_failed_kanban_stage_and_its_root(
     with _worker_settings(monkeypatch, redis_client) as settings:
         settings.setattr(redis_worker.jobs_worker, "_resolve_model_provider", lambda model, provider: (model, provider))
         if legacy:
-            settings.setattr(redis_pipeline, "_ADMIN_REQUEUE", redis_pipeline._ADMIN_REQUEUE.replace(
+            from tldw_Server_API.app.core.Embeddings import dlq_requeue
+
+            settings.setattr(dlq_requeue, "_PUBLISH", dlq_requeue._PUBLISH.replace(
                 "if redis.acl_check_cmd then", "if false then"
             ))
             with settings.context() as old:

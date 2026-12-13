@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 import redis.asyncio as aioredis
@@ -156,7 +157,10 @@ def test_wrong_live_type_preserves_source_and_approval(redis_client, admin_user)
 async def test_stub_matches_retained_and_deleted_replay_semantics():
     db = InMemoryAsyncRedis()
     for delete in (False, True):
-        entry = await db.xadd(DLQ, {"job_id": str(delete)})
+        root = f"root-{delete}"
+        entry = await db.xadd(DLQ, {
+            "root_job_uuid": root, "user_id": "43", "failed_stage": "embedding", "error": "failed"
+        })
         args = {
             "source": DLQ,
             "live": LIVE,
@@ -169,6 +173,7 @@ async def test_stub_matches_retained_and_deleted_replay_semantics():
         }
         results = await asyncio.gather(*(dlq_requeue.requeue(db, **args) for _ in range(3)))
         assert len({row.live_entry_id for row in results}) == 1
+        assert {row.root_job_uuid for row in results} == {root}
     assert await db.xlen(LIVE) == 2
     assert await db.xlen(DLQ) == 1
 
@@ -209,3 +214,36 @@ def test_requesting_cleanup_of_a_retained_retry_never_publishes_twice(redis_clie
     assert db.run(db.xlen(LIVE)) == 1
     assert db.run(db.xlen(DLQ)) == 0
     assert not db.run(db.hgetall(f"dlqstate:{DLQ}:{entry}"))
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_deleted_retry_still_identifies_the_original_failed_job(redis_client, admin_user, bulk):
+    """A lost response must not lose the Job binding or publish a second attempt."""
+    db = redis_client
+    fields = {"user_id": "43", "root_job_uuid": "fixture-root", "failed_stage": "embedding",
+              "error": "failed", "embedding_failure_token": uuid4().hex}
+    entry = db.run(db.xadd(DLQ, fields))
+    first = _result(_submit(entry, bulk=bulk), bulk)
+    replay = _result(_submit(entry, bulk=not bulk), not bulk)
+    [(live_id, message)] = db.run(db.xrange(LIVE))
+    assert first["live_entry_id"] == replay["live_entry_id"] == live_id
+    assert first["root_job_uuid"] == replay["root_job_uuid"] == fields["root_job_uuid"]
+    assert message["_embedding_admin_retry"]
+    assert "embedding_failure_token" not in message
+
+
+def test_pending_worker_proof_survives_upgrade(redis_client, admin_user):
+    """Existing worker admission has no replay digest. Do not issue a second live ID."""
+    from tldw_Server_API.app.core.Embeddings import redis_pipeline
+
+    db = redis_client
+    fields = {"user_id": "43", "root_job_uuid": "prior-job", "failed_stage": "embedding", "error": "failed"}
+    entry = db.run(db.xadd(DLQ, fields))
+    wire, proof = redis_pipeline.prepare_admin_requeue(DLQ, entry, fields, fields)
+    key = redis_pipeline.admin_receipt_key(LIVE, wire["_embedding_admin_retry"])
+    original = f"123-0 {proof}"
+    db.run(db.set(key, original))
+    assert _submit(entry).status_code == 409
+    assert db.run(db.get(key)) == original
+    assert db.run(db.xlen(DLQ)) == 1
+    assert db.run(db.xlen(LIVE)) == 0
