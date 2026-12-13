@@ -2,7 +2,7 @@ import React from "react"
 import { GuideArtwork } from "./GuideArtwork"
 import { AvatarPat } from "./AvatarPat"
 import { useGuideSlot } from "./guide-slot"
-import { getAssetsById } from "./personaVisualAssets"
+import { getAssetsById, videoManifestFor } from "./personaVisualAssets"
 
 import type { PersonaBuddyShellPosition } from "@/store/persona-buddy-shell"
 import type {
@@ -121,7 +121,16 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
     : null
   const canMountVisualRenderer =
     !isDormant && Boolean(visualPack?.manifest && visualRenderer)
+  const controlsButton = React.useRef<HTMLButtonElement>(null)
+  const openPageHelp = () => {
+    controlsButton.current?.focus()
+    onCloseControls()
+    window.dispatchEvent(new Event("tldw:open-help-modal"))
+  }
   const slot = useGuideSlot((state) => state.slot)
+  const guideManifest = visualPack?.renderer_type === "video_clips"
+    ? videoManifestFor(visualPack)?.fallback_manifest
+    : visualPack?.manifest
   const guideAssets = React.useMemo(
     () => (slot && visualPack ? getAssetsById(visualPack) : null),
     [slot, visualPack]
@@ -173,10 +182,10 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         top: position.y
       }}
     >
-      {slot && !liveStatusLabel && canMountVisualRenderer && visualPack && guideAssets && (
+      {slot && !liveStatusLabel && canMountVisualRenderer && guideManifest && guideAssets && (
         <GuideArtwork
             slot={slot}
-            manifest={visualPack.manifest}
+            manifest={guideManifest}
             assets={guideAssets}
             state={
               visualState === "thinking" ||
@@ -263,6 +272,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
 
       <button
         type="button"
+        ref={controlsButton}
         aria-label="Open avatar controls"
         onClick={onOpenControls}
         className="absolute -right-2 -top-2 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border bg-bg text-sm text-text opacity-0 shadow-sm transition-opacity focus:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100"
@@ -308,6 +318,7 @@ export const BuddyShellDock: React.FC<BuddyShellDockProps> = ({
         onGlobalAmbientModeChange={onGlobalAmbientModeChange}
         onPersonaAmbientModeChange={onPersonaAmbientModeChange}
         onClose={onCloseControls}
+        onOpenPageHelp={ambientSurface === "sidepanel" ? undefined : openPageHelp}
       />
     </div>
   )

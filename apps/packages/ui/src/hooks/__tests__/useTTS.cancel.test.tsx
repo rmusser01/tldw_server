@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   runtime: {} as { id?: string },
   browserSpeak: vi.fn(),
   browserStop: vi.fn(),
+  browserIsSpeaking: vi.fn(async () => false),
   synthesize: vi.fn(async () => ({
     buffer: new ArrayBuffer(8),
     mimeType: "audio/mpeg",
@@ -44,7 +45,14 @@ vi.mock("@/services/tts", () => ({
 
 vi.mock("@/config/platform", () => ({ isChromiumTarget: true }))
 vi.mock("wxt/browser", () => ({
-  browser: { runtime: mocks.runtime, tts: { speak: mocks.browserSpeak, stop: mocks.browserStop } }
+  browser: {
+    runtime: mocks.runtime,
+    tts: {
+      speak: mocks.browserSpeak,
+      stop: mocks.browserStop,
+      isSpeaking: mocks.browserIsSpeaking
+    }
+  }
 }))
 
 vi.mock("@/db/dexie/tts-clips", () => ({ saveTtsClip: vi.fn() }))
@@ -102,6 +110,8 @@ const audioResult = () => ({
 describe("useTTS cancel-during-playback", () => {
   afterEach(() => {
     delete mocks.runtime.id
+    mocks.browserSpeak.mockReset()
+    mocks.browserIsSpeaking.mockReset().mockResolvedValue(false)
     vi.clearAllMocks()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -127,6 +137,63 @@ describe("useTTS cancel-during-playback", () => {
     await act(async () => { result.current.cancel(); await speaking })
     expect(mocks.browserStop).toHaveBeenCalled()
     expect(result.current.isSpeaking).toBe(false)
+  })
+
+  it("does not start or stop browser speech while another surface is speaking", async () => {
+    mocks.runtime.id = "extension-id"
+    mocks.browserIsSpeaking.mockResolvedValueOnce(true)
+    mocks.browserSpeak.mockImplementationOnce((_text, options) => {
+      queueMicrotask(() => options.onEvent({ type: "end" }))
+    })
+    vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+      provider: "browser",
+      utterance: "Guide narration",
+      normalizeText: (text: string) => text,
+      playbackSpeed: 1,
+      supported: true
+    })
+    const { result, unmount } = renderHook(() => useTTS({ preserveBrowserSpeech: true }))
+    await act(async () => { await result.current.speak({ utterance: "Guide narration" }) })
+    unmount()
+    expect(mocks.browserSpeak).not.toHaveBeenCalled()
+    expect(mocks.browserStop).not.toHaveBeenCalled()
+  })
+
+  it("leaves existing WebUI browser speech alone", async () => {
+    const speak = vi.fn()
+    const cancel = vi.fn()
+    vi.stubGlobal("speechSynthesis", { speaking: true, pending: false, speak, cancel })
+    vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+      provider: "browser",
+      utterance: "Guide narration",
+      normalizeText: (text: string) => text,
+      playbackSpeed: 1,
+      supported: true
+    })
+    const { result, unmount } = renderHook(() => useTTS({ preserveBrowserSpeech: true }))
+    await act(async () => { await result.current.speak({ utterance: "Guide narration" }) })
+    unmount()
+    expect(speak).not.toHaveBeenCalled()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it("stops only its own browser narration when canceled", async () => {
+    mocks.runtime.id = "extension-id"
+    vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+      provider: "browser",
+      utterance: "Guide narration",
+      normalizeText: (text: string) => text,
+      playbackSpeed: 1,
+      supported: true
+    })
+    const { result, unmount } = renderHook(() => useTTS({ preserveBrowserSpeech: true }))
+    let speaking!: Promise<void>
+    act(() => { speaking = result.current.speak({ utterance: "Guide narration" }) })
+    await waitFor(() => expect(mocks.browserSpeak).toHaveBeenCalledOnce())
+    expect(mocks.browserStop).not.toHaveBeenCalled()
+    await act(async () => { result.current.cancel(); await speaking })
+    unmount()
+    expect(mocks.browserStop).toHaveBeenCalledOnce()
   })
 
   it("frees the segment object URL and settles the playback promise when cancelled mid-playback", async () => {

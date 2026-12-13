@@ -44,8 +44,9 @@ or **Replay**. **Guide tours with an avatar** is on by default. Clear the
 checkbox to use standard tours. Your choice stays in this browser.
 
 Try **Getting Started** on Home. Your active avatar points to each highlighted
-control. If no artwork is available, Pixel Migu steps in for the tour without
-creating an attachment. On narrow screens, when space is tight, or with
+control. Transparent-video avatars use their reviewed raster artwork during
+the tour. If no artwork is available, Pixel Migu steps in without creating an
+attachment. On narrow screens, when space is tight, or with
 reduced motion enabled, look for the portrait in the tour bubble.
 
 Use **Back**, **Next**, **Skip tour** or **Finish** as usual. The avatar
@@ -56,8 +57,9 @@ The hearts are local and respect reduced motion.
 
 Choose **Narrate tour** inside a guided step to hear that step and the
 ones you visit next. This sends the written instructions to your configured
-speech service. **Stop narration** keeps the tour open. Skipping, finishing
-or hiding the tab also stops narration. Each tour starts silent.
+speech service. A step stays silent while other browser speech is playing.
+**Stop narration** keeps the tour open. Skipping, finishing or hiding the tab
+also stops narration. Each tour starts silent.
 
 ## Ask the guide to point something out
 

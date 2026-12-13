@@ -10,7 +10,7 @@ export default function GuideSpeech({
   text: string
   onStop: () => void
 }) {
-  const speech = useTTS()
+  const speech = useTTS({ preserveBrowserSpeech: true })
   const current = React.useRef(speech)
   current.current = speech
   React.useEffect(() => {

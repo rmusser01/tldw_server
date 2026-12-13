@@ -12,6 +12,8 @@ import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest"
 import { PageHelpModalHost } from "../PageHelpModalHost"
 import { TutorialRunner } from "../TutorialRunner"
+import { BuddyShellDock } from "../PersonaBuddy/BuddyShellDock"
+import { resolveServicePromptScope } from "@/services/service-prompts"
 import { QuickChatHelperButton } from "../QuickChatHelper/QuickChatHelperButton"
 import NotesManagerOverlays from "@/components/Notes/NotesManagerOverlays"
 import { useQuickChatStore } from "@/store/quick-chat"
@@ -62,6 +64,18 @@ vi.mock("@/components/Notes/KeywordPickerModal", () => ({
 vi.mock("@/components/Notes/notes-manager-utils", () => ({
   toKeywordTestIdSegment: (value: string) => value
 }))
+const guideScope = {
+  config: { serverUrl: "https://guide.example", authMode: "multi-user" as const },
+  userId: "guide-user",
+  scopeKey: "guide-test",
+  clientPrincipalVerified: true
+}
+
+vi.mock("@/services/service-prompts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/services/service-prompts")>(),
+  resolveServicePromptScope: vi.fn(async () => guideScope)
+}))
+
 // Warm demand-loaded modules before the first interaction deadline.
 beforeAll(async () => {
   await Promise.all([
@@ -92,7 +106,10 @@ const retainedClick = (button: HTMLElement) => {
     .onClick
 }
 
-async function askForKnowledge(model = "openai:gpt-4o") {
+async function askForKnowledge(
+  model = "openai:gpt-4o",
+  question = "Where do I check citations?"
+) {
   useStoreMessageOption.setState({
     selectedModel: model,
     selectedModelStorageHandled: true
@@ -117,7 +134,7 @@ async function askForKnowledge(model = "openai:gpt-4o") {
   act(() => useTutorialStore.getState().openHelpModal())
   fireEvent.click(await screen.findByRole("button", { name: "Ask about this page" }))
   const field = await screen.findByRole("textbox", { name: "Question for the guide" })
-  fireEvent.change(field, { target: { value: "Where do I check citations?" } })
+  fireEvent.change(field, { target: { value: question } })
   fireEvent.click(screen.getByRole("button", { name: "Ask guide" }))
 }
 
@@ -145,7 +162,9 @@ it("lets the model point once using only visible authored context without consum
   await askForKnowledge()
   expect(await screen.findByText("Try Knowledge.")).toBeVisible()
   const body = request.mock.calls[0][0]
-  expect(body).toMatchObject({ save_to_db: false, stream: false, tool_choice: "none" })
+  expect(body).toMatchObject({ save_to_db: false, stream: false })
+  expect(body).not.toHaveProperty("tools")
+  expect(body).not.toHaveProperty("tool_choice")
   const prompt = JSON.stringify(body.messages)
   expect(prompt).toContain("Knowledge Base")
   expect(prompt).not.toMatch(/Confidential|private-key|data-testid|Chat with AI/)
@@ -154,6 +173,68 @@ it("lets the model point once using only visible authored context without consum
   await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
   expect(useTutorialStore.getState().completedTutorials).toEqual([])
   expect(localStorage.getItem("tldw-tutorials")).not.toContain("Try Knowledge")
+})
+
+it.each(["google", "cohere"])(
+  "sends a tool-free, request-scoped question through %s",
+  async (provider) => {
+    const request = vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(answer(null))
+    await askForKnowledge(provider + ":model")
+    expect(await screen.findByText("Try Knowledge.")).toBeVisible()
+    const [body, options] = request.mock.calls[0]
+    expect(body.api_provider).toBe(provider)
+    expect(body).not.toHaveProperty("tools")
+    expect(body).not.toHaveProperty("tool_choice")
+    expect(resolveServicePromptScope).toHaveBeenLastCalledWith({ signal: options?.signal })
+    expect(options?.requestScope).toBe(guideScope)
+  }
+)
+
+it("passes a slash-leading guide question as text", async () => {
+  const request = vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(answer(null))
+  await askForKnowledge("openai:gpt-4o", "/example about citations")
+  expect(await screen.findByText("Try Knowledge.")).toBeVisible()
+  expect(request.mock.calls[0][0].messages.at(-1)?.content).toBe(
+    "Question: /example about citations"
+  )
+})
+
+it("returns focus to the avatar controls after dismissing Page Help", async () => {
+  function Fixture() {
+    const [open, setOpen] = React.useState(false)
+    return (
+      <>
+        <BuddyShellDock
+          buddySummary={{
+            has_buddy: true,
+            persona_name: "Research Buddy",
+            role_summary: null,
+            visual: null
+          }}
+          dockRef={React.useRef<HTMLDivElement>(null)}
+          isOpen={open}
+          position={{ x: 20, y: 100 }}
+          onOpenControls={() => setOpen(true)}
+          onCloseControls={() => setOpen(false)}
+          onBuddyPointerDown={() => {}}
+          onBuddyKeyDown={() => {}}
+        />
+        <PageHelpModalHost />
+      </>
+    )
+  }
+
+  render(<MemoryRouter initialEntries={["/chat"]}><Fixture /></MemoryRouter>)
+  const controls = screen.getByRole("button", { name: "Open avatar controls" })
+  controls.focus()
+  fireEvent.click(controls)
+  const launcher = screen.getByRole("button", { name: "Help with this page" })
+  launcher.focus()
+  fireEvent.click(launcher)
+  const dialog = await screen.findByRole("dialog", { name: "Page Help" })
+  expect(launcher).not.toBeInTheDocument()
+  fireEvent.keyDown(dialog, { key: "Escape" })
+  await waitFor(() => expect(controls).toHaveFocus())
 })
 
 it("constrains llama.cpp to offered labels without unsupported tool parameters", async () => {

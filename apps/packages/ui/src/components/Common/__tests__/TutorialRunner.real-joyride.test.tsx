@@ -252,24 +252,47 @@ describe("TutorialRunner with the real react-joyride", { timeout: 30_000 }, () =
     expect(screen.queryByTestId("tutorial-guide")).toBeNull()
   })
 
-  it("ends a pointer when an ancestor hides the offered control", async () => {
+  it("returns a displayed pointer to its opener when an ancestor hides the target", async () => {
+    let pageY = 30
+    vi.spyOn(window, "scrollY", "get").mockImplementation(() => pageY)
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => {})
     defineTutorial("hidden", [step("a")])
     renderTour(
-      <section data-testid="pane">
-        <div data-testid="a" />
-      </section>
+      <>
+        <button>Guide opener</button>
+        <section data-testid="pane">
+          <div data-testid="a" />
+        </section>
+      </>
     )
+    const opener = screen.getByRole("button", { name: "Guide opener" })
     act(() =>
-      useTutorialStore.getState().startTutorial("hidden", undefined, {
-        element: screen.getByTestId("a"),
-        stepIndex: 0,
-        message: "Over here",
-        expression: "thinking"
-      })
+      useTutorialStore.getState().startTutorial(
+        "hidden",
+        {
+          target: opener,
+          route: JSON.stringify(["default", "/", "", ""]),
+          isCurrent: () => true,
+          dispose: () => {}
+        },
+        {
+          element: screen.getByTestId("a"),
+          stepIndex: 0,
+          message: "Over here",
+          expression: "thinking"
+        }
+      )
     )
     await screen.findByTestId("tutorial-guide")
+    const finish = document.querySelector<HTMLButtonElement>('button[data-action="primary"]')
+    expect(finish).not.toBeNull()
+    finish?.focus()
+    scrollTo.mockClear()
+    pageY = 250
     screen.getByTestId("pane").hidden = true
     await waitFor(() => expect(useTutorialStore.getState().activeRun).toBeNull())
+    await waitFor(() => expect(opener).toHaveFocus())
+    expect(scrollTo).toHaveBeenCalledWith(0, 30)
     expect(useTutorialStore.getState().completedTutorials).toEqual([])
   })
 

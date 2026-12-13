@@ -283,19 +283,29 @@ export const TutorialRunner: React.FC = () => {
     (!pointedStep ||
       !isElementAvailable(point.element) ||
       resolveTargetElement(pointedStep.target) !== point.element)
+  const retirePoint = React.useCallback(() => {
+    if (!activeRun?.point || useTutorialStore.getState().activeRun !== activeRun) return
+    clearRetryState()
+    const intent = activeRun.focusReturn
+    if (!intent || (intent.route === routeRef.current && intent.isCurrent())) {
+      restoreScrollOrigin()
+      returnTourFocus()
+    }
+    endTutorial(activeRun)
+  }, [activeRun, clearRetryState, endTutorial, restoreScrollOrigin, returnTourFocus])
+
   React.useLayoutEffect(() => {
     if (!activeRun || !point) return
-    const retire = () => endTutorial(activeRun)
     if (expired) {
-      retire()
+      retirePoint()
       return
     }
     const stop = watchChatAccountChanges((invalidated) => {
-      if (invalidated) retire()
+      if (invalidated) endTutorial(activeRun)
     })
     // Track the offered control and its containers, not unrelated page updates.
     const observer = new MutationObserver(() => {
-      if (!isElementAvailable(point.element)) retire()
+      if (!isElementAvailable(point.element)) retirePoint()
     })
     for (
       let node: HTMLElement | null = point.element;
@@ -319,7 +329,7 @@ export const TutorialRunner: React.FC = () => {
       observer.disconnect()
       stop()
     }
-  }, [activeRun, endTutorial, expired, point])
+  }, [activeRun, endTutorial, expired, point, retirePoint])
 
   // Chosen once per run so step indices stay stable while it is active.
   const runSteps = React.useMemo(
@@ -479,7 +489,7 @@ export const TutorialRunner: React.FC = () => {
       if (type === EVENTS.TARGET_NOT_FOUND) {
         const run = activeRun!
         if (run.point) {
-          endTutorial(run)
+          retirePoint()
           return
         }
         const retryKey = `${run.id}:${index}`
@@ -538,6 +548,7 @@ export const TutorialRunner: React.FC = () => {
       guideEnabled,
       activeRun,
       returnTourFocus,
+      retirePoint,
       restoreScrollOrigin,
       clearRetryState,
       endTutorial,

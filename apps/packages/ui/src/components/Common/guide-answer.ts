@@ -1,6 +1,7 @@
 import { getTutorialsForRoute } from "@/tutorials"
 import type { GuidePoint } from "@/store/tutorials"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { resolveServicePromptScope } from "@/services/service-prompts"
 import { normalizeChatModelId } from "@/utils/chat-model-availability"
 import {
   parseProviderQualifiedModelSelection,
@@ -53,6 +54,7 @@ export async function askGuide({
     title: translate(step.titleKey, step.titleFallback),
     help: translate(step.contentKey, step.contentFallback)
   }))
+  const requestScope = await resolveServicePromptScope({ signal })
   const provider = await resolveApiProviderForModel({ modelId: model })
   signal.throwIfAborted()
   const llama = provider === "llama.cpp"
@@ -81,14 +83,14 @@ export async function askGuide({
       save_to_db: false,
       ...(llama
         ? { extra_body: { grammar: guideGrammar(labels) }, temperature: 0 }
-        : { tool_choice: "none" as const }),
+        : {}),
       max_tokens: 350,
       messages: [
         { role: "system", content: prompt.join("\n") },
-        { role: "user", content: question }
+        { role: "user", content: `Question: ${question}` }
       ]
     },
-    { signal, timeoutMs: 45000 }
+    { signal, timeoutMs: 45000, requestScope }
   )
   const data = await response.json()
   signal.throwIfAborted()
