@@ -45,6 +45,7 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import capture_server_origin
 from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     SyncServerOriginBatchAppendError,
 )
+from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.WebClipper.schemas import WebClipperSaveRequest
 from tldw_Server_API.app.core.WebClipper.service import WebClipperService
 from tldw_Server_API.tests.Sync.notes_organization_test_support import build_ready_notes_sync_stack
@@ -663,7 +664,8 @@ def test_active_coordinator_requires_explicit_owner(tmp_path) -> None:
 def test_active_service_lookup_propagates_store_failure(monkeypatch) -> None:
     from tldw_Server_API.app.core.Sync.v2 import factory
 
-    failing_service = SimpleNamespace(
+    failing_service = SyncV2Service(
+        adapters=factory.default_sync_v2_registry(),
         store=SimpleNamespace(
             list_datasets_for_user=lambda _user_id: (_ for _ in ()).throw(SyncStoreError("lookup failed"))
         )
@@ -684,7 +686,10 @@ def test_active_service_lookup_returns_none_only_for_authoritative_inactive_stat
     monkeypatch.setattr(
         factory,
         "existing_sync_v2_service_for_user",
-        lambda _user_id: SimpleNamespace(store=SimpleNamespace(list_datasets_for_user=lambda _owner: []))
+        lambda _user_id: SyncV2Service(
+            adapters=factory.default_sync_v2_registry(),
+            store=SimpleNamespace(list_datasets_for_user=lambda _owner: []),
+        )
         if storage_exists else None,
     )
 

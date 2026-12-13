@@ -394,7 +394,7 @@ def require_owner_notes_reads(owner_id: str) -> bool:
         bindings = _bindings(owner_id)
         target = sync_storage_target_for_user(owner_id)
         if target.configured:
-            _reject_shared_sync_store_in_multi_user_mode(target.location)
+            _reject_shared_sync_store_in_multi_user_mode()
         config = target.database_config()
         rows = {row["dataset_id"]: row for row in _existing_owner_rows(owner_id, config)}
         for dataset_id in rows.keys() | bindings.keys():
