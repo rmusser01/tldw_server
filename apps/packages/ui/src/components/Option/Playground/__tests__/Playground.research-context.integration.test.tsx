@@ -486,7 +486,8 @@ vi.mock("@/db/dexie/helpers", () => ({
 }))
 
 vi.mock("@/store/model", () => ({
-  useStoreChatModelSettings: () => ({ setSystemPrompt: vi.fn() })
+  CHAT_LEVEL_SETTING_KEYS: [],
+  useStoreChatModelSettings: () => ({ setSystemPrompt: vi.fn(), setChatLevelKeys: vi.fn() })
 }))
 
 vi.mock("@/hooks/useSmartScroll", () => ({

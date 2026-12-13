@@ -157,6 +157,7 @@ const modelSettingsState = vi.hoisted(() => ({
   value: {
     systemPrompt: "",
     setSystemPrompt: vi.fn(),
+    setChatLevelKeys: vi.fn(),
     temperature: 0.7 as number | undefined,
     topP: 0.9 as number | undefined,
     topK: undefined as number | undefined,

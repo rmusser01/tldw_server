@@ -61,6 +61,7 @@ import {
 } from "./PlaygroundContextRail";
 import {
   PlaygroundRuntimeInspector,
+  runtimeSettingSource,
   type RuntimeSettingSummary,
   type RuntimeToolChoice,
 } from "./PlaygroundRuntimeInspector";
@@ -109,6 +110,7 @@ import {
   getRecentChatFromWebUI,
 } from "@/db/dexie/helpers";
 import {
+  CHAT_LEVEL_SETTING_KEYS,
   type ChatModelSettings,
   useStoreChatModelSettings,
 } from "@/store/model";
@@ -718,7 +720,15 @@ const PlaygroundContent = () => {
     activeSettingsScope,
     setActiveSettingsScope,
     scopedSettingsByModelKey,
+    globalSettings,
+    chatLevelKeys,
+    setChatLevelKeys,
   } = useStoreChatModelSettings();
+  React.useEffect(() => {
+    // In /chat, Instructions and Style belong to the chat; the side panel keeps them per model.
+    setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS);
+    return () => setChatLevelKeys([]);
+  }, [setChatLevelKeys]);
   const [selectedSystemPromptRecord, setSelectedSystemPromptRecord] =
     React.useState<{ id?: string; title?: string; name?: string } | null>(null);
   const [selectedSystemPromptStatus, setSelectedSystemPromptStatus] =
@@ -3500,21 +3510,8 @@ const PlaygroundContent = () => {
       })),
     ] satisfies Array<PlaygroundContextSource | null>
   ).filter(isPlaygroundContextSource);
-  const activeScopedModelSettings =
-    activeSettingsScope && scopedSettingsByModelKey
-      ? scopedSettingsByModelKey[activeSettingsScope]
-      : undefined;
-  const getRuntimeSettingSource = (
-    key: keyof ChatModelSettings,
-  ): RuntimeSettingSummary["source"] =>
-    activeSettingsScope
-      ? Object.prototype.hasOwnProperty.call(
-          activeScopedModelSettings || {},
-          key,
-        )
-        ? "override"
-        : "default"
-      : undefined;
+  const getRuntimeSettingSource = (key: keyof ChatModelSettings) =>
+    runtimeSettingSource(key, { activeSettingsScope, scopedSettingsByModelKey, chatLevelKeys, globalSettings });
   const runtimeSettingSummaryItems: Array<RuntimeSettingSummary | null> = [
     typeof temperature === "number"
       ? {
