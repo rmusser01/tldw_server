@@ -19,10 +19,13 @@ import {
   FileText,
   Search,
   Database,
+  BookOpen,
   X,
   Loader2
 } from "lucide-react"
 import { ProductStateAlert as Alert } from "@/components/Option/productStatePrimitives"
+import { DiscoverPapersTab } from "./DiscoverPapersTab"
+import { ZoteroLibrarySection } from "./ZoteroLibrarySection"
 import { useWorkspaceStore } from "@/store/workspace"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -61,6 +64,7 @@ const ADD_SOURCE_TAB_USAGE_STORAGE_KEY =
 const DEFAULT_ADD_SOURCE_TAB_ORDER: AddSourceTab[] = [
   "upload",
   "existing",
+  "discover",
   "url",
   "paste",
   "search"
@@ -174,6 +178,7 @@ const EXISTING_MEDIA_SORT_OPTIONS: Array<{
 const buildDefaultAddSourceTabUsage = (): AddSourceTabUsage => ({
   upload: 0,
   existing: 0,
+  discover: 0,
   url: 0,
   paste: 0,
   search: 0
@@ -1369,7 +1374,7 @@ const SearchTab: React.FC<{
   const capabilityCopy = sourceBrowseCapability
     ? getCapabilityCopy(
         sourceBrowseCapability,
-        t("playground:sources.searchServerAction", "Search Server")
+        t("playground:sources.webSearchAction", "Web Search")
       )
     : null
 
@@ -1388,6 +1393,17 @@ const SearchTab: React.FC<{
         "") as string,
     []
   )
+
+  // ADR-145: Never send third-party requests to external favicon services (e.g., google.com/s2/favicons).
+  const getDomainMonogram = React.useCallback((rawUrl: string): string => {
+    if (!rawUrl) return "W"
+    try {
+      const host = new URL(rawUrl).hostname.replace(/^www\./i, "")
+      return (host[0] || "W").toUpperCase()
+    } catch {
+      return "W"
+    }
+  }, [])
 
   const handleSearch = async () => {
     if (!query.trim() || searchBlocked) return
@@ -1521,9 +1537,7 @@ const SearchTab: React.FC<{
           }
         )
 
-        if (addedCount === 0) {
-          setError(summary)
-        }
+        setError(summary)
       }
     } finally {
       setProcessing(false)
@@ -1549,6 +1563,12 @@ const SearchTab: React.FC<{
           title={capabilityCopy}
         />
       ) : null}
+      <p className="text-xs text-text-muted">
+        {t(
+          "playground:sources.webSearchEgressNotice",
+          "Queries your server's configured Searx web search engine (ADR-090). Select results to ingest into this workspace."
+        )}
+      </p>
       <div className="flex gap-2">
         <Input
           prefix={<Search className="h-4 w-4 text-text-muted" />}
@@ -1574,12 +1594,15 @@ const SearchTab: React.FC<{
         <>
           <div
             className="max-h-64 overflow-y-auto rounded border border-border"
-            role="list"
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={t("playground:sources.webSearchResults", "Web search results")}
           >
             {results.map((item, idx) => {
               const record = item as Record<string, unknown>
               const resultUrl = getResultUrl(record)
               const resultSnippet = getResultSnippet(record)
+              const domainMonogram = getDomainMonogram(resultUrl)
               const resultTitle = item.title || resultUrl || `Result ${idx + 1}`
               const importState = importStates[idx]
               const isImported = importState?.status === "imported"
@@ -1587,7 +1610,7 @@ const SearchTab: React.FC<{
               return (
                 <div
                   key={`${resultUrl || resultTitle}-${idx}`}
-                  role="listitem"
+                  role="option"
                   className={`p-3 transition hover:bg-surface2 ${
                     isImported ? "cursor-default" : "cursor-pointer"
                   } ${
@@ -1605,6 +1628,11 @@ const SearchTab: React.FC<{
                 >
                   <div className="flex items-start gap-2">
                     <Checkbox
+                      aria-label={t(
+                        "playground:sources.selectResult",
+                        "Select {{title}}",
+                        { title: resultTitle }
+                      )}
                       checked={selectedResults.has(idx)}
                       disabled={isImported}
                       onClick={(event) => event.stopPropagation()}
@@ -1612,11 +1640,13 @@ const SearchTab: React.FC<{
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start gap-2">
-                        <Link
+                        <span
                           aria-hidden="true"
-                          data-testid="search-result-icon"
-                          className="mt-0.5 h-4 w-4 shrink-0 text-text-muted"
-                        />
+                          data-testid={`search-result-monogram-${idx}`}
+                          className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded bg-surface2 text-[10px] font-semibold text-text-muted"
+                        >
+                          {domainMonogram}
+                        </span>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium text-text">
                             {resultTitle}
@@ -2035,7 +2065,9 @@ const ExistingTab: React.FC<{
           </p>
           <div
             className="max-h-64 overflow-y-auto rounded border border-border"
-            role="list"
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={t("playground:sources.mediaLibraryResults", "Media library items")}
           >
             {availableMedia.map((item) => {
                 const key = getMediaLibraryItemKey(item)
@@ -2045,7 +2077,7 @@ const ExistingTab: React.FC<{
                 return (
                   <div
                     key={key}
-                    role="listitem"
+                    role="option"
                     className={`cursor-pointer p-3 transition hover:bg-surface2 ${
                       selectedMediaKeys.has(key) ? "bg-primary/10" : ""
                     }`}
@@ -2112,6 +2144,10 @@ const ExistingTab: React.FC<{
           )}
         </>
       )}
+      <ZoteroLibrarySection
+        setError={setError}
+        onImported={() => void loadMedia(currentFilters)}
+      />
     </div>
   )
 }
@@ -2320,6 +2356,22 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
       )
     },
     {
+      key: "discover",
+      label: (
+        <span className="flex items-center gap-1.5">
+          <BookOpen className="h-4 w-4" />
+          {t("playground:sources.tabDiscoverPapers", "Discover Papers")}
+        </span>
+      ),
+      children: (
+        <DiscoverPapersTab
+          onAddSources={handleAddSources}
+          setProcessing={setProcessing}
+          setError={setError}
+        />
+      )
+    },
+    {
       key: "url",
       label: (
         <span className="flex items-center gap-1.5">
@@ -2357,7 +2409,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
       label: (
         <span className="flex items-center gap-1.5">
           <Search className="h-4 w-4" />
-          {t("playground:sources.tabSearch", "Search Server")}
+          {t("playground:sources.tabWebSearch", "Web Search")}
         </span>
       ),
       children: (
@@ -2401,7 +2453,7 @@ export const AddSourceModal: React.FC<AddSourceModalProps> = ({
       onCancel={closeModal}
       title={t("playground:sources.addSourceTitle", "Add Sources")}
       footer={null}
-      width={isMobile ? "100%" : 600}
+      width={isMobile ? "100%" : 740}
       style={isMobile ? { top: 0, paddingBottom: 0 } : undefined}
       styles={
         isMobile

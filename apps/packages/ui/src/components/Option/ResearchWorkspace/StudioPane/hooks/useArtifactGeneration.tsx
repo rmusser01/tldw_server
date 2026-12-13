@@ -2048,6 +2048,7 @@ async function generateFlashcards(
     workspaceOwnershipId ?? undefined,
     options.studyMaterialsPolicy
   )
+
   const decks = await listDecks(
     {
       signal: options.abortSignal,
@@ -2280,6 +2281,34 @@ async function generateSlidesFromApi(
       content += "\n---\n\n"
     }
 
+    const selectedSources = fallbackOptions.selectedSources || []
+    const primarySelected =
+      selectedSources.find((src) => src.mediaId === mediaId) ?? selectedSources[0]
+    const skippedExtraSources = selectedSources.filter(
+      (src) => src.id !== primarySelected?.id
+    )
+    const truthfulSourceCoverage: ArtifactSourceCoverage | undefined =
+      selectedSources.length > 1 && primarySelected
+        ? {
+            selectedSourceIds: selectedSources.map((src) => src.id),
+            usableSources: [
+              {
+                sourceId: primarySelected.id,
+                mediaId: primarySelected.mediaId,
+                title: primarySelected.title
+              }
+            ],
+            skippedSources: skippedExtraSources.map((src) => ({
+              sourceId: src.id,
+              mediaId: src.mediaId,
+              title: src.title,
+              reason: "unknown" as const
+            })),
+            truncatedSources: [],
+            minimumUsableSourcesMet: true
+          }
+        : undefined
+
     return {
       content,
       presentationId: presentation.id,
@@ -2290,6 +2319,7 @@ async function generateSlidesFromApi(
           }
         : undefined,
       producerMetadata: buildClaimVerificationProducerMetadata(claimVerification),
+      ...(truthfulSourceCoverage ? { sourceCoverage: truthfulSourceCoverage } : {}),
       ...usage
     }
   } catch (error) {
@@ -3131,7 +3161,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     }
   }, [])
 
-  // Load flashcard decks on mount (ADR-144: include workspace decks)
+  // Load flashcard decks on mount (include workspace decks so Research Workspace decks are visible and selectable)
   const loadFlashcardDecks = React.useCallback(async (signal?: AbortSignal) => {
     setLoadingDecks(true)
     try {
@@ -3160,8 +3190,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     return () => {
       controller.abort()
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [loadFlashcardDecks])
 
   // Cleanup abort on unmount
   useEffect(() => {

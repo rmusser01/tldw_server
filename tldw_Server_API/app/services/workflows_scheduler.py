@@ -166,6 +166,7 @@ class _WFRecurringScheduler:
         self._db_cache: dict[int, WorkflowsSchedulerDB] = {}
         self._sqlite_stores: dict[str | None, WorkflowsSchedulerDB] = {}
         self._rescan_task: asyncio.Task | None = None
+        self._research_wait_cursor: str | None = None
         self._schedule_sources: dict[str, int] = {}
         self._changes_during_scan: set[str] | None = None
 
@@ -203,6 +204,7 @@ class _WFRecurringScheduler:
                         await asyncio.sleep(min(interval, heartbeat))
                         if await self._refresh_cron_owner() and loop.time() >= next_scan:
                             await self._rescan_once()
+                            await self._recover_research_waits()
                             next_scan = loop.time() + interval
                     except asyncio.CancelledError:
                         break
@@ -226,6 +228,7 @@ class _WFRecurringScheduler:
         if self._aps.state == STATE_PAUSED:
             self._aps.remove_all_jobs()
             await self._load_all()
+            await self._recover_research_waits()
             self._aps.resume()
         return True
 
@@ -339,6 +342,14 @@ class _WFRecurringScheduler:
             return int(schedule.user_id)
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
             return fallback_user_id
+
+    async def _recover_research_waits(self) -> None:
+        from tldw_Server_API.app.core.Workflows.research_wait_bridge import schedule_research_wait_recovery
+
+        try:
+            self._research_wait_cursor = await schedule_research_wait_recovery(self._research_wait_cursor)
+        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+            logger.exception("Workflow research wait recovery scan failed")
 
     async def _rescan_once(self) -> None:
         await self._reconcile_schedules(remove_missing=True)

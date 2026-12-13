@@ -158,11 +158,11 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
 async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Extract, verify and report claims."""
-    # Prefer pre-extracted claims if available for current documents
+    # Stored claims describe the source documents, never a supplied answer.
     claims_out = None  # noqa: F841 - dead store moved from unified_pipeline.py
     try:
         pre_claims: list[str] = []
-        if state.media_db_path and (state.result.documents or []):
+        if not rcfg.verification.answer_override and state.media_db_path and state.result.documents:
             from tldw_Server_API.app.core.config import settings as _settings
             from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
             from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
@@ -282,6 +282,8 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 retrieve_fn=state._retrieve_for_claim,
                 nli_model=state.nli_model,
                 claims_concurrency=rcfg.verification.claims_concurrency,
+                doc_only_mode=rcfg.verification.doc_only_verification,
+                numeric_precision_mode=rcfg.verification.numeric_precision_mode,
                 job_budget=state.job_budget,
                 job_context=state.job_context,
             )
@@ -315,6 +317,8 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
             retrieve_fn=state._retrieve_for_claim,
             nli_model=state.nli_model,
             claims_concurrency=rcfg.verification.claims_concurrency,
+            doc_only_mode=rcfg.verification.doc_only_verification,
+            numeric_precision_mode=rcfg.verification.numeric_precision_mode,
             job_budget=state.job_budget,
             job_context=state.job_context,
         )
@@ -347,6 +351,17 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
 async def run_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Claims and factuality stage."""
+    override_answer = (
+        rcfg.verification.answer_override.strip()
+        if isinstance(rcfg.verification.answer_override, str)
+        else ""
+    )
+    if (
+        rcfg.verification.enable_claims
+        and not state.result.generated_answer
+        and override_answer
+    ):
+        state.result.generated_answer = override_answer
     if rcfg.verification.enable_claims and state.result.generated_answer and not state.skip_claims_due_to_groundedness:
         try:
             # Import shared analyze function for LLM calls
