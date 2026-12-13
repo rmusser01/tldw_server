@@ -4315,6 +4315,9 @@ def test_iter_minimal_test_router_specs_populates_expected_specs(monkeypatch: py
     specs = list(iter_minimal_test_router_specs())
     by_first_path = {_first_router_path(spec.router): spec for spec in specs}
 
+    assert by_first_path["/image-sources"].prefix == "/api/v1/research"
+    assert by_first_path["/image-sources"].tags == ("image-search",)
+    assert by_first_path["/image-sources"].route_key == "research"
     assert by_first_path["/search"].prefix == "/api/v1/research"
     assert by_first_path["/search"].tags == ("research",)
     assert by_first_path["/search"].route_key == "research"
