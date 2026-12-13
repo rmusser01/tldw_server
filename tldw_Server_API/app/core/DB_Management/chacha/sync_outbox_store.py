@@ -115,6 +115,13 @@ _RECORD_ATTEMPT = (
 )
 _RECORD_RETRYABLE = _RECORD_ATTEMPT + " WHERE owner_id = ? AND seq = ?"
 _RECORD_FAILED = _RECORD_ATTEMPT + ", state = 'failed' WHERE owner_id = ? AND seq = ?"
+# A chat's message creates failed with one code, back to pending as if just enqueued; their sequences stay.
+_REOPEN_FAILED_MESSAGE_CREATES = """
+    UPDATE sync_outbox
+    SET state = 'pending', attempts = 0, last_attempt_at = NULL, last_error_code = NULL, error_since = NULL
+    WHERE owner_id = ? AND object_domain = 'chat.message' AND conversation_id = ? AND kind = 'create'
+      AND state = 'failed' AND last_error_code = ?
+"""
 _LIST_PENDING_MESSAGE_CREATES = """
     SELECT seq FROM sync_outbox
     WHERE owner_id = ? AND object_domain = 'chat.message' AND conversation_id = ?
@@ -404,6 +411,20 @@ class SyncOutboxStore:
                     (*_attempt_params(error_code, now), owner_id, *chunk),
                 )
         return seqs
+
+    def reopen_failed_messages(self, owner_id: str, conversation_id: str, *, error_code: str) -> int:
+        """Set the owner's message creates of one chat failed with ``error_code`` back to pending; return how many.
+
+        For messages failed for want of their chat, once the chat can be
+        published. Each is as if just enqueued (no attempts, no error) and
+        keeps its sequence; tombstones, other chats and other errors stay.
+        """
+        _require_text("owner_id", owner_id)
+        _require_text("conversation_id", conversation_id)
+        _require_text("error_code", error_code)
+        with _driver_errors("reopen"), self._ctx.transaction() as conn:
+            cursor = conn.execute(_REOPEN_FAILED_MESSAGE_CREATES, (owner_id, conversation_id, error_code))
+            return max(cursor.rowcount, 0)
 
     def record_attempt(
         self, owner_id: str, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None

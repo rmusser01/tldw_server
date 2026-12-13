@@ -391,6 +391,39 @@ def test_a_chats_pending_message_creates_are_failed_with_it_and_nothing_else(
     assert db.sync_outbox.fail_pending_messages(OWNER, "chat-a", error_code="sync_parent_not_published") == []
 
 
+def test_a_chats_messages_failed_for_want_of_it_are_reopened_and_nothing_else(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """Once the chat publishes: its message creates failed with that code only, as if just enqueued, sequence kept."""
+    db = db_factory()
+    _enqueue(db, domain="chat.message", object_id="a-1", conversation_id="chat-a")
+    _enqueue(db, domain="chat.message", object_id="a-2", conversation_id="chat-a", tombstone_payload={"id": "a-2"})
+    _enqueue(db, domain="chat.message", object_id="a-3", conversation_id="chat-a")
+    _enqueue(db, domain="chat.message", object_id="b-1", conversation_id="chat-b")
+    _enqueue(db, owner_id=OTHER, domain="chat.message", object_id="x-1", conversation_id="chat-a")
+    for object_id in ("a-1", "a-2", "b-1"):
+        db.sync_outbox.record_attempt(OWNER, _row(db, object_id)["seq"], error_code="sync_parent_not_published", failed=True)
+    [theirs] = db.sync_outbox.list_pending(OTHER, 10)
+    db.sync_outbox.record_attempt(OTHER, theirs["seq"], error_code="sync_parent_not_published", failed=True)
+    db.sync_outbox.record_attempt(OWNER, _row(db, "a-3")["seq"], error_code="chat_payload_invalid", failed=True)
+    seq = _row(db, "a-1")["seq"]
+
+    assert db.sync_outbox.reopen_failed_messages(OWNER, "chat-a", error_code="sync_parent_not_published") == 1
+
+    row = _row(db, "a-1")
+    assert (row["seq"], row["state"], row["attempts"], row["last_error_code"], row["error_since"]) == (
+        seq,
+        "pending",
+        0,
+        None,
+        None,
+    )
+    for object_id in ("a-2", "a-3", "b-1"):
+        assert _row(db, object_id)["state"] == "failed", object_id
+    assert db.sync_outbox.list_pending(OTHER, 10) == []
+    assert db.sync_outbox.reopen_failed_messages(OWNER, "chat-a", error_code="sync_parent_not_published") == 0
+
+
 def test_owners_are_isolated(db_factory: Callable[..., CharactersRAGDB]) -> None:
     db = db_factory(OWNER)
     other = db_factory(OTHER)

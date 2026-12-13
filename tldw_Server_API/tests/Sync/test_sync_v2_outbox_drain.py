@@ -36,6 +36,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _conversation_sync_payload
 from tldw_Server_API.app.api.v1.endpoints.character_messages import _applied_message_object
+from tldw_Server_API.app.core.Chat.sync_outbox_arming import SyncOutboxArming
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
@@ -1145,6 +1146,73 @@ def test_a_chat_failed_after_failing_the_same_way_takes_its_pending_messages_wit
     ]
     assert _drain(chacha_db, sync_service) == _result(published=2)
     assert [entry[2] for entry in _log(sync_service)] == [OTHER_CHAT, OTHER_MESSAGE]
+
+
+def _found_chat_save(db: CharactersRAGDB, message_id: str, *, chat_row_written: bool = True) -> None:
+    """A completion into a chat it found: the chat's row goes in under a savepoint, ahead of the message's."""
+    arming = SyncOutboxArming(USER)
+    arming.found_conversations.add(CHAT)
+    enqueue = db.sync_outbox.enqueue
+
+    def refuse_chat(conn: Any, **kwargs: Any) -> bool:
+        if kwargs["domain"] == "chat.conversation":
+            raise CharactersRAGDBError("the chat's outbox row could not be written")
+        return enqueue(conn, **kwargs)
+
+    with _patched(db.sync_outbox, "enqueue", enqueue if chat_row_written else refuse_chat), db.transaction() as conn:
+        db.add_message({"id": message_id, "conversation_id": CHAT, "sender": "user", "content": "text"}, conn=conn)
+        arming.enqueue_messages(db, conn, CHAT, [message_id])
+
+
+def test_a_message_failed_for_want_of_its_chat_is_published_with_the_chat_next_time(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The chat's own row was lost the first time; the next save into the chat writes it, and the hole closes.
+
+    The first message was refused under the fence for want of its chat and
+    kept as failed, never retried: the next drain published the chat and the
+    second message, and every device had the chat without the first.
+    """
+    _save_chat(chacha_db, enqueue=False)
+    _found_chat_save(chacha_db, "m1", chat_row_written=False)
+    assert _drain(chacha_db, sync_service) == _result(failed=1)
+
+    _found_chat_save(chacha_db, "m2")
+
+    assert _drain(chacha_db, sync_service) == _result(published=3)
+    assert [entry[2] for entry in _log(sync_service)] == [CHAT, "m1", "m2"]
+    assert _outbox(chacha_db) == []
+
+
+def test_a_message_queued_before_its_chat_is_published_after_it_in_the_same_pass(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """With no drain in between, the first message's row comes before its chat's: it still goes after the chat."""
+    _save_chat(chacha_db, enqueue=False)
+    _found_chat_save(chacha_db, "m1", chat_row_written=False)
+    _found_chat_save(chacha_db, "m2")
+    assert _outbox_ids(chacha_db) == ["m1", CHAT, "m2"]
+
+    assert _drain(chacha_db, sync_service) == _result(published=3)
+    assert [entry[2] for entry in _log(sync_service)] == [CHAT, "m1", "m2"]
+
+
+def test_a_chat_found_already_published_reopens_its_messages_failed_for_want_of_it(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The chat reached Sync without reopening them (a drain from before this fix): its next row still does."""
+    _save_chat(chacha_db, enqueue=False)
+    _found_chat_save(chacha_db, "m1", chat_row_written=False)
+    assert _drain(chacha_db, sync_service) == _result(failed=1)
+    with chacha_db.transaction() as conn:
+        chacha_db.sync_outbox.enqueue(conn, owner_id=USER, domain="chat.conversation", object_id=CHAT)
+    with _patched(chacha_db.sync_outbox, "reopen_failed_messages", lambda *_args, **_kwargs: 0):
+        assert _drain(chacha_db, sync_service) == _result(published=1)
+    _found_chat_save(chacha_db, "m2")
+
+    assert _drain(chacha_db, sync_service) == _result(published=2, dropped=1)
+    assert [entry[2] for entry in _log(sync_service)] == [CHAT, "m1", "m2"]
+    assert _outbox(chacha_db) == []
 
 
 def test_a_tombstone_row_whose_history_is_not_applied_waits_and_stops_the_pass(

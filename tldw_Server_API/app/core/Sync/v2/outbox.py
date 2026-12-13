@@ -34,12 +34,15 @@ How each row ends:
   refuses it, or none that supports it; a note create; an unreadable
   payload; an error of its own ten drains in a row on a row queued an hour;
   a database error, publishing it, that has not cleared in a hundred
-  attempts over a week). A chat create that fails takes
-  its pending message creates with it, and a message create whose chat Sync
-  does not hold is refused (``PARENT_NOT_PUBLISHED_CODE``): no message goes
-  ahead of its chat. It is logged once, never retried, and kept for diagnosis
-  for ``SYNC_OUTBOX_FAILED_RETENTION`` (30 days); a later drain then deletes
-  it with a warning. Later rows go on.
+  attempts over a week). It is logged once, never retried, and kept for
+  diagnosis for ``SYNC_OUTBOX_FAILED_RETENTION`` (30 days); a later drain
+  then deletes
+  it with a warning. Later rows go on. No message goes ahead of its chat: a
+  chat create that fails takes its pending message creates with it, and a
+  message create whose chat Sync does not hold is refused
+  (``PARENT_NOT_PUBLISHED_CODE``). That one is the exception to "never
+  retried": a later pass that lists its chat's create reopens it and
+  publishes it right after the chat.
 * **pending**: Sync cannot take it now (an unresolved conflict blocks the
   dataset, the fence is busy, Sync or ChaChaNotes did not answer, its history
   has not applied yet). Its attempt is counted and the owner's pass stops
@@ -215,8 +218,10 @@ def drain_sync_outbox(
         return _leave_pending(db, owner_id, rows, exc)
     if dataset is None:
         return _drop_without_profile(db, owner_id, rows)
+    if _reopen_messages_of_listed_chats(db, owner_id, rows):
+        rows = db.sync_outbox.list_pending(owner_id, limit)
 
-    refused, publishable = _split_unpublishable(sync_service, dataset, rows)
+    refused, publishable = _split_unpublishable(sync_service, dataset, _chats_before_their_messages(rows))
     dropped = _drop_refused_by_dataset(db, owner_id, [entry for entry in refused if entry[1] in _DATASET_REFUSALS])
     failed_seqs = _fail(db, owner_id, [entry for entry in refused if entry[1] not in _DATASET_REFUSALS])
     failed = len(failed_seqs)
@@ -236,6 +241,69 @@ def drain_sync_outbox(
         result = _leave_pending(db, owner_id, publishable, exc)
         return SyncOutboxDrainResult(dropped=dropped, failed=failed + result.failed, pending=result.pending)
     return _settle(db, owner_id, publishable, results, dropped=dropped, failed=failed)
+
+
+def _is_chat_create(row: SyncOutboxRow) -> bool:
+    return row["domain"] == "chat.conversation" and row["kind"] == "create"
+
+
+def _reopen_messages_of_listed_chats(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> int:
+    """Reopen the messages failed for want of a chat whose create this pass lists; return how many.
+
+    A message saved into a chat whose own row was lost (a found chat's
+    savepoint) is refused under the fence and failed
+    (``PARENT_NOT_PUBLISHED_CODE``). Once a later save writes the chat's row,
+    the chat can go, and so can they: this pass publishes them right after it
+    (:func:`_chats_before_their_messages`), whether it publishes the chat or
+    finds Sync already has it. Should the chat fail instead, they fail with it.
+    """
+    reopened = 0
+    for row in rows:
+        if not _is_chat_create(row):
+            continue
+        try:
+            count = db.sync_outbox.reopen_failed_messages(
+                owner_id, row["object_id"], error_code=PARENT_NOT_PUBLISHED_CODE
+            )
+        except Exception as exc:  # noqa: BLE001 - the next pass that lists the chat tries again
+            logger.warning(
+                "Sync outbox: owner {} chat {}'s messages failed for want of it were not reopened ({}).",
+                owner_id,
+                row["object_id"],
+                type(exc).__name__,
+            )
+            continue
+        if count:
+            logger.info(
+                "Sync outbox: owner {} chat {} can go now, so its {} messages failed for want of it go with it.",
+                owner_id,
+                row["object_id"],
+                count,
+            )
+        reopened += count
+    return reopened
+
+
+def _chats_before_their_messages(rows: Sequence[SyncOutboxRow]) -> list[SyncOutboxRow]:
+    """Order a pass so each chat create goes ahead of the message creates of that chat listed with it.
+
+    Rows go in sequence order, and a chat's row is enqueued before its
+    messages' except when it was lost and written by a later save: the
+    messages saved before then come first, and would be refused for want of
+    their chat. They now follow it, in their own order.
+    """
+    chats = {row["object_id"] for row in rows if _is_chat_create(row)}
+    held: dict[str, list[SyncOutboxRow]] = {}
+    ordered: list[SyncOutboxRow] = []
+    for row in rows:
+        if row["domain"] == "chat.message" and row["kind"] == "create" and row["conversation_id"] in chats:
+            held.setdefault(str(row["conversation_id"]), []).append(row)
+            continue
+        ordered.append(row)
+        if _is_chat_create(row):
+            chats.discard(row["object_id"])
+            ordered.extend(held.pop(row["object_id"], []))
+    return ordered
 
 
 def _unpublished_object(row: SyncOutboxRow) -> UnpublishedServerOriginObject:
