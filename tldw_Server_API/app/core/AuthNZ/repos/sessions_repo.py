@@ -1024,20 +1024,13 @@ class AuthnzSessionsRepo:
         Best-effort last-activity update for a session.
         """
         try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres_backend():
-                    await conn.execute(
-                        "UPDATE sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = $1",
-                        session_id,
-                    )
-                else:
-                    await conn.execute(
-                        "UPDATE sessions SET last_activity = datetime('now') WHERE id = ?",
-                        (session_id,),
-                    )
-        except Exception:
+            await self.db_pool.execute(
+                "UPDATE sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = ?",
+                session_id,
+            )
+        except Exception as exc:
             # Do not fail callers on activity update errors
-            return
+            logger.debug("AuthnzSessionsRepo.update_last_activity failed: {}", type(exc).__name__)
 
     async def fetch_session_for_validation_by_id(
         self,
@@ -1204,18 +1197,11 @@ class AuthnzSessionsRepo:
         we want to store the primary hash going forward.
         """
         try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres_backend():
-                    await conn.execute(
-                        "UPDATE sessions SET token_hash = $1 WHERE id = $2",
-                        new_token_hash,
-                        session_id,
-                    )
-                else:
-                    await conn.execute(
-                        "UPDATE sessions SET token_hash = ? WHERE id = ?",
-                        (new_token_hash, session_id),
-                    )
+            await self.db_pool.execute(
+                "UPDATE sessions SET token_hash = ? WHERE id = ?",
+                new_token_hash,
+                session_id,
+            )
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
                 f"AuthnzSessionsRepo.normalize_session_token_hash failed: {exc}"
