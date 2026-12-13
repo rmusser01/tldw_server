@@ -41,13 +41,14 @@ def _reserve(path, token):
         return asyncio.run(create(store))
 
 
-def test_one_slot_survives_process_contention_and_v18_upgrade(tmp_path):
+@pytest.mark.parametrize("source_version", [18, 19, 20])
+def test_one_slot_survives_process_contention_and_upgrade(tmp_path, source_version):
     path = str(tmp_path / "acp.db")
     with closing(ACPSessionsDB(path)) as db:
         db.register_session("existing", 13)
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("DROP TABLE IF EXISTS session_reservations")
-        conn.execute("PRAGMA user_version=18")
+        conn.execute(f"PRAGMA user_version={source_version}")
         conn.commit()
     with ProcessPoolExecutor(max_workers=3, mp_context=get_context("spawn")) as pool:
         results = list(pool.map(_reserve, [path] * 6, map(str, range(6))))

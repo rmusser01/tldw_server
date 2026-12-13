@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 19
+_SCHEMA_VERSION = 21
 SESSION_LEASE_SECONDS = 300
 
 _SCHEMA_SQL = """\
