@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.exceptions import LegacyDisplayReconciliationError
 from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
 from tldw_Server_API.app.core.Image_Generation.config import get_image_generation_config, resolve_image_generation_model
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
 from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
@@ -311,12 +311,13 @@ class VNAssetGenerationWorker:
                     batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
                     user_id=user_id, pack_id=pack_id,
                 )
-            self._cancel_terminal_batch_jobs(
-                user_id=user_id,
-                pack_id=pack_id,
-                batch_id=batch_id,
-                current_job_id=_positive_int(_job_id(job)),
-            )
+            else:
+                self._cancel_terminal_batch_jobs(
+                    user_id=user_id,
+                    pack_id=pack_id,
+                    batch_id=batch_id,
+                    current_job_id=_positive_int(_job_id(job)),
+                )
             raise VNAssetGenerationError("vn_asset_batch_terminal", batch_id=batch_id, slot_id=slot_id)
 
         if recipe_version == 0 and batch.get("legacy_plan_json") is not None:
@@ -728,7 +729,12 @@ class VNAssetGenerationWorker:
         if job_type == VN_ASSET_ENQUEUE_BATCH_JOB_TYPE:
             return self.handle_enqueue_batch(payload, job=job)
         if job_type == VN_ASSET_GENERATE_VARIANT_JOB_TYPE:
-            return await self.handle_generate_variant(payload, job=job)
+            try:
+                return await self.handle_generate_variant(payload, job=job)
+            except Exception:  # noqa: BLE001 - An accepted cancellation also takes precedence over adapter failures.
+                if not await self._finish_cancelled_delivery(job, payload):
+                    raise
+                raise WorkerLeaseLost from None
         if job_type == VN_PACK_EXPORT_JOB_TYPE:
             return await self.handle_export_pack(payload, job=job)
         if job_type == VN_PACK_IMPORT_PREVIEW_JOB_TYPE:
@@ -736,6 +742,46 @@ class VNAssetGenerationWorker:
         if job_type == VN_PACK_IMPORT_COMMIT_JOB_TYPE:
             return await self.handle_import_commit(payload, job=job)
         raise ValueError("unsupported_vn_asset_job_type")
+
+    async def _finish_cancelled_delivery(self, job: Mapping[str, Any], payload: Any) -> bool:
+        """Settle a cancelled V1 variant after its recoverable storage is cleaned up."""
+        job_id = _positive_int(_job_id(job))
+        if (
+            job.get("domain") != VN_ASSETS_DOMAIN or job_id is None
+            or not all(job.get(key) for key in ("uuid", "worker_id", "lease_id"))
+            or not isinstance(payload, Mapping)
+        ):
+            return False
+
+        batch_id, slot_id, variant_index, user_id, pack_id = (
+            payload.get(key) for key in ("batch_id", "slot_id", "variant_index", "user_id", "pack_id")
+        )
+        if (
+            any(type(value) is not int for value in (batch_id, slot_id, variant_index, user_id, pack_id))
+            or job.get("owner_user_id") != str(user_id)
+        ):
+            return False
+        outcome = await self.repo.get_variant_outcome_async(batch_id, slot_id, variant_index)
+        if outcome is None or outcome["outcome_status"] != "cancelled":
+            return False
+        batch = await self.repo.run_worker_replay_operation(partial(self.repo.get_batch, batch_id))
+        if (
+            batch is None or batch["recipe_version"] != 1 or batch["status"] != "cancelled"
+            or batch["pack_id"] != pack_id or batch["requested_by_user_id"] != user_id
+        ):
+            return False
+
+        await self._cleanup_cancelled_variant_storage(
+            batch_id=batch_id, slot_id=slot_id, variant_index=variant_index, user_id=user_id, pack_id=pack_id,
+        )
+        # A replacement lease may have taken over while cleanup ran. The exact
+        # lease compare-and-set leaves its delivery to the replacement worker.
+        await asyncio.to_thread(
+            self.jobs_manager.finalize_cancelled,
+            job_id, reason="vn_asset_batch_cancelled", expected_uuid=str(job["uuid"]),
+            worker_id=str(job["worker_id"]), lease_id=str(job["lease_id"]),
+        )
+        return True
 
     async def handle_export_pack(
         self,
