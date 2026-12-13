@@ -51,6 +51,7 @@ interface NotesEditorHeaderProps {
   canDelete: boolean
   isDirty?: boolean
   saveIndicator?: SaveIndicatorState
+  announceSavedStatus?: boolean
   hideInlineRetry?: boolean
   hideSecondaryActions?: boolean
   lastSavedAt?: string | null
@@ -103,6 +104,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   canDelete,
   isDirty,
   saveIndicator = 'idle',
+  announceSavedStatus,
   hideInlineRetry = false,
   hideSecondaryActions = false,
   lastSavedAt,
@@ -497,6 +499,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           ) : null}
           <NotesSaveStatus
             state={displayedSaveState}
+            announceSaved={announceSavedStatus}
             lastSavedAt={lastSavedAt}
             onRetry={onSave}
             hideInlineRetry={hideInlineRetry}
