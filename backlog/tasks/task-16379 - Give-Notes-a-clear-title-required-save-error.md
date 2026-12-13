@@ -1,5 +1,5 @@
 ---
-id: TASK-15994
+id: TASK-16379
 title: Give Notes a clear title-required save error
 status: Done
 labels:
@@ -29,6 +29,7 @@ Show an actionable localized instruction for the title-required Notes save rejec
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This maps one legacy server validation error through the existing shared save presenter. Plan: reproduce the raw copy in the editor, add the localized title requirement, and verify retained draft and existing failure behavior.
 The integration regression reproduced the legacy API detail in the save status. Both save suites passed all 189 tests after the change. This includes retaining and saving the same draft after adding a title, unrelated validation errors, and retry policy. The English asset and generated extension locale have matching new copy. Scoped ESLint passed with existing hook warnings. Bandit found no Python files in the changed frontend scope. The change is to existing copy and requires no user documentation update.
+Rebased #4195 onto dd0e3bb636. Renumbered from TASK-15994 because dev uses that ID for another task. New ID TASK-16379. The title-specific error matches the server response and the generated locale matches its source. All 68 save-state tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
