@@ -192,13 +192,16 @@ async def test_a_lookup_past_its_bound_holds_no_default_executor_thread() -> Non
 async def test_a_lookup_queued_behind_hung_ones_still_counts_as_failed_at_its_bound() -> None:
     """The lookups' own threads are few; one that waits for a thread is bounded like one that runs."""
     hung = _HungLookup()
+    # Long bounds, so a thread that starts late (a loaded machine, or one still freeing from the last test)
+    # still takes its hung lookup instead of the lookup being cancelled while queued.
+    holders = [
+        asyncio.ensure_future(arm_completion_save(**_SAVE, lookup_active_profile=hung, lookup_timeout_sec=5))
+        for _ in range(PROFILE_LOOKUP_THREADS)
+    ]
     try:
-        await asyncio.gather(
-            *(
-                arm_completion_save(**_SAVE, lookup_active_profile=hung, lookup_timeout_sec=0.1)
-                for _ in range(PROFILE_LOOKUP_THREADS)
-            )
-        )
+        deadline = time.monotonic() + 5
+        while len(hung.threads) < PROFILE_LOOKUP_THREADS and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
         assert len(hung.threads) == PROFILE_LOOKUP_THREADS
         queued = _Lookup(result=_service())
         began = time.monotonic()
@@ -210,6 +213,7 @@ async def test_a_lookup_queued_behind_hung_ones_still_counts_as_failed_at_its_bo
         assert arming is not None and arming.sync_service is None
     finally:
         hung.answer.set()
+        await asyncio.gather(*holders, return_exceptions=True)
     await asyncio.sleep(0.2)
     assert queued.calls == 0, "a lookup that timed out while queued must not run later"
 
