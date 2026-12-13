@@ -33,24 +33,27 @@ def _installed(row: Any) -> bool:
     return True
 
 
-def _repair_duplicate_deletes(execute: Callable[..., Any], placeholder: str, now: str) -> None:
+def _repair_duplicate_deletes(execute: Callable[..., Any], placeholder: str, now: str, entity_column: str) -> None:
     """Publish a new revision for legacy cascades that reused a child's visible revision."""
     for table in ("manuscript_chapters", "manuscript_scenes"):
         reset_count = "word_count = 0, " if table == "manuscript_chapters" else ""
         execute(
             f"UPDATE {table} SET {reset_count}version = version + 1, last_modified = {placeholder} "  # nosec B608
             f"WHERE deleted AND EXISTS (SELECT 1 FROM sync_log tomb WHERE tomb.entity = {placeholder} "
-            f"AND tomb.entity_id = {table}.id AND tomb.operation = 'delete' AND tomb.version = {table}.version "
+            f"AND tomb.{entity_column} = {table}.id AND tomb.operation = 'delete' AND tomb.version = {table}.version "
             "AND EXISTS (SELECT 1 FROM sync_log prior WHERE prior.entity = tomb.entity "
-            "AND prior.entity_id = tomb.entity_id AND prior.version = tomb.version AND prior.change_id < tomb.change_id))",
+            f"AND prior.{entity_column} = tomb.{entity_column} "
+            "AND prior.version = tomb.version AND prior.change_id < tomb.change_id))",
             (now, table),
         )
 
 
-def _repair(execute: Callable[..., Any], placeholder: str, now: str, marker: str) -> None:
+def _repair(
+    execute: Callable[..., Any], placeholder: str, now: str, marker: str, entity_column: str = "entity_id"
+) -> None:
     result = execute("SELECT COALESCE(MAX(change_id), 0) AS ceiling FROM sync_log")
     ceiling = (result.fetchone() if placeholder == "?" else result.first)["ceiling"]
-    _repair_duplicate_deletes(execute, placeholder, now)
+    _repair_duplicate_deletes(execute, placeholder, now, entity_column)
     # Rebuild from leaves first. A project tombstone retains its children and
     # count so restoring the project makes the same children visible again.
     totals = (
@@ -100,7 +103,7 @@ def _repair(execute: Callable[..., Any], placeholder: str, now: str, marker: str
             f"{json_fn}('id', r.id, 'deleted', r.deleted, 'last_modified', r.last_modified, "
             f"'client_id', r.client_id, 'version', r.version){cast} FROM {table} r "
             f"WHERE sync_log.change_id > {placeholder} AND sync_log.entity = {placeholder} "
-            "AND sync_log.entity_id = r.id AND r.deleted AND sync_log.version = r.version",
+            f"AND sync_log.{entity_column} = r.id AND r.deleted AND sync_log.version = r.version",
             (ceiling, table),
         )
     execute(
@@ -110,7 +113,7 @@ def _repair(execute: Callable[..., Any], placeholder: str, now: str, marker: str
     )
 
 
-def _install_postgres_sync(execute: Callable[..., Any]) -> None:
+def _install_postgres_sync(execute: Callable[..., Any], entity_column: str) -> None:
     """Publish the same fields and tombstones as the SQLite manuscript sync triggers."""
     common = ("id", "title", "synopsis", "word_count", "created_at", "last_modified", "deleted", "client_id", "version")
     columns = {
@@ -155,7 +158,7 @@ def _install_postgres_sync(execute: Callable[..., Any]) -> None:
                 IF document IS NULL THEN
                     document := json_build_object({payload})::text;
                 END IF;
-                INSERT INTO sync_log(entity, entity_id, operation, timestamp, client_id, version, payload)
+                INSERT INTO sync_log(entity, {entity_column}, operation, timestamp, client_id, version, payload)
                 VALUES (TG_TABLE_NAME, NEW.id, change_type, NEW.last_modified, NEW.client_id, NEW.version, document);
                 RETURN NEW;
             END;
@@ -185,9 +188,17 @@ def _repair_postgres(backend: DatabaseBackend, conn: Any, *, force: bool = False
     if installed and not force:
         return
     execute(_LOCK_TABLES)
+    # Media and ChaCha share the log. The first schema installed names its ID column.
+    columns = {column["name"] for column in backend.get_table_info("sync_log", connection=conn)}
+    identifiers = columns & {"entity_id", "entity_uuid"}
+    if len(identifiers) != 1:
+        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+        raise SchemaError("Manuscript sync log requires exactly one supported entity identifier column.")
+    entity_column = identifiers.pop()
     if not installed:
-        _install_postgres_sync(execute)
-    _repair(execute, "%s", datetime.now(timezone.utc).isoformat(), _POSTGRES_MARKER)
+        _install_postgres_sync(execute, entity_column)
+    _repair(execute, "%s", datetime.now(timezone.utc).isoformat(), _POSTGRES_MARKER, entity_column)
 
 
 def finish_postgres_import(backend: DatabaseBackend, conn: Any) -> None:

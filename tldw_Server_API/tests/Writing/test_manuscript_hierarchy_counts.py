@@ -55,6 +55,64 @@ def _assert_sync(store, previous, current):
                 assert payload["word_count"] == row[0]
 
 
+@pytest.mark.parametrize("layout", ["missing", "ambiguous"])
+def test_postgres_rejects_unknown_manuscript_sync_identity(pg_restricted_backend, layout):
+    """An unsupported shared log must not receive a completed repair marker."""
+    from tldw_Server_API.app.core.DB_Management.chacha import manuscript_word_counts
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, SchemaError
+
+    db = CharactersRAGDB(":memory:", client_id="101", backend=pg_restricted_backend)
+    try:
+        with db.transaction() as conn:
+            conn.execute("DELETE FROM db_schema_version WHERE schema_name = 'manuscript_hierarchy_counts_postgres'")
+            if layout == "ambiguous":
+                conn.execute("ALTER TABLE sync_log ADD COLUMN entity_uuid TEXT")
+            else:
+                conn.execute("ALTER TABLE sync_log RENAME COLUMN entity_id TO old_identifier")
+        with pytest.raises(SchemaError, match="identifier"):
+            manuscript_word_counts.ensure_manuscript_word_counts(db)
+        with db.transaction() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM db_schema_version WHERE schema_name = 'manuscript_hierarchy_counts_postgres'"
+            ).fetchone()
+            assert row is None
+    finally:
+        db.close_connection()
+
+
+def test_media_first_postgres_preserves_manuscript_sync(pg_restricted_backend):
+    """Boot after Media and use its entity_uuid column for writes and repairs."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.ManuscriptDB import ManuscriptDBHelper
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    backend = pg_restricted_backend
+    with scoped_context(user_id=101, org_ids=[], team_ids=[], is_admin=False):
+        media = MediaDatabase(":memory:", client_id="101", backend=backend)
+        media.close_connection()
+        columns = {col["name"] for col in backend.get_table_info("sync_log")}
+        assert "entity_uuid" in columns and "entity_id" not in columns
+
+        db = CharactersRAGDB(":memory:", client_id="101", backend=backend)
+        try:
+            store = ManuscriptDBHelper(db)
+            project = store.create_project("Shared")
+            chapter = store.create_chapter(project, "Chapter")
+            scene = store.create_scene(chapter, project, content_plain="two words")
+            store.soft_delete_scene(scene, 1)
+            assert store.get_project(project)["word_count"] == 0
+            with db.transaction() as conn:
+                events = conn.execute(
+                    "SELECT operation, version, payload FROM sync_log WHERE entity_uuid = ? ORDER BY change_id",
+                    (scene,),
+                ).fetchall()
+            assert [(row["operation"], row["version"]) for row in events] == [("create", 1), ("delete", 2)]
+            assert json.loads(events[-1]["payload"])["id"] == scene
+        finally:
+            db.close_connection()
+
+
 def test_moves_cascades_and_individual_restores(editor):
     client, store = editor
     project = store.create_project("Novel")
