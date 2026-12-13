@@ -26,6 +26,8 @@ import { RolePlaySetupDrawer, type RolePlayApplyContext, type RolePlaySetupApply
 import type { RolePlayState } from "../role-play-state";
 import { createStartupTemplateBundle } from "../startup-template-bundles";
 import { assistantSwitchStartsNewChat } from "../character-switch";
+import { useBuddyManagementStore } from "@/store/buddy-management";
+import { BuddyManagementModal } from "@/components/Common/PersonaBuddy/BuddyManagementModal";
 
 const mocks = vi.hoisted(() => ({
   setSelectedAssistant: vi.fn(async () => undefined),
@@ -58,7 +60,10 @@ vi.mock("@/hooks/chat/actor-scene-source", async (original) => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback || key,
+    // Avatar settings pass { defaultValue }; the sheet passes a string.
+    t: (key: string, fallback?: string | { defaultValue?: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) || key,
+    i18n: { resolvedLanguage: "en-US", language: "en" },
   }),
 }));
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -83,7 +88,30 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     listPersonaProfiles: async () => [
       { id: "persona-guide", name: "Guide Persona" },
     ],
+    // What Avatar settings read when they open.
+    listChats: async () => [],
+    listWorkspaces: async () => ({ items: [] }),
+    fetchWithAuth: async () => ({ ok: true, json: async () => ({ personas: [] }) }),
   },
+}));
+vi.mock("@/services/buddies", async (original) => ({
+  ...(await original<object>()),
+  createBuddy: vi.fn(),
+  previewBuddyArchive: vi.fn(),
+  importBuddyArchive: vi.fn(),
+  putBuddyAttachment: vi.fn(),
+  resolveBuddyConversationTarget: vi.fn(async (id: string) => ({ id, title: "Saved chat", workspace_id: null })),
+  buddyAssets: () => ({}),
+}));
+vi.mock("@/services/persona-visuals", async (original) => ({
+  ...(await original<object>()),
+  listPersonaVisualStarterPacks: async () => ({ starter_packs: [] }),
+}));
+vi.mock("@/components/Common/PersonaBuddy/SpriteFrameRenderer", () => ({
+  SpriteFrameRenderer: () => <span>Artwork preview</span>,
+}));
+vi.mock("@/components/PersonaGarden/BuddyStarterArtwork", () => ({
+  BuddyStarterArtwork: () => null,
 }));
 vi.mock("@/services/actor-settings", () => ({
   getActorSceneForChat: mocks.loadScene,
@@ -629,6 +657,48 @@ describe("conversation setup identity", () => {
       expect.objectContaining({ clearIdentity: true }),
       expect.anything()
     );
+  });
+
+  // Finding 9b (Stage 4, Task 22): Avatar "Change" opens Avatar settings over the sheet, keeping its draft.
+  it("stacks Avatar settings above the sheet", async () => {
+    // Mirrors IndependentBuddyHost, the app-shell host: it mounts Avatar settings when the store opens them.
+    const AvatarHost = () => {
+      const open = useBuddyManagementStore((state) => state.open);
+      const target = useBuddyManagementStore((state) => state.target);
+      return open ? (
+        <BuddyManagementModal
+          profiles={[]}
+          attachment={{ client_slot: "default", version: 0, attachment: null }}
+          target={target}
+          onClose={() => useBuddyManagementStore.getState().close()}
+          onApplied={() => undefined}
+        />
+      ) : null;
+    };
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Duck" });
+    render(<AvatarHost />);
+    renderDrawer();
+    try {
+      const user = userEvent.setup();
+      const avatar = await screen.findByRole("region", { name: "Avatar" });
+      await user.click(within(avatar).getByRole("button", { name: "Change" }));
+      // By title: antd gives every Modal the same aria-labelledby id under test, so both dialogs share one name.
+      const settings = (await screen.findByText("Avatar settings")).closest('[role="dialog"]');
+      expect(settings).not.toBeNull();
+      const sheetRoot = screen.getByTestId("role-play-setup-drawer").closest(".ant-modal-root");
+      const avatarRoot = settings!.closest(".ant-modal-root");
+      expect(sheetRoot).not.toBeNull();
+      expect(avatarRoot).not.toBeNull();
+      expect(sheetRoot).not.toBe(avatarRoot);
+      // Later in the body paints on top at equal z-index; a lower z-index would hide it behind the sheet.
+      expect(sheetRoot!.compareDocumentPosition(avatarRoot!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const zIndex = (root: Element) =>
+        Number(getComputedStyle(root.querySelector(".ant-modal-wrap")!).zIndex) || 0;
+      expect(zIndex(avatarRoot!)).toBeGreaterThanOrEqual(zIndex(sheetRoot!));
+    } finally {
+      useBuddyManagementStore.getState().close();
+      useBuddyManagementStore.setState({ hostReady: false, currentName: null });
+    }
   });
 
   it("labels characters that would start a new chat in a saved chat", async () => {

@@ -27,6 +27,7 @@ import {
 } from "../startup-template-bundles"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useBuddyManagementStore } from "@/store/buddy-management"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useActorStore } from "@/store/actor"
 import { buildQueuedRequest } from "@/utils/chat-request-queue"
 import { createDefaultActorSettings, type ActorSettings } from "@/types/actor"
@@ -7700,4 +7701,64 @@ it("keeps offline connection guidance with a selected model", () => {
   render(<PlaygroundForm droppedFiles={[]} />)
 
   expect(screen.getByTestId("model-selector")).toHaveTextContent("Offline")
+})
+
+// Finding 9: Character & scene driven through the real form, not the sheet alone (Stage 4, Task 22).
+describe("Character & scene through the real form", () => {
+  it("replaces the chat when a pick labelled Starts a new chat is applied", async () => {
+    nativeSetupFixture.realDrawer = true
+    selectedAssistantMock.initialSelection = { kind: "character", id: "char-original", name: "Original" }
+    Object.assign(playgroundFormMessageOptionState.value, { serverChatId: "saved-chat", serverChatMetaLoaded: true, temporaryChat: false })
+    const list = vi.mocked(tldwClient.listAllCharacters)
+    const listed = list.getMockImplementation()
+    list.mockResolvedValue([{ id: "char-original", name: "Original" }, { id: "ada", name: "Ada" }] as never)
+    const route = vi.fn()
+    window.addEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      await user.click(screen.getByTestId("composer-role-play-setup"))
+      const sheet = await screen.findByTestId("role-play-setup-drawer")
+      await user.click(await within(sheet).findByTestId("character-select"))
+      const ada = await screen.findByRole("button", { name: "Ada" })
+      expect(ada).toHaveAccessibleDescription("Starts a new chat")
+      await user.click(ada)
+      await waitFor(() => expect(within(sheet).getByRole("button", { name: "Apply" })).toBeEnabled())
+      await user.click(within(sheet).getByRole("button", { name: "Apply" }))
+      await waitFor(() => expect(route).toHaveBeenCalledOnce())
+      expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({
+        serverChatId: "saved-chat",
+        characterId: "ada"
+      })
+    } finally {
+      window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+      list.mockImplementation(listed!)
+      view.unmount()
+    }
+  })
+
+  it("reaches Avatar from Tools on a phone", async () => {
+    viewportState.mobile = true
+    viewportState.mode = "casual"
+    viewportState.realToolbar = true
+    nativeSetupFixture.realDrawer = true
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Duck" })
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} mobileCockpitModeActive />)
+    try {
+      const tools = screen.getByTestId("composer-options-toggle")
+      await waitFor(() => expect(tools).toBeEnabled())
+      await user.click(tools)
+      const thisChat = screen.getByRole("group", { name: "This chat" })
+      await user.click(within(thisChat).getByRole("button", { name: "Character & scene" }))
+      const sheet = await screen.findByTestId("role-play-setup-drawer")
+      const avatar = within(sheet).getByRole("region", { name: "Avatar" })
+      expect(avatar).toHaveTextContent("Duck")
+      await user.click(within(avatar).getByRole("button", { name: "Change" }))
+      expect(useBuddyManagementStore.getState().open).toBe(true)
+    } finally {
+      view.unmount()
+      useBuddyManagementStore.setState({ hostReady: false, currentName: null })
+    }
+  })
 })
