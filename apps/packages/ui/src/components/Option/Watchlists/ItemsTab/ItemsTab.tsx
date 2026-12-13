@@ -7,6 +7,7 @@ import {
   Input,
   Modal,
   Pagination,
+  Popover,
   Progress,
   Select,
   Segmented,
@@ -139,6 +140,10 @@ type ItemsViewPreset = Omit<PersistedItemsViewPreset, "smartFilter" | "statusFil
 const SHORTCUTS_HINT_DISMISSED_STORAGE_KEY = "watchlists:items:shortcuts-hint-dismissed"
 const BULK_CONFIRM_THRESHOLD = 50
 const UNDO_TOAST_TIMEOUT_MS = 8000
+const DESCRIPTION_ROWS_STORAGE_KEY = "watchlists:items:description-rows"
+const DEFAULT_DESCRIPTION_ROWS = 2
+const DESCRIPTION_ROW_OPTIONS = [2, 3, 4, 5].map((value) => ({ value, label: String(value) }))
+const ARTICLE_PREVIEW_WORD_LIMIT = 500
 const EMPTY_SOURCES: WatchlistSource[] = []
 const EMPTY_GROUPS: WatchlistGroup[] = []
 const EMPTY_RUNS: WatchlistRun[] = []
@@ -346,12 +351,18 @@ const renderItemTimestamp = (item: ScrapedItem, t: TFunction) => {
   return formatRelativeTime(item.created_at, t)
 }
 
-const getItemPreviewText = (item: ScrapedItem): string | null => {
-  const raw = item.summary || item.content || ""
-  const text = stripHtmlToText(raw)
-  if (!text) return null
-  if (text.length <= 160) return text
-  return `${text.slice(0, 159)}…`
+const ArticlePreviewText = ({ item, fallback }: { item: ScrapedItem; fallback: string }) => {
+  const text = stripHtmlToText(item.content ?? "") || stripHtmlToText(item.summary ?? "")
+  const words = text.split(" ", ARTICLE_PREVIEW_WORD_LIMIT + 1)
+  const preview = words.length > ARTICLE_PREVIEW_WORD_LIMIT
+    ? `${words.slice(0, ARTICLE_PREVIEW_WORD_LIMIT).join(" ")}…`
+    : text
+
+  return (
+    <p className="m-0 max-h-[50dvh] w-[28rem] max-w-[calc(100vw-3rem)] overflow-y-auto break-words text-sm leading-relaxed text-text">
+      {preview || fallback}
+    </p>
+  )
 }
 
 const isLikelyHtml = (value: string): boolean => /<\/?[a-z][\s\S]*>/i.test(value)
@@ -437,6 +448,16 @@ export const ItemsTab: React.FC = () => {
   const [queueRunFilter, setQueueRunFilter] = useState<number | null>(selectedRunId)
   const [visibleSourceCount, setVisibleSourceCount] = useState(SOURCE_LIST_INITIAL_RENDER_COUNT)
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
+  const [articlePreviewId, setArticlePreviewId] = useState<number | null>(null)
+  const [descriptionRows, setDescriptionRows] = useState(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(DESCRIPTION_ROWS_STORAGE_KEY))
+      if (DESCRIPTION_ROW_OPTIONS.some(({ value }) => value === saved)) return saved
+    } catch {
+      // The display setting also works when browser storage is unavailable.
+    }
+    return DEFAULT_DESCRIPTION_ROWS
+  })
   const [itemsPage, setItemsPage] = useState(1)
   const [itemsPageSize, setItemsPageSize] = useState<number>(() =>
     loadPersistedItemPageSize(
@@ -780,11 +801,11 @@ export const ItemsTab: React.FC = () => {
     return map
   }, [items])
 
-  const itemPreviewById = useMemo(() => {
+  const itemDescriptionsById = useMemo(() => {
     const map = new Map<number, string>()
     for (const item of items) {
-      const preview = getItemPreviewText(item)
-      if (preview) map.set(item.id, preview)
+      const description = stripHtmlToText(item.summary ?? "") || stripHtmlToText(item.content ?? "")
+      if (description) map.set(item.id, description)
     }
     return map
   }, [items])
@@ -2256,6 +2277,7 @@ export const ItemsTab: React.FC = () => {
   )
 
   const handleShortcutKeyDown = useCallback((event: KeyboardEvent) => {
+    if (event.key === "Escape") setArticlePreviewId(null)
     if (event.defaultPrevented) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (isShortcutBlockedTarget(event.target)) return
@@ -3051,6 +3073,27 @@ export const ItemsTab: React.FC = () => {
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-text-muted">
+                      {t("watchlists:items.descriptionRows", "Description rows")}
+                    </span>
+                    <Select<number>
+                      aria-label={t("watchlists:items.descriptionRows", "Description rows")}
+                      size="small"
+                      className="min-w-[3.5rem]"
+                      virtual={false}
+                      options={DESCRIPTION_ROW_OPTIONS}
+                      value={descriptionRows}
+                      onChange={(value) => {
+                        setDescriptionRows(value)
+                        try {
+                          window.localStorage.setItem(DESCRIPTION_ROWS_STORAGE_KEY, String(value))
+                        } catch {
+                          // The display setting also works when browser storage is unavailable.
+                        }
+                      }}
+                    />
+                  </div>
                   <Checkbox
                     checked={groupStories}
                     onChange={(event) => {
@@ -3384,9 +3427,8 @@ export const ItemsTab: React.FC = () => {
                   const sourceLabel =
                     sourceNameById.get(item.source_id) ||
                     t("watchlists:items.unknownSource", "Unknown source")
-                  const previewText =
-                    itemPreviewById.get(item.id) ||
-                    t("watchlists:items.noSummary", "No summary available")
+                  const description = itemDescriptionsById.get(item.id)
+                  const noSummary = t("watchlists:items.noSummary", "No summary available")
                   const imageUrl = itemImagesById.get(item.id)
                   const reviewStateLabel = item.reviewed
                     ? t("watchlists:items.rowStatusReviewed", "Reviewed")
@@ -3407,6 +3449,8 @@ export const ItemsTab: React.FC = () => {
                     }
                   )
                   const rowDescriptionId = `watchlists-item-row-description-${item.id}`
+                  const previewId = `watchlists-item-article-preview-${item.id}`
+                  const previewOpen = articlePreviewId === item.id && Boolean(description)
                   const storyFeeds = arranged.feedsByFirstItem.get(item.id)
                   const storyMembers = arranged.storyByFirstItem.get(item.id)
                   const isStoryCollapsed = Boolean(collapsedStories[item.id])
@@ -3487,86 +3531,110 @@ export const ItemsTab: React.FC = () => {
                         />
                       </div>
 
-                      <button
-                        type="button"
-                        aria-label={rowAriaLabel}
-                        aria-describedby={rowDescriptionId}
-                        aria-pressed={selected}
-                        className="flex min-w-0 flex-1 items-start gap-3 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                        onClick={() => openItem(item.id)}
+                      <Popover
+                        id={previewId}
+                        content={description ? <ArticlePreviewText item={item} fallback={description} /> : null}
+                        trigger={["hover", "focus"]}
+                        placement="right"
+                        mouseEnterDelay={0.35}
+                        mouseLeaveDelay={0.2}
+                        destroyOnHidden
+                        open={previewOpen}
+                        onOpenChange={(open) => {
+                          setArticlePreviewId((current) => {
+                            if (open && description) return item.id
+                            return current === item.id ? null : current
+                          })
+                        }}
                       >
-                        <div className="mt-1 shrink-0" aria-hidden="true">
-                          {item.reviewed ? (
-                            <CheckCircle2
-                              className="h-3.5 w-3.5 text-text-subtle"
-                              aria-label={t("watchlists:items.rowStatusReviewed", "Reviewed")}
-                            />
-                          ) : (
-                            <span
-                              className="block h-2.5 w-2.5 rounded-full bg-primary"
-                              role="img"
-                              aria-label={t("watchlists:items.rowStatusUnread", "Unread")}
-                            />
-                          )}
-                        </div>
-
-                      {imageUrl ? (
-                        <img
-                          src={imageUrl}
-                          alt={item.title || "article"}
-                          className="h-12 w-12 shrink-0 rounded-md object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-surface-hover text-sm font-semibold uppercase text-text-subtle">
-                          {sourceLabel.charAt(0) || "?"}
-                        </div>
-                      )}
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <span id={rowDescriptionId} className="sr-only">
-                          {rowDescription}
-                        </span>
-                        <div className="flex items-start justify-between gap-2">
-                          <h4 className="line-clamp-2 text-base font-semibold text-text">
-                            {rowTitle}
-                          </h4>
-                          <div className="flex shrink-0 flex-col items-end gap-1">
-                            <span
-                              className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
-                                item.reviewed
-                                  ? "border-border text-text-subtle"
-                                  : "border-primary/40 text-primary"
-                              }`}
-                              data-testid={`watchlists-item-row-review-state-${item.id}`}
-                            >
-                              {reviewStateLabel}
-                            </span>
-                            <span className="text-xs font-medium text-text-subtle">
-                              {renderItemTimestamp(item, t)}
-                            </span>
-                          </div>
-                        </div>
-                        <p className="line-clamp-2 text-sm text-text-muted">{previewText}</p>
-                        {hasAlertSummary(alertSummary) && (
-                          <div
-                            className="flex flex-wrap items-center gap-1.5 text-xs text-text-subtle"
-                            data-testid={`watchlists-item-row-alert-summary-${item.id}`}
+                        <div className="min-w-0 flex-1">
+                          <button
+                            type="button"
+                            aria-label={rowAriaLabel}
+                            aria-describedby={previewOpen ? `${rowDescriptionId} ${previewId}` : rowDescriptionId}
+                            aria-pressed={selected}
+                            className="flex w-full items-start gap-3 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                            onClick={() => {
+                              setArticlePreviewId(null)
+                              openItem(item.id)
+                            }}
                           >
-                            <Badge variant={severityBadgeVariant(alertSeverity)} size="sm">
-                              {formatAlertSummaryLabel(alertSummary)}
-                            </Badge>
-                            {alertSummary?.latest_matched_text && (
-                              <span className="line-clamp-1">
-                                {alertSummary.latest_matched_text}
-                              </span>
+                            <div className="mt-1 shrink-0" aria-hidden="true">
+                              {item.reviewed ? (
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5 text-text-subtle"
+                                  aria-label={t("watchlists:items.rowStatusReviewed", "Reviewed")}
+                                />
+                              ) : (
+                                <span
+                                  className="block h-2.5 w-2.5 rounded-full bg-primary"
+                                  role="img"
+                                  aria-label={t("watchlists:items.rowStatusUnread", "Unread")}
+                                />
+                              )}
+                            </div>
+
+                            {imageUrl ? (
+                              <img
+                                src={imageUrl}
+                                alt={item.title || "article"}
+                                className="h-12 w-12 shrink-0 rounded-md object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-surface-hover text-sm font-semibold uppercase text-text-subtle">
+                                {sourceLabel.charAt(0) || "?"}
+                              </div>
                             )}
-                          </div>
-                        )}
-                        <p className="truncate text-xs font-medium text-text-subtle">
-                          {sourceLabel}
-                        </p>
-                      </div>
-                      </button>
+
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <span id={rowDescriptionId} className="sr-only">
+                                {rowDescription}
+                              </span>
+                              <div className="flex items-start justify-between gap-2">
+                                <h4 className="line-clamp-2 text-base font-semibold text-text">
+                                  {rowTitle}
+                                </h4>
+                                <div className="flex shrink-0 flex-col items-end gap-1">
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
+                                      item.reviewed
+                                        ? "border-border text-text-subtle"
+                                        : "border-primary/40 text-primary"
+                                    }`}
+                                    data-testid={`watchlists-item-row-review-state-${item.id}`}
+                                  >
+                                    {reviewStateLabel}
+                                  </span>
+                                  <span className="text-xs font-medium text-text-subtle">
+                                    {renderItemTimestamp(item, t)}
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="line-clamp-2 break-words text-sm text-text-muted" style={{ WebkitLineClamp: descriptionRows }}>
+                                {description || noSummary}
+                              </p>
+                              {hasAlertSummary(alertSummary) && (
+                                <div
+                                  className="flex flex-wrap items-center gap-1.5 text-xs text-text-subtle"
+                                  data-testid={`watchlists-item-row-alert-summary-${item.id}`}
+                                >
+                                  <Badge variant={severityBadgeVariant(alertSeverity)} size="sm">
+                                    {formatAlertSummaryLabel(alertSummary)}
+                                  </Badge>
+                                  {alertSummary?.latest_matched_text && (
+                                    <span className="line-clamp-1">
+                                      {alertSummary.latest_matched_text}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              <p className="truncate text-xs font-medium text-text-subtle">
+                                {sourceLabel}
+                              </p>
+                            </div>
+                          </button>
+                        </div>
+                      </Popover>
                     </div>
                     </React.Fragment>
                   )

@@ -2374,6 +2374,7 @@
     "markedUnreviewed": "Marked as unread",
     "updateError": "Failed to update item",
     "noUrlHint": "This item does not include an original URL.",
+    "descriptionRows": "Description rows",
     "pageSizeLabel": "Items per page",
     "batch": {
       "selectPage": "Select page",
