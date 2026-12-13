@@ -2000,7 +2000,6 @@ def _ensure_recent_persona_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
             "ALTER TABLE conversations ADD COLUMN persona_memory_mode TEXT CHECK(persona_memory_mode IN ('read_only','read_write'))"
         )
     _ensure_conversations_fts_triggers_sqlite(ctx, conn)
-    _rebuild_conversations_fts_sqlite(ctx, conn)
     if "assistant_startup_json" in conversation_cols:
         with TransactionContextManager(ctx.db):
             ctx.db.repair_conversation_assistant_identity(conn)
@@ -3144,19 +3143,20 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
         """
 
     try:
+        # FTS5's rebuild command would index soft-deleted rows too. Replace
+        # the table and refill it atomically, only when upgrading the schema.
+        script = "BEGIN;\n"
         if not _fts_table_stems(conn, "conversations_fts"):
-            # Refilled by _rebuild_conversations_fts_sqlite, which runs on every open right after this.
-            conn.execute("DROP TABLE IF EXISTS conversations_fts")
-        conn.executescript(
+            logger.info("Rebuilding conversations_fts for stemmed title search.")
+            script += """
+                DROP TABLE IF EXISTS conversations_fts;
+                CREATE VIRTUAL TABLE conversations_fts
+                USING fts5(title, content='conversations', content_rowid='rowid', tokenize='porter unicode61');
+                INSERT INTO conversations_fts(rowid, title)
+                SELECT rowid, title FROM conversations WHERE deleted = 0 AND title IS NOT NULL;
             """
-                CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
-                USING fts5(
-                  title,
-                  content='conversations',
-                  content_rowid='rowid',
-                  tokenize='porter unicode61'
-                );
-
+        conn.executescript(
+            script + """
                 DROP TRIGGER IF EXISTS conversations_ai;
                 DROP TRIGGER IF EXISTS conversations_au;
                 DROP TRIGGER IF EXISTS conversations_ad;
@@ -3189,20 +3189,13 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
                   SELECT 'delete',old.rowid,old.title
                   WHERE old.deleted = 0 AND old.title IS NOT NULL;
                 END;
+                COMMIT;
                 """
         )
     except sqlite3.Error as exc:
+        if conn.in_transaction:
+            conn.rollback()
         raise SchemaError(f"Failed ensuring conversations FTS triggers: {exc}") from exc  # noqa: TRY003
-
-
-def _rebuild_conversations_fts_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Rebuild the SQLite conversations FTS index for legacy databases."""
-
-    try:
-        conn.execute("INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')")
-    except sqlite3.Error as exc:
-        logger.error("Failed rebuilding conversations_fts: {}", exc)
-        raise SchemaError(f"Failed rebuilding conversations_fts: {exc}") from exc  # noqa: TRY003
 
 
 def _notes_fts_sqlite_contract() -> tuple[str, tuple[str, ...]]:
@@ -3978,15 +3971,18 @@ def _ensure_flashcard_deck_sharing_schema_sqlite(ctx, conn: sqlite3.Connection) 
 
 
 def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Rebuild flashcard FTS around sanitized search shadow columns."""
+    """Upgrade flashcard FTS once, using only live, sanitized shadow columns."""
     try:
-        conn.executescript(
-            """
-                DROP TRIGGER IF EXISTS flashcards_ai;
-                DROP TRIGGER IF EXISTS flashcards_au;
-                DROP TRIGGER IF EXISTS flashcards_ad;
+        script = """
+            BEGIN;
+            DROP TRIGGER IF EXISTS flashcards_ai;
+            DROP TRIGGER IF EXISTS flashcards_au;
+            DROP TRIGGER IF EXISTS flashcards_ad;
+        """
+        if not _fts_table_stems(conn, "flashcards_fts"):
+            logger.info("Rebuilding flashcards_fts for stemmed flashcard search.")
+            script += """
                 DROP TABLE IF EXISTS flashcards_fts;
-
                 CREATE VIRTUAL TABLE flashcards_fts
                 USING fts5(
                   front_search, back_search, notes_search,
@@ -3994,7 +3990,11 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
                   content_rowid='id',
                   tokenize='porter unicode61'
                 );
-
+                INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search)
+                SELECT id, front_search, back_search, notes_search FROM flashcards WHERE deleted = 0;
+            """
+        conn.executescript(
+            script + """
                 CREATE TRIGGER flashcards_ai
                 AFTER INSERT ON flashcards BEGIN
                   INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search)
@@ -4019,10 +4019,12 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
                   SELECT 'delete', old.id, old.front_search, old.back_search, old.notes_search
                   WHERE old.deleted = 0;
                 END;
+                COMMIT;
                 """
         )
-        conn.execute("INSERT INTO flashcards_fts(flashcards_fts) VALUES('rebuild')")
     except sqlite3.Error as exc:
+        if conn.in_transaction:
+            conn.rollback()
         raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc  # noqa: TRY003
 
 

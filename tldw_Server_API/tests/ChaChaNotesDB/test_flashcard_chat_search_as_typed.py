@@ -142,14 +142,20 @@ def _fts_sql(db: CharactersRAGDB, table: str) -> str:
     return str(row["sql"])
 
 
-def test_unstemmed_chat_indexes_are_rebuilt_from_live_rows_on_open(tmp_path: Path) -> None:
-    """A database from before stemming rebuilds its chat indexes once; deleted messages stay out."""
+def test_unstemmed_search_indexes_are_rebuilt_from_live_rows_on_open(tmp_path: Path) -> None:
+    """Upgrade all three indexes once, excluding deleted rows on both opens."""
     path = str(tmp_path / "legacy_chat.sqlite")
     db = CharactersRAGDB(db_path=path, client_id="alice")
     _add_chat(db, "hit", "videogame notes")
     _say(db, "hit", "Level design tips for each game.")
     doomed = _say(db, "hit", "zebrafinch running")
     assert db.soft_delete_message(doomed, expected_version=1) is True
+    _add_chat(db, "gone", "bluefinch")
+    gone = db.get_conversation_by_id("gone")
+    assert db.soft_delete_conversation("gone", expected_version=gone["version"])
+    card = db.flashcard_store.add_flashcard({"front": "bluefinch", "back": "gone"})
+    assert db.flashcard_store.soft_delete_flashcard(card, expected_version=1)
+    db.flashcard_store.add_flashcard({"front": "videogame notes", "back": "live"})
     conn = db.get_connection()
     conn.executescript(
         """
@@ -159,25 +165,51 @@ def test_unstemmed_chat_indexes_are_rebuilt_from_live_rows_on_open(tmp_path: Pat
         DROP TABLE conversations_fts;
         CREATE VIRTUAL TABLE conversations_fts USING fts5(title, content='conversations', content_rowid='rowid');
         INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild');
+        DROP TABLE flashcards_fts;
+        CREATE VIRTUAL TABLE flashcards_fts USING fts5(
+            front_search, back_search, notes_search, content='flashcards', content_rowid='id'
+        );
+        INSERT INTO flashcards_fts(flashcards_fts) VALUES('rebuild');
         """
     )
     db.close_all_connections()
 
+    tables = ("messages_fts", "conversations_fts", "flashcards_fts")
     messages: list[str] = []
     sink = logger.add(lambda message: messages.append(str(message)), level="INFO")
     try:
         for _ in range(2):
             reopened = CharactersRAGDB(db_path=path, client_id="alice")
-            for table in ("messages_fts", "conversations_fts"):
-                assert "porter" in _fts_sql(reopened, table), table
-            for query in ("designs", "games"):
-                assert reopened.search_conversations_page(query, client_id="alice", search_in=("content",))[1] == 1
-            assert reopened.search_conversations_page("videogames", client_id="alice")[1] == 1
-            assert reopened.search_conversations_page("zebrafinch", client_id="alice", search_in=("content",))[1] == 0
-            reopened.close_all_connections()
+            try:
+                for table in tables:
+                    assert "porter" in _fts_sql(reopened, table), table
+                for query in ("designs", "games"):
+                    assert reopened.search_conversations_page(query, client_id="alice", search_in=("content",))[1] == 1
+                assert reopened.search_conversations_page("videogames", client_id="alice")[1] == 1
+                assert (
+                    reopened.search_conversations_page("zebrafinch", client_id="alice", search_in=("content",))[1] == 0
+                )
+                assert reopened.flashcard_store.count_flashcards(q="videogames") == 1
+                # Public searches filter out tombstones even if they leaked into FTS.
+                connection = reopened.get_connection()
+                counts = (
+                    connection.execute(
+                        "SELECT count(*) FROM conversations_fts WHERE conversations_fts MATCH 'bluefinch'"
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT count(*) FROM flashcards_fts WHERE flashcards_fts MATCH 'bluefinch'"
+                    ).fetchone()[0],
+                    connection.execute(
+                        "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'zebrafinch'"
+                    ).fetchone()[0],
+                )
+                assert counts == (0, 0, 0)
+            finally:
+                reopened.close_all_connections()
     finally:
         logger.remove(sink)
-    assert sum("Rebuilding messages_fts" in message for message in messages) == 1
+    for table in tables:
+        assert sum(f"Rebuilding {table}" in message for message in messages) == 1, table
 
 
 def test_flashcard_index_uses_the_stemming_tokenizer(db: CharactersRAGDB) -> None:
