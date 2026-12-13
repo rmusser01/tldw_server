@@ -71,6 +71,13 @@ class WorkflowsSchemaError(RuntimeError):
 DEFAULT_DB_PATH = DatabasePaths.get_workflows_db_path(DatabasePaths.get_single_user_id())
 
 
+_INSERT_STEP_ATTEMPT = """
+    INSERT INTO workflow_step_attempts(
+        attempt_id, tenant_id, run_id, step_run_id, step_id, attempt_number, status, metadata_json, started_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
 WORKFLOWS_POSTGRES_SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflows (
     id SERIAL PRIMARY KEY,
@@ -536,8 +543,35 @@ class WorkflowRun:
     validation_mode: str | None = "block"
 
 
+@dataclass(frozen=True)
+class WorkflowSubmissionReservation:
+    """A recoverable quota operation and its current scheduler-handoff owner."""
+
+    tenant_id: str
+    user_id: str
+    run_id: str
+    created_at: datetime
+    owner_token: str
+    published: WorkflowRun | None = None
+
+
+_WORKFLOW_SUBMISSION_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS workflow_submission_reservations (
+        tenant_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        run_id TEXT NOT NULL PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        owner_token TEXT NOT NULL,
+        lease_until TEXT NOT NULL,
+        CONSTRAINT ux_workflow_submission_scope UNIQUE (tenant_id, user_id, idempotency_key)
+    )
+"""
+
+
 class WorkflowsDatabase:
-    _CURRENT_SCHEMA_VERSION = 10
+    _CURRENT_SCHEMA_VERSION = 11
+    SUBMISSION_LEASE_SECONDS = 30
     """Workflow persistence adapter supporting SQLite and DatabaseBackend instances."""
 
     def __init__(
@@ -751,6 +785,13 @@ class WorkflowsDatabase:
                 connection=conn,
             ).scalar:
                 raise WorkflowsSchemaError("Workflows runtime migration-version authority is unsafe")
+            if not self.backend.execute(
+                "SELECT relrowsecurity AND relforcerowsecurity AND EXISTS "
+                "(SELECT 1 FROM pg_policy WHERE polrelid = c.oid AND polname = 'submission_owner') "
+                "FROM pg_class c WHERE oid = to_regclass('public.workflow_submission_reservations')",
+                connection=conn,
+            ).scalar:
+                raise WorkflowsSchemaError("Workflow submission isolation requires owner migration")
             for query in (
                 "SELECT id,tenant_id,name,version,owner_id,visibility,description,tags,definition_json,"
                 "created_at,updated_at,is_active FROM public.workflows LIMIT 0",
@@ -758,6 +799,8 @@ class WorkflowsDatabase:
                 "duration_ms,created_at,started_at,ended_at,definition_version,definition_snapshot_json,"
                 "idempotency_key,session_id,validation_mode,metadata_json,tokens_input,tokens_output,cost_usd,"
                 "cancel_requested FROM public.workflow_runs LIMIT 0",
+                "SELECT tenant_id,user_id,idempotency_key,run_id,created_at,owner_token,lease_until "
+                "FROM public.workflow_submission_reservations LIMIT 0",
                 "SELECT step_run_id,tenant_id,run_id,step_id,name,type,status,attempt,started_at,ended_at,"
                 "inputs_json,outputs_json,error,decision,assigned_to,approved_by,approved_at,review_comment,"
                 "locked_by,locked_at,lock_expires_at,heartbeat_at,pid,pgid,workdir,stdout_path,stderr_path "
@@ -793,6 +836,7 @@ class WorkflowsDatabase:
                 ).rows
             }
             required = {
+                "ux_workflow_submission_scope": "workflow_submission_reservations",
                 "idx_workflows_owner": "workflows",
                 "idx_runs_status": "workflow_runs",
                 "idx_runs_idempotency_lookup": "workflow_runs",
@@ -818,6 +862,7 @@ class WorkflowsDatabase:
                 ):
                     raise WorkflowsSchemaError("Workflows indexes require owner migration")
             for name, keys in (
+                ("ux_workflow_submission_scope", ("tenant_id", "user_id", "idempotency_key")),
                 ("ux_events_run_seq", ("run_id", "event_seq")),
                 ("ux_workflow_research_wait_run_step", ("workflow_run_id", "step_id")),
             ):
@@ -951,6 +996,7 @@ class WorkflowsDatabase:
             8: self._backend_migrate_to_v8,
             9: self._backend_migrate_to_v9,
             10: self._backend_migrate_to_v10,
+            11: self._backend_migrate_to_v11,
         }
 
     def _backend_migrate_to_v1(self, conn) -> None:
@@ -1337,6 +1383,34 @@ class WorkflowsDatabase:
             "ALTER TABLE workflow_webhook_dlq ADD COLUMN IF NOT EXISTS lease_token TEXT", connection=conn,
         )
 
+    def _backend_migrate_to_v11(self, conn) -> None:
+        self._execute_backend(_WORKFLOW_SUBMISSION_SCHEMA, connection=conn)
+        self._execute_backend("ALTER TABLE workflow_submission_reservations ENABLE ROW LEVEL SECURITY", connection=conn)
+        self._execute_backend("ALTER TABLE workflow_submission_reservations FORCE ROW LEVEL SECURITY", connection=conn)
+        self._execute_backend(
+            "DROP POLICY IF EXISTS submission_owner ON workflow_submission_reservations", connection=conn
+        )
+        self._execute_backend(
+            "DROP POLICY IF EXISTS submission_restore ON workflow_submission_reservations", connection=conn
+        )
+        self._execute_backend(
+            """
+            CREATE POLICY submission_owner ON workflow_submission_reservations
+            USING (tenant_id = current_setting('app.workflow_tenant', true)
+                   AND user_id = current_setting('app.workflow_user', true))
+        """,
+            connection=conn,
+        )
+        # The owner-only full-database restore replaces rows across all owners
+        # in one transaction. Ordinary serving roles are outside this policy.
+        self._execute_backend(
+            """
+            CREATE POLICY submission_restore ON workflow_submission_reservations TO CURRENT_USER
+            USING (current_setting('app.workflow_restore', true) = 'on')
+        """,
+            connection=conn,
+        )
+
     def _initialize_schema_backend(self, connection: Any | None = None) -> None:
         """Initialize the schema inside the caller's transaction when one is supplied."""
         if not self.backend:
@@ -1523,6 +1597,11 @@ class WorkflowsDatabase:
                     self._conn.execute("ALTER TABLE workflow_webhook_dlq ADD COLUMN lease_token TEXT")
                 self._conn.execute("UPDATE workflow_schema_version SET version = 10 WHERE version < 10")
             applied_version = 10
+        if applied_version < 11 <= target_version:
+            with self._conn:
+                self._conn.execute(_WORKFLOW_SUBMISSION_SCHEMA)
+                self._conn.execute("UPDATE workflow_schema_version SET version = 11 WHERE version < 11")
+            applied_version = 11
         return applied_version
 
     def _sqlite_migrate_to_v9(self) -> None:
@@ -2038,7 +2117,9 @@ class WorkflowsDatabase:
         session_id: str | None = None,
         validation_mode: str = "block",
         metadata: dict[str, Any] | None = None,
-    ) -> None:
+        *,
+        reservation: WorkflowSubmissionReservation | None = None,
+    ) -> bool | None:
         metadata_json = json.dumps(metadata or {})
         params = (
             run_id,
@@ -2046,7 +2127,7 @@ class WorkflowsDatabase:
             workflow_id,
             user_id,
             json.dumps(inputs or {}),
-            _utcnow_iso(),
+            reservation.created_at.isoformat() if reservation else _utcnow_iso(),
             definition_version,
             json.dumps(definition_snapshot) if definition_snapshot else None,
             idempotency_key,
@@ -2063,10 +2144,25 @@ class WorkflowsDatabase:
             ) VALUES (?, ?, ?, 'queued', NULL, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
         """
 
+        if reservation is not None:
+            # A tentative quota receipt is private. Only its current owner can
+            # exchange it for a public run and the right to dispatch.
+            claim = """
+                UPDATE workflow_submission_reservations SET lease_until = ?
+                WHERE run_id = ? AND owner_token = ? AND tenant_id = ? AND user_id = ? AND idempotency_key = ?
+                RETURNING run_id
+            """
+            deadline = (datetime.now(timezone.utc) + timedelta(seconds=self.SUBMISSION_LEASE_SECONDS)).isoformat()
+            with self._submission_transaction(tenant_id, user_id) as execute:
+                if not execute(claim, (deadline, run_id, reservation.owner_token, tenant_id, user_id, idempotency_key)):
+                    return False
+                execute(query, params)
+            return True
+
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
                 self._execute_backend(query, params, connection=conn)
-            return
+            return None
 
         with self._sqlite_conn_guard(self._conn):
             try:
@@ -2330,16 +2426,24 @@ class WorkflowsDatabase:
             if connection is None:
                 with self.backend.transaction() as conn:  # type: ignore[union-attr]
                     self._execute_backend(query, params, connection=conn)
+                    if status == "cancelled":
+                        self._cancel_research_waits(run_id, conn)
             else:
                 self._execute_backend(query, params, connection=connection)
+                if status == "cancelled":
+                    self._cancel_research_waits(run_id, connection)
         else:
             with self._sqlite_conn_guard(self._conn):
                 try:
                     self._conn.execute(query, params)
+                    if status == "cancelled":
+                        self._cancel_research_waits(run_id, self._conn)
                     self._conn.commit()
                 except sqlite3.OperationalError as e:
                     if "locked" in str(e).lower():
                         self._sqlite_retry_execute(query, params)
+                        if status == "cancelled":
+                            self._cancel_research_waits(run_id, self._conn)
                         self._sqlite_retry_commit()
                     else:
                         raise
@@ -2881,23 +2985,18 @@ class WorkflowsDatabase:
             json.dumps(metadata or {}),
             _utcnow_iso(),
         )
-        query = """
-            INSERT INTO workflow_step_attempts(
-                attempt_id, tenant_id, run_id, step_run_id, step_id, attempt_number, status, metadata_json, started_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
 
         if self._using_backend():
             with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend(query, params, connection=conn)
+                self._execute_backend(_INSERT_STEP_ATTEMPT, params, connection=conn)
             return attempt_id
 
         try:
-            self._conn.execute(query, params)
+            self._conn.execute(_INSERT_STEP_ATTEMPT, params)
             self._conn.commit()
         except sqlite3.OperationalError as e:
             if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
+                self._sqlite_retry_execute(_INSERT_STEP_ATTEMPT, params)
                 self._sqlite_retry_commit()
             else:
                 raise
@@ -3124,27 +3223,144 @@ class WorkflowsDatabase:
             total_cost if have_cost else None,
         )
 
-    def get_run_by_idempotency(self, tenant_id: str, user_id: str, idempotency_key: str) -> WorkflowRun | None:
-        ttl_hours = _workflows_idempotency_ttl_hours()
-        try:
-            from datetime import timedelta
-            cutoff = datetime.utcnow().replace(tzinfo=timezone.utc) - timedelta(hours=ttl_hours)
-            cutoff_iso = cutoff.isoformat()
-        except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-            cutoff_iso = None
-        params = (tenant_id, user_id, idempotency_key)
-        query = "SELECT * FROM workflow_runs WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ?"
-        if cutoff_iso:
-            query += " AND created_at >= ?"
-            params = (*params, cutoff_iso)
-        query += " ORDER BY created_at DESC, run_id DESC LIMIT 1"
+    @contextlib.contextmanager
+    def _submission_transaction(
+        self,
+        tenant_id: str,
+        user_id: str,
+    ) -> Iterator[Callable[[str, tuple], dict[str, Any] | sqlite3.Row | None]]:
+        """Serialize short reservation writes independently of quota I/O."""
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                result = self._execute_backend(query, params, connection=conn)
-            row = self._row_from_result(result)
-            return WorkflowRun(**row.to_dict()) if row else None
+            with self.backend.transaction() as conn:
 
-        row = self._conn.cursor().execute(query, params).fetchone()
+                def execute(query, params):
+                    return self._execute_backend(query, params, connection=conn).first
+
+                execute(
+                    "SELECT set_config('app.workflow_tenant', ?, true), set_config('app.workflow_user', ?, true)",
+                    (tenant_id, user_id),
+                )
+                yield execute
+            return
+
+        # The primary handle is shared with other workflow writers, some of
+        # which commit independently. Give this transaction its own connection.
+        private = self.db_path != ":memory:"
+        manager = contextlib.closing(sqlite3.connect(self.db_path)) if private else self._sqlite_conn_guard(self._conn)
+        with manager as independent:
+            conn = independent if private else self._conn
+            conn.row_factory = sqlite3.Row
+            conn.create_function("workflow_utc", 1, _sqlite_workflow_utc, deterministic=True)
+            with conn:
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("BEGIN IMMEDIATE")
+                yield lambda query, params: conn.execute(query, params).fetchone()
+
+    def reserve_submission(
+        self,
+        tenant_id: str,
+        user_id: str,
+        idempotency_key: str,
+    ) -> WorkflowRun | WorkflowSubmissionReservation | None:
+        """Find a live run, claim admission, or let the caller wait for its peer."""
+        now = datetime.now(timezone.utc)
+        scope = (tenant_id, user_id, idempotency_key)
+        cutoff = (now - timedelta(hours=_workflows_idempotency_ttl_hours())).isoformat()
+        # The upsert locks this scope even across independent PostgreSQL workers.
+        # After waiting on an earlier publisher the following SELECT has a fresh
+        # snapshot, covering both new runs and pre-migration historical rows.
+        token = str(uuid4())
+        until = (now + timedelta(seconds=self.SUBMISSION_LEASE_SECONDS)).isoformat()
+        claim = """
+            INSERT INTO workflow_submission_reservations
+                (tenant_id,user_id,idempotency_key,run_id,created_at,owner_token,lease_until)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (tenant_id,user_id,idempotency_key) DO UPDATE SET
+                owner_token = excluded.owner_token, lease_until = excluded.lease_until
+            WHERE workflow_submission_reservations.lease_until <= ?
+            RETURNING run_id,created_at
+        """
+        query = self._live_submission_query()
+        with self._submission_transaction(tenant_id, user_id) as execute:
+            existing = execute(query, (*scope, cutoff))
+            if existing and not execute(
+                "SELECT 1 FROM workflow_submission_reservations WHERE run_id = ?",
+                (existing["run_id"],),
+            ):
+                return WorkflowRun(**dict(existing))
+            execute(
+                "DELETE FROM workflow_submission_reservations WHERE tenant_id = ? AND user_id = ? "
+                "AND created_at < ? AND lease_until <= ?",
+                (tenant_id, user_id, cutoff, now.isoformat()),
+            )
+            row = execute(claim, (*scope, str(uuid4()), now.isoformat(), token, until, now.isoformat()))
+            if row is None:
+                return None
+            existing = execute(query, (*scope, cutoff))
+            run = WorkflowRun(**dict(existing)) if existing else None
+            receipt = WorkflowSubmissionReservation(
+                tenant_id,
+                user_id,
+                row["run_id"],
+                datetime.fromisoformat(row["created_at"]),
+                token,
+                run,
+            )
+            if run and (run.run_id != receipt.run_id or run.status != "queued"):
+                execute(
+                    "DELETE FROM workflow_submission_reservations WHERE run_id = ? AND owner_token = ?",
+                    (receipt.run_id, token),
+                )
+                return run
+            return receipt
+
+    def renew_submission(self, reservation: WorkflowSubmissionReservation) -> bool:
+        """Keep a live admission or scheduler call from being taken over."""
+        deadline = (datetime.now(timezone.utc) + timedelta(seconds=self.SUBMISSION_LEASE_SECONDS)).isoformat()
+        with self._submission_transaction(reservation.tenant_id, reservation.user_id) as execute:
+            return bool(
+                execute(
+                    "UPDATE workflow_submission_reservations SET lease_until = ? "
+                    "WHERE run_id = ? AND owner_token = ? RETURNING run_id",
+                    (deadline, reservation.run_id, reservation.owner_token),
+                )
+            )
+
+    def release_submission(self, reservation: WorkflowSubmissionReservation, *, finished: bool) -> bool:
+        """Retire a handled receipt or allow immediate recovery of uncertain work."""
+        with self._submission_transaction(reservation.tenant_id, reservation.user_id) as execute:
+            if finished:
+                query = (
+                    "DELETE FROM workflow_submission_reservations WHERE run_id = ? AND owner_token = ? RETURNING run_id"
+                )
+            else:
+                query = (
+                    "UPDATE workflow_submission_reservations SET lease_until = '' "
+                    "WHERE run_id = ? AND owner_token = ? RETURNING run_id"
+                )
+            return bool(execute(query, (reservation.run_id, reservation.owner_token)))
+
+    _LIVE_SUBMISSION_QUERY = """
+        SELECT * FROM workflow_runs
+        WHERE tenant_id = ? AND user_id = ? AND idempotency_key = ? AND created_at >= ?
+        ORDER BY created_at DESC, run_id DESC LIMIT 1
+    """
+
+    def _live_submission_query(self) -> str:
+        if self._using_backend():
+            return self._LIVE_SUBMISSION_QUERY
+        # Some historical SQLite producers used a space or a local UTC offset.
+        return self._LIVE_SUBMISSION_QUERY.replace("created_at", "workflow_utc(created_at)")
+
+    def get_run_by_idempotency(self, tenant_id: str, user_id: str, idempotency_key: str) -> WorkflowRun | None:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=_workflows_idempotency_ttl_hours())
+        params = (tenant_id, user_id, idempotency_key, cutoff.isoformat())
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+                row = self._execute_backend(self._live_submission_query(), params, connection=conn).first
+        else:
+            with self._sqlite_conn_guard(self._conn):
+                row = self._conn.execute(self._live_submission_query(), params).fetchone()
         return WorkflowRun(**dict(row)) if row else None
 
     def update_step_lock_and_heartbeat(
@@ -3359,6 +3575,8 @@ class WorkflowsDatabase:
                 updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(workflow_run_id, step_id) DO UPDATE SET
+                wait_id = excluded.wait_id,
+                resumed_at = NULL,
                 research_run_id = excluded.research_run_id,
                 checkpoint_id = excluded.checkpoint_id,
                 checkpoint_type = excluded.checkpoint_type,
@@ -3368,20 +3586,34 @@ class WorkflowsDatabase:
                 updated_at = excluded.updated_at
         """
 
-        if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend(query, params, connection=conn)
-            return
-
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+        with self._research_wait_transaction() as execute:
+            run = execute(
+                self._lock_research_wait_row(
+                    "SELECT status, cancel_requested FROM workflow_runs WHERE run_id=? AND tenant_id=?"
+                ),
+                (workflow_run_id, tenant_id),
+            ).fetchone()
+            if not run or run["status"] == "cancelled" or run["cancel_requested"]:
+                return
+            previous = execute(
+                self._lock_research_wait_row(
+                    "SELECT * FROM workflow_research_waits WHERE workflow_run_id=? AND step_id=?"
+                ),
+                (workflow_run_id, step_id),
+            ).fetchone()
+            if previous and previous["wait_status"] in {"resuming", "resumed"}:
+                if (previous["wait_id"], previous["research_run_id"], previous["checkpoint_id"]) == (
+                    wait_id,
+                    research_run_id,
+                    checkpoint_id,
+                ) and wait_status == "waiting":
+                    return
+                execute(
+                    "UPDATE workflow_step_runs SET status='cancelled', ended_at=? "
+                    "WHERE tenant_id=? AND run_id=? AND step_id=? AND status='queued' AND locked_by=?",
+                    (now, tenant_id, workflow_run_id, step_id, previous["wait_id"]),
+                )
+            execute(query, params)
 
     def get_research_wait_link(self, *, workflow_run_id: str, step_id: str) -> dict[str, Any] | None:
         query = """
@@ -3403,127 +3635,267 @@ class WorkflowsDatabase:
         finally:
             self._release_sqlite(conn)
 
+    def _lock_research_wait_row(self, query: str) -> str:
+        """SQLite already holds its write lock for the whole research wait transaction."""
+        if self._using_backend():
+            query += " FOR UPDATE"
+        return query
+
+    @contextlib.contextmanager
+    def _research_wait_transaction(self):
+        """Use a single checkout for the wait, its run and its continuation step."""
+        if self._using_backend():
+            with self.backend.transaction() as conn:
+
+                def execute(query, params=()):
+                    return WorkflowsBackendCursorAdapter(self._execute_backend(query, params, connection=conn))
+
+                yield execute
+        else:
+            with self._sqlite_conn_guard(self._conn), self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                yield self._conn.execute
+
     def claim_research_waits_for_resume(
         self,
         *,
         research_run_id: str,
         checkpoint_id: str,
+        owner_user_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        now = _utcnow_iso()
-        select_query = """
-            SELECT * FROM workflow_research_waits
+        """Record an authorized notification once. Resuming links are durable pending work."""
+        query = """
+            UPDATE workflow_research_waits SET wait_status = 'resuming', updated_at = ?
             WHERE research_run_id = ? AND checkpoint_id = ? AND wait_status = 'waiting'
-            ORDER BY created_at ASC
-        """
-        update_query = """
-            UPDATE workflow_research_waits
-            SET wait_status = 'resuming', updated_at = ?
-            WHERE wait_id = ? AND wait_status = 'waiting'
-        """
-        params = (str(research_run_id), str(checkpoint_id))
+              AND EXISTS (SELECT 1 FROM workflow_runs r WHERE r.run_id = workflow_research_waits.workflow_run_id
+                AND r.tenant_id = workflow_research_waits.tenant_id AND NOT r.cancel_requested
+                AND r.status <> 'cancelled' """
+        params = (_utcnow_iso(), research_run_id, checkpoint_id)
+        if owner_user_id is not None:
+            query += " AND r.user_id = ?"
+            params += (owner_user_id,)
+        if tenant_id is not None:
+            query += " AND r.tenant_id = ?"
+            params += (tenant_id,)
+        with self._research_wait_transaction() as execute:
+            return [self._row_to_dict(row) for row in execute(query + ") RETURNING *", params).fetchall()]
 
-        if self._using_backend():
-            claimed: list[dict[str, Any]] = []
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                result = self._execute_backend(select_query, params, connection=conn)
-                rows = self._rows_from_result(result)
-                for row in rows:
-                    wait_row = row.to_dict()
-                    update_result = self._execute_backend(
-                        update_query,
-                        (now, wait_row["wait_id"]),
-                        connection=conn,
-                    )
-                    if update_result.rowcount:
-                        wait_row["wait_status"] = "resuming"
-                        wait_row["updated_at"] = now
-                        claimed.append(wait_row)
-            return claimed
-
-        conn = self._acquire_sqlite()
-        try:
-            cur = conn.cursor()
-            rows = [dict(row) for row in cur.execute(select_query, params).fetchall()]
-            claimed: list[dict[str, Any]] = []
-            for row in rows:
-                cur.execute(update_query, (now, row["wait_id"]))
-                if cur.rowcount:
-                    row["wait_status"] = "resuming"
-                    row["updated_at"] = now
-                    claimed.append(row)
-            conn.commit()
-            return claimed
-        finally:
-            self._release_sqlite(conn)
-
-    def mark_research_wait_resumed(self, *, wait_id: str) -> None:
-        now = _utcnow_iso()
+    def list_pending_research_waits(
+        self,
+        *,
+        research_run_id: str | None = None,
+        checkpoint_id: str | None = None,
+        owner_user_id: str | None = None,
+        tenant_id: str | None = None,
+        limit: int = 50,
+        after_wait_id: str | None = None,
+        include_waiting: bool = False,
+    ) -> list[dict[str, Any]]:
         query = """
-            UPDATE workflow_research_waits
-            SET wait_status = 'resumed', resumed_at = ?, updated_at = ?
-            WHERE wait_id = ?
+            SELECT w.*, r.user_id AS owner_user_id FROM workflow_research_waits w
+            JOIN workflow_runs r ON r.run_id = w.workflow_run_id AND r.tenant_id = w.tenant_id
+            JOIN workflow_step_runs s ON s.step_run_id = (
+                SELECT step_run_id FROM workflow_step_runs WHERE run_id = w.workflow_run_id AND step_id = w.step_id
+                ORDER BY started_at DESC, step_run_id DESC LIMIT 1)
+            WHERE (w.wait_status = 'resuming' OR (w.wait_status = 'waiting' AND ?))
+              AND r.status = 'waiting_human' AND NOT r.cancel_requested
+              AND s.tenant_id = w.tenant_id
+              AND (s.status = 'waiting_human' OR (s.status = 'queued' AND s.locked_by = w.wait_id))
         """
-        params = (now, now, str(wait_id))
+        params: tuple = (include_waiting,)
+        if research_run_id is not None:
+            query += " AND w.research_run_id = ? AND w.checkpoint_id = ?"
+            params += (research_run_id, checkpoint_id)
+        if owner_user_id is not None:
+            query += " AND r.user_id = ?"
+            params += (owner_user_id,)
+        if tenant_id is not None:
+            query += " AND w.tenant_id = ?"
+            params += (tenant_id,)
+        if after_wait_id is not None:
+            query += " AND w.wait_id > ?"
+            params += (after_wait_id,)
+        query += " ORDER BY w.wait_id LIMIT ?"
+        params += (max(0, limit),)
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend(query, params, connection=conn)
-            return
+            rows = self._rows_from_result(self._execute_backend(query, params))
+        else:
+            with self._sqlite_conn_guard(self._conn):
+                rows = self._conn.execute(query, params).fetchall()
+        return [self._row_to_dict(row) for row in rows]
 
+    def _research_wait_step(self, execute, link, *, allow_waiting=False):
+        """Lock in run-then-link order before checking the authoritative current step."""
+        run = execute(
+            self._lock_research_wait_row(
+                "SELECT user_id FROM workflow_runs WHERE run_id=? AND tenant_id=? "
+                "AND status='waiting_human' AND NOT cancel_requested"
+            ),
+            (link["workflow_run_id"], link["tenant_id"]),
+        ).fetchone()
+        if not run or ("owner_user_id" in link and run["user_id"] != link["owner_user_id"]):
+            return None
+        match = execute(
+            self._lock_research_wait_row(
+                "SELECT wait_id FROM workflow_research_waits WHERE wait_id=? AND tenant_id=? "
+                "AND workflow_run_id=? AND step_id=? AND research_run_id=? AND checkpoint_id=? "
+                "AND updated_at=? AND (wait_status='resuming' OR (wait_status='waiting' AND ?))"
+            ),
+            tuple(
+                link[k]
+                for k in (
+                    "wait_id",
+                    "tenant_id",
+                    "workflow_run_id",
+                    "step_id",
+                    "research_run_id",
+                    "checkpoint_id",
+                    "updated_at",
+                )
+            )
+            + (allow_waiting,),
+        ).fetchone()
+        if not match:
+            return None
+        step = execute(
+            self._lock_research_wait_row(
+                "SELECT * FROM workflow_step_runs WHERE tenant_id=? AND run_id=? AND step_id=? "
+                "ORDER BY started_at DESC, step_run_id DESC LIMIT 1"
+            ),
+            (link["tenant_id"], link["workflow_run_id"], link["step_id"]),
+        ).fetchone()
+        if not step or step["status"] != "waiting_human" or step["step_run_id"] == link["wait_id"]:
+            return step
+        # New links name their parked step. Historical links have independent IDs.
+        parked = execute(
+            "SELECT step_run_id FROM workflow_step_runs WHERE step_run_id=? AND tenant_id=? AND run_id=? AND step_id=?",
+            (link["wait_id"], link["tenant_id"], link["workflow_run_id"], link["step_id"]),
+        ).fetchone()
+        if parked:
+            return None
+        outputs = step["outputs_json"] or "{}"
         try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+            outputs = json.loads(outputs) if isinstance(outputs, str) else outputs
+        except ValueError:
+            return None
+        if not isinstance(outputs, dict):
+            return None
+        for name, expected in (
+            ("reason", "research_checkpoint"),
+            ("run_id", link["research_run_id"]),
+            ("research_checkpoint_id", link["checkpoint_id"]),
+        ):
+            if outputs.get(name) and outputs[name] != expected:
+                return None
+        return step
 
-    def reset_research_wait_for_retry(self, *, wait_id: str) -> None:
-        now = _utcnow_iso()
-        query = """
-            UPDATE workflow_research_waits
-            SET wait_status = 'waiting', updated_at = ?
-            WHERE wait_id = ? AND wait_status = 'resuming'
-        """
-        params = (now, str(wait_id))
-        if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend(query, params, connection=conn)
-            return
+    def reserve_research_wait_step(self, link: dict[str, Any], *, source_approved: bool = False) -> str | None:
+        """Persist the continuation before spawning it. A new process can deliver the same queued step."""
+        with self._research_wait_transaction() as execute:
+            step = self._research_wait_step(execute, link, allow_waiting=source_approved)
+            if step is None:
+                return None
+            if source_approved and link["wait_status"] == "waiting":
+                execute("UPDATE workflow_research_waits SET wait_status='resuming' WHERE wait_id=?", (link["wait_id"],))
+            if step["status"] == "queued" and step["locked_by"] == link["wait_id"]:
+                return step["step_run_id"]
+            if step["status"] != "waiting_human":
+                return None
+            step_run_id = uuid4().hex
+            execute(
+                """
+                INSERT INTO workflow_step_runs
+                    (step_run_id,tenant_id,run_id,step_id,name,type,status,started_at,inputs_json,assigned_to,locked_by)
+                VALUES (?,?,?,?,?,?,'queued',?,?,?,?)
+            """,
+                (
+                    step_run_id,
+                    step["tenant_id"],
+                    step["run_id"],
+                    step["step_id"],
+                    step["name"],
+                    step["type"],
+                    _utcnow_iso(),
+                    step["inputs_json"],
+                    step["assigned_to"],
+                    link["wait_id"],
+                ),
+            )
+            return step_run_id
 
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
+    def start_reserved_research_wait_step(
+        self,
+        link: dict[str, Any],
+        step_run_id: str,
+        *,
+        attempt_metadata: dict | None = None,
+    ) -> str | None:
+        """Transfer one exact queued reservation to the engine, acknowledging its link atomically."""
+        with self._research_wait_transaction() as execute:
+            step = self._research_wait_step(execute, link)
+            if (
+                step is None
+                or step["step_run_id"] != step_run_id
+                or step["status"] != "queued"
+                or step["locked_by"] != link["wait_id"]
+            ):
+                return None
+            now = _utcnow_iso()
+            execute(
+                "UPDATE workflow_step_runs SET status='running', attempt=1, locked_by='engine', heartbeat_at=? "
+                "WHERE step_run_id=?",
+                (now, step_run_id),
+            )
+            execute(
+                "UPDATE workflow_runs SET status='running', status_reason=NULL WHERE run_id=?",
+                (link["workflow_run_id"],),
+            )
+            execute(
+                "UPDATE workflow_research_waits SET wait_status='resumed', resumed_at=?, updated_at=? WHERE wait_id=?",
+                (now, now, link["wait_id"]),
+            )
+            attempt_id = str(uuid4())
+            execute(
+                _INSERT_STEP_ATTEMPT,
+                (
+                    attempt_id,
+                    link["tenant_id"],
+                    link["workflow_run_id"],
+                    step_run_id,
+                    link["step_id"],
+                    1,
+                    "running",
+                    json.dumps(attempt_metadata or {}),
+                    now,
+                ),
+            )
+            return attempt_id
+
+    def _cancel_research_waits(self, run_id: str, conn) -> None:
+        statements = (
+            "UPDATE workflow_step_runs SET status='cancelled', ended_at=? WHERE run_id=? AND status='queued' "
+            "AND EXISTS (SELECT 1 FROM workflow_research_waits w WHERE w.wait_id=workflow_step_runs.locked_by "
+            "AND w.workflow_run_id=workflow_step_runs.run_id AND w.step_id=workflow_step_runs.step_id)",
+            "UPDATE workflow_research_waits SET wait_status='cancelled', updated_at=? "
+            "WHERE workflow_run_id=? AND wait_status IN ('waiting','resuming')",
+        )
+        for query in statements:
+            if self._using_backend():
+                self._execute_backend(query, (_utcnow_iso(), run_id), connection=conn)
             else:
-                raise
+                conn.execute(query, (_utcnow_iso(), run_id))
 
     def cancel_research_wait_links_for_run(self, *, workflow_run_id: str) -> None:
-        now = _utcnow_iso()
-        query = """
-            UPDATE workflow_research_waits
-            SET wait_status = 'cancelled', updated_at = ?
-            WHERE workflow_run_id = ? AND wait_status IN ('waiting', 'resuming')
-        """
-        params = (now, str(workflow_run_id))
         if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
-                self._execute_backend(query, params, connection=conn)
-            return
-
-        try:
-            self._conn.execute(query, params)
-            self._conn.commit()
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e).lower():
-                self._sqlite_retry_execute(query, params)
-                self._sqlite_retry_commit()
-            else:
-                raise
+            with self.backend.transaction() as conn:
+                self._execute_backend(
+                    "SELECT run_id FROM workflow_runs WHERE run_id=? FOR UPDATE", (workflow_run_id,), connection=conn
+                )
+                self._cancel_research_waits(workflow_run_id, conn)
+        else:
+            with self._sqlite_conn_guard(self._conn), self._conn:
+                self._cancel_research_waits(workflow_run_id, self._conn)
 
     @staticmethod
     def artifact_retention_cutoff(retention_days: int, now: datetime | None = None) -> str:

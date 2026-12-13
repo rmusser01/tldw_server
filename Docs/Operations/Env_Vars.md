@@ -42,6 +42,8 @@ Note: Secrets should be set via environment or `.env`. `config.txt` is supported
 
 Operational notes:
 - For multi-worker deployments, prefer `CIRCUIT_BREAKER_REGISTRY_MODE=persistent`.
+- In persistent mode, `half_open_calls` counts unexpired probe leases across workers. A replacement worker can continue a partially completed recovery once a slot is available. The admin listing reads source membership, recovery state and active leases in one registry snapshot.
+- A probe that finishes after its lease expires still returns its provider result or error to the caller. Only a result recorded while its lease is live can count toward the shared recovery threshold or reopen the breaker.
 - If `CIRCUIT_BREAKER_PERSIST_MAX_RETRIES` is too low under heavy write contention, `circuit_breaker_persist_conflicts_total` may spike and stale local mutations can be dropped after retry exhaustion.
 - If `CIRCUIT_BREAKER_HALF_OPEN_LEASE_TTL_SECONDS` is too high, abandoned probe slots take longer to self-heal; if too low, long-running probes can lose their lease before completion.
 

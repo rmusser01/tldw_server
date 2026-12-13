@@ -1,5 +1,7 @@
 import { loadServicePromptSnapshot } from "@/services/service-prompts"
 import React from "react"
+import { SafeRouterLink as Link } from "../SafeRouterLink"
+import { useVirtualizer } from "@tanstack/react-virtual"
 import { useTranslation } from "react-i18next"
 import {
   Plus,
@@ -18,8 +20,14 @@ import {
   ListFilter,
   ClipboardCheck,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Download,
+  Microscope
 } from "lucide-react"
+import {
+  buildWorkspaceBibtex,
+  createWorkspaceBibtexFilename
+} from "../workspace-header.utils"
 import {
   Input,
   Checkbox,
@@ -456,6 +464,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   // Store state
   const workspaceId = useWorkspaceStore((s) => s.workspaceId) || "local"
   const sources = useWorkspaceStore((s) => s.sources)
+  const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
   const sourceFolders = useWorkspaceStore((s) => s.sourceFolders) || []
   const sourceFolderMemberships = useWorkspaceStore(
@@ -504,9 +513,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   const [highlightedSourceId, setHighlightedSourceId] = React.useState<
     string | null
   >(null)
-  const [sourceListScrollTop, setSourceListScrollTop] = React.useState(0)
-  const [sourceListViewportHeight, setSourceListViewportHeight] =
-    React.useState(420)
   const [confirmingRemovalSourceId, setConfirmingRemovalSourceId] =
     React.useState<string | null>(null)
   const [editingFolderId, setEditingFolderId] = React.useState<string | null>(null)
@@ -547,15 +553,41 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     async (url: string) => {
       const trimmed = url.trim()
       if (!trimmed) return
+      let parsedUrl: URL
       try {
-        new URL(trimmed)
+        parsedUrl = new URL(trimmed)
       } catch {
         return // Not a valid URL — ignore
       }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        messageApi.warning(
+          t("playground:sources.quickUrlHttpOnly", "Only http:// and https:// URLs can be ingested.")
+        )
+        return
+      }
+      const normalizedUrl = parsedUrl.toString()
+      if (sources.some((src) => src.url === normalizedUrl)) {
+        messageApi.info(
+          t("playground:sources.quickUrlDuplicate", "This URL is already in your workspace.")
+        )
+        setQuickUrlValue("")
+        return
+      }
+
+      const inferredType: WorkspaceSourceType =
+        /youtube\.com|youtu\.be|vimeo\.com/i.test(parsedUrl.hostname)
+          ? "video"
+          : /\.pdf(\?|$)/i.test(parsedUrl.pathname)
+            ? "pdf"
+            : "website"
 
       setQuickUrlLoading(true)
       try {
-        const response = await tldwClient.addMedia(trimmed)
+        const response = await tldwClient.addMedia(normalizedUrl, {
+          perform_chunking: "true",
+          generate_embeddings: "true",
+          embedding_dispatch_mode: "background"
+        })
         const root = response as Record<string, unknown>
         const candidates: Array<Record<string, unknown>> = []
         if (Array.isArray(root.results)) {
@@ -576,13 +608,18 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           const title =
             typeof candidate.title === "string" && candidate.title.trim()
               ? candidate.title
-              : trimmed
+              : normalizedUrl
+          if (workspaceTag && typeof tldwClient.updateMediaKeywords === "function") {
+            void tldwClient
+              .updateMediaKeywords(mediaId, { keywords: [workspaceTag], mode: "add" })
+              .catch(() => undefined)
+          }
           addSource({
             mediaId,
             title,
-            type: "website" as WorkspaceSourceType,
+            type: inferredType,
             status: "processing",
-            url: trimmed
+            url: normalizedUrl
           })
           setQuickUrlValue("")
           messageApi.success(
@@ -601,7 +638,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         setQuickUrlLoading(false)
       }
     },
-    [addSource, messageApi, t]
+    [addSource, messageApi, sources, t, workspaceTag]
   )
 
   const organizationIndex = React.useMemo(
@@ -709,25 +746,22 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
 
   const useVirtualizedSources =
     filteredSources.length > SOURCE_VIRTUALIZATION_THRESHOLD
-  const virtualStartIndex = useVirtualizedSources
-    ? Math.max(
-        0,
-        Math.floor(sourceListScrollTop / SOURCE_VIRTUAL_ROW_HEIGHT) -
-          SOURCE_VIRTUAL_OVERSCAN
-      )
-    : 0
-  const virtualEndIndex = useVirtualizedSources
-    ? Math.min(
-        filteredSources.length,
-        Math.ceil(
-          (sourceListScrollTop + sourceListViewportHeight) /
-            SOURCE_VIRTUAL_ROW_HEIGHT
-        ) + SOURCE_VIRTUAL_OVERSCAN
-      )
-    : filteredSources.length
-  const visibleSources = useVirtualizedSources
-    ? filteredSources.slice(virtualStartIndex, virtualEndIndex)
-    : filteredSources
+  const sourceRowVirtualizer = useVirtualizer({
+    count: useVirtualizedSources ? filteredSources.length : 0,
+    getScrollElement: () => sourceListContainerRef.current,
+    estimateSize: () => SOURCE_VIRTUAL_ROW_HEIGHT,
+    overscan: SOURCE_VIRTUAL_OVERSCAN,
+    initialRect: { width: 288, height: 420 },
+    getItemKey: (index) => filteredSources[index]?.id ?? index
+  })
+
+  const virtualRows = sourceRowVirtualizer.getVirtualItems()
+  // A newly opened pane may not have a measured viewport yet. Keep the
+  // requested row available for keyboard focus until measurement completes.
+  const focusId = sourceFocusTarget?.sourceId ?? highlightedSourceId
+  const pendingFocusIndex = virtualRows.length === 0 && focusId
+    ? filteredSources.findIndex((source) => source.id === focusId)
+    : -1
   const sourceFilterSummary = React.useMemo(
     () => buildSourceFilterSummary(sourceListViewState, t),
     [sourceListViewState, t]
@@ -1236,6 +1270,75 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     [editingFolderName, renameSourceFolder]
   )
 
+  const handleStartFolderRename = React.useCallback(
+    (folderId: string, currentName: string) => {
+      setEditingFolderId(folderId)
+      setEditingFolderName(currentName)
+    },
+    []
+  )
+
+  const handleDeleteFolder = React.useCallback(
+    (folderId: string, folderName: string) => {
+      Modal.confirm({
+        title: t("playground:sources.deleteFolderTitle", "Delete folder?"),
+        content: t(
+          "playground:sources.deleteFolderContent",
+          'Delete "{{name}}"? Sources inside will remain in your workspace.',
+          { name: folderName }
+        ),
+        okText: t("common:delete", "Delete"),
+        okButtonProps: { danger: true },
+        cancelText: t("common:cancel", "Cancel"),
+        onOk: () => {
+          const storeState = useWorkspaceStore.getState() as unknown as {
+            deleteSourceFolder?: (id: string) => void
+          }
+          if (typeof storeState.deleteSourceFolder === "function") {
+            storeState.deleteSourceFolder(folderId)
+          } else {
+            useWorkspaceStore.setState((prev) => ({
+              sourceFolders: (prev.sourceFolders || []).filter((f) => f.id !== folderId),
+              sourceFolderMemberships: (prev.sourceFolderMemberships || []).filter(
+                (m) => m.folderId !== folderId
+              ),
+              selectedSourceFolderIds: (prev.selectedSourceFolderIds || []).filter(
+                (id) => id !== folderId
+              ),
+              activeFolderId: prev.activeFolderId === folderId ? null : prev.activeFolderId
+            }))
+          }
+        }
+      })
+    },
+    [t]
+  )
+
+  const handleExportSelectionBibtex = React.useCallback(() => {
+    const targetSources =
+      effectiveSelectedSourceIds.size > 0
+        ? sources.filter((s) => effectiveSelectedSourceIds.has(s.id))
+        : sources
+    if (targetSources.length === 0) return
+    const bibtex = buildWorkspaceBibtex(targetSources, {
+      workspaceTag: workspaceTag || undefined
+    })
+    const blob = new Blob([bibtex], { type: "application/x-bibtex;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = createWorkspaceBibtexFilename(
+      useWorkspaceStore.getState().workspaceName || "workspace"
+    )
+    link.click()
+    URL.revokeObjectURL(url)
+    messageApi.success(
+      t("playground:sources.exportedBibtexCount", "Exported {{count}} BibTeX citation(s).", {
+        count: targetSources.length
+      })
+    )
+  }, [effectiveSelectedSourceIds, messageApi, sources, t, workspaceTag])
+
   const handleCancelFolderRename = React.useCallback(() => {
     setEditingFolderId(null)
     setEditingFolderName("")
@@ -1525,29 +1628,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   )
 
   React.useEffect(() => {
-    const container = sourceListContainerRef.current
-    if (!container) return
-
-    const syncViewportHeight = () => {
-      setSourceListViewportHeight(container.clientHeight || 420)
-    }
-
-    syncViewportHeight()
-
-    if (typeof ResizeObserver === "undefined") {
-      return
-    }
-
-    const observer = new ResizeObserver(() => {
-      syncViewportHeight()
-    })
-    observer.observe(container)
-    return () => {
-      observer.disconnect()
-    }
-  }, [filteredSources.length])
-
-  React.useEffect(() => {
     const targetSourceId = sourceFocusTarget?.sourceId
     if (!targetSourceId) return
 
@@ -1578,8 +1658,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
 
     const row = sourceItemRefs.current[targetSourceId]
     if (!row && useVirtualizedSources && sourceListContainerRef.current) {
-      sourceListContainerRef.current.scrollTop = index * SOURCE_VIRTUAL_ROW_HEIGHT
-      setSourceListScrollTop(sourceListContainerRef.current.scrollTop)
+      if (sourceListContainerRef.current.clientHeight > 0) {
+        sourceRowVirtualizer.scrollToIndex(index, { align: "center" })
+      }
       return
     }
 
@@ -1590,7 +1671,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   }, [
     activeFolderSourceIds, clearSourceFocusTarget, filteredSources, patchSourceListViewState,
     setActiveFolder, setSourceSearchQuery, sourceFocusTarget, sourceListViewState,
-    sourceSearchQuery, sources, useVirtualizedSources, virtualStartIndex
+    sourceSearchQuery, sources, useVirtualizedSources, sourceRowVirtualizer, virtualRows
   ])
 
   React.useEffect(() => {
@@ -1777,9 +1858,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (confirmingRemovalSourceId === source.id) return
-                handleClosePreview()
-                removeSourceWithUndo(source)
+                setConfirmingRemovalSourceId(source.id)
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
@@ -1789,7 +1868,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               }}
               data-testid={`remove-source-${source.id}`}
               className="rounded p-1 text-text-muted transition hover:bg-error/10 hover:text-error focus-visible:ring-2 focus-visible:ring-focus [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
-              aria-label={t("common:remove", "Remove")}
+              aria-label={confirmingRemovalSourceId === source.id
+                ? t("playground:sources.confirmRemoveTitle", "Remove source?")
+                : t("common:remove", "Remove")}
             >
               <svg
                 className="h-3.5 w-3.5"
@@ -1867,15 +1948,16 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ref={(element) => {
           sourceItemRefs.current[source.id] = element
         }}
-        style={useVirtualizedSources ? { height: SOURCE_VIRTUAL_ROW_HEIGHT } : undefined}
-        draggable={canReorder}
+        draggable={isSelectable || isReady}
         onDragStart={(event) => {
-          if (!canReorder) {
+          if (!isSelectable && !isReady) {
             event.preventDefault()
             return
           }
-          setDraggedSourceId(source.id)
-          event.dataTransfer.effectAllowed = "copyMove"
+          if (canReorder) {
+            setDraggedSourceId(source.id)
+          }
+          event.dataTransfer.effectAllowed = canReorder ? "copyMove" : "copy"
           event.dataTransfer.setData(
             WORKSPACE_SOURCE_DRAG_TYPE,
             serializeWorkspaceSourceDragPayload({
@@ -2046,6 +2128,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             </button>
           </Tooltip>
         )}
+        <Tooltip title={selectionOrigin === "folder"
+          ? t("playground:sources.folderSelectedCheckboxHint", "Included by a selected folder — deselect the folder to change selection")
+          : undefined}>
         <div data-testid={`source-checkbox-hitarea-${source.id}`} className="shrink-0">
           <Checkbox
             className="shrink-0 justify-center [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
@@ -2053,7 +2138,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               title: source.title
             })}
             checked={isSelected}
-            disabled={!isSelectable}
+            disabled={!isSelectable || selectionOrigin === "folder"}
             onChange={() => {
               if (selectionOrigin === "folder") {
                 return
@@ -2062,6 +2147,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             }}
           />
         </div>
+        </Tooltip>
       </div>
     )
   }
@@ -2143,9 +2229,6 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       <div
         data-testid="sources-list-region"
         ref={sourceListContainerRef}
-        onScroll={(event) =>
-          setSourceListScrollTop(event.currentTarget.scrollTop)
-        }
         className="custom-scrollbar min-h-0 overflow-y-auto"
       >
         {filteredSources.length === 0 ? (
@@ -2204,23 +2287,38 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ) : useVirtualizedSources ? (
           <div
             data-testid="sources-virtualized-list"
+            className="p-2"
             style={{
-              height: filteredSources.length * SOURCE_VIRTUAL_ROW_HEIGHT,
+              height: sourceRowVirtualizer.getTotalSize(),
               position: "relative"
             }}
           >
-            <div
-              className="px-2"
-              style={{
-                transform: `translateY(${virtualStartIndex * SOURCE_VIRTUAL_ROW_HEIGHT}px)`
-              }}
-            >
-              {visibleSources.map((source) => renderSourceRow(source))}
-            </div>
+            {pendingFocusIndex >= 0 && renderSourceRow(filteredSources[pendingFocusIndex])}
+            {virtualRows.map((virtualRow) => {
+              const source = filteredSources[virtualRow.index]
+              if (!source) return null
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={sourceRowVirtualizer.measureElement}
+                  className="pb-1"
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 8,
+                    right: 8,
+                    transform: `translateY(${virtualRow.start}px)`
+                  }}
+                >
+                  {renderSourceRow(source)}
+                </div>
+              )
+            })}
           </div>
         ) : (
           <div className="space-y-1 p-2">
-            {visibleSources.map((source) => renderSourceRow(source))}
+            {filteredSources.map((source) => renderSourceRow(source))}
           </div>
         )}
       </div>
@@ -2465,6 +2563,8 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             editingFolderId={editingFolderId}
             editingFolderName={editingFolderName}
             onEditingFolderNameChange={setEditingFolderName}
+            onStartFolderRename={handleStartFolderRename}
+            onDeleteFolder={handleDeleteFolder}
             onCommitFolderRename={handleCommitFolderRename}
             onCancelFolderRename={handleCancelFolderRename}
             onFocusFolder={setActiveFolder}
@@ -2472,6 +2572,45 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           />
         </div>
       </div>
+
+      {/* Footer with source count, selection-aware BibTeX export & Deep Research launch */}
+      {sources.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-text-muted">
+          <span>
+            {effectiveSelectedCount > 0
+              ? t("playground:sources.selectedOfTotal", "{{selected}}/{{total}} selected", {
+                  selected: effectiveSelectedCount,
+                  total: sources.length
+                })
+              : null}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="sources-export-bibtex"
+              onClick={handleExportSelectionBibtex}
+              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted transition hover:bg-surface2 hover:text-text"
+              title={t(
+                "playground:sources.exportBibtexTooltip",
+                "Export selected sources (or all sources) as BibTeX"
+              )}
+            >
+              <Download className="h-3 w-3" aria-hidden="true" />
+              BibTeX
+            </button>
+            {workspaceId && (
+              <Link
+                to={`/research?from=research-workspace&source_workspace_id=${encodeURIComponent(workspaceId)}`}
+                data-testid="sources-launch-deep-research"
+                className="inline-flex items-center gap-1 rounded border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition hover:bg-primary/15"
+              >
+                <Microscope className="h-3 w-3" aria-hidden="true" />
+                {t("playground:sources.deepResearch", "Deep Research")}
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Source status details modal */}
       <Modal

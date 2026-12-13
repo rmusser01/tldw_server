@@ -74,12 +74,15 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       />
     )
 
-    expect(screen.getByText(/Approval required: write_file/)).toBeTruthy()
+    expect(screen.getByTestId("agent-approval-card")).toHaveClass("text-caption")
+    expect(screen.getByText(/Approval required: write_file/)).toHaveClass("text-body")
     expect(screen.getByText(/sha256:abc123/)).toBeTruthy()
-    expect(screen.getByText(/"src\/app\.ts"/)).toBeTruthy()
+    expect(screen.getByText(/"src\/app\.ts"/)).toHaveClass("font-mono", "leading-normal")
     expect(screen.getByText(/Steering messages cannot satisfy/)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve exact for session" }))
+    const approveForSession = screen.getByRole("button", { name: "Approve exact for session" })
+    expect(approveForSession).toHaveClass("min-h-8")
+    fireEvent.click(approveForSession)
     expect(onApprove).toHaveBeenCalledWith(
       expect.objectContaining({
         requestId: "perm-1",
@@ -309,5 +312,29 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       secondAttempt = result.current.confirmOrRejectUnknownSlash("/unknown-cmd hello")
     })
     expect(secondAttempt.allowLiteralSend).toBe(true)
+  })
+
+  it("renders a pending Lesson Review card with shared typography and dismisses it from the composer", () => {
+    useAgentWorkbenchStore.getState().setLessonProposals([
+      {
+        proposal_id: "lesson-1",
+        actor_role: "subagent",
+        title: "Use concise labels",
+        markdown: "Keep note titles short.",
+        payload_sha256: "fixture-hash",
+        status: "pending_review",
+        created_at: "2026-12-05T00:00:00Z",
+      },
+    ])
+
+    render(<AgentZone3Dock />)
+
+    expect(screen.getByTestId("agent-lesson-review-card")).toHaveClass("text-caption")
+    expect(screen.getByText("Lesson proposal: Use concise labels")).toHaveClass("text-body")
+    const dismiss = screen.getByRole("button", { name: "Dismiss" })
+    expect(dismiss).toHaveClass("min-h-8")
+
+    fireEvent.click(dismiss)
+    expect(screen.queryByTestId("agent-lesson-review-card")).not.toBeInTheDocument()
   })
 })

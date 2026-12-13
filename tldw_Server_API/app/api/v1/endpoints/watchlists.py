@@ -7559,6 +7559,7 @@ async def create_output(
                     tts_voice=effective_tts_voice,
                     tts_speed=effective_tts_speed,
                     template_row=tpl,
+                    user_id=user_id,
                 )
             else:
                 try:
