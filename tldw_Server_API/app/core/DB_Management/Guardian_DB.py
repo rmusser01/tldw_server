@@ -66,6 +66,46 @@ _GUARDIAN_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+_HOUSEHOLD_INVITE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS guardian_household_member_invites (
+    id TEXT PRIMARY KEY,
+    household_draft_id TEXT NOT NULL,
+    member_draft_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ready',
+    delivery_channel TEXT NOT NULL,
+    delivery_target TEXT,
+    invite_token TEXT NOT NULL,
+    resend_count INTEGER NOT NULL DEFAULT 0,
+    last_sent_at TEXT,
+    accepted_at TEXT,
+    expires_at TEXT,
+    revoked_at TEXT,
+    failure_reason TEXT,
+    metadata TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
+    FOREIGN KEY (member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ghmi_household
+    ON guardian_household_member_invites(household_draft_id);
+CREATE INDEX IF NOT EXISTS idx_ghmi_member
+    ON guardian_household_member_invites(member_draft_id);
+CREATE INDEX IF NOT EXISTS idx_ghmi_status
+    ON guardian_household_member_invites(status);
+
+CREATE TABLE IF NOT EXISTS guardian_invite_registrations (
+    invite_id TEXT PRIMARY KEY REFERENCES guardian_household_member_invites(id) ON DELETE CASCADE,
+    member_id TEXT UNIQUE NOT NULL REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
+    identity_digest TEXT NOT NULL,
+    user_uuid TEXT UNIQUE NOT NULL,
+    attempt_id TEXT,
+    lease_until TEXT
+);
+"""
+
+
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -620,43 +660,6 @@ class GuardianDB:
                         ON guardian_household_member_drafts(role);
                     CREATE INDEX IF NOT EXISTS idx_ghmd_user
                         ON guardian_household_member_drafts(user_id);
-                    CREATE TABLE IF NOT EXISTS guardian_household_member_invites (
-                        id TEXT PRIMARY KEY,
-                        household_draft_id TEXT NOT NULL,
-                        member_draft_id TEXT NOT NULL,
-                        status TEXT NOT NULL DEFAULT 'ready',
-                        delivery_channel TEXT NOT NULL,
-                        delivery_target TEXT,
-                        invite_token TEXT NOT NULL,
-                        resend_count INTEGER NOT NULL DEFAULT 0,
-                        last_sent_at TEXT,
-                        accepted_at TEXT,
-                        expires_at TEXT,
-                        revoked_at TEXT,
-                        failure_reason TEXT,
-                        metadata TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_ghmi_household
-                        ON guardian_household_member_invites(household_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_ghmi_member
-                        ON guardian_household_member_invites(member_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_ghmi_status
-                        ON guardian_household_member_invites(status);
-
-                    CREATE TABLE IF NOT EXISTS guardian_invite_registrations (
-                        invite_id TEXT PRIMARY KEY REFERENCES guardian_household_member_invites(id) ON DELETE CASCADE,
-                        member_id TEXT UNIQUE NOT NULL REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
-                        identity_digest TEXT NOT NULL,
-                        user_uuid TEXT UNIQUE NOT NULL,
-                        attempt_id TEXT,
-                        lease_until TEXT
-                    );
-
                     CREATE TABLE IF NOT EXISTS guardian_relationship_drafts (
                         id TEXT PRIMARY KEY,
                         household_draft_id TEXT NOT NULL,
@@ -681,6 +684,7 @@ class GuardianDB:
                         ON guardian_relationship_drafts(status);
 
                 """)
+                conn.executescript(_HOUSEHOLD_INVITE_SCHEMA)
             finally:
                 conn.close()
 

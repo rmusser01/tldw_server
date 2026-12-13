@@ -21,19 +21,20 @@ from tldw_Server_API.app.api.v1.schemas.family_wizard_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.exceptions import DuplicateUserError
 from tldw_Server_API.app.core.DB_Management import Guardian_DB as guardian
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Guardian_DB import GuardianDB
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """Prepare a pending plan and separate database handles on a fixed clock."""
-    path = str(tmp_path / "household.db")
+    path = str(tmp_path / "73.db")
     db = GuardianDB(path)
     clock = ["2026-01-01T00:00:00+00:00"]
     monkeypatch.setattr(guardian, "_utcnow_iso", lambda: clock[0])
-    monkeypatch.setattr(wizard, "_guardian_db_for_invite_token", lambda token: GuardianDB(path))
-    draft = db.create_household_draft("parent", mode="family", name="Home")
-    owner = db.add_household_member_draft(draft, "guardian", "Parent", user_id="parent")
+    monkeypatch.setattr(DatabasePaths, "get_guardian_db_path", lambda user_id: tmp_path / f"{user_id}.db")
+    draft = db.create_household_draft("73", mode="family", name="Home")
+    owner = db.add_household_member_draft(draft, "guardian", "Parent", user_id="73")
     member = db.add_household_member_draft(draft, "dependent", "Alex", account_mode="invite_new")
     rel = db.create_relationship_draft(draft, owner, member, status="pending_provisioning")
     plan = db.create_guardrail_plan_draft(draft, rel, "default")
@@ -48,7 +49,7 @@ def home(tmp_path, monkeypatch):
         invite=invite,
         token=token,
         plan=plan,
-        owner=SimpleNamespace(id="parent"),
+        owner=SimpleNamespace(id="73"),
     )
 
 
@@ -132,7 +133,7 @@ def test_claim_race_cannot_overwrite_terminal_state(home):
     winner = next(r for r in results if r != 410)
     assert home.db.get_household_member_draft(home.member)["user_id"] == winner.user_id
     assert home.db.get_guardrail_plan_draft(home.plan)["dependent_user_id"] == winner.user_id
-    assert [r.dependent_user_id for r in home.db.get_relationships_for_guardian("parent")] == [winner.user_id]
+    assert [r.dependent_user_id for r in home.db.get_relationships_for_guardian("73")] == [winner.user_id]
     assert not home.db.update_household_member_invite_status(home.invite, status="sent")
     with pytest.raises(HTTPException) as exc:
         wizard.reissue_household_member_invite(home.draft, home.invite, home.owner, home.db)
@@ -246,13 +247,13 @@ async def test_failure_after_materialization_rolls_back_local_work_and_resumes(h
         patch.setattr(GuardianDB, "update_household_draft", fail)
         with pytest.raises(RuntimeError, match="late failure"):
             await _register(home, service)
-    assert home.db.get_relationships_for_guardian("parent") == []
+    assert home.db.get_relationships_for_guardian("73") == []
     assert home.db.get_guardrail_plan_draft(home.plan)["status"] == "queued"
     assert home.db.get_household_member_draft(home.member)["user_id"] is None
     assert home.db.get_household_member_invite(home.invite)["status"] == "ready"
     result = await _register(home, service)
     assert result.materialized_plan_count == 1
-    assert len(home.db.get_relationships_for_guardian("parent")) == 1
+    assert len(home.db.get_relationships_for_guardian("73")) == 1
     assert service.calls == 1
 
 
@@ -313,7 +314,7 @@ def test_materialization_error_does_not_publish_partial_policy_or_acceptance(hom
         with pytest.raises(HTTPException) as exc:
             _claim(home, "pat")
         assert exc.value.status_code == 500
-    assert home.db.get_relationships_for_guardian("parent") == []
+    assert home.db.get_relationships_for_guardian("73") == []
     assert home.db.get_guardrail_plan_draft(home.plan)["status"] == "queued"
     assert _claim(home, "pat").materialized_plan_count == 1
 
@@ -328,7 +329,7 @@ def test_reissue_and_acceptance_exclude_each_other(home):
     if current["status"] == "revoked":
         assert result == 410
         assert rotation.status == "ready"
-        assert home.db.get_relationships_for_guardian("parent") == []
+        assert home.db.get_relationships_for_guardian("73") == []
     else:
         assert current["status"] == "accepted"
         assert result.user_id == "pat"
@@ -365,5 +366,5 @@ def test_unapplied_writes_leave_the_token_usable(home, failed_write, monkeypatch
         with pytest.raises(HTTPException) as exc:
             _claim(home, "pat")
         assert exc.value.status_code == 409
-    assert home.db.get_relationships_for_guardian("parent") == []
+    assert home.db.get_relationships_for_guardian("73") == []
     assert _claim(home, "pat").user_id == "pat"
