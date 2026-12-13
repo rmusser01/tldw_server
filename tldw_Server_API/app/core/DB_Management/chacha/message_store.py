@@ -1513,7 +1513,9 @@ class MessageStore:
             ConflictError: If a message with the provided 'id' (if any) already exists.
             CharactersRAGDBError: For other database errors (e.g., FK violation for conversation_id).
         """
-        images_payload_raw = msg_data.pop('images', None)
+        files = msg_data.get("original_files") or []
+        images_payload_raw = ([(item["data"], item["mime_type"]) for item in files if item["mime_type"].startswith("image/")]
+                              if files else msg_data.pop("images", None))
         normalized_images: list[tuple[bytes, str]] = []
         if images_payload_raw:
             for entry in images_payload_raw:
@@ -1564,7 +1566,7 @@ class MessageStore:
         for field in required_fields:
             if field not in msg_data:
                 raise InputError(f"Required field '{field}' is missing for message.")  # noqa: TRY003
-        if not msg_data.get('content') and not msg_data.get('image_data') and not normalized_images:
+        if not msg_data.get('content') and not msg_data.get('image_data') and not normalized_images and not files:
             raise InputError("Message must have text content or image data.")  # noqa: TRY003
         if msg_data.get('image_data') and not msg_data.get('image_mime_type'):
             raise InputError("image_mime_type is required if image_data is provided.")  # noqa: TRY003
@@ -1616,6 +1618,9 @@ class MessageStore:
                 transaction_conn.execute(query, params)
                 if normalized_images:
                     self._insert_message_images(msg_id, normalized_images, conn=transaction_conn)
+                if files:
+                    from .chat_files import save_files
+                    save_files(transaction_conn, msg_id, files)
                 self._advance_history_version(transaction_conn, msg_data['conversation_id'])
             logger.info(
                 'Added message ID: {} to conversation {} (Images stored: {}).',
@@ -2121,6 +2126,7 @@ class MessageStore:
         parent_message_id: str | None = None,
         ranking: int | None = None,
         projection_message_id: str | None = None,
+        original_files: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Append a chat message from Sync v2 with stable-ID dedupe and divergence preservation."""
 
@@ -2196,6 +2202,7 @@ class MessageStore:
             message_id = self.add_message(
                 {
                     "id": projection_id,
+                    "original_files": original_files,
                     "conversation_id": conversation_id,
                     "parent_message_id": parent_message_id,
                     "sender": sender,

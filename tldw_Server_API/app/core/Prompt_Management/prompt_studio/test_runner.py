@@ -141,7 +141,7 @@ class TestRunner:
         credentials_resolved: bool = False,
         provider_credentials: ProviderCallCredentials | None = None,
         timeout_seconds: Optional[float] = None,
-        persist_run: bool = True,
+        persist_run: bool | None = True,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
     ) -> dict[str, Any]:
@@ -262,8 +262,25 @@ class TestRunner:
 
         execution_time_ms = int((time.time() - start_time) * 1000)
 
+        review_scores = None
+        mode = test_case.get("grading_mode")
+        if mode in ("human_review", "exact_response"):
+            score = None
+            if "error" in actual_output:
+                outcome = "execution_error"
+            elif mode == "human_review":
+                outcome = "human_review"
+            else:
+                reference = expected.get("response")
+                if not isinstance(reference, str) or not reference.strip():
+                    raise ValueError("An exact-response case requires a nonblank reference answer")
+                score = float(actual_output["response"].strip() == reference.strip())
+                outcome = "passed" if score == 1 else "failed"
+            review_scores = {"grading_mode": mode, "outcome": outcome, "aggregate_score": score}
+
         stored_run: dict[str, Any] = {}
-        if persist_run:
+        # Optimizers pass None to defer the single write until the correct grader has run.
+        if persist_run is True or (persist_run is None and review_scores is not None):
             stored_run = self.db.create_test_run(
                 project_id=prompt.get("project_id") or test_case.get("project_id"),
                 prompt_id=prompt_id,
@@ -275,8 +292,9 @@ class TestRunner:
                     "max_tokens": max_tokens,
                 },
                 inputs=inputs,
-                outputs=actual_output,
+                outputs=self._truncate_value(actual_output, self.MAX_PERSISTED_OUTPUT_CHARS) if review_scores else actual_output,
                 expected_outputs=expected,
+                **({"scores": review_scores} if review_scores else {}),
                 execution_time_ms=execution_time_ms,
                 tokens_used=tokens_used,
                 client_id=self.db.client_id,
@@ -289,7 +307,8 @@ class TestRunner:
             "prompt_id": stored_run.get("prompt_id", prompt_id) if stored_run else prompt_id,
             "inputs": stored_run.get("inputs", inputs) if stored_run else inputs,
             "expected": stored_run.get("expected_outputs", expected) if stored_run else expected,
-            "actual": stored_run.get("outputs", actual_output) if stored_run else actual_output,
+            "actual": actual_output if review_scores else (stored_run.get("outputs", actual_output) if stored_run else actual_output),
+            **({"scores": review_scores, "success": "error" not in actual_output} if review_scores else {}),
             "model": stored_run.get("model_name", model) if stored_run else model,
             "execution_time_ms": execution_time_ms,
             "tokens_used": tokens_used,
@@ -474,16 +493,17 @@ class TestRunner:
             credentials_resolved=credentials_resolved,
             provider_credentials=provider_credentials,
             timeout_seconds=timeout_seconds,
-            persist_run=False,
+            persist_run=None,
             on_provider_success=on_provider_success,
             strict_provider_errors=strict_provider_errors,
         )
-        # Determine if this is a program test case and if evaluator is enabled
+        if (result.get("scores") or {}).get("grading_mode") in ("exact_response", "human_review"):
+            return result
+
         try:
             test_case = self.db.get_test_case(test_case_id)
         except Exception:
             test_case = None
-
         runner_hint = None
         if isinstance(test_case, dict):
             runner_hint = (

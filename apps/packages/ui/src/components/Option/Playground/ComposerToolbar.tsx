@@ -482,7 +482,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2 px-1"
       >
         <div
-          className={`flex max-w-full shrink-0 flex-wrap items-center gap-1 ${shortHidden}`}
+          className={`flex max-w-full shrink-0 flex-wrap items-center gap-1 max-sm:w-full ${shortHidden}`}
         >
           {attachmentButton}
           <button
@@ -506,15 +506,16 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               aria-hidden="true"
             />
           </button>
-          <span className="hidden whitespace-nowrap text-xs text-text-muted xl:inline sm:px-2">
+          {isMobile && toolsButton}
+          <span className="min-w-0 flex-1 text-xs text-text-muted sm:hidden sm:whitespace-nowrap sm:px-2 xl:inline">
             {composerShortcutHint(t, mentionsAvailable)}
           </span>
         </div>
         <div
-          className={`flex min-w-0 flex-wrap items-center gap-2 ${isMobile ? "w-full justify-between" : "flex-1 justify-end"} ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE_GROUP}`}
+          className={`flex min-w-0 flex-wrap items-center gap-2 ${isMobile ? "w-full justify-between max-sm:gap-1" : "flex-1 justify-end"} ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE_GROUP}`}
         >
           <div className={`flex shrink-0 items-center gap-2 ${shortHidden}`}>
-            {toolsButton}
+            {!isMobile && toolsButton}
             <Tooltip title={persistenceTooltip}>
               <span className="text-xs">
                 <button
@@ -549,7 +550,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
             </div>
           ) : null}
           <div
-            className={`min-w-0 ${isMobile ? "max-w-[10rem]" : "min-w-[8rem] max-w-[18rem]"} [&>button]:max-w-full ${shortHidden}`}
+            className={`min-w-0 ${isMobile ? "flex-1 basis-20 max-w-[10rem]" : "min-w-[8rem] max-w-[18rem]"} [&>button]:max-w-full ${shortHidden}`}
           >
             {modelSelectButton}
           </div>

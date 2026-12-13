@@ -216,12 +216,9 @@ describe("Horizon 0D: +Tools scope labels & Model Playground rename", () => {
         onToolsPopoverChange={vi.fn()}
         isProMode={false}
         onOpenImageGenerate={vi.fn()}
-        onOpenKnowledgePanel={vi.fn()}
         useOCR={false}
         onUseOCRChange={vi.fn()}
         hasWebSearch
-        webSearch={false}
-        onWebSearchChange={vi.fn()}
         onNavigateWebSearchSettings={vi.fn()}
         advancedToolsExpanded={false}
         onAdvancedToolsExpandedChange={vi.fn()}
@@ -292,11 +289,10 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
         sessionStatusLabel="Local history"
         sessionDetail="History linked"
         historyLinked
-        webSearch={false}
-        onToggleWebSearch={vi.fn()}
         temporaryChat
         temporaryChatLocked
         temporaryChatLockedReason="Temporary chats with messages cannot be switched to saved history."
+        onOpenSearchContext={vi.fn()}
         onToggleTemporaryChat={vi.fn()}
       />
     )
@@ -309,6 +305,7 @@ describe("Horizon 0D: State honesty in Session Summary, Context Rail & Runtime I
   it("applies semantic status color, hides idle disabled reasons in sr-only, avoids false provider:model default when no model, and highlights active MCP choice", () => {
     const { container } = render(
       <PlaygroundRuntimeInspector
+        threadSearchOpen={false}
         streaming={false}
         selectedProvider={null}
         selectedModel={null}

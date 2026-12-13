@@ -244,6 +244,9 @@ vi.mock("@/services/api-send", () => ({
         error: "Prompt capabilities unavailable",
       };
     }
+    if (request.path === "/api/v1/rag/health") {
+      return { ok: true, status: 200, data: { status: "ok" } };
+    }
     ready.unexpected.push(`apiSend ${request.path}`);
     throw new Error(
       `Unexpected external request in Sidepanel fixture: ${request.path}`,
@@ -414,7 +417,6 @@ export const mountReady = async ({
       }
     },
   );
-  vi.spyOn(tldwClient, "ragHealth").mockResolvedValue({ status: "ok" });
   vi.spyOn(tldwClient, "webSearch").mockResolvedValue({
     web_search_results_dict: { results: [] },
   });

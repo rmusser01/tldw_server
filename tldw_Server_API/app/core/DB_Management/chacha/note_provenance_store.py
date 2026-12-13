@@ -67,6 +67,8 @@ class NoteProvenanceStore:
             ).fetchone()
             if row is None:
                 return None
+            if row["response_json"] == '{"note_purged":true}':
+                raise ConflictError("note_purged", entity="notes")
             if row["request_fingerprint"] != fingerprint:
                 raise ConflictError("Knowledge provenance idempotency key was used for different inputs")
             return json.loads(row["response_json"]) if row["response_json"] is not None else None

@@ -6,10 +6,14 @@ from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
+from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -20,16 +24,18 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     rbac_rate_limit,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     GraphFormat,
     NoteGraphRequest,
+    NoteGraphResponse,
     NoteLinkCreate,
     NoteLinkRestore,
     NoteLinkUpdate,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import notes_sync_http_error
 from tldw_Server_API.app.core.AuthNZ.permissions import (
     NOTES_GRAPH_ADMIN,
     NOTES_GRAPH_READ,
@@ -38,7 +44,9 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     SYSTEM_CONFIGURE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.note_link_store import NotesLink
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_operation_is_open
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -78,9 +86,6 @@ from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
 from tldw_Server_API.app.services.notes_semantic_audit import (
     emit_semantic_audit_event,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Notes_Graph.graph_service as _graph_service
-import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 
 
 def _semantic_edge_requested(request: Request) -> bool:
@@ -118,6 +123,33 @@ def _is_semantic_graph_validation_error(exc: RequestValidationError) -> bool:
     return False
 
 
+def _refuse_nested_time_range(request: Request) -> None:
+    """Refuse the ``time_range`` spellings a graph request would otherwise ignore (#3558).
+
+    ``time_range`` was documented as a nested filter that no query string could
+    carry: it returned 422 or was silently dropped, so a client believed the
+    graph was filtered. The window is now ``time_start`` and ``time_end``.
+    """
+
+    for key in request.query_params:
+        if key.startswith("time_range") and key != "time_range_field":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=(
+                    f"'{key}' is not a graph query parameter. Filter by time with "
+                    "time_start and time_end (ISO-8601), and time_range_field."
+                ),
+            )
+
+
+def _with_time_filter(formatted: dict[str, Any], graph: NoteGraphResponse) -> dict[str, Any]:
+    """Echo the applied time window in a cytoscape response, as the default format does."""
+
+    if graph.time_filter is not None:
+        formatted["time_filter"] = graph.time_filter.model_dump(mode="json")
+    return formatted
+
+
 def _invalid_edge_type(request: Request) -> str | None:
     valid = {edge_type.value for edge_type in EdgeType}
     for raw_value in request.query_params.getlist("edge_types"):
@@ -128,7 +160,7 @@ def _invalid_edge_type(request: Request) -> str | None:
     return None
 
 
-class _NotesGraphRoute(APIRoute):
+class _NotesGraphRoute(NotesRecoveryRoute):
     """Map semantic graph validation failures to the stable feature contract."""
 
     def get_route_handler(self) -> Callable[[Request], Any]:
@@ -137,6 +169,17 @@ class _NotesGraphRoute(APIRoute):
         async def handler(request: Request) -> Response:
             try:
                 return await original(request)
+            except ValidationError as exc:
+                # The neighbors route builds NoteGraphRequest through Depends(),
+                # so its cross-field checks fail as a bare pydantic error, which
+                # would be a 500. Report them as the 422 a query error is.
+                if exc.title != NoteGraphRequest.__name__:
+                    raise
+                errors = [
+                    {**error, "loc": ("query", *error["loc"])}
+                    for error in exc.errors(include_url=False, include_context=False)
+                ]
+                raise RequestValidationError(errors) from exc
             except RequestValidationError as exc:
                 if request.method == "GET" and self.path.endswith("/graph"):
                     if _semantic_graph_query_present(request) and _is_semantic_graph_validation_error(exc):
@@ -153,7 +196,7 @@ class _NotesGraphRoute(APIRoute):
         return handler
 
 
-router = APIRouter(route_class=_NotesGraphRoute)
+router = APIRouter(dependencies=[Depends(require_product_notes_admission)], route_class=_NotesGraphRoute)
 _GRAPH_CACHE = GraphCache()
 
 
@@ -171,6 +214,48 @@ _enforce_graph_request_rate_limit._tldw_rate_limit_resources = (
     "notes.graph.read",
     "notes.graph.semantic.read",
 )
+
+
+async def _generate_graph_off_loop(
+    service: NoteGraphService,
+    req: NoteGraphRequest,
+    db: CharactersRAGDB,
+) -> NoteGraphResponse:
+    """Build the graph on a worker thread so its database reads do not block the event loop (W7-2)."""
+
+    def build() -> NoteGraphResponse:
+        try:
+            return service.generate_graph(req)
+        finally:
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
+                logger.warning("Notes graph worker database release failed")
+
+    return await run_in_threadpool(build)
+
+
+def _release_worker_checkout(db: CharactersRAGDB) -> None:
+    """Return a PostgreSQL checkout a Notes graph worker took for itself, and nothing else.
+
+    The graph build and the suggestion routes call this on their worker threads.
+
+    - Inside a ChaCha operation (every HTTP request has one, from
+      ChaChaOperationMiddleware), ``run_in_threadpool`` copied the request's
+      context, so the worker used the request's own connection state.
+      Releasing it would retire that state, and every later database call in
+      the request, such as the semantic projection, would fail. The operation
+      returns the checkout when the response ends.
+    - Outside an operation, the worker took a thread-local PostgreSQL checkout
+      that would keep its pool slot while the thread lives, so it goes back.
+    - SQLite keeps the worker thread's connection for that thread's next
+      request, as the Notes routes' worker calls do: closing it would
+      checkpoint the WAL (TRUNCATE) on every graph read.
+    """
+
+    if getattr(db, "backend_type", None) != BackendType.POSTGRESQL or current_operation_is_open():
+        return
+    db.close_connection()
 
 
 def _build_semantic_graph_projector(
@@ -484,6 +569,7 @@ async def get_notes_graph(
     _: None = Depends(_enforce_graph_request_rate_limit),
     principal: AuthPrincipal = Depends(RequirePermission(NOTES_GRAPH_READ)),
     ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a bounded subgraph of notes, tags, and sources."""
     if not _graph_service.NOTES_GRAPH_ENABLED():
@@ -503,7 +589,7 @@ async def get_notes_graph(
             cache=_GRAPH_CACHE,
             allow_heavy_limits=heavy_limits_allowed,
         )
-        graph = service.generate_graph(req)
+        graph = await _generate_graph_off_loop(service, req, db)
         if req.semantic_requested:
             projector = _build_semantic_graph_projector(
                 owner_user_id=str(current_user.id_str),
@@ -529,7 +615,7 @@ async def get_notes_graph(
                     "manual_link_authorized": graph.manual_link_authorized,
                 }
             )
-            return formatted
+            return _with_time_filter(formatted, graph)
         return graph
     except HTTPException:
         raise
@@ -628,6 +714,7 @@ async def get_note_neighbors(
     _: None = Depends(rbac_rate_limit("notes.graph.read")),
     __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
     ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+    ____: None = Depends(_refuse_nested_time_range),
 ):
     """Return a radius=1 ego network for the given note."""
     if not _graph_service.NOTES_GRAPH_ENABLED():
@@ -664,9 +751,9 @@ async def get_note_neighbors(
             cache=_GRAPH_CACHE,
             allow_heavy_limits=heavy_limits_allowed,
         )
-        graph = service.generate_graph(req)
+        graph = await _generate_graph_off_loop(service, req, db)
         if req.format == GraphFormat.cytoscape:
-            return to_cytoscape(graph)
+            return _with_time_filter(to_cytoscape(graph), graph)
         return graph
     except HTTPException:
         raise

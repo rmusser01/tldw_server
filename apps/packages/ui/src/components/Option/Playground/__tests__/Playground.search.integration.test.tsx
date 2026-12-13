@@ -796,6 +796,8 @@ describe("Playground thread search integration", () => {
     mobileViewportState.value = true
     desktopViewportState.value = false
     storageState.value.set("playgroundChatLayoutMode", "cockpit")
+    storageState.value.set("playgroundWorkbenchTab", "canvas")
+    artifactsState.value.active = artifactFixture
     artifactsState.value.isOpen = true
 
     render(<Playground />)
@@ -803,9 +805,9 @@ describe("Playground thread search integration", () => {
     expect(
       screen.getByTestId("playground-mobile-artifacts-sheet")
     ).toBeInTheDocument()
-    expect(
-      screen.getByTestId("playground-mobile-artifacts-title")
-    ).toHaveTextContent("Artifacts panel")
+    const canvas = screen.getByTestId("playground-workbench-tab-canvas")
+    expect(canvas).toHaveTextContent("Canvas")
+    expect(canvas).toHaveAttribute("aria-pressed", "true")
 
     fireEvent.click(screen.getByTestId("playground-mobile-artifacts-return"))
     expect(artifactsState.value.closeArtifact).toHaveBeenCalledTimes(1)

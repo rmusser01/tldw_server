@@ -398,7 +398,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
               {!compactMobileBlockerAction &&
               !activeCharacterSendBlocker &&
               !shouldQueuePrimaryAction &&
-              sendWhenEnter ? (
+              !isMobileViewport && sendWhenEnter ? (
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   fill="none"

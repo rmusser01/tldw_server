@@ -78,8 +78,9 @@ describe("PromptAssistComposerAction real shell wiring", () => {
     expect(config).toContain(
       "promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}"
     )
-    expect(config).toMatch(
-      /promptAssistContextKey=\{serverChatId[\s\S]*historyId[\s\S]*"local:playground-draft"\}/
+    expect(config).toContain("promptAssistContextKey={promptAssistContextKey}")
+    expect(playgroundFormSource).toMatch(
+      /const promptAssistContextKey = serverChatId\s*\?\s*`server:\$\{serverChatId\}`\s*:\s*historyId\s*\?\s*`local:\$\{historyId\}`\s*:\s*"local:playground-draft"/
     )
     expect(config).toContain("sending={isSending}")
     expect(config).toMatch(/\bsurfaceOpen\s/)

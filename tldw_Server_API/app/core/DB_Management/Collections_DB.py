@@ -31,12 +31,14 @@ from loguru import logger
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
+from tldw_Server_API.app.core.Collections import reading_bookmark_exchange, reading_content_exchange
 from tldw_Server_API.app.core.Collections.utils import (
     build_highlight_context,
     find_highlight_span,
     hash_text_sha256,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config, settings
+from tldw_Server_API.app.core.DB_Management import personal_collections, reading_content_schema
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
@@ -935,6 +937,18 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "personal_collections",
+    "personal_collection_versions",
+    "personal_collection_creations",
+    "personal_collection_devices",
+    "personal_collection_receipts",
+    "reading_content_devices",
+    "reading_content_items",
+    "reading_content_receipts",
+    "reading_bookmark_store",
+    "reading_bookmark_devices",
+    "reading_bookmark_items",
+    "reading_bookmark_receipts",
     "reading_import_receipts",
     "output_templates",
     "outputs",
@@ -952,6 +966,19 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "quick_ingest_plan_attempts",
 )
 
+_POSTGRES_COLLECTIONS_AUTHORITY_SQL = (
+    "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
+    "THEN has_schema_privilege(current_user,'public','CREATE') "
+    "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
+    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL "
+    "AND to_regclass('public.personal_collections') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_versions') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_creations') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_devices') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_receipts') IS NOT NULL AS schema_current"
+)
+
 # These indexes also mark the completed historical column upgrades on an in-place SQLite restore.
 _COLLECTIONS_MIGRATED_INDEXES = {
     "idx_file_artifacts_export_status": ("file_artifacts", "export_status"),
@@ -965,6 +992,27 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "personal_collections": ("scan_id user_id id revision record_json record_bytes", "scan_id"),
+    "personal_collection_versions": ("user_id id owner_epoch revision head", "user_id id owner_epoch revision"),
+    "personal_collection_creations": ("user_id id request_hash", "user_id id"),
+    "personal_collection_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "personal_collection_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
+    "reading_content_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "reading_content_items": (
+        "scan_id user_id dataset_id portable_id kind native_key parent_id record_json native_hash pending revision",
+        "scan_id",
+    ),
+    "reading_content_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
+    "reading_bookmark_store": ("singleton generation", "singleton"),
+    "reading_bookmark_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "reading_bookmark_items": ("scan_id user_id portable_id native_id revision", "scan_id"),
+    "reading_bookmark_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
     "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
@@ -1128,6 +1176,9 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
 }
 _POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
     "audio_studio_section_audio_stages": ("user_id project_row_id section_id request_key",),
+    "personal_collections": ["user_id id"],
+    "reading_content_items": ["user_id dataset_id portable_id", "user_id dataset_id kind native_key"],
+    "reading_bookmark_items": ["user_id portable_id", "user_id native_id"],
     "file_export_handoffs": ["user_id request_key", "file_id"],
     "quick_ingest_plan_attempts": ["user_id item_id retry_count"],
     "quick_ingest_plan_sources": ["user_id item_id"],
@@ -1644,15 +1695,22 @@ _SECTION_AUDIO_DDL = """
 def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
-        schema = (
-            POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
-            + "\n".join(build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql())
+        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
+        schema += reading_bookmark_exchange.ledger_schema(postgres=True)
+        schema += personal_collections.schema(postgres=True)
+        schema += reading_content_schema.ledger_schema(postgres=True) + "\n".join(
+            build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
         )
         with backend.transaction() as conn:
             backend.create_tables(schema, connection=conn)
             _validate_postgres_plan_policies(backend, connection=conn)
     else:
-        backend.create_tables(SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL)
+        backend.create_tables(
+            SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
+            + reading_bookmark_exchange.ledger_schema(postgres=False)
+            + personal_collections.schema(postgres=False)
+            + reading_content_schema.ledger_schema(postgres=False)
+        )
 
 
 @_decorate_collections_public_operations
@@ -1793,19 +1851,13 @@ class CollectionsDatabase:
 
     @staticmethod
     def _postgres_schema_state(backend: DatabaseBackend) -> tuple[bool, bool]:
-        """Read effective migration authority and the current audiobook upgrade marker together."""
-        row = backend.execute(
-            "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
-            "THEN has_schema_privilege(current_user,'public','CREATE') "
-            "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
-            "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
-        ).first
-        if not row or type(row.get("can_migrate")) is not bool or type(row.get("audiobook_revision")) is not bool:
+        """Read migration authority and upgrade markers, including after an in-place restore."""
+        row = backend.execute(_POSTGRES_COLLECTIONS_AUTHORITY_SQL).first
+        if not row or type(row.get("can_migrate")) is not bool or type(row.get("schema_current")) is not bool:
             raise DatabaseError("Collections PostgreSQL schema authority is unavailable")
-        if not row["can_migrate"] and not row["audiobook_revision"]:
-            raise DatabaseError("Collections PostgreSQL audiobook identifiers require owner migration")
-        return row["can_migrate"], row["audiobook_revision"]
+        if not row["can_migrate"] and not row["schema_current"]:
+            raise DatabaseError("Collections PostgreSQL schema requires owner migration")
+        return row["can_migrate"], row["schema_current"]
 
     @staticmethod
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
@@ -2016,12 +2068,12 @@ class CollectionsDatabase:
         self._backend_refresh_suspended = True
         try:
             self._backend = backend
-            can_migrate, audiobook_revision = self._postgres_schema_state(backend)
+            can_migrate, schema_current = self._postgres_schema_state(backend)
             if can_migrate:
                 key = self._backend_target_key(backend)
-                if not audiobook_revision:
+                if not schema_current:
                     type(self)._bootstrapped_backend_targets.discard(key)
-                if not audiobook_revision or key not in type(self)._bootstrapped_backend_targets:
+                if not schema_current or key not in type(self)._bootstrapped_backend_targets:
                     self._migrate_postgres_schema(backend)
                     if key:
                         type(self)._bootstrapped_backend_targets.add(key)
@@ -3887,9 +3939,9 @@ class CollectionsDatabase:
             SELECT cit.item_id AS item_id, ct.name AS name
             FROM content_item_tags cit
             JOIN collection_tags ct ON ct.id = cit.tag_id
-            WHERE cit.item_id IN ({placeholders})
+            WHERE ct.user_id=? AND cit.item_id IN ({placeholders})
             """.format_map(locals()),  # nosec B608
-            tuple(ids),
+            (self.user_id, *ids),
             connection=connection,
         ).rows
         mapping: dict[int, list[str]] = {item_id: [] for item_id in ids}
@@ -4073,6 +4125,8 @@ class CollectionsDatabase:
             has_previous_entry=previous is not None,
             connection=conn,
         )
+        reading_bookmark_exchange.capture_native(self, conn, previous, row)
+        reading_content_exchange.capture_kept_edit(self, conn, previous, row)
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -5275,6 +5329,7 @@ class CollectionsDatabase:
             return data
 
         with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
+            reading_bookmark_exchange.writer_barrier(self, conn)
             existing = lookup(conn)
             if existing is None:
                 data = values(None)
@@ -5508,10 +5563,19 @@ class CollectionsDatabase:
         notes: str | None = None,
         read_at: str | None = None,
         clear_read_at: bool = False,
+        expected_item: ContentItemRow | None = None,
+        connection: Any = None,
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
-        with self.transaction() as conn:
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            reading_bookmark_exchange.writer_barrier(self, conn)
             existing = self._read_content_item(item_id, conn, for_update=True)
+            if expected_item is not None and (
+                (existing.id, existing.user_id, existing.origin, existing.created_at, existing.canonical_url)
+                != (expected_item.id, expected_item.user_id, expected_item.origin, expected_item.created_at,
+                    expected_item.canonical_url)
+            ):
+                raise KeyError("content_item_changed")
             updates: list[str] = []
             params: list[Any] = []
             if status is not None:
@@ -5561,12 +5625,14 @@ class CollectionsDatabase:
     def delete_content_item(self, item_id: int) -> None:
         """Hard-delete the owned item, its links and its highlights together."""
         with self.transaction() as connection:
+            reading_bookmark_exchange.writer_barrier(self, connection)
             query = "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id = ? AND user_id = ?"
             if self.backend_type == BackendType.POSTGRESQL:
                 query += " FOR UPDATE"
             row = self.backend.execute(query, (item_id, self.user_id), connection=connection).first
             if not row:
                 raise KeyError("content_item_not_found")
+            reading_bookmark_exchange.retire_native(self, connection, item_id)
             existing_tags = self._fetch_tags_for_item_ids([item_id], connection=connection).get(item_id, [])
             self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
             self.backend.execute(
@@ -6234,7 +6300,7 @@ class CollectionsDatabase:
                 raise
             # By-name downloads keep their original exact match. Distinct publications can coexist.
             try:
-                self.get_output_artifact_by_title(title, format_)
+                self.get_output_artifact_by_title(title, format_, connection=connection)
             except KeyError:
                 raise exc from None
             return insert(f"{title} ({uuid4().hex[:12]})")

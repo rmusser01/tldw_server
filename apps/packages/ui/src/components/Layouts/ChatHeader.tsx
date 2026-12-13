@@ -716,7 +716,7 @@ export function ChatHeader({
       data-testid="chat-conversation-header"
       className="z-20 w-full border-b border-border bg-surface"
     >
-      <div className="flex min-h-14 w-full flex-wrap items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
+      <div className="chat-header-row flex min-h-14 w-full flex-wrap items-center gap-1 px-2 py-1.5 sm:gap-2 sm:px-4">
         {showSidebarToggle && (
           <button
             type="button"
@@ -731,7 +731,7 @@ export function ChatHeader({
           </button>
         )}
         {navigationControls}
-        <div className="min-w-24 flex-1">
+        <div className="chat-header-title min-w-24 flex-1">
           <h2 className="truncate text-sm font-semibold leading-5 text-text">
             {canEditTitle ? (
               isEditingTitle ? (

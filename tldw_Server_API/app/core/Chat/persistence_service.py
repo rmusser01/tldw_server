@@ -458,10 +458,13 @@ async def _save_message_turn_to_db(
     - Can optionally use transactions for atomic operations.
     """
     from tldw_Server_API.app.core.Buddy.publication import current_buddy_publication
+    from tldw_Server_API.app.core.Chat.sync_outbox_arming import current_sync_outbox_arming
     from tldw_Server_API.app.core.exceptions import BuddyPublicationRevokedError
 
     # Capture before run_in_executor: executor threads do not inherit ContextVars.
     publication = current_buddy_publication.get()
+    # An armed save records each row in the Sync v2 outbox in the row's own transaction (#3182).
+    sync_outbox = current_sync_outbox_arming.get()
     metrics = _chat_metrics.get_chat_metrics()
     current_loop = asyncio.get_running_loop()
     role = message_obj.get("role")
@@ -631,7 +634,7 @@ async def _save_message_turn_to_db(
 
     try:
         async with metrics.track_database_operation("save_message"):
-            if use_transaction or publication is not None:
+            if use_transaction or publication is not None or sync_outbox is not None:
                 def _persist_with_transaction() -> tuple[str | None, int]:
                     retries = 0
                     max_retries = 3
@@ -648,6 +651,8 @@ async def _save_message_turn_to_db(
                                 )
                                 if publication is not None:
                                     publication.repository.record_message(conn, publication.turn["id"], role, message_id)
+                                if sync_outbox is not None and message_id:
+                                    sync_outbox.enqueue_messages(db, conn, conversation_id, [message_id])
                                 return message_id, retries
                         except ConflictError:
                             retries += 1

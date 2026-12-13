@@ -1,3 +1,4 @@
+import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
@@ -36,6 +37,7 @@ import type {
   DocumentProcessingTurnMetadata,
   UploadedFile,
 } from "@/db/dexie/types";
+import { resolveAssistantOverlaySnapshot } from "@/utils/assistant-overlay";
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord";
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection";
 import { validateNativeCharacterConfiguration, nativeCharacterPreflightMessage } from "@/hooks/chat/native-character-preflight";
@@ -1937,6 +1939,17 @@ export const PlaygroundForm = ({
         }
       }
       try {
+        // The persona list can omit the prompt. Resolve it under the original
+        // chat guard before publishing the choice used by the next send.
+        if (
+          options.applyIdentity !== false &&
+          selection?.kind === "persona" &&
+          getAssistantSelectionMode(selection) === "overlay"
+        ) {
+          const overlay = await resolveAssistantOverlaySnapshot(selection)
+          if (!preparationIsCurrent()) return false
+          selection = { ...selection, system_prompt: overlay.system_prompt_snapshot }
+        }
         if (nativeCharacter) {
           if (
             activeChat.isProcessing ||
@@ -2587,6 +2600,9 @@ export const PlaygroundForm = ({
     if (!stickyDockEnabled) {
       return undefined;
     }
+
+    // At high zoom the dock has room for one scrollable line beside Send.
+    if (viewportHeightPx > 0 && viewportHeightPx <= 320) return 40;
 
     return resolveStickyComposerTextareaMaxHeight({
       viewportHeightPx,
@@ -6465,6 +6481,8 @@ export const PlaygroundForm = ({
                     }}
                     className="flex w-full min-w-0 flex-col items-center"
                   >
+                    {serverChatId && !temporaryChat && historySelection &&
+                      <SavedChatFileComposer key={serverChatId} chatId={serverChatId} controller={historySelection} busy={Boolean(isSending)}/>}
                     <input
                       id="file-upload"
                       name="file-upload"
@@ -6914,10 +6932,11 @@ export const PlaygroundForm = ({
                                     onCompositionEnd={handleCompositionEnd}
                                     onMouseDown={handleTextareaMouseDown}
                                     onMouseUp={handleTextareaMouseUp}
-                                    placeholder={t(
-                                      "playground:composer.calmPlaceholder",
-                                      "Write a message…",
-                                    )}
+                                    placeholder={
+                                      stickyTextareaMaxHeight === 40
+                                        ? t("playground:composer.shortPlaceholder", "Message")
+                                        : t("playground:composer.calmPlaceholder", "Write a message…")
+                                    }
                                     isProMode={isProMode}
                                     isMobile={isMobileViewport}
                                     isConnectionReady={isConnectionReady}
@@ -7666,6 +7685,7 @@ export const PlaygroundForm = ({
           <React.Suspense fallback={null}>
             <LazyRolePlaySetupDrawer
               open={rolePlaySetupOpen}
+              trackedSelectionLoading={composerModelsLoading}
               openPickerRequest={pendingPickerRequestRef.current}
               onPickerRequestHandled={() => { pendingPickerRequestRef.current = null; }}
               returnFocusRef={rolePlaySetupReturnFocusRef}

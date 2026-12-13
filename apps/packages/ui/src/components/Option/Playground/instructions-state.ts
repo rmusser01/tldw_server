@@ -32,12 +32,20 @@ export type InstructionsDraft = {
   serverPrompt?: { id: number; title: string; text: string }
 }
 
+/** A recoverable source failure. Never display errors from the storage layer directly. */
+export class InstructionsSourceError extends Error {
+  constructor(readonly reason: "readFailed" | "serverChanged") {
+    super(reason)
+  }
+}
+
 export type InstructionsWrite = {
   selectedSystemPrompt: string | null
   systemPrompt: string
   systemPromptTemplateId: string | null
   /** Copy this server prompt on Save and select the copy. */
   serverPromptId?: number
+  previewedServerText?: string
 }
 
 // Mirrors normalChatMode: the default is sent only when no library prompt
@@ -94,7 +102,8 @@ export function resolveInstructionsSave(
         templateContent: draft.serverPrompt.text
       }),
       systemPromptTemplateId: null,
-      serverPromptId: draft.serverPrompt.id
+      serverPromptId: draft.serverPrompt.id,
+      previewedServerText: draft.serverPrompt.text
     }
   }
   if (draft.libraryId && library) {

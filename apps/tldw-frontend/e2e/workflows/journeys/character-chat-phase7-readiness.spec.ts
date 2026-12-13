@@ -527,6 +527,7 @@ async function openCharacterChatWithCharacter(
 
   const chatPage = new ChatPage(page)
   await chatPage.waitForReady()
+  await chatPage.openCharacterScene()
   await chatPage.selectCharacter(characterName)
   return chatPage
 }
@@ -535,23 +536,11 @@ async function expectSelectedCharacter(
   page: Page,
   characterName: string,
 ): Promise<void> {
-  const selector = page.getByTestId("character-select").first()
-  await expect
-    .poll(
-      async () => {
-        const label =
-          (await selector.getAttribute("aria-label").catch(() => null)) ||
-          (await selector.getAttribute("title").catch(() => null)) ||
-          (await selector.textContent().catch(() => null)) ||
-          ""
-        return label.includes(characterName)
-      },
-      {
-        timeout: 10_000,
-        message: `Expected selected character ${characterName} to remain active`,
-      },
-    )
-    .toBe(true)
+  await new ChatPage(page).openConversationControls()
+  await expect(page.locator('[data-tools-row="character"]')).toContainText(
+    characterName,
+    { timeout: 10_000 },
+  )
 }
 
 function roleplayCompletionCallPredicate(url: string, method = "POST"): boolean {
@@ -588,19 +577,22 @@ test.describe("Character Chat Phase 7 real-backend readiness", () => {
       const input = await chat.getChatInput()
       const draft = "Phase 7 blocked setup should keep this draft."
       await input.fill(draft)
-      await chat.openConversationControls()
-      const selector = page.getByTestId("character-select").first()
-      await expect(selector).toHaveAccessibleName("Select character or persona")
       await expect(page.getByTestId("model-selector").first()).toHaveAttribute("aria-label", scenario.expectedSelector)
+      const sheet = await chat.openCharacterScene()
+      const selector = sheet.getByTestId("character-select")
+      await expect(selector).toHaveAccessibleName("Select character or persona")
       await selector.click()
       const picker = page.getByTestId("assistant-select-panel")
       const choice = picker.getByRole("button", { name: character.name, exact: true })
       await expect(choice).toBeVisible()
       await choice.click()
+      await expect(picker).toBeHidden()
+      await expect(selector).toHaveAccessibleName(character.name)
+      await sheet.getByRole("button", { name: "Apply", exact: true }).click()
       await expect(page.getByText("Choose an available model with a configured provider before starting this character chat. Your current chat and draft are still here.", { exact: true })).toBeVisible()
-      await expect(picker).toBeVisible()
-      await expect(choice).toBeVisible()
-      await expect(selector).toHaveAccessibleName("Select character or persona")
+      await expect(sheet).toBeVisible()
+      await expect(selector).toHaveAccessibleName(character.name)
+      await expect(page.locator('[data-tools-row="character"]')).toContainText("None")
       await expect(input).toHaveValue(draft)
       expect(mutationAttempts).toEqual([])
       expect(await readStore(page, "historySelections")).toEqual([])

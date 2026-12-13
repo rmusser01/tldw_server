@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setTestViewportWidth } from "@/test-utils/viewportWidth";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render as renderComponent, screen, within } from "@testing-library/react";
@@ -302,6 +303,8 @@ afterEach(() => queryClient.clear())
 const render = (ui: React.ReactElement) => renderComponent(ui, {
   wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 })
+
+setTestViewportWidth(1536);
 
 describe("Playground sticky composer layout integration", () => {
   beforeEach(() => {

@@ -1449,6 +1449,14 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
           ] as ChatHistory)
     )
 
+    // Native document history accepts its scoped citations only. Keep the
+    // verification bundle on the displayed reply and preserve all other guards.
+    const persistedMetadata = documentCitations
+      ? { ...assistantMetadataExtra }
+      : assistantMetadataExtra
+    if (documentCitations && persistedMetadata) {
+      delete persistedMetadata[CITATION_PROVENANCE_KEY]
+    }
     replyCompleted = true
     await saveMessageOnSuccess({
       historyTurn,
@@ -1486,7 +1494,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
         params.servicePromptSnapshot?.scopeInvalidatedSignal,
       requestScope: params.servicePromptSnapshot?.requestScope,
       userMetadataExtra: !isRegenerate ? params.userMetadataExtra : undefined,
-      assistantMetadataExtra
+      assistantMetadataExtra: persistedMetadata
     })
     if (
       params.servicePromptSnapshot &&

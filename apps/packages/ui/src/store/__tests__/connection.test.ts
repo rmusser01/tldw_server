@@ -43,11 +43,10 @@ vi.mock("@/services/api-send", () => ({
   apiSend: vi.fn()
 }))
 
-vi.mock("@/services/tldw/TldwApiClient", () => ({
-  tldwClient: {
+vi.mock("@/services/tldw/config-service", () => ({
+  tldwConfigService: {
     getConfig: vi.fn(),
     initialize: vi.fn(),
-    ragHealth: vi.fn(),
     updateConfig: vi.fn(),
     clearManualSingleUserCredentials: vi.fn()
   }
@@ -60,13 +59,25 @@ vi.mock("@/services/tldw/runtime-auth-override", () => ({
 
 import { getStoredTldwServerURL } from "@/services/tldw-server-url"
 import { apiSend } from "@/services/api-send"
-import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
+import { tldwConfigService, type TldwConfig } from "@/services/tldw/config-service"
 import { getRuntimeSingleUserApiKeyOverride, isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
 import { CONNECTION_TIMEOUT_MS, useConnectionStore } from "../connection"
 
 const mockedApiSend = vi.mocked(apiSend)
-const mockedClient = vi.mocked(tldwClient, true)
+const mockedConfigService = vi.mocked(tldwConfigService, true)
 const mockedRuntimeApiKey = vi.mocked(getRuntimeSingleUserApiKeyOverride)
+// Knowledge-index health shares the apiSend seam with the connection probe.
+const RAG_HEALTH_PATH = "/api/v1/rag/health"
+const ragHealthCalls = () =>
+  mockedApiSend.mock.calls.filter(([payload]) => payload?.path === RAG_HEALTH_PATH)
+const connectionProbeCalls = () =>
+  mockedApiSend.mock.calls.filter(([payload]) => payload?.path !== RAG_HEALTH_PATH)
+// Holds the connection probe for a test to resolve, while knowledge health answers at once.
+const holdConnectionProbe = (probes: Array<(value: unknown) => void>) =>
+  mockedApiSend.mockImplementation((payload) =>
+    (payload?.path === RAG_HEALTH_PATH
+      ? Promise.resolve({ ok: true, status: 200, data: { status: "healthy" } })
+      : new Promise((resolve) => { probes.push(resolve) })) as never)
 const originalDeploymentMode = process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
 // Fixed wall-clock so state-setup timestamps are deterministic across runs
 // (workflow code must use real Date.now(), but test fixtures should not).
@@ -239,14 +250,19 @@ describe("connection store stability", () => {
       consecutiveFailures: 0
     })
 
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
       apiKey: "test-key"
     } as any)
-    mockedClient.initialize.mockResolvedValue(undefined)
-    mockedClient.updateConfig.mockReset()
-    mockedClient.ragHealth.mockResolvedValue({ status: "healthy" } as any)
+    mockedConfigService.initialize.mockResolvedValue(undefined)
+    mockedConfigService.updateConfig.mockReset()
+    // Healthy unless a test says otherwise. Any other path keeps answering undefined, as the
+    // bare mock did, until a test stubs the connection probe.
+    mockedApiSend.mockImplementation(async (payload) =>
+      payload?.path === RAG_HEALTH_PATH
+        ? { ok: true, status: 200, data: { status: "healthy" } }
+        : (undefined as never))
     mockedRuntimeApiKey.mockReturnValue(null)
     vi.mocked(isCookieSessionConfigInvalidated).mockReturnValue(false)
   })
@@ -345,7 +361,7 @@ describe("connection store stability", () => {
   })
 
   it("connects unverified multi-user sessions without profile or operator health permissions", async () => {
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "multi-user",
       accessToken: "ordinary-user-token"
@@ -391,7 +407,7 @@ describe("connection store stability", () => {
     ["active", true], ["invalidated", false], ["foreign-origin", false]
   ])("uses %s cookie-session readiness without an API key", async (kind, expected) => {
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: kind === "foreign-origin" ? "https://foreign.example" : window.location.origin,
       authMode: "single-user", authSource: "cookie-session"
     })
@@ -407,7 +423,7 @@ describe("connection store stability", () => {
     "rejects %s cookies even when persisted transport metadata and public liveness are valid",
     async (reason) => {
       process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
-      mockedClient.getConfig.mockResolvedValue({
+      mockedConfigService.getConfig.mockResolvedValue({
         serverUrl: window.location.origin,
         authMode: "single-user",
         authSource: "cookie-session"
@@ -426,12 +442,12 @@ describe("connection store stability", () => {
         errorKind: "auth",
         lastStatusCode: 401
       })
-      expect(mockedClient.ragHealth).not.toHaveBeenCalled()
+      expect(ragHealthCalls()).toHaveLength(0)
     }
   )
 
   it("treats runtime single-user auth as configured without persisting an api key", async () => {
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user"
     } as any)
@@ -459,7 +475,7 @@ describe("connection store stability", () => {
   it.each(["   ", "CHANGE_ME_TO_SECURE_API_KEY"])(
     "treats invalid runtime single-user auth %s as missing credentials",
     async (runtimeKey) => {
-      mockedClient.getConfig.mockResolvedValue({
+      mockedConfigService.getConfig.mockResolvedValue({
         serverUrl: "http://127.0.0.1:8000",
         authMode: "single-user"
       } as any)
@@ -515,7 +531,7 @@ describe("connection store stability", () => {
       lastCheckedAt: Date.now() - 60_000,
       consecutiveFailures: 0
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://192.168.5.186:8000",
       authMode: "single-user",
       apiKey: "test-key"
@@ -543,7 +559,7 @@ describe("connection store stability", () => {
       lastCheckedAt: Date.now() - 60_000,
       consecutiveFailures: 0
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://192.168.5.186:8000",
       authMode: "single-user",
       apiKey: "test-key"
@@ -571,7 +587,7 @@ describe("connection store stability", () => {
       lastCheckedAt: Date.now() - 60_000,
       consecutiveFailures: 0
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://192.168.5.186:8000",
       authMode: "single-user",
       apiKey: "test-key"
@@ -617,7 +633,7 @@ describe("connection store stability", () => {
     }
 
     const state = useConnectionStore.getState().state
-    expect(mockedClient.updateConfig).toHaveBeenCalledWith({
+    expect(mockedConfigService.updateConfig).toHaveBeenCalledWith({
       serverUrl: "http://192.168.5.184:8000"
     })
     expect(state.phase).toBe(ConnectionPhase.CONNECTED)
@@ -636,7 +652,7 @@ describe("connection store stability", () => {
       lastCheckedAt: Date.now() - 60_000,
       consecutiveFailures: 0
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
       apiKey: "test-key"
@@ -672,7 +688,7 @@ describe("connection store stability", () => {
     }
 
     const state = useConnectionStore.getState().state
-    expect(mockedClient.updateConfig).toHaveBeenCalledWith({
+    expect(mockedConfigService.updateConfig).toHaveBeenCalledWith({
       serverUrl: "http://192.168.5.184:3000"
     })
     expect(state.phase).toBe(ConnectionPhase.CONNECTED)
@@ -691,7 +707,7 @@ describe("connection store stability", () => {
       lastCheckedAt: Date.now() - 60_000,
       consecutiveFailures: 0
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "https://api.example.test:9443",
       authMode: "single-user",
       apiKey: "test-key"
@@ -727,7 +743,7 @@ describe("connection store stability", () => {
     }
 
     const state = useConnectionStore.getState().state
-    expect(mockedClient.updateConfig).toHaveBeenCalledWith({
+    expect(mockedConfigService.updateConfig).toHaveBeenCalledWith({
       serverUrl: "http://192.168.5.184:3000"
     })
     expect(state.phase).toBe(ConnectionPhase.CONNECTED)
@@ -746,7 +762,7 @@ describe("connection store stability", () => {
       lastCheckedAt: Date.now() - 60_000,
       consecutiveFailures: 0
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://192.168.5.186:8000",
       authMode: "single-user",
       apiKey: "test-key"
@@ -842,11 +858,11 @@ describe("connection store stability", () => {
   it("uses a fresh stored URL hint without creating authentication configuration", async () => {
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "advanced"
     setConnectionState({ phase: ConnectionPhase.SEARCHING, serverUrl: null, isConnected: false, isChecking: false, lastCheckedAt: null })
-    mockedClient.getConfig.mockResolvedValue(null)
+    mockedConfigService.getConfig.mockResolvedValue(null)
     await vi.mocked(getStoredTldwServerURL).withImplementation(async () => "https://initial-api.example.test", async () => {
       await useConnectionStore.getState().checkOnce({ force: true })
     })
-    expect(mockedClient.updateConfig).not.toHaveBeenCalled()
+    expect(mockedConfigService.updateConfig).not.toHaveBeenCalled()
     expect(useConnectionStore.getState().state).toMatchObject({ phase: ConnectionPhase.UNCONFIGURED, serverUrl: "https://initial-api.example.test", configStep: "auth", isConnected: false })
     expect(mockedApiSend).not.toHaveBeenCalled()
   })
@@ -861,7 +877,7 @@ describe("connection store stability", () => {
       configStep: "health",
       hasCompletedFirstRun: true
     })
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
       apiKey: ""
@@ -894,7 +910,7 @@ describe("connection store stability", () => {
       hasCompletedFirstRun: true
     })
     localStorage.setItem("__tldw_first_run_complete", "true")
-    mockedClient.getConfig.mockResolvedValue({
+    mockedConfigService.getConfig.mockResolvedValue({
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
       apiKey: ""
@@ -928,7 +944,7 @@ describe("connection store stability", () => {
     expect(state.configStep).toBe("url")
     expect(state.hasCompletedFirstRun).toBe(false)
     expect(localStorage.getItem("__tldw_first_run_complete")).toBeNull()
-    expect(mockedClient.clearManualSingleUserCredentials).toHaveBeenCalledOnce()
+    expect(mockedConfigService.clearManualSingleUserCredentials).toHaveBeenCalledOnce()
   })
 
   it("revokes readiness immediately on onboarding restart and discards its pending health check", async () => {
@@ -941,9 +957,9 @@ describe("connection store stability", () => {
     const oldCheck = useConnectionStore.getState().checkOnce({ force: true })
     await vi.waitFor(() => expect(mockedApiSend).toHaveBeenCalledOnce())
     let finishClear: () => void = () => {}
-    mockedClient.clearManualSingleUserCredentials.mockImplementationOnce(() => new Promise<void>((resolve) => { finishClear = resolve }))
+    mockedConfigService.clearManualSingleUserCredentials.mockImplementationOnce(() => new Promise<void>((resolve) => { finishClear = resolve }))
     const restart = useConnectionStore.getState().restartOnboarding()
-    await vi.waitFor(() => expect(mockedClient.clearManualSingleUserCredentials).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(mockedConfigService.clearManualSingleUserCredentials).toHaveBeenCalledOnce())
     const connectedWhileClearing = useConnectionStore.getState().state.isConnected
     finishClear()
     await restart
@@ -964,7 +980,7 @@ describe("connection store stability", () => {
       errorKind: "none",
       hasCompletedFirstRun: true
     })
-    mockedClient.getConfig.mockResolvedValue(null as any)
+    mockedConfigService.getConfig.mockResolvedValue(null as any)
 
     await useConnectionStore.getState().beginOnboarding()
 
@@ -1034,8 +1050,8 @@ describe("connection store stability", () => {
     { authSource: "cookie-session" as const }
   ])("discards pending readiness after a settings authority replacement: %j", async (change) => {
     let current: TldwConfig = { serverUrl: "https://server-a.test", authMode: "single-user", apiKey: "old-key", orgId: 1 }
-    mockedClient.getConfig.mockImplementation(async () => current)
-    mockedClient.updateConfig.mockImplementation(async (update) => { current = { ...current, ...update } })
+    mockedConfigService.getConfig.mockImplementation(async () => current)
+    mockedConfigService.updateConfig.mockImplementation(async (update) => { current = { ...current, ...update } })
     let resolveProbe: (value: unknown) => void = () => {}
     mockedApiSend.mockImplementationOnce(() => new Promise((resolve) => { resolveProbe = resolve }) as never)
     const previousCheck = useConnectionStore.getState().checkOnce({ force: true })
@@ -1046,15 +1062,15 @@ describe("connection store stability", () => {
     await previousCheck
     expect(connectedAfterChange).toBe(false)
     expect(useConnectionStore.getState().state).toMatchObject({ phase: ConnectionPhase.UNCONFIGURED, isConnected: false })
-    expect(mockedClient.ragHealth).not.toHaveBeenCalled()
+    expect(ragHealthCalls()).toHaveLength(0)
   })
 
   it("setServerUrl requires the replacement server's own successful probe", async () => {
     let current: TldwConfig = { serverUrl: "https://server-a.test", authMode: "single-user", apiKey: "old-key" }
-    mockedClient.getConfig.mockImplementation(async () => current)
-    mockedClient.updateConfig.mockImplementation(async (update) => { current = { ...current, ...update } })
+    mockedConfigService.getConfig.mockImplementation(async () => current)
+    mockedConfigService.updateConfig.mockImplementation(async (update) => { current = { ...current, ...update } })
     const probes: Array<(value: unknown) => void> = []
-    mockedApiSend.mockImplementation(() => new Promise((resolve) => { probes.push(resolve) }) as never)
+    holdConnectionProbe(probes)
     const oldCheck = useConnectionStore.getState().checkOnce({ force: true })
     await vi.waitFor(() => expect(probes).toHaveLength(1))
     const changed = useConnectionStore.getState().setServerUrl("https://server-b.test")
@@ -1082,7 +1098,7 @@ describe("connection store stability", () => {
 
   it("continues verifying hosted cookie authentication without browser bearer tokens", async () => {
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "hosted"
-    mockedClient.getConfig.mockResolvedValue({ serverUrl: "https://server.test", authMode: "multi-user" })
+    mockedConfigService.getConfig.mockResolvedValue({ serverUrl: "https://server.test", authMode: "multi-user" })
     mockedApiSend.mockResolvedValue({ ok: true, status: 200, data: {} })
     await useConnectionStore.getState().checkOnce({ force: true })
     expect(useConnectionStore.getState().state.isConnected).toBe(true)
@@ -1091,11 +1107,11 @@ describe("connection store stability", () => {
 
   it.each(["same-tab", "other-tab"])("discards a delayed expired-session check after a %s login", async (source) => {
     let finishRead: (config: TldwConfig) => void = () => {}
-    mockedClient.getConfig.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
+    mockedConfigService.getConfig.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
     window.dispatchEvent(new StorageEvent("storage", { key: "tldwInvalidRefreshSession:old-session", newValue: "true" }))
-    await vi.waitFor(() => expect(mockedClient.getConfig).toHaveBeenCalled())
+    await vi.waitFor(() => expect(mockedConfigService.getConfig).toHaveBeenCalled())
     const current = { serverUrl: "https://server.test", authMode: "multi-user", accessToken: "new-access", refreshToken: "new-refresh" }
-    mockedClient.getConfig.mockResolvedValue(current as TldwConfig)
+    mockedConfigService.getConfig.mockResolvedValue(current as TldwConfig)
     if (source === "same-tab") {
       // Same-principal login still supersedes the old credential check.
       window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: false } }))
@@ -1109,7 +1125,7 @@ describe("connection store stability", () => {
   })
 
   it.each(["storage", "same-tab", "browser-storage"])("rechecks an expiry marker from %s against current effective credentials", async (source) => {
-    mockedClient.getConfig.mockResolvedValue({ serverUrl: "https://server.test", authMode: "multi-user" })
+    mockedConfigService.getConfig.mockResolvedValue({ serverUrl: "https://server.test", authMode: "multi-user" })
     if (source === "storage") {
       window.dispatchEvent(new StorageEvent("storage", { key: "tldwInvalidRefreshSession:expired", newValue: "true" }))
     } else if (source === "browser-storage") {
@@ -1122,13 +1138,13 @@ describe("connection store stability", () => {
 
   it("discards pending readiness when another tab removes configured credentials", async () => {
     const current = { serverUrl: "https://server-a.test", authMode: "single-user" as const, apiKey: "old-key" }
-    mockedClient.getConfig.mockResolvedValue(current)
+    mockedConfigService.getConfig.mockResolvedValue(current)
     let resolveProbe: (value: unknown) => void = () => {}
     mockedApiSend.mockImplementationOnce(() => new Promise((resolve) => { resolveProbe = resolve }) as never)
     const oldCheck = useConnectionStore.getState().checkOnce({ force: true })
     await vi.waitFor(() => expect(mockedApiSend).toHaveBeenCalledTimes(1))
     const cleared = { ...current, apiKey: undefined }
-    mockedClient.getConfig.mockResolvedValue(cleared)
+    mockedConfigService.getConfig.mockResolvedValue(cleared)
     window.dispatchEvent(new StorageEvent("storage", { key: "tldwConfig", oldValue: JSON.stringify(current), newValue: JSON.stringify(cleared) }))
     const connectedAfterRemoval = useConnectionStore.getState().state.isConnected
     resolveProbe({ ok: true, status: 200, data: {} })
@@ -1148,30 +1164,30 @@ describe("connection store stability", () => {
   it("rechecks normalized quickstart config after its own authority update without looping", async () => {
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
     let current: TldwConfig = { serverUrl: "https://old-server.test", authMode: "single-user", apiKey: "configured-key" }
-    mockedClient.getConfig.mockImplementation(async () => current)
-    mockedClient.updateConfig.mockImplementation(async (update) => {
+    mockedConfigService.getConfig.mockImplementation(async () => current)
+    mockedConfigService.updateConfig.mockImplementation(async (update) => {
       current = { ...current, ...update }
       window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } }))
     })
     mockedApiSend.mockResolvedValue({ ok: true, status: 200, data: {} })
     await useConnectionStore.getState().checkOnce({ force: true })
     expect(useConnectionStore.getState().state).toMatchObject({ serverUrl: window.location.origin, isConnected: true })
-    expect(mockedClient.updateConfig).toHaveBeenCalledTimes(1)
-    expect(mockedApiSend).toHaveBeenCalledTimes(1)
+    expect(mockedConfigService.updateConfig).toHaveBeenCalledTimes(1)
+    expect(connectionProbeCalls()).toHaveLength(1)
   })
 
   it("does not normalize foreign cookie metadata into local authority during revalidation", async () => {
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
     let current: TldwConfig = { serverUrl: "https://foreign.test", authMode: "single-user", authSource: "cookie-session" }
-    mockedClient.getConfig.mockImplementation(async () => current)
-    mockedClient.updateConfig.mockImplementation(async (update) => {
+    mockedConfigService.getConfig.mockImplementation(async () => current)
+    mockedConfigService.updateConfig.mockImplementation(async (update) => {
       current = { ...current, ...update }
       window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } }))
     })
     mockedApiSend.mockResolvedValue({ ok: true, status: 200, data: {} })
     await useConnectionStore.getState().checkOnce({ force: true })
     expect(useConnectionStore.getState().state.isConnected).toBe(false)
-    expect(mockedClient.updateConfig).not.toHaveBeenCalled()
+    expect(mockedConfigService.updateConfig).not.toHaveBeenCalled()
     expect(mockedApiSend).not.toHaveBeenCalled()
   })
 
@@ -1220,14 +1236,14 @@ describe("connection store stability", () => {
   it.each(["manual-key", "cookie-session"])("invalidates logout authority until %s reconnect verifies", async (kind) => {
     if (kind === "cookie-session") {
       process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
-      mockedClient.getConfig.mockResolvedValue({
+      mockedConfigService.getConfig.mockResolvedValue({
         serverUrl: window.location.origin,
         authMode: "single-user",
         authSource: "cookie-session"
       })
       vi.mocked(isCookieSessionConfigInvalidated).mockReturnValue(true)
     } else {
-      mockedClient.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user" })
+      mockedConfigService.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user" })
     }
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } }))
     expect(useConnectionStore.getState().state).toMatchObject({
@@ -1240,14 +1256,14 @@ describe("connection store stability", () => {
     if (kind === "cookie-session") {
       vi.mocked(isCookieSessionConfigInvalidated).mockReturnValue(false)
     } else {
-      mockedClient.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user", apiKey: "reentered-key" })
+      mockedConfigService.getConfig.mockResolvedValue({ serverUrl: "http://127.0.0.1:8000", authMode: "single-user", apiKey: "reentered-key" })
     }
-    let resolveProbe: (value: unknown) => void = () => {}
-    mockedApiSend.mockImplementation(() => new Promise((resolve) => { resolveProbe = resolve }) as never)
+    const probes: Array<(value: unknown) => void> = []
+    holdConnectionProbe(probes)
     const reconnect = useConnectionStore.getState().checkOnce()
-    await vi.waitFor(() => expect(mockedApiSend).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(probes).toHaveLength(1))
     expect(useConnectionStore.getState().state.isConnected).toBe(false)
-    resolveProbe({ ok: true, status: 200, data: {} })
+    probes[0]({ ok: true, status: 200, data: {} })
     await reconnect
     expect(useConnectionStore.getState().state.isConnected).toBe(true)
     expect(mockedApiSend).toHaveBeenCalledWith(expect.objectContaining({
@@ -1258,7 +1274,7 @@ describe("connection store stability", () => {
 
   it("discards a pre-logout health result without releasing the reconnect check guard", async () => {
     const resolvers: Array<(value: unknown) => void> = []
-    mockedApiSend.mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve) }) as never)
+    holdConnectionProbe(resolvers)
     const oldCheck = useConnectionStore.getState().checkOnce({ force: true })
     await vi.waitFor(() => expect(resolvers).toHaveLength(1))
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } }))
@@ -1270,7 +1286,7 @@ describe("connection store stability", () => {
     expect(useConnectionStore.getState().state).toMatchObject({ isConnected: false, isChecking: true })
     await useConnectionStore.getState().checkOnce({ force: true })
     expect(resolvers).toHaveLength(2)
-    expect(mockedClient.ragHealth).not.toHaveBeenCalled()
+    expect(ragHealthCalls()).toHaveLength(0)
 
     resolvers[1]({ ok: true, status: 200, data: {} })
     await reconnect
@@ -1279,13 +1295,15 @@ describe("connection store stability", () => {
 
   it("discards a pre-logout knowledge result without restoring private readiness", async () => {
     setConnectionState({ knowledgeStatus: "unknown", knowledgeLastCheckedAt: null })
-    mockedApiSend.mockResolvedValue({ ok: true, status: 200, data: {} })
     let resolveRag: (value: unknown) => void = () => {}
-    mockedClient.ragHealth.mockImplementationOnce(() => new Promise((resolve) => { resolveRag = resolve }) as never)
+    mockedApiSend.mockImplementation((payload) =>
+      (payload?.path === RAG_HEALTH_PATH
+        ? new Promise((resolve) => { resolveRag = resolve })
+        : Promise.resolve({ ok: true, status: 200, data: {} })) as never)
     const oldCheck = useConnectionStore.getState().checkOnce({ force: true })
-    await vi.waitFor(() => expect(mockedClient.ragHealth).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(ragHealthCalls()).toHaveLength(1))
     window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "logout" } }))
-    resolveRag({ status: "healthy" })
+    resolveRag({ ok: true, status: 200, data: { status: "healthy" } })
     await oldCheck
     expect(useConnectionStore.getState().state).toMatchObject({ isConnected: false, knowledgeStatus: "unknown" })
   })

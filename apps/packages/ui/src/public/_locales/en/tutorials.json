@@ -1,4 +1,46 @@
 {
+  "guide_pageHelp": {
+    "message": "Help with this page"
+  },
+  "guide_ask": {
+    "message": "Ask about this page"
+  },
+  "guide_question": {
+    "message": "Question for the guide"
+  },
+  "guide_submit": {
+    "message": "Ask guide"
+  },
+  "guide_cancel": {
+    "message": "Cancel question"
+  },
+  "guide_noModel": {
+    "message": "Choose a model in Chat to ask the guide."
+  },
+  "guide_disclosure": {
+    "message": "Your question and the help text for visible controls go to this Chat model."
+  },
+  "guide_failed": {
+    "message": "The guide couldn't show a step. Try again or choose a tour below."
+  },
+  "guide_narrate": {
+    "message": "Narrate tour"
+  },
+  "guide_stop": {
+    "message": "Stop narration"
+  },
+  "guide_chat": {
+    "message": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first."
+  },
+  "guide_knowledge": {
+    "message": "Looking for something you saved? Open Knowledge to ask questions about your sources and check the citations."
+  },
+  "guide_analysis": {
+    "message": "Have two sources to compare? Open Analysis to read their transcripts or summaries side by side."
+  },
+  "controls_avatarGuide": {
+    "message": "Guide tours with an avatar"
+  },
   "controls_back": {
     "message": "Back"
   },
@@ -258,7 +300,7 @@
     "message": "Ask a Question"
   },
   "knowledge_basics_searchContent": {
-    "message": "Ask a question your saved sources can answer, such as “What decisions were made in the last meeting?”"
+    "message": "Type a question about your saved sources in this text field. For example, “What decisions were made in the last meeting?”"
   },
   "knowledge_basics_sourcesTitle": {
     "message": "Choose Sources"

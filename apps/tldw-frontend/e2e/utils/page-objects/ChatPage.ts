@@ -19,15 +19,17 @@ export class ChatPage {
     lastAssistantText: string
   } | null = null
 
+  // The message body also carries data-message-role. Count only its outer
+  // message, while keeping the legacy selectors for clients without a wrapper.
   private allMessages(): Locator {
     return this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
+      ":is(article[aria-label*='message'], [data-role], [data-message-role], .message):not([data-testid='chat-message'] *)"
     )
   }
 
   private assistantMessages(): Locator {
     return this.page.locator(
-      "article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message"
+      ":is(article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message):not([data-testid='chat-message'] *)"
     )
   }
 
@@ -506,9 +508,7 @@ export class ChatPage {
   async getMessages(): Promise<Array<{ role: string; content: string }>> {
     const messages: Array<{ role: string; content: string }> = []
 
-    const messageElements = this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
-    )
+    const messageElements = this.allMessages()
     const count = await messageElements.count()
 
     for (let i = 0; i < count; i++) {

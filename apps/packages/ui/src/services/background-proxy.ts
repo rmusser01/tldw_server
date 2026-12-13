@@ -2,6 +2,7 @@ import { browser } from "wxt/browser"
 import { isAccountLockedError, noteAccountLocked, noteSessionReplaced } from "@/services/tldw/session-identity"
 import { captureDocumentGetSignal } from "./document-get-scope"
 import { createSafeStorage } from "@/utils/safe-storage"
+import { toBase64 } from "@/libs/to-base64"
 import { formatErrorMessage } from "@/utils/format-error-message"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import { sanitizeResponseData } from "./sanitize-response-data"
@@ -2343,6 +2344,18 @@ export type BgUploadFile = {
   data: ArrayBuffer | Uint8Array | number[]
 }
 
+// Chrome passes extension messages as JSON, which turns bytes into an object
+// the worker cannot read. A base64 data: URL survives, and the worker reads it.
+const toMessageFile = async <F extends Omit<BgUploadFile, "fieldName">>(item: F) => {
+  const { data } = item
+  if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return item
+  const bytes = data instanceof ArrayBuffer ? data : data.slice().buffer
+  const encoded = await toBase64(
+    new File([bytes], item.name || "file", { type: item.type || "application/octet-stream" })
+  )
+  return { ...item, data: encoded }
+}
+
 export interface BgUploadInit<P extends AllowedPath = AllowedPath, M extends AllowedMethodFor<P> = AllowedMethodFor<P>> {
   path: P
   method?: UpperLower<M>
@@ -2409,6 +2422,11 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
         servicePromptConfig && abortSignal
           ? createRuntimeRequestId()
           : undefined
+      const messageFile = file ? await toMessageFile(file) : file
+      const messageFiles = Array.isArray(files) ? await Promise.all(files.map(toMessageFile)) : files
+      if (abortSignal?.aborted) {
+        throw markNoFallbackError(createAbortError())
+      }
       const uploadPromise = browser.runtime.sendMessage({
         type: 'tldw:upload',
         payload: {
@@ -2416,8 +2434,8 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
           method,
           headers,
           fields,
-          file,
-          files,
+          file: messageFile,
+          files: messageFiles,
           fileFieldName,
           timeoutMs: resolvedTimeout,
           responseType,

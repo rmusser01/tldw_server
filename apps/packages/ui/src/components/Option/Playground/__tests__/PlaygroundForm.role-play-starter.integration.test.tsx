@@ -1580,6 +1580,9 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
       { id: "default-assistant", name: "Helpful AI Assistant" }
     ]),
     listPersonaProfiles: vi.fn(async () => []),
+    getPersonaProfile: vi.fn(async () => ({
+      id: "persona-guide", name: "Guide", system_prompt: "Explain each clue."
+    })),
     updateChat: vi.fn(async () => ({}))
   }
 }))
@@ -2281,6 +2284,22 @@ const installRouteReceiptListener = (externalRestore: boolean) => {
 }
 
 describe("PlaygroundForm role-play starter", () => {
+  it("preserves the incoming saved-chat load when the composer first mounts", () => {
+    const source = playgroundFormMessageOptionState.value
+    source.chatDraftAddress = null
+    source.serverChatId = "selected-chat"
+    const session = usePlaygroundSessionStore.getState()
+    session.requestServerChatSelection(source.serverChatId)
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      expect(source.startNewChatDraft).not.toHaveBeenCalled()
+      expect(source.chatDraftAddress).toBeNull()
+    } finally {
+      view.unmount()
+      session.clearSession()
+    }
+  })
+
   it("disables ordinary Send while the required catalog is loading and enables it after settlement", async () => {
     prepareNativeSource()
     modelCatalogQueryOptions.loading = true
@@ -3577,6 +3596,11 @@ describe("PlaygroundForm role-play starter", () => {
       expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
       expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
       expect(f.source.chatDraftAddress).toBe(f.address)
+      expect(selectedAssistantMock.setSelectedAssistant.mock.calls[0]?.[0]).toMatchObject({
+        kind: "persona",
+        system_prompt: "Explain each clue.",
+        metadata: { selectionMode: "overlay" }
+      })
       expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledOnce()
       expect(saveActorSettingsMock).not.toHaveBeenCalled()
       expect(onSubmitMock).not.toHaveBeenCalled()

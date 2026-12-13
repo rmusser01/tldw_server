@@ -82,6 +82,7 @@ def test_cleanup_worker_specs_use_expected_names() -> None:
         "chatbooks_cleanup",
         "storage_cleanup_service",
         "notes_trash_purge_task",
+        "sync_outbox_drain_task",
     ]
 
 
@@ -144,6 +145,65 @@ async def test_notes_trash_purge_spec_factory_runs_the_retention_loop(
     assert spec.factory is not None
     assert await spec.factory(_context(), "trash-stop") == "ran"
     assert seen == ["trash-stop"]
+
+
+def test_sync_outbox_drain_spec_is_a_cleanup_stop_event_worker() -> None:
+    """The Sync v2 outbox sweep (#3182) stops with the other cleanup workers."""
+    startup_cleanup = _import_startup_cleanup_workers()
+
+    spec = _specs_by_name(startup_cleanup)["sync_outbox_drain_task"]
+
+    assert spec.task_name == "sync_outbox_drain_task"
+    assert spec.category == "cleanup"
+    assert spec.phase is ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN
+    assert spec.strategy is WorkerStrategy.STOP_EVENT_TASK
+    assert spec.factory is not None
+
+
+@pytest.mark.parametrize(
+    ("env", "test_mode", "expected"),
+    [
+        ({}, False, True),
+        ({}, True, False),
+        ({"SYNC_V2_OUTBOX_DRAIN_ENABLED": "true"}, True, True),
+        ({"SYNC_V2_OUTBOX_DRAIN_ENABLED": "false"}, False, False),
+    ],
+)
+def test_sync_outbox_drain_is_on_by_default_and_off_under_tests(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    test_mode: bool,
+    expected: bool,
+) -> None:
+    monkeypatch.delenv("SYNC_V2_OUTBOX_DRAIN_ENABLED", raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    startup_cleanup = _import_startup_cleanup_workers()
+
+    spec = _specs_by_name(startup_cleanup)["sync_outbox_drain_task"]
+
+    assert spec.enabled(_context(test_mode=test_mode)) is expected
+
+
+@pytest.mark.asyncio
+async def test_sync_outbox_drain_spec_factory_runs_the_sweep_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    startup_cleanup = _import_startup_cleanup_workers()
+    from tldw_Server_API.app.services import sync_outbox_drain_service
+
+    seen: list[object] = []
+
+    async def _fake_loop(stop_event: object) -> str:
+        seen.append(stop_event)
+        return "ran"
+
+    monkeypatch.setattr(sync_outbox_drain_service, "run_sync_outbox_drain_loop", _fake_loop)
+    spec = _specs_by_name(startup_cleanup)["sync_outbox_drain_task"]
+
+    assert spec.factory is not None
+    assert await spec.factory(_context(), "outbox-stop") == "ran"
+    assert seen == ["outbox-stop"]
 
 
 @pytest.mark.asyncio

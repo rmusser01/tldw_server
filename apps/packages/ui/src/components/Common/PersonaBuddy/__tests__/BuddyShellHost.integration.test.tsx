@@ -14,6 +14,7 @@ import {
   useSetBuddyShellRenderContext
 } from "../BuddyShellRenderContext"
 import { BuddyShellHost } from "../BuddyShellHost"
+import { useGuideSlot } from "../guide-slot"
 
 const mocks = vi.hoisted(() => ({
   reducedMotion: false,
@@ -260,7 +261,6 @@ const renderControllableRealHost = () => {
 }
 
 describe("BuddyShellHost real companion integration", () => {
-  let rectSpy: ReturnType<typeof vi.spyOn>
   let originalWidth: number
 
   beforeEach(() => {
@@ -292,7 +292,7 @@ describe("BuddyShellHost real companion integration", () => {
       override: null,
       runtimeDiagnostics: null
     })
-    rectSpy = vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockReturnValue({
+    vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockReturnValue({
       x: 0,
       y: 0,
       left: 20,
@@ -314,6 +314,47 @@ describe("BuddyShellHost real companion integration", () => {
       value: originalWidth
     })
   })
+
+  it.each(["sprite_frames", "video_clips"])(
+    "temporarily presents the active %s pack without changing the dock anchor",
+    async (renderer) => {
+      if (renderer === "video_clips") {
+        const raster = buildPack()
+        mocks.visualPack = {
+          ...raster,
+          renderer_type: "video_clips",
+          manifest_version: 1,
+          manifest: {
+            renderer_type: "video_clips",
+            manifest_version: 1,
+            states: { idle: { animation_id: "idle" } },
+            animations: {
+              idle: { asset_id: "idle-video", loop: true, alignment: { baseline: 1 } }
+            },
+            fallback_manifest: raster.manifest
+          },
+          assets_by_id: {
+            ...raster.assets_by_id,
+            "idle-video": { id: "idle-video", url: "/assets/idle.webm", mime_type: "video/webm" }
+          }
+        }
+        mocks.reducedMotion = true
+      }
+      renderRealHost()
+      await screen.findByTestId("persona-visual-frame")
+      const slot = document.createElement("span")
+      const before = usePersonaBuddyShellStore.getState().positions
+      try {
+        act(() => useGuideSlot.setState({ slot }))
+        await waitFor(() => expect(slot.querySelector('[data-testid="persona-visual-frame"]')).toBeTruthy())
+        expect(screen.getByTestId("persona-buddy-dock")).not.toBeVisible()
+      } finally {
+        act(() => useGuideSlot.setState({ slot: null }))
+      }
+      expect(screen.getByTestId("persona-buddy-dock")).toBeVisible()
+      expect(usePersonaBuddyShellStore.getState().positions).toEqual(before)
+    }
+  )
 
   it("selects an authored Space reaction after real focus suspension is active", async () => {
     renderRealHost()
