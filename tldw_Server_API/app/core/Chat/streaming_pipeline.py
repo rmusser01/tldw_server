@@ -31,6 +31,7 @@ import tldw_Server_API.app.core.Chat.knowledge_save as _knowledge_save
 import tldw_Server_API.app.core.Chat.persistence_service as _persistence_service
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.Chat.sync_outbox_arming as _sync_outbox_arming
 import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
 import tldw_Server_API.app.core.Chat.tool_execution_service as _tool_execution_service
 import tldw_Server_API.app.core.exceptions as _exceptions
@@ -428,6 +429,8 @@ async def save_callback(
                 "Streaming chat tool auto-execution skipped error_type={}",
                 type(autoexec_err).__name__,
             )
+    # The reply and its tool rows are the stream's last saves: publish the turn now (#3182). Bounded, never fails.
+    await _sync_outbox_arming.drain_after_completion_save(cst.chat_db)
     # Audit success
     try:
         if cst.audit_service and cst.audit_context:

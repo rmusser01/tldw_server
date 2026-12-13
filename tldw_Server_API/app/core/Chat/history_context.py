@@ -30,6 +30,7 @@ import tldw_Server_API.app.core.Chat.knowledge_save as _knowledge_save
 import tldw_Server_API.app.core.Chat.message_utils as _message_utils
 import tldw_Server_API.app.core.Chat.persistence_service as _persistence_service
 import tldw_Server_API.app.core.Chat.prompt_template_manager as _prompt_template_manager
+import tldw_Server_API.app.core.Chat.sync_outbox_arming as _sync_outbox_arming
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
@@ -756,6 +757,8 @@ async def build_context_and_messages(
                 client_id_from_db,
                 loop,
                 first_user_message=_chat_helpers.first_user_message_text(request_data.messages),
+                sync_outbox=_sync_outbox_arming.current_sync_outbox_arming.get(),
+                arm_created_conversation=_sync_outbox_arming.current_sync_outbox_fork_arming.get(),
             )
     else:
         if not conv_id:
@@ -767,6 +770,8 @@ async def build_context_and_messages(
             metrics.track_conversation(conv_id, conversation_created)
     if not conv_id:
         raise _fastapi.HTTPException(status_code=_fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to establish conversation context.")
+    # An existing chat may never have been published: record it before the save's first message (#3182).
+    await _sync_outbox_arming.record_existing_conversation(chat_db, conv_id, created=conversation_created, persists=should_persist)
 
     continuation_spec = _extract_tldw_continuation_spec(request_data)
     continuation_metadata: dict[str, Any] | None = None
@@ -1163,9 +1168,10 @@ async def build_context_and_messages(
         from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 
         publication = current_buddy_publication.get()
+        sync_outbox = _sync_outbox_arming.current_sync_outbox_arming.get()
 
         def persist_retry_instructions() -> None:
-            """Keep publication receipts and the complete block in one transaction."""
+            """Keep publication receipts, the outbox rows (#3182) and the complete block in one transaction."""
             with chat_db.transaction() as conn:
                 if publication is not None:
                     publication.repository.assert_publication(conn, publication.turn, conv_id)
@@ -1175,6 +1181,8 @@ async def build_context_and_messages(
                 if publication is not None:
                     for message_id in message_ids:
                         publication.repository.record_message(conn, publication.turn["id"], "system", message_id)
+                if sync_outbox is not None:
+                    sync_outbox.enqueue_messages(chat_db, conn, conv_id, message_ids)
 
         try:
             await asyncio.to_thread(persist_retry_instructions)

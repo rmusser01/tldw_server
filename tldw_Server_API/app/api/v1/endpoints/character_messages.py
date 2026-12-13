@@ -5,7 +5,7 @@ Provides CRUD operations for messages in conversations.
 """
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal, TypeVar
 
@@ -72,8 +72,11 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
+    applied_message_object as _applied_message_object,  # the old name, kept for its callers
+)
+from tldw_Server_API.app.core.Sync.v2.chat_payloads import message_tombstone_payload
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
-from tldw_Server_API.app.core.Sync.v2.models import normalize_sync_timestamp
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
     AppliedServerOriginObject,
     SyncServerOriginIdempotencyConflictError,
@@ -193,33 +196,6 @@ def _active_message_sync_service(
     if scope.scope_type == "workspace":
         return None
     return get_active_server_origin_sync_service_for_user(str(current_user.id))
-
-
-def _applied_message_object(db: CharactersRAGDB, message_id: str, owner_id: str) -> AppliedServerOriginObject:
-    """Describe a stored message as the ``chat.message`` append other devices receive.
-
-    The payload has the same fields as a Sync-routed append and is read back from
-    the row, so the parent and timestamp are the ones the owner transaction
-    stored. Owner-only history provenance is not part of it.
-    """
-    row = db.get_message_by_id(message_id)
-    if row is None:
-        raise CharactersRAGDBError(f"Message {message_id} is unavailable for Sync capture.")
-    timestamp = row.get("timestamp")
-    return AppliedServerOriginObject(
-        domain="chat.message",
-        operation="append",
-        object_id=message_id,
-        parent_id=str(row["conversation_id"]),
-        payload={
-            "conversation_id": str(row["conversation_id"]),
-            "parent_message_id": row.get("parent_message_id"),
-            "sender": row["sender"],
-            "content": row.get("content") or "",
-            "timestamp": timestamp if isinstance(timestamp, str) else normalize_sync_timestamp(timestamp),
-            "client_id": owner_id,
-        },
-    )
 
 
 def _publish_history_messages(
@@ -1451,14 +1427,26 @@ async def delete_message(
             )
         if sync_service is not None:
             try:
+                owner = str(current_user.id)
                 conversation_id = str(message.get("conversation_id") or "")
-                tombstone_payload: dict[str, object] = {
-                    "id": message_id,
-                    "deleted": True,
-                    "conversation_id": conversation_id,
-                    "client_id": str(current_user.id),
-                    "owner_user_id": str(current_user.id),
-                }
+                tombstone_payload = message_tombstone_payload(message_id, conversation_id, owner)
+
+                def delete_directly_with_outbox_record(_unpublished: Sequence[tuple[str, str]]) -> None:
+                    # The id-only tombstone is recorded in the delete's own transaction (owner
+                    # decision 35). Whether Sync takes it can only be known after this commits:
+                    # if the dataset is blocked or Sync fails, the outbox drain publishes it
+                    # later; if it is published at once, the drain finds it and drops the record.
+                    with db.transaction() as conn:
+                        delete_directly()
+                        db.sync_outbox.enqueue(
+                            conn,
+                            owner_id=owner,
+                            domain="chat.message",
+                            object_id=message_id,
+                            conversation_id=conversation_id,
+                            tombstone_payload=tombstone_payload,
+                        )
+
                 # A message Sync never saw (it predates the profile, or was saved by a path
                 # that publishes nothing) is deleted directly, as without a profile (#3181),
                 # and then published by id, so a device that kept a copy outside Sync
@@ -1466,9 +1454,9 @@ async def delete_message(
                 published = await run_in_threadpool(
                     _server_origin.delete_unenrolled_server_origin_objects,
                     sync_service,
-                    user_id=str(current_user.id),
+                    user_id=owner,
                     objects=[("chat.message", message_id)],
-                    delete=lambda _unpublished: delete_directly(),
+                    delete=delete_directly_with_outbox_record,
                     tombstones=[
                         AppliedServerOriginObject(
                             domain="chat.message",
@@ -1483,7 +1471,7 @@ async def delete_message(
                 if published:
                     _server_origin.capture_server_origin_mutation(
                         sync_service,
-                        user_id=str(current_user.id),
+                        user_id=owner,
                         domain="chat.message",
                         operation="tombstone",
                         object_id=message_id,
@@ -1492,6 +1480,11 @@ async def delete_message(
                         source="server_api",
                     )
             except HTTPException:
+                raise
+            except (ConflictError, CharactersRAGDBError, InputError):
+                # The owner database refused the delete or its outbox record (one ChaChaNotes
+                # transaction): its own answer below, not a Sync failure (as the chat delete does).
+                # ChaChaNotes' InputError is a ValueError, not a CharactersRAGDBError.
                 raise
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
@@ -1519,8 +1512,14 @@ async def delete_message(
     except ConflictError as e:
         logger.warning(f"Conflict deleting message {message_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as exc:
-        raise map_db_error_to_http(exc, default_detail="Failed to delete message") from exc
+    except (CharactersRAGDBError, InputError) as exc:
+        # An InputError here comes from the server's own outbox write, not from the request.
+        raise map_db_error_to_http(
+            exc,
+            default_detail="Failed to delete message",
+            input_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            input_detail="Failed to delete message",
+        ) from exc
     except _CHARACTER_MESSAGES_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error deleting message {message_id}: {e}", exc_info=True)
         raise HTTPException(

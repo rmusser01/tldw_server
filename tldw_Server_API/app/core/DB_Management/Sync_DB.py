@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.Sync_Contracts.errors import (
     SyncMaterializationBusyError,
     SyncMaterializationPredecessorError,
     SyncNoteAlreadyExistsError,
+    SyncStoreConfigurationError,
     SyncStoreError,
 )
 from tldw_Server_API.app.core.Sync_Contracts.models import (
@@ -121,6 +122,7 @@ from .backends.base import (
     DatabaseBackend,
     DatabaseConfig,
     QueryResult,
+    TransientContentionError,
 )
 from .backends.base import DatabaseError as BackendDatabaseError
 from .backends.factory import DatabaseBackendFactory
@@ -271,11 +273,22 @@ def _is_mutation_group_step_unique_error(exc: BaseException) -> bool:
     return False
 
 
+# How long a PostgreSQL fence waits for any lock (the dataset row, the projection lock) before it is busy.
+_FENCE_LOCK_TIMEOUT = "10s"
+
+
 def _is_materialization_lock_error(exc: BaseException) -> bool:
-    """Match bounded PostgreSQL/SQLite lock acquisition failures."""
+    """Match bounded PostgreSQL/SQLite lock acquisition failures.
+
+    The PostgreSQL backend raises a lock timeout as ``TransientContentionError``
+    without chaining the driver's error, so the class is matched as well as a
+    SQLSTATE.
+    """
 
     current: BaseException | None = exc
     while current is not None:
+        if isinstance(current, TransientContentionError):
+            return True
         sqlstate = getattr(current, "sqlstate", None) or getattr(
             current, "pgcode", None
         )
@@ -1606,7 +1619,9 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
 
     Adding predicates would not fix it; the columns to filter on do not exist.
     So this refuses the configuration rather than silently commingling. Single-
-    user mode is unaffected: there is only one account to isolate.
+    user mode is unaffected: there is only one account to isolate. The refusal
+    is a ``SyncStoreConfigurationError``, so callers can tell it from a store
+    that failed for now: it fails every account until the configuration changes.
     """
     from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 
@@ -1616,7 +1631,7 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
         single_user = False
     if single_user:
         return
-    raise SyncStoreError(
+    raise SyncStoreConfigurationError(
         "Sync v2 is configured with a shared store "
         f"({target!r}) while running in multi-user mode. Sync isolates accounts "
         "by storage location and its core tables carry no owner column, so a "
@@ -2511,12 +2526,14 @@ class SyncDatabase:
         sqlite_path: str | Path | None,
         user_id: int | str | None,
     ) -> DatabaseConfig:
-        default_path = _default_sync_db_path(user_id)
         custom_url = os.getenv("SYNC_V2_DATABASE_URL", "").strip()
         custom_path = sqlite_path or os.getenv("SYNC_V2_SQLITE_PATH", "").strip()
 
         if user_id is not None and (custom_url or custom_path):
             _reject_shared_sync_store_in_multi_user_mode(custom_url or str(custom_path))
+
+        # Only after the refusal: resolving the per-user path creates the user's directory.
+        default_path = _default_sync_db_path(user_id)
 
         if custom_url:
             parsed = urlparse(custom_url)
@@ -2646,6 +2663,7 @@ class SyncDatabase:
             raise SyncStoreError("Sync materialization requires at least one object")
         try:
             with self.backend.transaction() as conn:
+                self._bound_fence_lock_waits(connection=conn)
                 domains_by_dataset: dict[str, set[SyncDomain]] = {}
                 for dataset_id, domain, _object_id in ordered_keys:
                     domains_by_dataset.setdefault(dataset_id, set()).add(domain)
@@ -2705,6 +2723,7 @@ class SyncDatabase:
 
         try:
             with self.backend.transaction() as conn:
+                self._bound_fence_lock_waits(connection=conn)
                 if self._get_dataset_row_for_update(dataset_id, connection=conn) is None:
                     raise SyncDatasetNotFoundError(
                         f"Sync dataset not found: {dataset_id}"
@@ -2869,6 +2888,19 @@ class SyncDatabase:
                 watermarks[stream] = int(envelope_row["watermark"] or 0)
         return watermarks
 
+    def _bound_fence_lock_waits(self, *, connection: Any) -> None:
+        """Bound every lock wait of a fence transaction on PostgreSQL, before its first lock.
+
+        The dataset row comes first: a fence queued behind a transaction that
+        holds it would otherwise wait for as long as that transaction stays
+        open, and a drain's thread with it. Past the bound the fence is busy
+        (``_is_materialization_lock_error``). SQLite's writers are bounded by
+        its busy timeout.
+        """
+
+        if self.backend_type == BackendType.POSTGRESQL:
+            self.execute(f"SET LOCAL lock_timeout = '{_FENCE_LOCK_TIMEOUT}'", connection=connection)
+
     def _lock_materialization_dataset(
         self,
         dataset_id: str,
@@ -2877,8 +2909,7 @@ class SyncDatabase:
     ) -> None:
         """Acquire one reusable durable dataset projection lock in the caller's tx."""
 
-        if self.backend_type == BackendType.POSTGRESQL:
-            self.execute("SET LOCAL lock_timeout = '10s'", connection=connection)
+        self._bound_fence_lock_waits(connection=connection)
         self.execute(
             """
             INSERT INTO sync_materialization_locks (

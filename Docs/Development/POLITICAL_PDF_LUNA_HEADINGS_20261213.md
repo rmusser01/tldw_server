@@ -1,6 +1,6 @@
 # Political PDF walkthrough with contributor headings
 
-December 12–13, 2026 · [Draft PR 3480](https://github.com/rmusser01/tldw_server/pull/3480) · TASK-15505.6 and TASK-16409
+December 12–13, 2026 · [Draft PR 3480](https://github.com/rmusser01/tldw_server/pull/3480) · TASK-15505.6 and TASK-15505.27
 
 **Decision — keep the review requirement.** All 30 chapters were recoverable. Only 12 of 26 answers passed every strict check on the first attempt. A source heading helps the model distinguish contributors but cannot force it to attribute a proposal correctly. The same model also disagreed with itself when reviewing the same evidence.
 
@@ -8,7 +8,7 @@ December 12–13, 2026 · [Draft PR 3480](https://github.com/rmusser01/tldw_serv
 
 The input was the [full Mandate PDF](https://static.heritage.org/project2025/2025_MandateForLeadership_FULL.pdf), 4,721,064 bytes and 922 pages, SHA-256 `7f2e97507370bbadb109034ecda0085c5a2e5f3837cfb843da272c3a41523c4c`. Retained input bytes and local MiniLM weights were used with empty application, job and vector stores. No generated text or judgments were carried over from a previous run. The generation server ran revision `87e05bcd69` with OpenAI `gpt-6-luna`. Integration with dev continued while that server ran. Browser restore used the integrated workspace. The live model results do not certify another full generation on the later merge commits.
 
-The [model runner](POLITICAL_PDF_MODEL_EVALS.md) exercised the application APIs. The browser portion tested restore, reload, inspection and review download. An initial ingestion attempt stored vectors but stalled at job finalization. TASK-16409 fixed propagation of the lease flag and ingestion restarted with fresh stores. The upload job completed in 123 seconds. The document had 2,434,384 extracted characters and 2,595 vectors with 384 dimensions. Indexing changed navigation from v1 to v2. I cancelled an early summary started during indexing and launched a clean generation against v2.
+The [model runner](POLITICAL_PDF_MODEL_EVALS.md) exercised the application APIs. The browser portion tested restore, reload, inspection and review download. An initial ingestion attempt stored vectors but stalled at job finalization. TASK-15505.27 fixed propagation of the lease flag and ingestion restarted with fresh stores. The upload job completed in 123 seconds. The document had 2,434,384 extracted characters and 2,595 vectors with 384 dimensions. Indexing changed navigation from v1 to v2. I cancelled an early summary started during indexing and launched a clean generation against v2.
 
 The first full job finished 110 portions but only 29 chapters. Chapter 10 cited an unknown evidence ID. The job reported completion while the artifact reported failure. Its partial overview had 28 of 32 findings supported. One resume using this run's checkpoints recovered Agriculture, retried incomplete verification and rebuilt the overview. Final coverage was 30/30 chapters in about 2 hours 11 minutes from the post-index start, including recovery. The first partial overview is excluded from final counts.
 
