@@ -20,7 +20,7 @@
     "reason": null
   },
   "api/v1/endpoints/chat.py": {
-    "calls": 42,
+    "calls": 35,
     "reason": null
   },
   "api/v1/endpoints/feedback.py": {
@@ -115,6 +115,10 @@
     "calls": 17,
     "reason": "TASK-15186 / TASK-13514: batched read helpers on CharactersRAGDB"
   },
+  "core/Chat/completion_admission.py": {
+    "calls": 1,
+    "reason": "moved saved-input validation from api/v1/endpoints/chat.py (TASK-13950.214)"
+  },
   "core/Chat/completion_preparation.py": {
     "calls": 5,
     "reason": "moved from api/v1/endpoints/chat.py (TASK-13950.26 PR I)"
@@ -123,13 +127,17 @@
     "calls": 13,
     "reason": null
   },
+  "core/Chat/conversation_scope.py": {
+    "calls": 1,
+    "reason": "moved the ownership lookup from api/v1/endpoints/chat.py (TASK-13950.214)"
+  },
   "core/Chat/history_context.py": {
     "calls": 12,
     "reason": "moved from core/Chat/chat_service.py (TASK-13950.25 PR J)"
   },
   "core/Chat/persistence_service.py": {
-    "calls": 2,
-    "reason": null
+    "calls": 4,
+    "reason": "moved two message writes from api/v1/endpoints/chat.py (TASK-13950.214)"
   },
   "core/Chat_Macros/jobs.py": {
     "calls": 4,

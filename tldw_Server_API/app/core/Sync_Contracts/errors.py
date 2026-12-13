@@ -19,6 +19,15 @@ class SyncIdempotencyConflictError(SyncStoreError):
     """Raised when an idempotent retry reuses an ID with different content."""
 
 
+class SyncNoteAlreadyExistsError(SyncStoreError):
+    """An insert-only Notes capture found an existing identity."""
+
+    error_code = "notes_note_already_exists"
+
+    def __init__(self) -> None:
+        super().__init__(self.error_code)
+
+
 class SyncHeadConflictError(SyncStoreError):
     """Raised when append-time optimistic lineage no longer matches the head."""
 
@@ -91,6 +100,7 @@ __all__ = [
     "SyncMaterializationBusyError",
     "SyncMaterializationContractError",
     "SyncMaterializationPredecessorError",
+    "SyncNoteAlreadyExistsError",
     "SyncStoreError",
     "SyncV2Error",
 ]

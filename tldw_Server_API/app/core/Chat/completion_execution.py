@@ -8,11 +8,10 @@ import json
 import os
 import time
 import uuid
-from datetime import date
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from loguru import logger
 from starlette.responses import JSONResponse, Response
 
@@ -25,6 +24,8 @@ import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
+from tldw_Server_API.app.core.Chat import completion_stream_response as _stream_response
 from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
@@ -35,7 +36,17 @@ from tldw_Server_API.app.core.Chat.chat_service import (
     queue_is_active,
     trusted_local_chat_signal_kind,
 )
-from tldw_Server_API.app.core.Chat.completion_admission import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
+from tldw_Server_API.app.core.Chat.completion_errors import (
+    _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS,
+    _provider_credential_error_code,
+    _provider_credential_http_exception,
+    _provider_credential_http_exception_for_code,
+)
+from tldw_Server_API.app.core.Chat.completion_persona import (
+    _build_persona_alias_deprecation_headers,
+    _persist_persona_chat_reply_if_enabled,
+    _record_persona_telemetry_hooks,
+)
 from tldw_Server_API.app.core.Chat.persistence_service import native_stream_persistence
 from tldw_Server_API.app.core.Chat.request_queue import RequestPriority
 from tldw_Server_API.app.core.Chat.streaming_utils import sanitized_provider_stream_exception
@@ -46,6 +57,7 @@ from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import get_llm_provider_overrides_snapshot
+from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     USER_KEY_SOURCE,
@@ -53,7 +65,89 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     with_llm_call_context,
 )
 
-_PERSONA_ID_ALIAS_REMOVAL_DATE = date(2026, 7, 1)
+_ORIGINAL_PERFORM_CHAT_API_CALL = _gateway.perform_chat_api_call
+
+
+class _StreamingBillingRecorder(Protocol):
+    def record_actual(self, units: int) -> None: ...
+
+
+def _build_streaming_commit_cb(
+    rg_handle_id: str | None,
+    request: Request | None,
+    billing_enforcer: _StreamingBillingRecorder | None,
+    billing_org_id: int | None,
+) -> Callable[[int], Any] | None:
+    """Build the rg_commit_cb for streaming chat that handles both RG and billing.
+
+    The callback is invoked by chat_service when the stream finishes with the
+    recorded token count: the provider's usage chunk when it sent one, else the
+    estimate.  It must:
+      - Record billing usage via apply_usage_delta (hot cache) AND schedule a
+        durable cost-units ledger write so usage survives cache expiry/restart.
+      - Return an awaitable that the caller awaits, combining the durable
+        ledger write and the RG governor commit.
+    """
+    if not rg_handle_id and not billing_enforcer:
+        return None
+
+    def _commit(total: int) -> Any:
+        tokens = int(total)
+
+        # Billing: record streaming tokens into the enforcer hot cache.
+        if billing_enforcer is not None and billing_org_id is not None:
+            try:
+                billing_enforcer.record_actual(tokens)
+                get_billing_enforcer().apply_usage_delta(
+                    billing_org_id, LimitCategory.LLM_TOKENS_MONTH, tokens,
+                )
+            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning(
+                    "Billing streaming cache update failed (fail-open): "
+                    "org_id={}, category=LLM_TOKENS_MONTH, tokens={}, error={}",
+                    billing_org_id, tokens, exc,
+                )
+
+        # Build an async wrapper that performs the durable ledger write
+        # and the RG governor commit.  The caller checks for __await__
+        # and awaits the result if present.
+        rg_coro = None
+        if rg_handle_id and request is not None:
+            gov = getattr(request.app.state, "rg_governor", None)
+            if gov is not None:
+                rg_coro = gov.commit(rg_handle_id, actuals={"tokens": tokens})
+
+        needs_durable = (
+            billing_enforcer is not None
+            and billing_org_id is not None
+            and tokens > 0
+        )
+
+        if not needs_durable and rg_coro is None:
+            return None
+
+        async def _durable_and_rg() -> None:
+            # Durable cost-units ledger write so streaming usage persists
+            # across cache expiry / server restart.
+            if needs_durable:
+                try:
+                    await cost_units.record_cost_units_for_entity(
+                        entity_scope="org",
+                        entity_value=str(billing_org_id),
+                        tokens=tokens,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Billing streaming durable ledger write failed (fail-open): "
+                        "org_id={}, category=LLM_TOKENS_MONTH, tokens={}, error={}",
+                        billing_org_id, tokens, exc,
+                    )
+            if rg_coro is not None:
+                await rg_coro
+
+        return _durable_and_rg()
+
+    return _commit
 
 
 def _extract_text_from_message_content(content: Any) -> str:
@@ -151,17 +245,6 @@ def _build_test_mode_chat_response(
     return "Mock response from test mode"
 
 
-def _build_persona_alias_deprecation_headers(alias_used: bool) -> dict[str, str]:
-    """Build response headers for deprecated `persona_id` alias usage."""
-    if not alias_used:
-        return {}
-    return {
-        "X-TLDW-Persona-ID-Alias-Deprecated": "true",
-        "X-TLDW-Persona-ID-Alias-Sunset-Date": _PERSONA_ID_ALIAS_REMOVAL_DATE.isoformat(),
-        "X-TLDW-Persona-ID-Alias-Replacement": "character_id",
-    }
-
-
 def _extract_assistant_text_from_completion_payload(payload: dict[str, Any]) -> str:
     """Extract first assistant message text from a non-stream completion payload."""
     choices = payload.get("choices")
@@ -194,8 +277,8 @@ def _client_asked_for_stream_usage(request_data: Any) -> bool:
 async def execute_chat_completion(state: ChatCompletionCall, deps: Any, *, llm_surface: str) -> Response:
     """Run the call: choose the provider, build the LLM call and its hooks, then stream or answer in full."""
     await _select_chat_provider_and_queue(state, deps)
-    _build_chat_llm_call(state, deps, llm_surface)
-    _build_chat_stream_hooks(state, deps)
+    _build_chat_llm_call(state, llm_surface)
+    _build_chat_stream_hooks(state)
     if state.request_data.stream:
         return await _run_chat_stream_branch(state, deps, llm_surface)
     return await _run_chat_non_stream_branch(state, deps, llm_surface)
@@ -261,7 +344,7 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
             ChatAuthenticationError,
             ChatConfigurationError,
         ) as refresh_exc:
-            raise_detached_error(deps._provider_credential_http_exception(refresh_exc))
+            raise_detached_error(_provider_credential_http_exception(refresh_exc))
         except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as refresh_exc:
             logger.error(
                 "Failed to rebuild call params for fallback provider={} error_type={}",
@@ -354,7 +437,7 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service busy. Please retry.") from e
 
 
-def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str) -> None:
+def _build_chat_llm_call(state: ChatCompletionCall, llm_surface: str) -> None:
     """Store the LLM call (the test-mode mock or the provider call, with the OpenAI OAuth retry) on the state."""
     rebuild_call_params_for_provider = state.rebuild_call_params_for_provider
 
@@ -368,7 +451,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str)
                 or (state.target_api_provider in {"openai", "groq", "mistral"})
             )
         )
-        and _gateway.perform_chat_api_call is deps._ORIGINAL_PERFORM_CHAT_API_CALL
+        and _gateway.perform_chat_api_call is _ORIGINAL_PERFORM_CHAT_API_CALL
     )
 
     def _mock_chat_call(**kwargs):
@@ -489,7 +572,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str)
                 try:
                     refreshed_args, _ = _run_refresh_on_endpoint_loop()
                 except Exception as refresh_exc:
-                    refresh_code = deps._provider_credential_error_code(refresh_exc)
+                    refresh_code = _provider_credential_error_code(refresh_exc)
                     if refresh_code is not None:
                         _record_openai_oauth_retry("refresh_failed")
                         raise_detached_error(
@@ -535,7 +618,7 @@ def _build_chat_llm_call(state: ChatCompletionCall, deps: Any, llm_surface: str)
         state.llm_call_func = _llm_call_with_openai_oauth_retry
 
 
-def _build_chat_stream_hooks(state: ChatCompletionCall, deps: Any) -> None:
+def _build_chat_stream_hooks(state: ChatCompletionCall) -> None:
     """Store the output-moderation getter and the stream-reply telemetry hook on the state."""
     def _get_moderation_with_guardian():
         base = _moderation_service.get_moderation_service()
@@ -573,7 +656,7 @@ def _build_chat_stream_hooks(state: ChatCompletionCall, deps: Any) -> None:
                 persona_telemetry.get("ior"),
                 persona_telemetry.get("lcs"),
             )
-            deps._record_persona_telemetry_hooks(
+            _record_persona_telemetry_hooks(
                 telemetry=persona_telemetry,
                 provider=state.provider,
                 model=state.model,
@@ -584,7 +667,7 @@ def _build_chat_stream_hooks(state: ChatCompletionCall, deps: Any) -> None:
                 debug_id=debug_id_for_logs,
             )
 
-        await deps._persist_persona_chat_reply_if_enabled(
+        await _persist_persona_chat_reply_if_enabled(
             assistant_context=state.assistant_context,
             user_id=state.user_id,
             conversation_id=state.final_conversation_id,
@@ -631,7 +714,7 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
             client_id=state.user_id,
             queue_execution_enabled=deps.QUEUED_EXECUTION,
             enable_provider_fallback=(state.allow_provider_fallback_for_request and deps.QUEUED_EXECUTION),
-            llm_call_func=deps._sanitize_provider_stream_call(
+            llm_call_func=_stream_response._sanitize_provider_stream_call(
                 active_call_func,
                 error_state,
             ),
@@ -639,7 +722,7 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
             moderation_getter=_get_moderation_with_guardian,
             on_provider_output=_mark_provider_used,
             on_stream_full_reply=_on_stream_full_reply_for_persona_telemetry,
-            rg_commit_cb=deps._build_streaming_commit_cb(
+            rg_commit_cb=_build_streaming_commit_cb(
                 state._rg_handle_id,
                 state.request,
                 state._billing_enforcer,
@@ -664,7 +747,7 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
             ),
             provider_factory_timeout=max(
                 0.0,
-                deps._provider_stream_prime_remaining(error_state),
+                _stream_response._provider_stream_prime_remaining(error_state),
             ),
             forward_usage_chunk=_client_asked_for_stream_usage(state.request_data),
             estimated_request_tokens=state._estimated_request_tokens,
@@ -674,33 +757,33 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
     state.attempted_providers: list[str] = []
     state.stream_attempt_index = 0
     state.trusted_terminal_local_response = False
-    stream_execution_started_at = deps._provider_stream_monotonic()
+    stream_execution_started_at = _stream_response._provider_stream_monotonic()
     state.stream_error_state: dict[str, Any] = {
         "prime_started_at": stream_execution_started_at,
         "prime_deadline": (
             stream_execution_started_at
-            + deps.PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS
+            + _stream_response.PROVIDER_STREAM_PRIME_MAX_ELAPSED_SECONDS
         ),
         "prime_buffered_chunks": 0,
         "prime_buffered_bytes": 0,
     }
 
     async def _await_in_stream_preflight_budget(awaitable: Any) -> Any:
-        remaining_budget = deps._provider_stream_prime_remaining(
+        remaining_budget = _stream_response._provider_stream_prime_remaining(
             state.stream_error_state
         )
         if remaining_budget <= 0:
             if inspect.iscoroutine(awaitable):
                 awaitable.close()
             raise asyncio.TimeoutError
-        return await deps._await_provider_stream_operation(
+        return await _stream_response._await_provider_stream_operation(
             awaitable,
             remaining_budget,
         )
     state._await_in_stream_preflight_budget = _await_in_stream_preflight_budget
 
 
-async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any, llm_surface: str) -> None:
+async def _prime_chat_stream_with_failover(state: ChatCompletionCall, llm_surface: str) -> None:
     """Open the provider stream and prime it, retrying the OAuth refresh and failing over to another provider."""
     _execute_stream_response = state._execute_stream_response
     _await_in_stream_preflight_budget = state._await_in_stream_preflight_budget
@@ -738,7 +821,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                 prime_budget_exceeded=True,
                 prime_active=False,
             )
-            raise deps._provider_credential_http_exception_for_code(
+            raise _provider_credential_http_exception_for_code(
                 "provider_unavailable"
             ) from stream_factory_timeout
 
@@ -755,7 +838,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
             stream_error_code,
             stream_has_output,
             stream_complete,
-        ) = await deps._prime_provider_stream_response(
+        ) = await _stream_response._prime_provider_stream_response(
             state.stream_response,
             state.stream_error_state,
         )
@@ -765,8 +848,8 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                     code="provider_unavailable",
                     replay_certified=False,
                 )
-                await deps._close_provider_stream_response(state.stream_response)
-                raise deps._provider_credential_http_exception_for_code(
+                await _stream_response._close_provider_stream_response(state.stream_response)
+                raise _provider_credential_http_exception_for_code(
                     "provider_unavailable"
                 )
             if state.oauth_retry_state["attempted"]:
@@ -793,7 +876,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
             # primed chunks, without retrying or replaying provider output.
             break
 
-        await deps._close_provider_stream_response(state.stream_response)
+        await _stream_response._close_provider_stream_response(state.stream_response)
         if (
             (replay_certified or credential_refresh_certified)
             and stream_error_code == "provider_authentication_failed"
@@ -821,24 +904,24 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                 )
                 _record_openai_oauth_retry("refresh_failed")
                 raise_detached_error(
-                    deps._provider_credential_http_exception_for_code(
+                    _provider_credential_http_exception_for_code(
                         "provider_unavailable"
                     )
                 )
             except Exception as refresh_exc:
                 _record_openai_oauth_retry("refresh_failed")
-                refresh_code = deps._provider_credential_error_code(refresh_exc)
+                refresh_code = _provider_credential_error_code(refresh_exc)
                 if refresh_code is not None:
                     raise_detached_error(
-                        deps._provider_credential_http_exception_for_code(refresh_code)
+                        _provider_credential_http_exception_for_code(refresh_code)
                     )
                 raise_detached_error(
-                    deps._provider_credential_http_exception_for_code(stream_error_code)
+                    _provider_credential_http_exception_for_code(stream_error_code)
                 )
             refreshed_key = state.refreshed_args.get("api_key")
             if not isinstance(refreshed_key, str) or not refreshed_key.strip():
                 _record_openai_oauth_retry("refresh_missing_api_key")
-                raise deps._provider_credential_http_exception_for_code("missing_provider_credentials")
+                raise _provider_credential_http_exception_for_code("missing_provider_credentials")
             state.cleaned_args = state.refreshed_args
             state.model = state.refreshed_model or state.model
             state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
@@ -866,7 +949,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                         prime_budget_exceeded=True,
                         prime_active=False,
                     )
-                    raise deps._provider_credential_http_exception_for_code(
+                    raise _provider_credential_http_exception_for_code(
                         "provider_unavailable"
                     ) from fallback_timeout
                 except (
@@ -874,7 +957,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
                     ChatAuthenticationError,
                     ChatConfigurationError,
                 ) as fallback_refresh_error:
-                    raise deps._provider_credential_http_exception(
+                    raise _provider_credential_http_exception(
                         fallback_refresh_error
                     ) from fallback_refresh_error
                 state.cleaned_args = state.refreshed_args
@@ -885,7 +968,7 @@ async def _prime_chat_stream_with_failover(state: ChatCompletionCall, deps: Any,
 
         if state.oauth_retry_state["attempted"]:
             _record_openai_oauth_retry("retry_auth_failed")
-        raise deps._provider_credential_http_exception_for_code(
+        raise _provider_credential_http_exception_for_code(
             stream_error_code, state.stream_error_state.get("model_not_available_message"),
         )
 
@@ -950,7 +1033,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
                     force_oauth_refresh=True,
                 )
             except Exception as refresh_exc:
-                refresh_code = deps._provider_credential_error_code(refresh_exc)
+                refresh_code = _provider_credential_error_code(refresh_exc)
                 if refresh_code is not None:
                     raise_detached_error(
                         ProviderCredentialTerminalError(refresh_code)
@@ -992,7 +1075,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
                 persona_telemetry.get("ior"),
                 persona_telemetry.get("lcs"),
             )
-            deps._record_persona_telemetry_hooks(
+            _record_persona_telemetry_hooks(
                 telemetry=persona_telemetry,
                 provider=state.provider,
                 model=state.model,
@@ -1023,7 +1106,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
         meta_payload["persona"] = state.persona_debug_meta
 
     if isinstance(encoded_payload, dict):
-        await deps._persist_persona_chat_reply_if_enabled(
+        await _persist_persona_chat_reply_if_enabled(
             assistant_context=state.assistant_context,
             user_id=state.user_id,
             conversation_id=state.final_conversation_id,
@@ -1076,7 +1159,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
 async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surface: str) -> Response:
     """Prepare and prime the stream, then attach its headers and credential cleanup and return the response."""
     _prepare_chat_stream_branch(state, deps)
-    await _prime_chat_stream_with_failover(state, deps, llm_surface)
+    await _prime_chat_stream_with_failover(state, llm_surface)
 
     if state.persona_debug_requested and state.persona_debug_meta and state.persona_debug_meta.get("debug_id"):
         try:
@@ -1091,7 +1174,7 @@ async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surf
         initial_metadata = {"tldw_media_source_sha256": state.analyzed_source_sha256}
     elif state.history_admission is not None:
         initial_metadata = {"tldw_history_admission_v1": state.history_admission}
-    deps._attach_credential_runtime_cleanup(
+    _stream_response._attach_credential_runtime_cleanup(
         state.stream_response,
         state.credential_runtime,
         state.primed_chunks,

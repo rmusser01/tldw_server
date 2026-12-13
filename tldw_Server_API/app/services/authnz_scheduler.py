@@ -432,10 +432,11 @@ class AuthNZScheduler:
         """Prune usage_log rows older than retention period."""
         try:
             db_pool = await get_db_pool()
-            cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.USAGE_LOG_RETENTION_DAYS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=self.settings.USAGE_LOG_RETENTION_DAYS)
 
             repo = AuthnzUsageRepo(db_pool)
-            count = await repo.prune_usage_log_before(cutoff)
+            count = await repo.prune_usage_log_before(cutoff, today=now.date())
             if count:
                 logger.info(f"Pruned {count} usage_log rows older than {self.settings.USAGE_LOG_RETENTION_DAYS} days")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
@@ -445,10 +446,11 @@ class AuthNZScheduler:
         """Prune llm_usage_log rows older than retention period."""
         try:
             db_pool = await get_db_pool()
-            cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.LLM_USAGE_LOG_RETENTION_DAYS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=self.settings.LLM_USAGE_LOG_RETENTION_DAYS)
 
             repo = AuthnzUsageRepo(db_pool)
-            count = await repo.prune_llm_usage_log_before(cutoff)
+            count = await repo.prune_llm_usage_log_before(cutoff, today=now.date())
             if count:
                 logger.info(f"Pruned {count} llm_usage_log rows older than {self.settings.LLM_USAGE_LOG_RETENTION_DAYS} days")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:

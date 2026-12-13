@@ -504,7 +504,7 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+        from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 
         calls = []
 
@@ -516,7 +516,7 @@ class TestChatCompletionsEndpoint:
             raise RuntimeError("api_key=secret should not leak")
 
         monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
-        monkeypatch.setattr(chat_endpoint.ChatMacrosService, "list_macros", fail_list)
+        monkeypatch.setattr(ChatMacrosService, "list_macros", fail_list)
 
         try:
             response = test_client.post(

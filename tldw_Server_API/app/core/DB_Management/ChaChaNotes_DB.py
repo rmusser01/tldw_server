@@ -321,6 +321,10 @@ class ConflictError(CharactersRAGDBError):
         return f"{base} ({', '.join(details)})" if details else base
 
 
+class NoteAlreadyExistsError(ConflictError):
+    """An insert encountered an existing note with the requested ID."""
+
+
 class OwnerScopeRequiredError(CharactersRAGDBError):
     """A PostgreSQL owner-scoped helper was called with no owner and no opt-out."""
 
@@ -1298,6 +1302,7 @@ class CharactersRAGDB:
             object_hash: str,
             expected_product_version: int | None = None,
             projection_timestamp: str | None = None,
+            create_envelope_id: str | None = None,
             conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
@@ -3218,6 +3223,10 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
 
         conn.execute(SINK_RECEIPT_DDL)
+        if target_version >= 91:
+            from .chacha.migrations.study_pack_jobs import ensure_sqlite_study_pack_job_receipts
+
+            ensure_sqlite_study_pack_job_receipts(conn)
         self.ensure_message_metadata_table()
         self._ensure_persona_live_voice_session_summaries_table()
         self._ensure_conversation_settings_table()

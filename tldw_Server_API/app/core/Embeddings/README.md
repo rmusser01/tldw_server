@@ -53,6 +53,7 @@
   - Backpressure: `EMBEDDINGS_RATE_LIMIT`, `EMB_BACKPRESSURE_*`, Redis `REDIS_URL`
   - Model ops: `PRELOAD_EMBEDDING_MODELS`, `AUTO_DOWNLOAD_MODELS`, `TRUSTED_HF_REMOTE_CODE_MODELS`
   - Redis pipeline: `EMBEDDINGS_REDIS_STREAM_*`, `EMBEDDINGS_REDIS_GROUP_*`, `EMBEDDINGS_REDIS_WORKERS_*`, `EMBEDDINGS_REDIS_ALLOW_STUB`
+
   - Testing: `TESTING`, `USE_REAL_OPENAI_IN_TESTS`, `CHROMADB_FORCE_STUB`
 - Concurrency & Performance:
   - Batching by `MAX_BATCH_SIZE`; connection reuse; async I/O; per-provider breakers
@@ -63,6 +64,37 @@
 - Security:
   - AuthNZ on all endpoints; RBAC limiter on create; admin-only for cache/model admin ops
   - No logging of raw inputs or secrets; audit via adapters when present
+
+### Redis Streams delivery
+
+The stage workers support Redis 6 and later. The producer publishes a root/stage once within
+`EMBEDDINGS_REDIS_IDEMPOTENCY_TTL` (seconds, default 86400). A forced request publishes a new entry.
+Retrying a failed keyed dispatch readmits its Jobs root under the existing identity, queue and quota
+rules. A pre-upgrade bare marker is reconciled against its retained stage stream
+in pages of 100 entries. Keep that stream history while retrying old dispatches.
+
+Each worker alternates idle pending and fresh batches. `EMBEDDINGS_REDIS_BATCH_SIZE` defaults to
+one and is capped at 100. `EMBEDDINGS_REDIS_RECLAIM_IDLE_MS` defaults to 300000 milliseconds.
+A separate connection renews delivered entries during slow stages and local computation. Each
+worker instance uses a unique Redis consumer name. Redis 6.0 uses bounded XPENDING pages with
+idle-checked XCLAIM. Redis 6.2 and later use XAUTOCLAIM. Stop old consumers when upgrading
+so the entire pool uses the same ownership and handoff protocol.
+
+A pending entry retains its stage decision until its successor, retry or dead-letter handoff and
+acknowledgement succeed. Jobs owns the durable terminal status. Providers and local artifacts may
+run again if the process dies before saving the stage result. Configure Redis persistence for the
+deployment's durability requirements and retain unacknowledged stream entries.
+
+The default dead-letter stream for each stage is its live stream plus `:dlq`. The worker and
+admin requeue routes honor `EMBEDDINGS_REDIS_DLQ_PREFIX` as an explicit prefix followed by the
+stage name. To recover earlier default worker records, temporarily select `embeddings:dlq` as
+the prefix on the admin service. Authenticated requeue binds the selected failure to the new
+stream entry. The Jobs root retains its identity and records the recovery outcome, including for
+legacy failures that match the original owner and error. The admin response includes the new live
+entry ID and root UUID when available. Repeating an operator submission while that entry remains
+pending returns the same live ID. The opt-in process-local Redis stub is for development and does
+not retain pending deliveries across processes.
+
 
 ## 3. Developer-Related/Relevant Information for Contributors
 

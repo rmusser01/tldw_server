@@ -86,18 +86,18 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
       data-testid="playground-workspace-binding-bar"
       aria-label="Workspace binding and staged sources"
       className={cn(
-        "flex flex-col gap-2.5 rounded-lg border border-border bg-surface p-3 text-xs text-text",
+        "flex flex-col gap-2.5 rounded-lg border border-border bg-surface p-3 text-caption text-text",
         className
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-text">
-          <FolderGit2 className="size-4 text-primary" aria-hidden="true" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-body font-semibold text-text">
+          <FolderGit2 className="size-4 shrink-0 text-primary" aria-hidden="true" />
           Workspace Binding
         </span>
         <span
           data-testid="workspace-binding-readiness"
-          className="rounded-full border border-border bg-surface2 px-2 py-0.5 text-[10px] font-medium text-text"
+          className="rounded-full border border-border bg-surface2 px-2 py-0.5 font-medium text-text"
         >
           {readinessLabel}
         </span>
@@ -108,7 +108,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
           aria-label="Select workspace"
           value={activeWorkspaceId || ""}
           onChange={(e) => onSelectWorkspace?.(e.target.value || null)}
-          className="min-w-0 flex-1 rounded-md border border-border bg-surface2 px-2 py-1 text-xs text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-8 min-w-0 max-w-full grow basis-40 rounded-md border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           <option value="">No workspace bound (calm chat)</option>
           {workspaces.map((ws) => (
@@ -122,7 +122,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
           <button
             type="button"
             onClick={onStartScratch}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 text-xs font-medium text-text hover:bg-surface"
+            className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <FolderPlus className="size-3.5 text-primary" aria-hidden="true" />
             Private Scratch
@@ -131,14 +131,14 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
       </div>
 
       {activeScratchId && onPromoteScratch ? (
-        <div className="flex items-center gap-1.5 rounded-md border border-border bg-surface2 p-2">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-surface2 p-2">
           <input
             type="text"
             value={promoteName}
             onChange={(e) => setPromoteName(e.target.value)}
             placeholder="Name to promote scratch..."
             aria-label="Promoted workspace name"
-            className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-xs text-text"
+            className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           />
           <button
             type="button"
@@ -146,7 +146,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
               onPromoteScratch(promoteName.trim() || "Promoted Scratch")
               setPromoteName("")
             }}
-            className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong"
+            className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           >
             <Sparkles className="size-3" aria-hidden="true" />
             Promote
@@ -157,16 +157,17 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
       {/* Filterable Source Staging Browser (migrated from /chat-workspace) */}
       {sources.length > 0 ? (
         <div className="space-y-1.5 border-t border-border pt-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-text">
               Workspace Sources ({stagedCount}/{sources.length} staged)
             </span>
             {onToggleSendWithStagedContext ? (
-              <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-text-muted">
+              <label className="inline-flex min-h-7 cursor-pointer items-center gap-1 text-text-muted">
                 <input
                   type="checkbox"
                   checked={sendWithStagedContext}
                   onChange={(e) => onToggleSendWithStagedContext(e.target.checked)}
+                  className="shrink-0 focus-visible:ring-focus"
                 />
                 <span>Send with staged context</span>
               </label>
@@ -181,7 +182,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
               onChange={(e) => setSourceQuery(e.target.value)}
               placeholder="Filter workspace sources..."
               aria-label="Filter workspace sources"
-              className="w-full rounded-md border border-border bg-surface2 py-1 pl-7 pr-2 text-xs text-text placeholder:text-text-muted"
+              className="min-h-8 w-full rounded-md border border-border bg-surface2 py-1 pl-7 pr-2 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
           </div>
 
@@ -193,7 +194,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
                   onClick={() => onToggleSourceStage?.(src.id)}
                   aria-pressed={src.staged}
                   className={cn(
-                    "flex w-full items-center justify-between gap-2 rounded-md border px-2 py-1 text-left transition",
+                    "flex min-h-8 w-full items-center justify-between gap-2 rounded-md border px-2 py-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus",
                     src.staged
                       ? "border-primary/50 bg-surface2 text-text"
                       : "border-border bg-surface text-text-muted hover:text-text"
@@ -207,7 +208,7 @@ export const PlaygroundWorkspaceBindingBar: React.FC<PlaygroundWorkspaceBindingB
                     )}
                     <span className="truncate">{src.title}</span>
                   </span>
-                  <span className="shrink-0 text-[10px] text-text-muted">
+                  <span className="shrink-0 text-text-muted">
                     {src.staged ? "Staged" : "Stage"}
                   </span>
                 </button>

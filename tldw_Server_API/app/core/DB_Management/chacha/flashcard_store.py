@@ -7,7 +7,7 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -1996,14 +1996,17 @@ class FlashcardStore:
             raw_name = row[0]
         return self._ctx.normalize_nullable_text(raw_name)
 
-    def _get_flashcard_review_session_row_for_conn(self, conn: Any, session_id: int, *, for_update: bool = False) -> dict[str, Any] | None:
+    def _get_flashcard_review_session_row_for_conn(
+        self, conn: Any, session_id: int, *, for_update: bool = False, include_refresh: bool = False,
+    ) -> dict[str, Any] | None:
         owner_filter, owner_params = self._flashcard_owner_filter()
+        refresh_columns = ", suggestions_refresh_queue, legacy_refresh_observed" if include_refresh else ""
         lock = " FOR UPDATE" if for_update and self._ctx.backend_type == BackendType.POSTGRESQL else ""
         row = conn.execute(
             f"""
             SELECT id, deck_id, deck_name_snapshot, review_mode, tag_filter, scope_key, status,
                    started_at, last_activity_at, completed_at, client_id,
-                   cards_reviewed, correct_count, source_bundle_json, study_pack_id
+                   cards_reviewed, correct_count, source_bundle_json, study_pack_id{refresh_columns}
               FROM flashcard_review_sessions
              WHERE id = ?{owner_filter}{lock}
             """,  # nosec B608 -- Fixed owner clauses; all data values are bound.
@@ -2293,15 +2296,35 @@ class FlashcardStore:
         return self._deserialize_flashcard_review_session_row(row) if row else None
 
     def mark_flashcard_review_session_completed(self, session_id: int) -> dict[str, Any]:
-        """Finish after any in-flight review and return its final counts on the same checkout."""
+        """Finish after any in-flight review and return the original completion on replay."""
+        session, _, _ = self.finish_flashcard_review_session(session_id)
+        return session
+
+    def finish_flashcard_review_session(
+        self, session_id: int, *, refresh_queue: str | None = None,
+    ) -> tuple[dict[str, Any], str | None, bool]:
+        """Return the public session, pinned dispatch queue and whether to check pre-receipt work."""
         owner_filter, owner_params = self._flashcard_owner_filter()
         try:
             with self._ctx.savepoint_transaction() as conn:
-                session = self._get_flashcard_review_session_row_for_conn(conn, session_id, for_update=True)
+                session = self._get_flashcard_review_session_row_for_conn(
+                    conn, session_id, for_update=True, include_refresh=refresh_queue is not None,
+                )
                 if session is None:
                     raise ConflictError("Flashcard review session not found", entity="flashcard_review_sessions", entity_id=session_id)
+                pinned_queue = session.pop("suggestions_refresh_queue", None)
+                legacy = session.pop("legacy_refresh_observed", None)
+                if refresh_queue is not None and pinned_queue is None:
+                    pinned_queue = refresh_queue
+                    if session["status"] != "completed":
+                        legacy = False
+                    conn.execute(
+                        f"UPDATE flashcard_review_sessions SET suggestions_refresh_queue = ?, legacy_refresh_observed = ? "
+                        f"WHERE id = ?{owner_filter}",  # nosec B608 -- fixed owner predicate
+                        (pinned_queue, legacy, int(session_id), *owner_params),
+                    )
                 if session["status"] == "completed":
-                    return session
+                    return session, None if legacy else pinned_queue, legacy is None
                 now = self._ctx.utc_now_iso()
                 conn.execute(
                     f"""
@@ -2311,7 +2334,7 @@ class FlashcardStore:
                     """,  # nosec B608 -- Fixed owner clause; data values are bound.
                     (now, now, int(session_id), *owner_params),
                 )
-                return self._get_flashcard_review_session_row_for_conn(conn, session_id) or {}
+                return self._get_flashcard_review_session_row_for_conn(conn, session_id) or {}, pinned_queue, False
         except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
@@ -3866,6 +3889,17 @@ class FlashcardStore:
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to create suggestion snapshot: {exc}") from exc  # noqa: TRY003
 
+    def latest_active_suggestion_snapshot_for_anchor(self, anchor_type: str, anchor_id: int) -> dict[str, Any] | None:
+        """Return the newest live snapshot identity and age without loading frozen evidence."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = self._ctx.execute_query(
+            "SELECT id, created_at FROM suggestion_snapshots WHERE anchor_type = ? AND anchor_id = ? "
+            f"AND status = 'active' AND deleted = 0{owner_clause} ORDER BY id DESC LIMIT 1",  # nosec B608
+            (anchor_type, anchor_id, *owner_params), read_only=True,
+        )
+        row = cursor.fetchone()
+        return dict(row) if row is not None else None
+
     def get_suggestion_snapshot(self, snapshot_id: int) -> dict[str, Any] | None:
         """Fetch a single active suggestion snapshot by id."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
@@ -3879,6 +3913,33 @@ class FlashcardStore:
         cursor = self._ctx.execute_query(query + owner_clause, (snapshot_id, *owner_params))
         row = cursor.fetchone()
         return self._ctx.deserialize_row_fields(row, _SUGGESTION_SNAPSHOT_JSON_FIELDS)
+
+    def observe_legacy_flashcard_refresh(self, session_id: int, job_exists: Callable[[], bool]) -> bool:
+        """Record a pre-upgrade session's initial refresh evidence once, under its row lock."""
+        owner_filter, owner_params = self._flashcard_owner_filter()
+        lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+        params = (session_id, *owner_params)
+        with self._ctx.savepoint_transaction() as conn:
+            row = conn.execute(
+                f"SELECT legacy_refresh_observed FROM flashcard_review_sessions WHERE id = ?{owner_filter}{lock}",  # nosec B608
+                params,
+            ).fetchone()
+            if row is None:
+                raise ConflictError("Flashcard review session not found", entity="flashcard_review_sessions", entity_id=session_id)
+            if row["legacy_refresh_observed"] is not None:
+                return bool(row["legacy_refresh_observed"])
+            snapshot = conn.execute(
+                "SELECT 1 FROM suggestion_snapshots WHERE service = 'flashcards' "  # nosec B608 -- fixed owner predicate
+                "AND anchor_type = 'flashcard_review_session' AND anchor_id = ? "
+                "AND suggestion_type = 'study_suggestions' AND refreshed_from_snapshot_id IS NULL"
+                + owner_filter + " LIMIT 1", params,
+            ).fetchone()
+            observed = snapshot is not None or job_exists()
+            conn.execute(
+                f"UPDATE flashcard_review_sessions SET legacy_refresh_observed = ? WHERE id = ?{owner_filter}",  # nosec B608
+                (observed, *params),
+            )
+            return observed
 
     def list_suggestion_snapshots_for_anchor(
         self,
@@ -3927,6 +3988,20 @@ class FlashcardStore:
         ).fetchone()
         if row is None:
             raise InputError("Suggestion snapshot not found")  # noqa: TRY003
+
+    @contextlib.contextmanager
+    def suggestion_action_transaction(self, snapshot_id: int) -> Iterator[None]:
+        """Serialize short claim and publication decisions for an owned snapshot."""
+        with self._ctx.transaction() as conn:
+            query = "SELECT id FROM suggestion_snapshots WHERE id = ? AND deleted = FALSE"
+            params: tuple[Any, ...] = (snapshot_id,)
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                query += " AND client_id = ? FOR UPDATE"
+                params = (snapshot_id, self._ctx.client_id)
+            # SQLite's outer transaction already holds the write reservation.
+            if conn.execute(query, params).fetchone() is None:
+                raise NotFoundError("Suggestion snapshot not found")
+            yield
 
     def create_suggestion_generation_link(
         self,
@@ -4167,6 +4242,7 @@ class FlashcardStore:
         target_service: str,
         target_type: str,
         selection_fingerprint: str,
+        expected_target_id: str | None = None,
         final_target_id: str,
     ) -> int:
         """Replace an in-progress reservation target id with the real durable target id.
@@ -4175,7 +4251,9 @@ class FlashcardStore:
         """
         owner_clause, owner_params = self._suggestion_link_owner_filter()
         now = self._ctx.utc_now_iso()
-        pending_target_id = f"pending:{selection_fingerprint}"
+        if expected_target_id is not None and not expected_target_id.startswith("pending:"):
+            return 0
+        pending_target_id = expected_target_id or f"pending:{selection_fingerprint}"
         try:
             with self._ctx.transaction() as conn:
                 updated = conn.execute(
@@ -4254,11 +4332,14 @@ class FlashcardStore:
         target_service: str,
         target_type: str,
         selection_fingerprint: str,
+        expected_target_id: str | None = None,
     ) -> None:
         """Soft-delete an in-progress reservation after generation failure."""
         owner_clause, owner_params = self._suggestion_link_owner_filter()
         now = self._ctx.utc_now_iso()
-        pending_target_id = f"pending:{selection_fingerprint}"
+        if expected_target_id is not None and not expected_target_id.startswith("pending:"):
+            return
+        pending_target_id = expected_target_id or f"pending:{selection_fingerprint}"
         try:
             with self._ctx.transaction() as conn:
                 conn.execute(
@@ -4960,3 +5041,40 @@ class FlashcardStore:
                 return True
         except (sqlite3.Error, BackendDatabaseError) as exc:
             raise CharactersRAGDBError(f"Failed to supersede study pack: {exc}") from exc  # noqa: TRY003
+
+    def get_study_pack_job_result(self, owner_id: str, job_key: str) -> dict[str, Any] | None:
+        """Read the original Jobs result even if the user has since edited the pack."""
+        row = self._ctx.execute_query(
+            "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
+            (owner_id, job_key), read_only=True,
+        ).fetchone()
+        return json.loads(row["result_json"]) if row else None
+
+    def publish_study_pack_job(
+        self,
+        owner_id: str,
+        job_key: str,
+        write_result: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Elect one content writer; a competing delivery reads its committed result."""
+        with self._ctx.transaction() as conn:
+            claim = conn.execute(
+                "INSERT INTO study_pack_job_receipts (client_id, job_key) VALUES (?, ?) "
+                "ON CONFLICT (client_id, job_key) DO NOTHING RETURNING job_key",
+                (owner_id, job_key),
+            ).fetchone()
+            if claim is None:
+                # PostgreSQL may have waited on the other transaction to commit.
+                row = conn.execute(
+                    "SELECT result_json FROM study_pack_job_receipts WHERE client_id = ? AND job_key = ?",
+                    (owner_id, job_key),
+                ).fetchone()
+                if row is None or row["result_json"] is None:
+                    raise CharactersRAGDBError("Missing committed study pack job result")
+                return json.loads(row["result_json"])
+            result = write_result()
+            conn.execute(
+                "UPDATE study_pack_job_receipts SET result_json = ? WHERE client_id = ? AND job_key = ?",
+                (json.dumps(result), owner_id, job_key),
+            )
+            return result
