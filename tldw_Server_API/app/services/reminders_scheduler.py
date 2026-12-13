@@ -111,6 +111,7 @@ class _RemindersScheduler:
         self._started = False
         self._rescan_task: asyncio.Task | None = None
         self._jobs = JobManager()
+        self._pending_due_writes: dict[str, tuple[int, str | None, str | None]] = {}
 
     async def start(self) -> None:
         async with self._lock:
@@ -161,6 +162,7 @@ class _RemindersScheduler:
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     db.close()
             self._db_cache.clear()
+            self._pending_due_writes.clear()
             logger.info("Reminders scheduler stopped")
 
     def _get_db(self, user_id: int) -> CollectionsDatabase:
@@ -207,6 +209,7 @@ class _RemindersScheduler:
                     continue
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     self._aps.remove_job(job.id)
+                self._pending_due_writes.pop(job.id, None)
         except _NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -221,10 +224,12 @@ class _RemindersScheduler:
             except KeyError:
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     self._aps.remove_job(task_id)
+                self._pending_due_writes.pop(task_id, None)
                 return
             if not task.enabled:
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                     self._aps.remove_job(task_id)
+                self._pending_due_writes.pop(task_id, None)
                 return
             self._add_job(task, int(user_id))
 
@@ -235,6 +240,7 @@ class _RemindersScheduler:
                 return
             with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
                 self._aps.remove_job(task_id)
+            self._pending_due_writes.pop(task_id, None)
 
     def _add_job(self, task: ReminderTaskRow, user_id: int | None = None) -> None:
         if not self._aps:
@@ -246,7 +252,8 @@ class _RemindersScheduler:
             )
             job = self._aps.get_job(task.id)
             args = (task.id, effective_uid)
-            if not job or job.args != args or not _same_reminder_trigger(job.trigger, trigger):
+            changed = not job or job.args != args or not _same_reminder_trigger(job.trigger, trigger)
+            if changed:
                 job = self._aps.add_job(
                     self._run_task_schedule,
                     trigger=trigger,
@@ -257,13 +264,17 @@ class _RemindersScheduler:
                     coalesce=True,
                     misfire_grace_time=300,
                 )
-            elif task.next_run_at:
-                # The callback owns advancement of an existing slot. APS can
-                # advance before the callback claims the persisted due time.
-                return
             due = job.next_run_time.isoformat() if job.next_run_time else None
+            pending = self._pending_due_writes.pop(task.id, None)
+            write = (effective_uid, task.next_run_at, due)
+            # A callback owns the previous slot once APS advances. Retry a failed
+            # edit only while both the stored slot and the timer are unchanged.
+            if not changed and task.next_run_at and pending != write:
+                return
             if task.next_run_at != due:
+                self._pending_due_writes[task.id] = write
                 self._get_db(effective_uid).update_reminder_task(task.id, {"next_run_at": due})
+                self._pending_due_writes.pop(task.id)
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Reminders scheduler failed to add task {}: {}", task.id, exc)
 

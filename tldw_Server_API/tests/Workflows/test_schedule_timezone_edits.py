@@ -281,7 +281,8 @@ async def test_skipped_watchlist_reports_registered_fire_time(jittered_timers, m
         return status == "skipped_owner_blocked"
 
     class OfflineSessions:
-        async def get_active_sessions(self, user_id):
+        async def get_active_sessions(self, user_id, *, strict):
+            assert strict is True
             assert user_id == 1
             return []
 
@@ -295,3 +296,10 @@ async def test_skipped_watchlist_reports_registered_fire_time(jittered_timers, m
     saved = reader.get_schedule("watchlist")
     assert saved.last_status == status
     assert datetime.fromisoformat(saved.next_run_at) == job.next_run_time
+
+
+async def test_direct_run_can_estimate_next_fire_without_a_scheduler(service):
+    _, reader = service
+    _seed_timer(reader, "direct")
+    due = datetime.fromisoformat(workflows_scheduler._next_run_iso(reader.get_schedule("direct")))
+    assert (due.hour, due.minute, due.second) == (9, 0, 0)

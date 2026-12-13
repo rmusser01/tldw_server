@@ -570,3 +570,40 @@ async def test_recurring_rescan_only_updates_changed_reminders(stores, monkeypat
         assert aps.get_job(edit).trigger.get_next_fire_time(None, at).minute == 8
     finally:
         await scheduler.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("advanced", [False, True])
+async def test_changed_reminder_retries_failed_due_time_without_replacing_timer(stores, monkeypatch, advanced):
+    """A failed edit must not leave the old due time attached to the new trigger."""
+    from tldw_Server_API.app.services import reminders_scheduler as reminders
+    from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleStoreInventory
+
+    _, dbs, _ = stores
+    db = dbs[22]
+    scheduler = reminders._RemindersScheduler()
+    monkeypatch.setattr(scheduler, "_get_db", dbs.__getitem__)
+    monkeypatch.setattr(reminders, "local_schedule_stores", lambda _: ScheduleStoreInventory({22}))
+    task_id = db.create_reminder_task(
+        title="Review", body=None, schedule_kind="one_time", timezone="UTC",
+        run_at="2090-05-04T09:00:00Z", cron=None,
+    )
+    await scheduler.start()
+    try:
+        previous = db.get_reminder_task(task_id).next_run_at
+        db.update_reminder_task(task_id, {"run_at": "2090-05-03T09:00:00Z"})
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "update_reminder_task", Mock(side_effect=DatabaseError("busy")))
+            await scheduler._rescan_once()
+        job = scheduler._aps.get_job(task_id)
+        due = job.next_run_time.isoformat()
+        assert previous != due
+        assert db.get_reminder_task(task_id).next_run_at == previous
+        if advanced:
+            # A different worker has advanced the stored slot since the failure.
+            db.update_reminder_task(task_id, {"next_run_at": STAMP})
+        await scheduler._rescan_once()
+        assert scheduler._aps.get_job(task_id) is job
+        assert db.get_reminder_task(task_id).next_run_at == (STAMP if advanced else due)
+    finally:
+        await scheduler.stop()

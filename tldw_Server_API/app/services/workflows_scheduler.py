@@ -163,7 +163,7 @@ def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigg
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
 
-def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None) -> str | None:
+def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None = None) -> str | None:
     """Use the registered fire time, including jitter, or estimate for a direct run."""
     try:
         job = scheduler.get_job(schedule.id) if scheduler is not None else None
