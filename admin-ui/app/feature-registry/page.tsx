@@ -10,6 +10,7 @@ import { TableSkeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/components/ui/toast';
 import { Check, X, LayoutGrid } from 'lucide-react';
 import { api } from '@/lib/api-client';
+import { useHostedBillingCapabilities } from '@/lib/use-hosted-billing';
 import { isBillingEnabled } from '@/lib/billing';
 import type { FeatureRegistryEntry, Plan } from '@/types';
 import { logger } from '@/lib/logger';
@@ -23,10 +24,13 @@ export default function FeatureRegistryPage() {
   const { success, error: showError } = useToast();
 
   const billingEnabled = isBillingEnabled();
+  const capabilities = useHostedBillingCapabilities(billingEnabled);
+  const [inventoryError, setInventoryError] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
+      setInventoryError(false);
       const [featuresData, plansData] = await Promise.all([
         api.getFeatureRegistry(),
         api.getPlans(),
@@ -35,6 +39,10 @@ export default function FeatureRegistryPage() {
       setPlans(Array.isArray(plansData) ? plansData : []);
       setDirty(false);
     } catch (err: unknown) {
+      setInventoryError(true);
+      setFeatures([]);
+      setPlans([]);
+      setDirty(false);
       logger.error('Failed to load feature registry', { component: 'FeatureRegistryPage', error: err instanceof Error ? err.message : String(err) });
       showError('Failed to load data', err instanceof Error ? err.message : 'Please try again.');
     } finally {
@@ -43,12 +51,10 @@ export default function FeatureRegistryPage() {
   }, [showError]);
 
   useEffect(() => {
-    if (billingEnabled) {
+    if (capabilities?.features_read && capabilities.plans_read) {
       loadData();
-    } else {
-      setLoading(false);
     }
-  }, [billingEnabled, loadData]);
+  }, [capabilities?.features_read, capabilities?.plans_read, loadData]);
 
   const categories = useMemo(() => {
     const cats = new Map<string, FeatureRegistryEntry[]>();
@@ -120,7 +126,7 @@ export default function FeatureRegistryPage() {
                 Manage which features are included in each plan
               </p>
             </div>
-            {dirty && (
+            {dirty && capabilities?.features_update && !inventoryError && (
               <Button onClick={handleSave} loading={saving} loadingText="Saving...">
                 Save Changes
               </Button>
@@ -135,8 +141,10 @@ export default function FeatureRegistryPage() {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              {loading ? (
+              {capabilities === undefined || (capabilities?.features_read && capabilities.plans_read && loading) ? (
                 <TableSkeleton rows={6} columns={4} />
+              ) : !capabilities?.features_read || !capabilities.plans_read || inventoryError ? (
+                <p>Feature registry unavailable.</p>
               ) : features.length === 0 ? (
                 <div className="text-center text-muted-foreground py-8">
                   No features registered yet.
@@ -183,6 +191,7 @@ export default function FeatureRegistryPage() {
                                   <TableCell key={plan.id} className="text-center">
                                     <button
                                       type="button"
+                                      disabled={!capabilities.features_update}
                                       onClick={() => toggleFeaturePlan(feature.feature_key, plan.id)}
                                       className="inline-flex items-center justify-center p-1 rounded hover:bg-muted"
                                       aria-label={`Toggle ${feature.display_name} for ${plan.name}`}

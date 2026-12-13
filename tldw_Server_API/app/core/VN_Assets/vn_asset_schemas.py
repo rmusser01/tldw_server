@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
     ITEM_REVIEW_STATUS_APPROVED,
     ITEM_REVIEW_STATUS_DRAFT,

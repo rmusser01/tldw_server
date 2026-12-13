@@ -12,6 +12,9 @@ import pytest
 from loguru import logger
 from PIL import Image
 
+import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+
 pytestmark = pytest.mark.unit
 
 from tldw_Server_API.app.core.Chat import chat_service
@@ -734,8 +737,8 @@ async def test_streaming_topic_monitoring_runs_without_output_moderation(monkeyp
             self.calls.append(kwargs)
 
     dummy_monitor = DummyMonitor()
-    monkeypatch.setattr(chat_service, "get_moderation_service", lambda: DummyModeration())
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: dummy_monitor)
+    monkeypatch.setattr(_moderation_service, "get_moderation_service", lambda: DummyModeration())
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: dummy_monitor)
 
     class DummyStreamTracker:
         def add_heartbeat(self):

@@ -19,12 +19,11 @@ import { Pagination } from '@/components/ui/pagination';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/select';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { usePrivilegedActionDialog } from '@/components/ui/privileged-action-dialog';
+import { useDeleteOrganizations } from './use-delete-organizations';
 import { useToast } from '@/components/ui/toast';
 import { Form, FormField } from '@/components/ui/form';
 import { ExportMenu } from '@/components/ui/export-menu';
 import { exportOrganizations, ExportFormat } from '@/lib/export';
-import { exportData } from '@/lib/export';
 import { Plus, Eye, Search, BookmarkPlus, BookmarkX, Pencil, Trash2 } from 'lucide-react';
 import type { Organization, PlanTier, Subscription } from '@/types';
 import { api } from '@/lib/api-client';
@@ -59,7 +58,7 @@ type OrganizationFormData = z.infer<typeof organizationSchema>;
 
 function OrganizationsPageContent() {
   const confirm = useConfirm();
-  const promptPrivilegedAction = usePrivilegedActionDialog();
+  const deletion = useDeleteOrganizations();
   const { success, error: showError } = useToast();
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -72,11 +71,10 @@ function OrganizationsPageContent() {
   const [editSlug, setEditSlug] = useState('');
   const [editError, setEditError] = useState('');
   const [updatingOrganization, setUpdatingOrganization] = useState(false);
-  const [deletingOrganizationId, setDeletingOrganizationId] = useState<number | null>(null);
+  const [deleteFailures, setDeleteFailures] = useState<string[]>([]);
   const [selectedOrgIds, setSelectedOrgIds] = useState<Set<number>>(new Set());
-  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [totalItems, setTotalItems] = useState(0);
-  const [orgPlans, setOrgPlans] = useState<OrganizationPlanMap>({});
+  const [orgPlans, setOrgPlans] = useState<OrganizationPlanMap | null>(null);
   const [slugTouched, setSlugTouched] = useState(false);
   const [searchQuery, setSearchQuery] = useUrlState<string>('q', { defaultValue: '' });
   const [savedViews, setSavedViews] = useState<SavedOrgView[]>([]);
@@ -135,21 +133,9 @@ function OrganizationsPageContent() {
       if (searchQuery) {
         params.q = searchQuery;
       }
-      const data = await api.getOrganizations(params);
-      if (data && typeof data === 'object' && 'items' in data) {
-        const items = Array.isArray((data as { items?: Organization[] }).items)
-          ? (data as { items: Organization[] }).items
-          : [];
-        const total = (data as { total?: number }).total;
-        setOrganizations(items);
-        setTotalItems(typeof total === 'number' ? total : items.length);
-      } else if (Array.isArray(data)) {
-        setOrganizations(data);
-        setTotalItems(data.length);
-      } else {
-        setOrganizations([]);
-        setTotalItems(0);
-      }
+      const { items, total } = await api.getOrganizationsPage(params);
+      setOrganizations(items);
+      setTotalItems(total);
       if (isBillingEnabled()) {
         try {
           const subs = await api.getSubscriptions();
@@ -161,6 +147,7 @@ function OrganizationsPageContent() {
           }
           setOrgPlans(planMap);
         } catch (err) {
+          setOrgPlans(null);
           logger.warn('Failed to load subscription data for organizations', { component: 'OrganizationsPage', error: err instanceof Error ? err.message : String(err) });
         }
       }
@@ -342,29 +329,20 @@ function OrganizationsPageContent() {
     }
   };
 
-  const handleDeleteOrganization = async (organization: Organization) => {
-    try {
-      const members = await api.getOrgMembers(String(organization.id));
-      const memberCount = Array.isArray(members) ? members.length : 0;
-      const approval = await promptPrivilegedAction({
-        title: 'Delete organization',
-        message: `Delete "${organization.name}"? This organization has ${memberCount} member${memberCount === 1 ? '' : 's'}.`,
-        confirmText: 'Delete',
-        requirePassword: true,
-      });
-      if (!approval) return;
-
-      setDeletingOrganizationId(organization.id);
-      await api.deleteOrganization(String(organization.id));
-      success('Organization deleted', `${organization.name} has been deleted.`);
+  async function deleteOrganizations(targets: Organization[]) {
+    const result = await deletion.remove(targets);
+    if (!result) return;
+    setDeleteFailures(result.failed.map(failure => failure.message));
+    setSelectedOrgIds(previous => {
+      const next = new Set(previous);
+      result.removed.forEach(org => next.delete(org.id));
+      return next;
+    });
+    if (result.removed.length) {
+      success('Organizations deleted', result.removed.map(org => org.name).join(', '));
       await loadOrganizations();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to delete organization.';
-      showError('Delete organization failed', message);
-    } finally {
-      setDeletingOrganizationId((current) => (current === organization.id ? null : current));
     }
-  };
+  }
 
   // Clear selection when org list changes
   useEffect(() => {
@@ -405,44 +383,6 @@ function OrganizationsPageContent() {
 
   const handleClearSelection = () => {
     setSelectedOrgIds(new Set());
-  };
-
-  const handleBulkDeleteOrganizations = async () => {
-    const ids = Array.from(selectedOrgIds);
-    if (ids.length === 0) return;
-    const approval = await promptPrivilegedAction({
-      title: 'Delete selected organizations',
-      message: `Delete ${ids.length} organization${ids.length !== 1 ? 's' : ''}? This cannot be undone.`,
-      confirmText: 'Delete',
-      requirePassword: false,
-    });
-    if (!approval) return;
-
-    try {
-      setBulkDeleting(true);
-      const results = await Promise.allSettled(
-        ids.map((id) => api.deleteOrganization(String(id)))
-      );
-      const failures = results.filter((r) => r.status === 'rejected').length;
-      if (failures > 0) {
-        showError(
-          'Bulk delete incomplete',
-          `${ids.length - failures} deleted, ${failures} failed.`
-        );
-      } else {
-        success(
-          'Organizations deleted',
-          `${ids.length} organization${ids.length !== 1 ? 's' : ''} removed.`
-        );
-      }
-      handleClearSelection();
-      await loadOrganizations();
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to delete organizations';
-      showError('Bulk delete failed', message);
-    } finally {
-      setBulkDeleting(false);
-    }
   };
 
   const selectedOrgCount = selectedOrgIds.size;
@@ -534,6 +474,11 @@ function OrganizationsPageContent() {
               </Card>
             )}
 
+            {deleteFailures.length > 0 && (
+              <div role="alert" className="mb-4 text-destructive">
+                {deleteFailures.map(message => <p key={message}>{message}</p>)}
+              </div>
+            )}
             {loadError && (
               <Alert variant="destructive" className="mb-6">
                 <AlertDescription>{loadError}</AlertDescription>
@@ -649,10 +594,10 @@ function OrganizationsPageContent() {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={handleBulkDeleteOrganizations}
-                        loading={bulkDeleting}
+                        onClick={() => deleteOrganizations(organizations.filter(org => selectedOrgIds.has(org.id)))}
+                        loading={deletion.busy}
                         loadingText="Deleting..."
-                        disabled={bulkDeleting}
+                        disabled={deletion.busy}
                       >
                         <Trash2 className="mr-2 h-4 w-4 text-destructive" />
                         Delete
@@ -661,7 +606,7 @@ function OrganizationsPageContent() {
                         variant="ghost"
                         size="sm"
                         onClick={handleClearSelection}
-                        disabled={bulkDeleting}
+                        disabled={deletion.busy}
                       >
                         Clear selection
                       </Button>
@@ -698,37 +643,6 @@ function OrganizationsPageContent() {
                   />
                 ) : (
                   <>
-                    {selectedOrgIds.size > 0 && (
-                      <div className="mb-3 flex items-center gap-2 rounded-md border p-2">
-                        <Badge variant="secondary">{selectedOrgIds.size} selected</Badge>
-                        <Button
-                          variant="destructive"
-                          size="sm"
-                          onClick={async () => {
-                            const result = await promptPrivilegedAction({
-                              title: 'Bulk Delete Organizations',
-                              message: `Delete ${selectedOrgIds.size} organization(s)? This cannot be undone.`,
-                              confirmText: 'Delete All',
-                              requirePassword: true,
-                            });
-                            if (!result) return;
-                            const ids = [...selectedOrgIds];
-                            const results = await Promise.allSettled(ids.map(id => api.deleteOrganization(String(id))));
-                            const okCount = results.filter(r => r.status === 'fulfilled').length;
-                            const failCount = results.length - okCount;
-                            setSelectedOrgIds(new Set());
-                            await loadOrganizations();
-                            if (okCount > 0) success('Bulk Delete', `${okCount} organization(s) deleted.`);
-                            if (failCount > 0) showError('Partial Failure', `${failCount} organization(s) failed to delete.`);
-                          }}
-                        >
-                          Delete Selected
-                        </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setSelectedOrgIds(new Set())}>
-                          Clear
-                        </Button>
-                      </div>
-                    )}
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -766,12 +680,12 @@ function OrganizationsPageContent() {
                             <TableCell>{new Date(org.created_at).toLocaleDateString()}</TableCell>
                             {isBillingEnabled() && (
                               <TableCell>
-                                <PlanBadge tier={orgPlans[org.id]?.tier ?? 'free'} />
+                                {orgPlans ? <PlanBadge tier={orgPlans[org.id]?.tier ?? 'free'} /> : 'Unavailable'}
                               </TableCell>
                             )}
                             {isBillingEnabled() && (
                               <TableCell className="capitalize text-sm">
-                                {orgPlans[org.id]?.status ?? EMPTY_BILLING_CELL_PLACEHOLDER}
+                                {orgPlans ? orgPlans[org.id]?.status ?? EMPTY_BILLING_CELL_PLACEHOLDER : 'Unavailable'}
                               </TableCell>
                             )}
                             <TableCell className="text-right">
@@ -793,9 +707,8 @@ function OrganizationsPageContent() {
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  onClick={() => handleDeleteOrganization(org)}
-                                  disabled={deletingOrganizationId === org.id}
-                                  loading={deletingOrganizationId === org.id}
+                                  onClick={() => deleteOrganizations([org])}
+                                  disabled={deletion.busy}
                                   loadingText="Deleting..."
                                 >
                                   <Trash2 className="mr-2 h-4 w-4" />

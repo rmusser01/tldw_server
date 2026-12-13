@@ -294,7 +294,7 @@ These settings are environment-only (including values supplied through `.env`); 
 
 ## Chatbooks
 - `CHATBOOKS_JOBS_BACKEND`: Backend is fixed to "core"; this environment variable exists for compatibility and is ignored.
-- `CHATBOOKS_CORE_WORKER_ENABLED`: Enable shared Chatbooks worker when backend=core (default `true`).
+- `CHATBOOKS_CORE_WORKER_ENABLED`: Enable the in-process Chatbooks worker outside sidecar mode (default `true`).
 - `CHATBOOKS_SIGNED_URLS`: Require HMAC-signed download URLs (`true|false`, default `false`).
 - `CHATBOOKS_SIGNING_SECRET`: Secret key used for download URL signing (required when signed URLs are enabled).
 - `CHATBOOKS_ENFORCE_EXPIRY`: Enforce job `expires_at` on download (`true|false`, default `true`).
@@ -308,6 +308,15 @@ These settings are environment-only (including values supplied through `.env`); 
 - `CHATBOOKS_TEMPLATE_TIMEZONE`: Default timezone used for Chatbooks template rendering (default `UTC`).
 - `CHATBOOKS_TEMPLATE_LOCALE`: Optional default locale used for Chatbooks template rendering.
 - `CHATBOOKS_IMPORT_DICT_STRICT`: When true, skip dictionaries with fatal validation errors instead of importing with warnings.
+
+## Notes Trash Retention
+Notes in Trash are deleted permanently once they have stayed there past the retention window (ADR-142 §5, decision 28 of #3101). Each purge tells Sync v2 devices with an id-only tombstone when it needs one; a note whose tombstone Sync cannot take yet (a blocked dataset, a Sync failure) stays in Trash until a later pass. Settings are read by `core/config_sections/notes.py`.
+
+The first time the worker runs, the server records the date in `Databases/notes_trash_retention.json` and keeps it when the worker is turned off and on again. Nothing is purged until the retention window has passed since that date, so notes already in Trash at the upgrade get the full window from the first run. Removing the file restarts that grace period.
+- `NOTES_TRASH_PURGE_ENABLED`: Run the retention worker (`true|false`). Unset means on, except in test mode, where it is off like the storage cleanup worker.
+- `NOTES_TRASH_RETENTION_DAYS`: Days a note stays in Trash before the worker deletes it (default `30`). `0` or less turns the worker off, and `GET /api/v1/notes/trash` then reports `trash_retention_days: null`.
+- `NOTES_TRASH_PURGE_INTERVAL_SEC`: Seconds between passes (default `86400`, minimum `60`).
+- `NOTES_TRASH_PURGE_BATCH`: Notes purged per owner per query (default `200`, clamped to `1..1000`).
 
 ## Flashcards
 - `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
@@ -686,7 +695,7 @@ Quick start (local dev):
 - `SCHEDULER_DATABASE_URL`: Database URL for the core task scheduler. Defaults to `sqlite:///PROJECT_ROOT/Databases/scheduler.db` (test mode uses a per-process temp file). Set this to place the scheduler DB alongside other DBs.
 - `SCHEDULER_BASE_PATH`: Base path for the scheduler’s payload storage. Defaults to `PROJECT_ROOT/Databases/scheduler`.
 - `WORKFLOWS_SCHEDULER_DATABASE_URL`: Optional override for the Workflows Scheduler (cron) persistence; if using SQLite and not set, it defaults to the per-user path under `USER_DB_BASE_DIR/<user_id>/workflows/workflows_scheduler.db`.
-- `WORKFLOWS_SCHEDULER_RESCAN_SEC`: Seconds between recurring schedule reconciliations. Defaults to `30`.
+- `WORKFLOWS_SCHEDULER_RESCAN_SEC` sets the number of seconds between recurring schedule reconciliations. An unset, empty, or invalid value uses `30`. Integers below `1` use one second. Set `WORKFLOWS_SCHEDULER_ENABLED=false` to turn off the recurring scheduler.
 - `POINTS_MODEL_PATH`: HF model path when running locally (e.g., `tencent/POINTS-Reader`).
 - `POINTS_PROMPT`: Optional prompt override.
 
@@ -747,9 +756,9 @@ Operator notes:
   - `OTEL_METRICS_EXPORTER`: Comma list of metrics exporters (`prometheus` by default).
   - `OTEL_TRACES_EXPORTER`: Comma list of traces exporters (`console` by default).
 
-- Prometheus (pull/endpoint exporter)
-  - `PROMETHEUS_HOST`: Bind host for Prometheus exporter (default `0.0.0.0`).
-  - `PROMETHEUS_PORT`: Bind port for Prometheus exporter (default `9090`).
+- Prometheus scraping
+  - The ASGI server serves `/metrics` and `/api/v1/metrics/text` on its configured host and port. Point the scraper at this address and provide credentials with the `system.logs` permission.
+  - `PROMETHEUS_HOST` and `PROMETHEUS_PORT` are legacy telemetry configuration values. Configure the app listener with the ASGI server's host and port options.
 
 - OTLP (push exporters for traces/metrics)
   - `OTEL_EXPORTER_OTLP_ENDPOINT`: e.g., `http://otel-collector:4317`.
@@ -759,7 +768,7 @@ Operator notes:
 
 Notes
 - Metrics/OTEL wiring is initialized in the server; see `tldw_Server_API/app/core/Metrics/telemetry.py` for defaults.
-- When `OTEL_METRICS_EXPORTER` includes `prometheus`, the server exposes a scrape endpoint consumed by Prometheus; the port/host are controlled by `PROMETHEUS_*` above.
+- Including `prometheus` in `OTEL_METRICS_EXPORTER` adds OpenTelemetry measurements to the existing scrape routes. The monitoring Compose configuration scrapes `app:8000` and exposes the Prometheus service on port `9090`.
 
 ### Quick Defaults
 
@@ -777,8 +786,8 @@ Notes
 | `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` | `10000`   | Hard cap for cumulative label sets per metric |
 | `OTEL_METRICS_EXPORTER`         | `prometheus`        | Comma-separated exporters |
 | `OTEL_TRACES_EXPORTER`          | `console`           | Comma-separated exporters |
-| `PROMETHEUS_HOST`               | `0.0.0.0`           | Bind host for Prometheus exporter |
-| `PROMETHEUS_PORT`               | `9090`              | Bind port for Prometheus exporter |
+| `PROMETHEUS_HOST`               | `127.0.0.1`         | Legacy telemetry configuration value |
+| `PROMETHEUS_PORT`               | `9090`              | Legacy telemetry configuration value |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`   | (empty)             | e.g., `http://otel-collector:4317` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL`   | `grpc`              | `grpc` or `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_HEADERS`    | (empty)             | Optional headers string |

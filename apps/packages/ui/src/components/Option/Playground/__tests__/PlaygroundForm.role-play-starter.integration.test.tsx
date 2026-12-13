@@ -69,8 +69,10 @@ type SettingsSelectionState = {
 // Declared local sources have acknowledged rows/profile; only the table engine is doubled.
 vi.mock("@/db/dexie/schema", async () => ({ db: (await import("@/hooks/chat/__tests__/local-history-fixture")).memory }))
 import { seedLocalFork } from "@/hooks/chat/__tests__/local-history-fixture"
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events"
 
 const queuedDocumentPreparation = vi.hoisted(() => vi.fn())
+const notificationWarning = vi.hoisted(() => vi.fn())
 vi.mock("@/services/chat-document-processing", async original => ({
   ...await original<typeof import("@/services/chat-document-processing")>(),
   prepareChatDocumentAttachmentsForSend: queuedDocumentPreparation
@@ -1273,6 +1275,11 @@ vi.mock("../ComposerToolbar", async importOriginal => {
         onClick={() => setSelectedSystemPrompt?.("prompt-2")}>
         Change system prompt
       </button>
+      <button
+        type="button"
+        onClick={() => setSelectedSystemPrompt?.(undefined)}>
+        Clear selected system prompt
+      </button>
     </div>
   )
 
@@ -1714,7 +1721,7 @@ vi.mock("@/hooks/useAntdNotification", () => ({
   useAntdNotification: () => ({
     success: vi.fn(),
     error: nativeSetupFixture.error,
-    warning: vi.fn(),
+    warning: notificationWarning,
     info: vi.fn()
   })
 }))
@@ -5410,7 +5417,7 @@ describe("PlaygroundForm role-play starter", () => {
     await waitFor(() => expect(trigger).toBeEnabled())
     await user.click(trigger)
     await user.click(screen.getByRole("button", { name: "Search & Context" }))
-    const search = screen.getByRole("button", { name: "Close Search & Context" })
+    const search = screen.getByRole("button", { name: "Search & Context", expanded: true })
     search.focus()
     await user.keyboard("{Escape}")
     expect(trigger).toHaveAttribute("aria-expanded", "false")
@@ -7458,6 +7465,38 @@ describe("PlaygroundForm role-play starter", () => {
       ["systemPromptTemplateId", undefined],
       ["systemPrompt", undefined]
     ])
+  })
+
+  it("keeps typed instructions when no library prompt was selected", async () => {
+    const user = userEvent.setup()
+    playgroundFormMessageOptionState.value = {
+      ...createMessageOptionState(),
+      selectedSystemPrompt: null
+    }
+    chatModelSettingsState.systemPrompt = "Typed instructions"
+
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Clear selected system prompt" }))
+
+    expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
+  })
+
+  it("warns when web search fails", () => {
+    notificationWarning.mockClear()
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    act(() => {
+      window.dispatchEvent(new Event(WEB_SEARCH_FAILED_EVENT))
+    })
+
+    expect(notificationWarning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Web search failed",
+        // Point at the page that really holds the web search settings.
+        description: expect.stringContaining("Settings › Preferences"),
+      })
+    )
   })
 
   it("does not crash role-play state derivation when document context is null", () => {

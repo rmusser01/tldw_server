@@ -282,3 +282,11 @@ def test_distinct_processes_share_rotation_ownership(tmp_path):
                 process.join(timeout=5)
     assert set(events(path)) == {"recent", "reader-a", "reader-b"}
     assert len(list(tmp_path.glob("*.archive*"))) == 1
+
+
+def test_audit_read_with_blank_user_id_returns_only_that_users_rows(tmp_path):
+    auditor = sf.SecurityAuditor(str(tmp_path / "audit.db"), max_age_days=90, rotation_check_interval=86400)
+    for user in ("alice", "bob"):
+        auditor.log_access(user, "view", f"doc-{user}", sf.SensitivityLevel.PUBLIC, [], True, {})
+    assert {row["user_id"] for row in auditor.get_audit_trail(None)} == {"alice", "bob"}
+    assert auditor.get_audit_trail("") == []

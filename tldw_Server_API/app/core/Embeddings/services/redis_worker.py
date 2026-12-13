@@ -5,15 +5,24 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Embeddings.services import jobs_worker
-from tldw_Server_API.app.core.Infrastructure.redis_factory import create_async_redis_client
+from tldw_Server_API.app.core.Infrastructure.redis_factory import (
+    InMemoryAsyncRedis,
+    create_async_redis_client,
+    create_sync_redis_client,
+)
 
 _STAGE_JOB_TYPES = {
     "chunking": "embeddings_chunking",
@@ -59,249 +68,405 @@ async def _ensure_group(client: Any, *, stream: str, group: str) -> None:
 
 
 def _normalize_payload(fields: dict[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {}
-    for key, value in (fields or {}).items():
-        payload[str(key)] = value
+    payload = dict(fields)
+    # These fields are objects on the Jobs path and JSON strings on the wire.
+    # Text, document IDs and other user strings must remain literal.
+    for key in ("metadata", "provenance"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            with contextlib.suppress(ValueError):
+                decoded = json.loads(value)
+                if isinstance(decoded, dict):
+                    payload[key] = decoded
     return payload
 
 
-async def _send_dlq(
-    client: Any,
-    *,
-    stage: str,
-    payload: dict[str, Any],
-    error: str,
-) -> None:
-    dlq_stream = f"{redis_pipeline.dlq_prefix()}:{stage}"
-    dlq_payload = dict(payload)
-    dlq_payload["error"] = error
-    dlq_payload["failed_stage"] = stage
-    dlq_payload["failed_at"] = int(time.time())
+# The PEL is the ownership authority. Redis scripts do not roll back on
+# command errors: XADD must precede XACK and removal of the saved decision.
+_DELIVERY = """
+local p = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+if #p == 0 or p[1][2] ~= ARGV[2] then return {0} end
+local action = ARGV[4]
+if action == 'resume' then
+    redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[3], 'JUSTID')
+    return {1, redis.call('GET', KEYS[2])}
+elseif action == 'save' then
+    redis.call('SET', KEYS[2], ARGV[5])
+else
+    if redis.acl_check_cmd then
+        if not redis.acl_check_cmd('XACK', KEYS[1], ARGV[1], ARGV[3]) or
+           not redis.acl_check_cmd('DEL', KEYS[2], KEYS[3]) then
+            return redis.error_reply('Embedding delivery settlement denied')
+        end
+    else
+        redis.call('XACK', KEYS[1], ARGV[1], '0-0')
+    end
+    if #KEYS == 4 then redis.call('XADD', KEYS[4], '*', unpack(ARGV, 5)) end
+    redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+    local cleanup = redis.pcall('DEL', KEYS[2], KEYS[3])
+    if type(cleanup) == 'table' and cleanup.err then return {2} end
+end
+return {1}
+"""
+
+_RENEW = """
+for i = 3, #ARGV do
+    local p = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[i], ARGV[i], 1)
+    if #p > 0 and p[1][2] == ARGV[2] then
+        redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[i], 'JUSTID')
+    end
+end
+return 1
+"""
+
+
+@dataclass(frozen=True)
+class _Delivery:
+    client: Any
+    stream: str
+    group: str
+    owner: str
+    message_id: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.stream}:embedding-pending:{self.group}:{self.message_id}"
+
+    async def command(self, action: str, *args: Any, target: str | None = None, admin_key: str | None = None) -> Any:
+        keys = [self.stream, self.key, admin_key or self.key]
+        if target:
+            keys.append(target)
+        response = await self.client.eval(_DELIVERY, len(keys), *keys, self.group, self.owner,
+                                          self.message_id, action, *args)
+        if response[0] == 2:
+            logger.warning("Embeddings entry {} settled but Redis denied checkpoint cleanup", self.message_id)
+        if not response[0]:
+            raise RuntimeError("Redis embedding delivery is no longer owned")
+        return response[1] if len(response) > 1 else None
+
+
+async def _run_stage(stage: str, payload: dict[str, Any], job: dict[str, Any], root_uuid: str,
+                     media_id: int | None, user_id: str) -> tuple[str, dict[str, Any]]:
+    embedding_model, embedding_provider = jobs_worker._resolve_model_provider(
+        payload.get("embedding_model"), payload.get("embedding_provider"),
+    )
+    payload.update(embedding_model=embedding_model, embedding_provider=embedding_provider)
+    chunk_size = jobs_worker._coerce_int(payload.get("chunk_size"), 1000)
+    chunk_overlap = jobs_worker._coerce_int(payload.get("chunk_overlap"), 200)
+    if stage == "chunking":
+        result, skip = await jobs_worker._handle_chunking_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            root_uuid=root_uuid,
+        )
+        if skip:
+            payload_result = jobs_worker._empty_stage_result(result, embedding_model, embedding_provider)
+            return "completed", payload_result
+        next_payload = dict(payload)
+        next_payload.update(result)
+        return "embedding", next_payload
+
+    if stage == "embedding":
+        result = await jobs_worker._handle_embedding_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            root_uuid=root_uuid,
+        )
+        next_payload = dict(payload)
+        next_payload.update(result)
+        next_payload["embedding_model"] = result.get("embedding_model") or embedding_model
+        next_payload["embedding_provider"] = result.get("embedding_provider") or embedding_provider
+        return "storage", next_payload
+
+    if stage == "storage":
+        result = await jobs_worker._handle_storage_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            root_uuid=root_uuid,
+        )
+        return "completed", result
+
+    if stage == "content":
+        result = await jobs_worker._handle_content_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            root_uuid=root_uuid,
+        )
+        return "completed", result
+
+    raise jobs_worker.EmbeddingsJobError(f"Unsupported embeddings stage {stage}", retryable=False)
+
+
+async def _decide(stage: str, message_id: str, fields: dict[str, Any],
+                  streams: redis_pipeline.RedisEmbeddingsQueues) -> dict[str, Any]:
+    payload = _normalize_payload(fields)
+    payload["current_stage"] = stage
+    root = payload.get("root_job_uuid") or payload.get("job_id") or payload.get("root_job_id")
+    job = {"uuid": message_id, "queue": streams.streams[stage], "job_type": _STAGE_JOB_TYPES[stage],
+           "owner_user_id": payload.get("user_id"), "request_id": payload.get("request_id"),
+           "trace_id": payload.get("trace_id")}
+    media_id = user_id = None
     try:
-        await client.xadd(dlq_stream, dlq_payload)
+        if not root:
+            raise jobs_worker.EmbeddingsJobError("Missing root_job_uuid in embeddings payload")
+        payload["root_job_uuid"] = str(root)
+        media_id = jobs_worker._job_media_id(_STAGE_JOB_TYPES[stage], payload)
+        user_id = jobs_worker._get_user_id(job, payload)
+        action, result = await _run_stage(stage, payload, job, str(root), media_id, user_id)
     except Exception as exc:
-        logger.warning(f"Failed to enqueue embeddings DLQ entry: {exc}")
+        retry = _retry_limits()
+        count = jobs_worker._coerce_int(payload.get("retry_count"), 0)
+        if isinstance(exc, jobs_worker.EmbeddingsJobError) and exc.retryable and count < retry["max_retries"]:
+            backoff = getattr(exc, "backoff_seconds", retry["base_backoff"] * 2 ** count)
+            await asyncio.sleep(min(backoff, retry["max_backoff"]))
+            return {"action": stage, "result": dict(payload, retry_count=count + 1, last_error=str(exc))}
+        action, result = "failed", {"error": str(exc), "failed_stage": stage, "failed_at": int(time.time())}
+    return {"action": action, "result": result, "payload": payload, "media_id": media_id, "user_id": user_id}
+
+
+async def _admin_recovery(delivery: _Delivery, fields: dict[str, Any], ref: str) -> tuple[str | None, bool]:
+    """Authorize only the operator-created entry for this exact failed root."""
+    from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
+        EmbeddingsDLQRecovery,
+        matches_embeddings_stage_failure,
+    )
+
+    key = redis_pipeline.admin_receipt_key(delivery.stream, ref)
+    record = await delivery.client.get(key)
+    if not record:
+        return None, False
+    mid, _, data = record.partition(" ")
+    if mid != delivery.message_id:
+        return None, False
+    proof = json.loads(data)
+    if fields.get("root_job_uuid") != proof["root"] or fields.get("user_id") != proof["owner"]:
+        return key, False
+    manager = jobs_worker._jobs_manager()
+    root = manager.get_job_by_uuid(proof["root"])
+    if not root or root.get("owner_user_id") != proof["owner"] or root.get("domain") != "embeddings":
+        return key, False
+    failure = EmbeddingsDLQRecovery(proof["token"], proof["error"], f"embedding-admin:{delivery.key}")
+    if root.get("status") in {"queued", "processing"}:
+        if root.get("completion_token") != failure.next_token:
+            return key, False
+    elif not matches_embeddings_stage_failure(root, failure.previous_token, failure.error):
+        return key, False
+    manager.retry_failed_job_admission(
+        job_id=root["id"], owner_user_id=proof["owner"], expected_uuid=proof["root"],
+        domain="embeddings", queue=root["queue"], job_type="embeddings_pipeline",
+        expected_payload=root["payload"], idempotency_key=root.get("idempotency_key"), embeddings_dlq_failure=failure,
+    )
+    fields["_embedding_recovery_token"] = failure.next_token
+    return key, True
 
 
 async def _handle_stage_message(
-    *,
-    stage: str,
-    message_id: str,
-    fields: dict[str, Any],
-    client: Any,
-    streams: redis_pipeline.RedisEmbeddingsQueues,
+    *, stage: str, message_id: str, fields: dict[str, Any], client: Any,
+    streams: redis_pipeline.RedisEmbeddingsQueues, delivery: _Delivery | None = None,
 ) -> None:
-    payload = _normalize_payload(fields)
-    payload["current_stage"] = stage
-
-    root_uuid = payload.get("root_job_uuid") or payload.get("job_id") or payload.get("root_job_id")
-    if root_uuid is None:
-        logger.warning(f"Embeddings redis worker missing root_job_uuid for stage {stage}")
-        return
-    root_uuid = str(root_uuid)
-    payload["root_job_uuid"] = root_uuid
-
-    media_id = payload.get("media_id")
-    if media_id is None and stage == "content":
-        media_id = payload.get("item_id") or payload.get("content_id")
-    if media_id is None:
-        raise jobs_worker.EmbeddingsJobError("Missing media_id in embeddings payload", retryable=False)
-    media_id = int(media_id)
-
-    stage_job_type = _STAGE_JOB_TYPES.get(stage)
-    job = {
-        "uuid": message_id,
-        "queue": streams.streams.get(stage),
-        "job_type": stage_job_type,
-        "owner_user_id": payload.get("user_id"),
-        "request_id": payload.get("request_id"),
-        "trace_id": payload.get("trace_id"),
-    }
-    user_id = jobs_worker._get_user_id(job, payload)
-
-    embedding_model = payload.get("embedding_model")
-    embedding_provider = payload.get("embedding_provider")
-    embedding_model, embedding_provider = jobs_worker._resolve_model_provider(embedding_model, embedding_provider)
-    payload["embedding_model"] = embedding_model
-    payload["embedding_provider"] = embedding_provider
-
-    chunk_size = jobs_worker._coerce_int(payload.get("chunk_size"), 1000)
-    chunk_overlap = jobs_worker._coerce_int(payload.get("chunk_overlap"), 200)
-
-    try:
-        if stage == "chunking":
-            jobs_worker._update_root_progress(root_uuid, progress_percent=1.0, progress_message="chunking started")
-            result, skip = await jobs_worker._handle_chunking_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                root_uuid=root_uuid,
-            )
-            if skip:
-                payload_result = jobs_worker._empty_stage_result(result, embedding_model, embedding_provider)
-                jobs_worker._update_root_job(root_uuid, status="completed", result=payload_result)
-                if jobs_worker._should_track_media_state(stage_job_type, payload):
-                    jobs_worker._mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
+    saved = await delivery.command("resume") if delivery else None
+    admin_key = None
+    fields = dict(fields)
+    ref = fields.pop("_embedding_admin_retry", None)
+    if saved:
+        decision = json.loads(saved)
+        admin_key = decision.get("admin_key")
+    else:
+        if delivery and ref:
+            admin_key, allowed = await _admin_recovery(delivery, fields, ref)
+            if not allowed:
+                await delivery.command("finish", admin_key=admin_key)
                 return
-            next_payload = dict(payload)
-            next_payload.update(result)
-            await client.xadd(streams.streams["embedding"], next_payload)
-            return
+        generation = fields.get("_embedding_recovery_token") or (delivery.key if delivery else None)
+        if stage in {"chunking", "content"} and fields.get("root_job_uuid"):
+            jobs_worker._update_root_progress(fields["root_job_uuid"], progress_percent=1.0,
+                                              progress_message=f"{stage} started", active_only=True, delivery_token=generation)
+        decision = await _decide(stage, message_id, fields, streams)
+        decision["delivery_token"] = generation
+        if admin_key:
+            decision["admin_key"] = admin_key
+        if delivery:
+            await delivery.command("save", json.dumps(decision))
+    generation = decision.get("delivery_token") or (delivery.key if delivery else None)
+    action, result = decision["action"], decision["result"]
+    target = None
+    wire = {}
+    if action in streams.streams:
+        if action != stage:
+            root = result["root_job_uuid"]
+            counts = {"total_chunks": result.get("total_chunks")}
+            if stage == "embedding":
+                counts["embedding_count"] = result.get("embedding_count")
+            jobs_worker._update_root_result(root, result=counts, active_only=True, delivery_token=generation)
+            jobs_worker._update_root_progress(root, progress_percent=33.0 if stage == "chunking" else 66.0,
+                                              progress_message=f"{stage} completed", active_only=True, delivery_token=generation)
+        target = streams.streams[action]
+        wire = redis_pipeline.encode_stream_payload(result)
+    else:
+        payload = decision["payload"]
+        root = payload.get("root_job_uuid")
+        if not decision.get("projected"):
+            projected = None
+            token = {"delivery_token": generation} if delivery else {}
+            if root:
+                if action == "completed":
+                    projected = jobs_worker._update_root_job(root, status=action, result=result, **token)
+                else:
+                    projected = jobs_worker._update_root_job(root, status=action, error=result["error"], **token)
+            user, media = decision["user_id"], decision["media_id"]
+            if projected is not False and user is not None and media is not None and jobs_worker._should_track_media_state(
+                _STAGE_JOB_TYPES[stage], payload,
+            ):
+                if action == "completed" and delivery and projected:
+                    jobs_worker._project_stream_completion(payload=payload, user_id=user, media_id=media, root_uuid=root,
+                                                           job={"uuid": message_id}, delivery_token=generation)
+                elif action == "completed":
+                    jobs_worker._mark_media_embeddings_complete(user_id=user, media_id=media)
+                else:
+                    jobs_worker._project_job_error(payload=payload, user_id=user, media_id=media,
+                                                   error_message=result["error"], root_uuid=root,
+                                                   job={"uuid": message_id}, **(token if projected else {}))
+            if delivery:
+                if projected and action == "failed":
+                    decision["failure_token"] = generation
+                decision["projected"] = True
+                await delivery.command("save", json.dumps(decision))
+        if action == "failed":
+            target = streams.dlq_stream(stage)
+            # Admin requeue reads flat wire fields and optionally validates the original object.
+            wire = redis_pipeline.encode_stream_payload({
+                **payload, **result, "payload": json.dumps(payload), "embedding_failure_token": decision.get("failure_token"),
+            })
+    if delivery:
+        await delivery.command("finish", *(v for item in wire.items() for v in item), target=target, admin_key=admin_key)
+    elif target:
+        await client.xadd(target, wire)
 
-        if stage == "embedding":
-            result = await jobs_worker._handle_embedding_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                root_uuid=root_uuid,
-            )
-            jobs_worker._update_root_result(
-                root_uuid,
-                result={
-                    "total_chunks": result.get("total_chunks"),
-                    "embedding_count": result.get("embedding_count"),
-                },
-            )
-            jobs_worker._update_root_progress(root_uuid, progress_percent=66.0, progress_message="embedding completed")
-            next_payload = dict(payload)
-            next_payload.update(result)
-            next_payload["embedding_model"] = result.get("embedding_model") or embedding_model
-            next_payload["embedding_provider"] = result.get("embedding_provider") or embedding_provider
-            await client.xadd(streams.streams["storage"], next_payload)
-            return
 
-        if stage == "storage":
-            result = await jobs_worker._handle_storage_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                root_uuid=root_uuid,
-            )
-            jobs_worker._update_root_job(root_uuid, status="completed", result=result)
-            if jobs_worker._should_track_media_state(stage_job_type, payload):
-                jobs_worker._mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
-            return
+def _renew_batch(stop: threading.Event, stream: str, group: str, owner: str,
+                 ids: list[str], idle_ms: int) -> None:
+    # Chunking, artifact I/O and local embedding work can block the worker's
+    # event loop. Renew through an independent connection even during that work.
+    interval = idle_ms / 3000
+    client = None
+    try:
+        while not stop.wait(interval):
+            try:
+                if client is None:
+                    timeout = min(5.0, max(interval, 0.1))
+                    client = create_sync_redis_client(context="embeddings-redis-renew",
+                                                      redis_kwargs={"socket_connect_timeout": timeout,
+                                                                    "socket_timeout": timeout})
+                client.eval(_RENEW, 1, stream, group, owner, *ids)
+            except Exception as exc:
+                logger.warning("Embeddings Redis lease renewal failed: {}", exc)
+    finally:
+        if client is not None:
+            client.close()
 
-        if stage == "content":
-            jobs_worker._update_root_progress(
-                root_uuid,
-                progress_percent=1.0,
-                progress_message="content embedding started",
-            )
-            result = await jobs_worker._handle_content_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                root_uuid=root_uuid,
-            )
-            jobs_worker._update_root_job(root_uuid, status="completed", result=result)
-            if jobs_worker._should_track_media_state(stage_job_type, payload):
-                jobs_worker._mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
-            return
 
-        raise jobs_worker.EmbeddingsJobError(f"Unsupported embeddings stage {stage}", retryable=False)
-    except jobs_worker.EmbeddingsJobError as exc:
-        retry_cfg = _retry_limits()
-        payload_val = locals().get("payload") or {}
-        retry_count = jobs_worker._coerce_int(payload_val.get("retry_count"), 0)
-        if exc.retryable and retry_count < retry_cfg["max_retries"]:
-            backoff = getattr(exc, "backoff_seconds", None)
-            if backoff is None:
-                backoff = retry_cfg["base_backoff"] * (2 ** retry_count)
-            backoff = min(float(backoff), float(retry_cfg["max_backoff"]))
-            await asyncio.sleep(backoff)
-            retry_payload = dict(payload_val)
-            retry_payload["retry_count"] = retry_count + 1
-            retry_payload["last_error"] = str(exc)
-            await client.xadd(streams.streams[stage], retry_payload)
-            return
-        root_uuid_val = locals().get("root_uuid")
-        if root_uuid_val:
-            jobs_worker._update_root_job(root_uuid_val, status="failed", error=str(exc))
-        if payload_val and jobs_worker._should_track_media_state(stage_job_type, payload_val):
-            user_id_val = locals().get("user_id")
-            media_id_val = locals().get("media_id")
-            if user_id_val is not None and media_id_val is not None:
-                jobs_worker._project_job_error(
-                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
-                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
-                )
-        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
-    except Exception as exc:
-        payload_val = locals().get("payload") or {}
-        root_uuid_val = locals().get("root_uuid")
-        if root_uuid_val:
-            jobs_worker._update_root_job(root_uuid_val, status="failed", error=str(exc))
-        if payload_val and jobs_worker._should_track_media_state(stage_job_type, payload_val):
-            user_id_val = locals().get("user_id")
-            media_id_val = locals().get("media_id")
-            if user_id_val is not None and media_id_val is not None:
-                jobs_worker._project_job_error(
-                    payload=payload_val, user_id=user_id_val, media_id=media_id_val,
-                    error_message=str(exc), root_uuid=root_uuid_val, job=locals().get("job"),
-                )
-        await _send_dlq(client, stage=stage, payload=payload_val, error=str(exc))
+async def _process_batch(
+    client: Any, streams: redis_pipeline.RedisEmbeddingsQueues, stage: str, owner: str,
+    messages: list, idle_ms: int, renew_pool: ThreadPoolExecutor | None,
+) -> None:
+    stream, group = streams.streams[stage], streams.groups[stage]
+    stop = threading.Event()
+    heartbeat = None
+    if renew_pool:
+        heartbeat = asyncio.get_running_loop().run_in_executor(
+            renew_pool, _renew_batch, stop, stream, group, owner, [mid for mid, _ in messages], idle_ms,
+        )
+    try:
+        for mid, fields in messages:
+            delivery = _Delivery(client, stream, group, owner, mid) if renew_pool else None
+            try:
+                await _handle_stage_message(stage=stage, message_id=mid, fields=fields, client=client,
+                                            streams=streams, delivery=delivery)
+            except Exception as exc:
+                logger.warning("Embeddings Redis delivery pending stage={} id={}: {}", stage, mid, exc)
+    finally:
+        if heartbeat:
+            stop.set()
+            await heartbeat
+
+
+async def _reclaim(client: Any, stream: str, group: str, owner: str, idle_ms: int,
+                   cursor: str, batch: int, auto: bool) -> tuple[str, list, bool]:
+    """Inspect one bounded PEL page; Redis 6.0 lacks XAUTOCLAIM."""
+    if auto:
+        from redis.exceptions import ResponseError
+        try:
+            cursor, claimed, *deleted = await client.xautoclaim(stream, group, owner, idle_ms,
+                                                                start_id=cursor, count=batch)
+        except ResponseError as exc:
+            if "unknown command" not in str(exc).lower() or "xautoclaim" not in str(exc).lower():
+                raise
+        else:
+            if deleted and deleted[0]:
+                await client.delete(*(_Delivery(client, stream, group, owner, mid).key for mid in deleted[0]))
+            return cursor, claimed, True
+    entries = await client.xpending_range(stream, group, cursor, "+", batch)
+    next_cursor = redis_pipeline.next_stream_id(entries[-1]["message_id"]) if len(entries) == batch else "0-0"
+    ids = [entry["message_id"] for entry in entries if entry["time_since_delivered"] >= idle_ms]
+    # XCLAIM rechecks actual idle time atomically; an intervening renewal wins.
+    claimed = await client.xclaim(stream, group, owner, idle_ms, ids) if ids else []
+    return next_cursor, claimed, False
 
 
 async def _worker_loop(stage: str, worker_id: str, stop_event: asyncio.Event) -> None:
     streams = redis_pipeline.load_queues()
-    stream = streams.streams[stage]
-    group = streams.groups[stage]
-    batch_size = _env_int("EMBEDDINGS_REDIS_BATCH_SIZE", 1)
-    block_ms = _env_int("EMBEDDINGS_REDIS_POLL_INTERVAL_MS", 1000)
-    require_redis = not redis_pipeline.allow_stub()
-
-    client = await create_async_redis_client(
-        context=f"embeddings-redis-{stage}",
-        fallback_to_fake=not require_redis,
-    )
+    stream, group = streams.streams[stage], streams.groups[stage]
+    batch = max(1, min(100, _env_int("EMBEDDINGS_REDIS_BATCH_SIZE", 1)))
+    block_ms = max(1, _env_int("EMBEDDINGS_REDIS_POLL_INTERVAL_MS", 1000))
+    idle_ms = max(1, _env_int("EMBEDDINGS_REDIS_RECLAIM_IDLE_MS", 300_000))
+    client = await create_async_redis_client(context=f"embeddings-redis-{stage}",
+                                             fallback_to_fake=redis_pipeline.allow_stub())
+    native = not (isinstance(client, InMemoryAsyncRedis) or getattr(client, "_tldw_is_stub", False))
+    owner = f"{worker_id}:{uuid4().hex}" if native else worker_id
+    renew_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="embeddings-lease") if native else None
+    cursor = "0-0"
+    auto = True
     try:
         await _ensure_group(client, stream=stream, group=group)
         while not stop_event.is_set():
             try:
-                response = await client.xreadgroup(
-                    group,
-                    worker_id,
-                    streams={stream: ">"},
-                    count=batch_size,
-                    block=block_ms,
-                )
+                claimed = []
+                if native:
+                    cursor, claimed, auto = await _reclaim(client, stream, group, owner, idle_ms, cursor, batch, auto)
+                if claimed:
+                    await _process_batch(client, streams, stage, owner, claimed, idle_ms, renew_pool)
+                if stop_event.is_set():
+                    break
+                fresh = await client.xreadgroup(group, owner, streams={stream: ">"}, count=batch,
+                                                block=None if claimed else block_ms)
+                for _, messages in fresh:
+                    await _process_batch(client, streams, stage, owner, messages, idle_ms, renew_pool)
             except Exception as exc:
-                logger.warning(f"Embeddings redis worker read error stage={stage}: {exc}")
+                logger.warning("Embeddings Redis worker read error stage={}: {}", stage, exc)
                 await asyncio.sleep(1)
-                continue
-            if not response:
-                continue
-            for _stream_name, messages in response:
-                for message_id, fields in messages:
-                    await _handle_stage_message(
-                        stage=stage,
-                        message_id=message_id,
-                        fields=fields,
-                        client=client,
-                        streams=streams,
-                    )
-                    try:
-                        await client.xack(stream, group, message_id)
-                    except Exception as exc:
-                        logger.warning(f"Embeddings redis worker ack failed stage={stage} id={message_id}: {exc}")
     finally:
+        if renew_pool:
+            renew_pool.shutdown(wait=False, cancel_futures=True)
         with contextlib.suppress(Exception):
             await client.close()
 

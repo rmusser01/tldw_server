@@ -68,19 +68,28 @@ def test_attachments_and_sla_postgres(monkeypatch, jobs_pg_dsn):
     app, headers = _client_pg(monkeypatch)
     jm = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
     j = jm.create_job(domain="ps", queue="default", job_type="exp", payload={}, owner_user_id="u")
+    scope = {"domain": "ps", "job_uuid": j["uuid"]}
     with TestClient(app, headers=headers) as client:
         r = client.post(
             f"/api/v1/jobs/{int(j['id'])}/attachments",
-            params={"domain": "ps"},
+            params=scope,
             json={"kind": "log", "content_text": "hello", "url": "http://example.invalid/log"},
         )
         assert r.status_code == 200, r.text
-        r2 = client.get(f"/api/v1/jobs/{int(j['id'])}/attachments", params={"domain": "ps"})
+        r2 = client.get(f"/api/v1/jobs/{int(j['id'])}/attachments", params=scope)
         assert r2.status_code == 200, r2.text
+        assert r2.json() == [r.json()]
         r3 = client.post("/api/v1/jobs/sla/policy", json={"domain": "ps", "queue": "default", "job_type": "exp", "max_queue_latency_seconds": 0, "max_duration_seconds": 0, "enabled": True})
         assert r3.status_code == 200
         r4 = client.get("/api/v1/jobs/sla/policies", params={"domain": "ps", "queue": "default", "job_type": "exp"})
         assert r4.status_code == 200
+        identity = {"domain": "ps", "queue": "default", "job_type": "exp"}
+        breaches = client.get("/api/v1/jobs/sla/breaches", params=identity)
+        assert breaches.status_code == 200, breaches.text
+        assert any(row["job_id"] == j["id"] and "queue_latency" in row["breach_kinds"] for row in breaches.json())
+        deleted = client.request("DELETE", "/api/v1/jobs/sla/policy", json=identity)
+        assert deleted.status_code == 200
+        assert client.get("/api/v1/jobs/sla/policies", params=identity).json() == []
 
 
 def test_reschedule_and_retry_now_postgres(monkeypatch, jobs_pg_dsn):
@@ -115,12 +124,12 @@ def test_crypto_rotate_postgres(monkeypatch, jobs_pg_dsn):
     app, headers = _client_pg(monkeypatch)
     # Configure encryption for domain and set ENV key (old)
     monkeypatch.setenv("JOBS_ENCRYPT", "true")
-    old_key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkwMTIzNDU2Nzg5MDEy"[:44]
+    old_key = "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", old_key)
     jm = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
     # Create a job so payload is stored encrypted with old key
     jm.create_job(domain="ps", queue="default", job_type="cipher", payload={"x": 1}, owner_user_id="u")
-    new_key = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwQUJDREVGR0hJSktMTU5PUFFSU1RVVldY"[:44]
+    new_key = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI="
     with TestClient(app, headers=headers) as client:
         body = {"old_key_b64": old_key, "new_key_b64": new_key, "domain": "ps", "fields": ["payload"], "dry_run": True}
         r = client.post("/api/v1/jobs/crypto/rotate", json=body)

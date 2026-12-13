@@ -81,7 +81,69 @@ def test_cleanup_worker_specs_use_expected_names() -> None:
         "ephemeral_cleanup_task",
         "chatbooks_cleanup",
         "storage_cleanup_service",
+        "notes_trash_purge_task",
     ]
+
+
+def test_notes_trash_purge_spec_is_a_cleanup_stop_event_worker() -> None:
+    startup_cleanup = _import_startup_cleanup_workers()
+
+    spec = _specs_by_name(startup_cleanup)["notes_trash_purge_task"]
+
+    assert spec.task_name == "notes_trash_purge_task"
+    assert spec.category == "cleanup"
+    assert spec.phase is ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN
+    assert spec.strategy is WorkerStrategy.STOP_EVENT_TASK
+    assert spec.factory is not None
+
+
+@pytest.mark.parametrize(
+    ("env", "test_mode", "expected"),
+    [
+        ({}, False, True),
+        ({}, True, False),
+        ({"NOTES_TRASH_PURGE_ENABLED": "true"}, True, True),
+        ({"NOTES_TRASH_PURGE_ENABLED": "false"}, False, False),
+        ({"NOTES_TRASH_RETENTION_DAYS": "0"}, False, False),
+        ({"NOTES_TRASH_PURGE_ENABLED": "true", "NOTES_TRASH_RETENTION_DAYS": "-1"}, True, False),
+    ],
+)
+def test_notes_trash_purge_is_on_by_default_and_off_under_tests(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    test_mode: bool,
+    expected: bool,
+) -> None:
+    for key in ("NOTES_TRASH_PURGE_ENABLED", "NOTES_TRASH_RETENTION_DAYS"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    startup_cleanup = _import_startup_cleanup_workers()
+
+    spec = _specs_by_name(startup_cleanup)["notes_trash_purge_task"]
+
+    assert spec.enabled(_context(test_mode=test_mode)) is expected
+
+
+@pytest.mark.asyncio
+async def test_notes_trash_purge_spec_factory_runs_the_retention_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    startup_cleanup = _import_startup_cleanup_workers()
+    from tldw_Server_API.app.services import notes_trash_purge_service
+
+    seen: list[object] = []
+
+    async def _fake_loop(stop_event: object) -> str:
+        seen.append(stop_event)
+        return "ran"
+
+    monkeypatch.setattr(notes_trash_purge_service, "run_notes_trash_purge_loop", _fake_loop)
+    spec = _specs_by_name(startup_cleanup)["notes_trash_purge_task"]
+
+    assert spec.factory is not None
+    assert await spec.factory(_context(), "trash-stop") == "ran"
+    assert seen == ["trash-stop"]
 
 
 @pytest.mark.asyncio

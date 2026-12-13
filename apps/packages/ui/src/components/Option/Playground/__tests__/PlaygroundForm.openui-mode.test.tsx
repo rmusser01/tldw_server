@@ -2087,7 +2087,7 @@ describe("PlaygroundForm OpenUI mode", () => {
   it("keeps OpenUI reselected while the earlier send is pending", async () => {
     const held=defer<unknown>();onSubmitMock.mockImplementationOnce(()=>held.promise as never)
     const user=userEvent.setup();render(<PlaygroundForm droppedFiles={[]} />)
-    const toggle=screen.getByRole("button",{name:/OpenUI/i})
+    const toggle=screen.getByRole("button", { name: "Interactive response" })
     await user.click(toggle);await user.type(screen.getByTestId("composer-textarea"),"Original UI")
     await user.click(screen.getAllByRole("button",{name:"Send"})[0])
     await waitFor(()=>expect(onSubmitMock).toHaveBeenCalledOnce())
@@ -2100,7 +2100,7 @@ describe("PlaygroundForm OpenUI mode", () => {
   it.each(["failed","skipped"])("retains OpenUI intent for a handled %s send", async status => {
     const held=defer<unknown>();onSubmitMock.mockImplementationOnce(()=>held.promise as never)
     const user=userEvent.setup();render(<PlaygroundForm droppedFiles={[]} />)
-    const toggle=screen.getByRole("button",{name:/OpenUI/i})
+    const toggle=screen.getByRole("button", { name: "Interactive response" })
     await user.click(toggle);await user.type(screen.getByTestId("composer-textarea"),"Retry this UI")
     await user.click(screen.getAllByRole("button",{name:"Send"})[0])
     await waitFor(()=>expect(onSubmitMock).toHaveBeenCalledOnce())
@@ -2112,7 +2112,7 @@ describe("PlaygroundForm OpenUI mode", () => {
     const user = userEvent.setup()
     renderForm(<PlaygroundForm droppedFiles={[]} />)
 
-    const openUIButton = screen.getByRole("button", { name: /OpenUI/i })
+    const openUIButton = screen.getByRole("button", { name: "Interactive response" })
     expect(openUIButton).toBeInTheDocument()
 
     await user.click(openUIButton)
@@ -2129,7 +2129,7 @@ describe("PlaygroundForm OpenUI mode", () => {
       })
     )
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /OpenUI/i })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "Interactive response" })).toHaveAttribute(
         "aria-pressed",
         "false"
       )

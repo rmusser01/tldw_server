@@ -427,9 +427,11 @@ async def get_current_user_capabilities(
     except HTTPException as exc:
         if exc.status_code != status.HTTP_403_FORBIDDEN:
             raise
-        decisions["can_run_audio_diagnostics"] = False
+        admin_allowed = False
     else:
-        decisions["can_run_audio_diagnostics"] = True
+        admin_allowed = True
+    decisions["can_access_admin"] = admin_allowed
+    decisions["can_run_audio_diagnostics"] = admin_allowed
     response.headers["Cache-Control"] = "no-store"
     return UserCapabilities(user_id=principal.user_id, **decisions)
 

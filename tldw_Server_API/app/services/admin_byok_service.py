@@ -511,6 +511,8 @@ async def delete_shared_key(
     scope_type: Literal["org", "team"],
     scope_id: int,
     provider: str,
+    *,
+    audit_reason: str,
 ) -> None:
     require_byok_enabled()
     authorization_context = _platform_admin_membership_context(principal)
@@ -523,6 +525,7 @@ async def delete_shared_key(
             provider_norm,
             revoked_by=principal.user_id,
             authorization_context=authorization_context,
+            audit_reason=audit_reason,
         )
     except ProviderCredentialAliasConflictError as exc:
         raise HTTPException(status_code=409, detail="Conflicting provider credential aliases") from exc

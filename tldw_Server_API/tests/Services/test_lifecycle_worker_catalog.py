@@ -260,6 +260,7 @@ TASK6_BACKGROUND_SPEC_NAMES = {
     "ephemeral_cleanup_task",
     "chatbooks_cleanup",
     "storage_cleanup_service",
+    "notes_trash_purge_task",
     "embeddings_compactor_task",
     "websub_renewal_task",
     "claims_rebuild",

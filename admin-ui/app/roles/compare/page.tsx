@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
@@ -11,83 +11,35 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ArrowLeft, Check, X } from 'lucide-react';
-import { api } from '@/lib/api-client';
-import { Role, Permission } from '@/types';
+import { Pagination } from '@/components/ui/pagination';
+import { MATRIX_PAGE_SIZE, useRoleMatrix } from '../use-role-matrix';
+import type { Role } from '@/types';
 import { deriveComparisonCellState } from '@/lib/role-comparison';
-import { logger } from '@/lib/logger';
-
-type RolePermissionMap = Record<number, Set<number>>;
+type Selection = { role: Role; grants: Set<number> };
 
 export default function RoleComparisonPage() {
+  return <PermissionGuard variant="route" requireAuth role="admin"><RoleComparison /></PermissionGuard>;
+}
+
+function RoleComparison() {
   const router = useRouter();
-  const [roles, setRoles] = useState<Role[]>([]);
-  const [permissions, setPermissions] = useState<Permission[]>([]);
-  const [rolePermissions, setRolePermissions] = useState<RolePermissionMap>({});
-  const [selectedRoleIds, setSelectedRoleIds] = useState<number[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const { page, setPage, data, error, loading, refresh } = useRoleMatrix();
+  const [savedSelection, setSavedSelection] = useState<Selection[]>();
+  const available = data?.roles.map(role => ({ role, grants: data.byRole[role.id] })) ?? [];
+  const onPage = new Map(available.map(item => [item.role.id, item]));
+  const selection = (savedSelection ?? available.slice(0, 2)).map(item => onPage.get(item.role.id) ?? item);
+  const selectedRoles = selection.map(item => item.role);
+  const selectedRoleIds = selectedRoles.map(role => role.id);
+  const permissions = data?.permissions ?? [];
+  const roles = [...selectedRoles.filter(role => !onPage.has(role.id)), ...available.map(item => item.role)];
 
-  const loadData = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError('');
-
-      const [rolesData, permissionsData] = await Promise.all([
-        api.getRoles(),
-        api.getPermissions(),
-      ]);
-
-      const roleItems = Array.isArray(rolesData) ? rolesData : [];
-      const permissionItems = Array.isArray(permissionsData) ? permissionsData : [];
-      setRoles(roleItems);
-      setPermissions(permissionItems);
-
-      const permissionMap: RolePermissionMap = {};
-      await Promise.all(
-        roleItems.map(async (role) => {
-          try {
-            const rolePerms = await api.getRolePermissions(String(role.id));
-            permissionMap[role.id] = new Set(
-              (Array.isArray(rolePerms) ? rolePerms : []).map((permission: Permission) => permission.id)
-            );
-          } catch (err: unknown) {
-            logger.warn(`Failed to load permissions for role ${role.id}`, { component: 'RoleComparisonPage', error: err instanceof Error ? err.message : String(err) });
-            permissionMap[role.id] = new Set();
-          }
-        })
-      );
-      setRolePermissions(permissionMap);
-      setSelectedRoleIds(roleItems.slice(0, 2).map((role) => role.id));
-    } catch (err: unknown) {
-      logger.error('Failed to load role comparison data', { component: 'RoleComparisonPage', error: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error ? err.message : 'Failed to load role comparison data');
-    } finally {
-      setLoading(false);
+  function toggleRoleSelection(roleId: number) {
+    if (selectedRoleIds.includes(roleId)) {
+      if (selection.length > 2) setSavedSelection(selection.filter(item => item.role.id !== roleId));
+    } else if (selection.length < 3 && onPage.has(roleId)) {
+      setSavedSelection([...selection, onPage.get(roleId)!]);
     }
-  }, []);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  const selectedRoles = useMemo(
-    () => selectedRoleIds
-      .map((roleId) => roles.find((role) => role.id === roleId))
-      .filter((role): role is Role => Boolean(role)),
-    [roles, selectedRoleIds]
-  );
-
-  const toggleRoleSelection = (roleId: number) => {
-    setSelectedRoleIds((prev) => {
-      const alreadySelected = prev.includes(roleId);
-      if (alreadySelected) {
-        if (prev.length <= 2) return prev;
-        return prev.filter((id) => id !== roleId);
-      }
-      if (prev.length >= 3) return prev;
-      return [...prev, roleId];
-    });
-  };
+  }
 
   const getCellStateClasses = (state: ReturnType<typeof deriveComparisonCellState>): string => {
     if (state === 'only-has') {
@@ -100,12 +52,11 @@ export default function RoleComparisonPage() {
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
       <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-8 flex items-center justify-between">
             <div className="flex items-center gap-4">
-              <Button variant="ghost" onClick={() => router.push('/roles')}>
+              <Button variant="ghost" aria-label="Back to roles" onClick={() => router.push('/roles')}>
                 <ArrowLeft className="h-4 w-4" />
               </Button>
               <div>
@@ -119,7 +70,7 @@ export default function RoleComparisonPage() {
 
           {error && (
             <Alert variant="destructive" className="mb-6">
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{error}</AlertDescription><Button variant="outline" onClick={refresh}>Retry</Button>
             </Alert>
           )}
 
@@ -133,7 +84,7 @@ export default function RoleComparisonPage() {
             <CardContent>
               {loading ? (
                 <div className="text-muted-foreground">Loading roles...</div>
-              ) : roles.length === 0 ? (
+              ) : error ? null : roles.length === 0 ? (
                 <EmptyState
                   title="No roles available for comparison."
                   description="Create roles first, then select two or three roles to compare."
@@ -163,6 +114,11 @@ export default function RoleComparisonPage() {
                   })}
                 </div>
               )}
+              {data && data.total_roles > MATRIX_PAGE_SIZE && (
+                <Pagination currentPage={page} totalPages={Math.ceil(data.total_roles / MATRIX_PAGE_SIZE)}
+                  pageSize={MATRIX_PAGE_SIZE} totalItems={data.total_roles}
+                  onPageChange={next => { setSavedSelection(selection); setPage(next); }} />
+              )}
             </CardContent>
           </Card>
 
@@ -178,7 +134,7 @@ export default function RoleComparisonPage() {
             <CardContent>
               {loading ? (
                 <div className="text-muted-foreground">Loading permission comparison...</div>
-              ) : selectedRoles.length < 2 ? (
+              ) : error ? null : selectedRoles.length < 2 ? (
                 <div className="text-muted-foreground">
                   Choose two or three roles above to compare.
                 </div>
@@ -206,9 +162,7 @@ export default function RoleComparisonPage() {
                       </thead>
                       <tbody>
                         {permissions.map((permission, rowIndex) => {
-                          const values = selectedRoles.map((role) =>
-                            rolePermissions[role.id]?.has(permission.id) || false
-                          );
+                          const values = selection.map(item => item.grants.has(permission.id));
                           return (
                             <tr
                               key={permission.id}
@@ -260,6 +214,5 @@ export default function RoleComparisonPage() {
           </Card>
         </div>
       </ResponsiveLayout>
-    </PermissionGuard>
   );
 }

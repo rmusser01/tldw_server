@@ -62,6 +62,7 @@ const samplePlans: Plan[] = [
 vi.mock('@/lib/api-client', () => ({
   api: {
     getPlans: vi.fn(),
+    getHostedBillingCapabilities: vi.fn(),
     getOrganizations: vi.fn(),
     createOnboardingSession: vi.fn(),
   },
@@ -78,12 +79,21 @@ const mockedIsBillingEnabled = isBillingEnabled as ReturnType<typeof vi.fn>;
 describe('OnboardingPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true, checkout: true } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
     mockedGetPlans.mockResolvedValue(samplePlans);
     mockedGetOrganizations.mockResolvedValue([]);
     mockedIsBillingEnabled.mockReturnValue(true);
   });
 
   afterEach(cleanup);
+
+  it('keeps checkout unavailable when only plan reads are served', async () => {
+    vi.mocked(api.getHostedBillingCapabilities).mockResolvedValue({ plans_read: true, checkout: false } as Awaited<ReturnType<typeof api.getHostedBillingCapabilities>>);
+    render(<OnboardingPage />);
+    expect(await screen.findByText(/checkout unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByTestId('org-name-input')).toBeNull();
+    expect(api.createOnboardingSession).not.toHaveBeenCalled();
+  });
 
   it('renders billing not enabled message when billing is disabled', async () => {
     mockedIsBillingEnabled.mockReturnValue(false);

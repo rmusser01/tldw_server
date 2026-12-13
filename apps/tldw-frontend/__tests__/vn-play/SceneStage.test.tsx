@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { VNPlayChoice, VNPlayEvent, VNPlaySceneState } from '@web/types/vn-play';
 
@@ -59,6 +59,50 @@ describe('VN play scene components', () => {
     expect(screen.getByAltText(/sprite/i)).toHaveAttribute('src', '/sprite.png');
     expect(screen.getByText('Hello.')).toBeInTheDocument();
     expect(screen.getByText(/asset_not_found/i)).toBeInTheDocument();
+  });
+
+  it('reveals newly loaded art and preserves it through dialogue updates', () => {
+    const scene = {
+      scene_version: 1,
+      background: { item_id: 1, content_url: '/archive.png' },
+      depth: { item_id: 2, content_url: '/archive-depth.png' },
+      active_sprites: [{ item_id: 3, content_url: '/mira.png' }],
+    } satisfies VNPlaySceneState;
+    const { rerender } = render(<SceneStage events={[]} sceneState={scene} />);
+    const background = screen.getByAltText('Scene background');
+    const depth = screen.getByAltText('Scene depth layer');
+    const sprite = screen.getByAltText('Character sprite 1');
+    const backdrop = background.parentElement;
+
+    expect(depth.parentElement).toBe(backdrop);
+    expect(backdrop).not.toHaveAttribute('data-scene-asset-loaded');
+    expect(sprite).not.toHaveAttribute('data-scene-asset-loaded');
+    fireEvent.load(background);
+    fireEvent.load(sprite);
+    expect(backdrop).toHaveAttribute('data-scene-asset-loaded');
+    expect(sprite).toHaveAttribute('data-scene-asset-loaded');
+
+    const dialogue = [modelTurnEvent({ narration: 'Mira reads the sign.' })];
+    rerender(<SceneStage events={dialogue} sceneState={{ ...scene, scene_version: 2 }} />);
+    expect(screen.getByAltText('Scene background')).toBe(background);
+    expect(screen.getByAltText('Character sprite 1')).toBe(sprite);
+    expect(screen.getByText('Mira reads the sign.')).toBeInTheDocument();
+
+    rerender(<SceneStage events={dialogue} sceneState={{
+      scene_version: 3,
+      background: { item_id: 4, content_url: '/courtyard.png' },
+      active_sprites: [{ item_id: 5, content_url: '/mira-surprised.png' }],
+    }} />);
+    const nextBackground = screen.getByAltText('Scene background');
+    const nextSprite = screen.getByAltText('Character sprite 1');
+    expect(nextBackground).not.toBe(background);
+    expect(nextSprite).not.toBe(sprite);
+    expect(nextBackground.parentElement).not.toHaveAttribute('data-scene-asset-loaded');
+    expect(nextSprite).not.toHaveAttribute('data-scene-asset-loaded');
+    fireEvent.load(nextBackground);
+    fireEvent.load(nextSprite);
+    expect(nextBackground.parentElement).toHaveAttribute('data-scene-asset-loaded');
+    expect(nextSprite).toHaveAttribute('data-scene-asset-loaded');
   });
 
   it('renders backend scene metadata, depth layer, and visual fallback copy', () => {

@@ -21,6 +21,7 @@ import {
 type UnifiedApiKeysTableProps = {
   rows: UnifiedApiKeyRow[];
   selectedRowIds?: Set<string>;
+  usageAvailable?: boolean;
   onToggleRowSelection?: (rowId: string, checked: boolean) => void;
   onToggleAllSelection?: (rowIds: string[], checked: boolean) => void;
 };
@@ -29,6 +30,9 @@ const statusBadgeVariant = (status: UnifiedApiKeyStatus): 'default' | 'secondary
   switch (status) {
     case 'revoked':
       return 'destructive';
+    case 'suspended':
+    case 'unknown':
+    case 'rotated':
     case 'expired':
       return 'secondary';
     default:
@@ -42,6 +46,12 @@ const statusLabel = (status: UnifiedApiKeyStatus): string => {
       return 'Revoked';
     case 'expired':
       return 'Expired';
+    case 'suspended':
+      return 'Suspended';
+    case 'unknown':
+      return 'Unknown';
+    case 'rotated':
+      return 'Rotated';
     default:
       return 'Active';
   }
@@ -68,6 +78,7 @@ const expiryBadgeClass = (color: 'yellow' | 'red'): string => {
 export const UnifiedApiKeysTable = ({
   rows,
   selectedRowIds,
+  usageAvailable,
   onToggleRowSelection,
   onToggleAllSelection,
 }: UnifiedApiKeysTableProps) => {
@@ -85,8 +96,8 @@ export const UnifiedApiKeysTable = ({
   );
 
   // Show usage attribution columns when any row has token or cost data
-  const hasUsage = rows.some(
-    (row) => row.totalTokens !== null || row.estimatedCostUsd !== null
+  const hasUsage = usageAvailable === true || rows.some(
+    (row) => row.totalTokens != null || row.estimatedCostUsd != null
   );
 
   return (
@@ -184,8 +195,9 @@ export const UnifiedApiKeysTable = ({
                   <Badge variant="secondary">Normal</Badge>
                 )}
               </TableCell>
-              {hasUsage && <TableCell>{formatTokenCount(row.totalTokens)}</TableCell>}
-              {hasUsage && <TableCell>{formatCostUsd(row.estimatedCostUsd)}</TableCell>}
+              {hasUsage && (row.totalTokens == null && row.estimatedCostUsd == null && usageAvailable
+                ? <TableCell colSpan={2}>No recorded usage</TableCell>
+                : <><TableCell>{formatTokenCount(row.totalTokens)}</TableCell><TableCell>{formatCostUsd(row.estimatedCostUsd)}</TableCell></>)}
               {hasTelemetry && <TableCell>{formatRequestCount24h(row.requestCount24h)}</TableCell>}
               {hasTelemetry && <TableCell>{formatErrorRate24h(row.errorRate24h)}</TableCell>}
               <TableCell className="text-right">

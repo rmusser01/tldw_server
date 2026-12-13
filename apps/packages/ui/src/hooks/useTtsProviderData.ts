@@ -8,6 +8,7 @@ import {
   type TldwTtsVoiceInfo
 } from "@/services/tldw/audio-providers"
 import { fetchTldwTtsModels, type TldwTtsModel } from "@/services/tldw/audio-models"
+import { pickMixFields } from "@/services/tldw/voice-mix-fields"
 import { fetchTldwVoiceCatalog } from "@/services/tldw/audio-voices"
 import { toServerTtsProviderKey } from "@/services/tldw/tts-provider-keys"
 
@@ -102,7 +103,8 @@ export const useTtsProviderData = ({
         language: (v as any)?.language,
         gender: (v as any)?.gender,
         description: v.description,
-        preview_url: (v as any)?.preview_url
+        preview_url: (v as any)?.preview_url,
+        ...pickMixFields(v)
       })) as TldwTtsVoiceInfo[]
     },
     enabled: hasAudio && provider === "tldw" && Boolean(catalogProvider)

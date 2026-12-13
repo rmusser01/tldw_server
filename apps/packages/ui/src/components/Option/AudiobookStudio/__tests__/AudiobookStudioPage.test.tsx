@@ -181,6 +181,9 @@ describe("AudiobookStudioPage", () => {
       "GenerateGenerating...",
       "Output1/3"
     ])
+    expect(within(tabs[1]).getByText("3")).toHaveAttribute("data-ds-component", "Badge")
+    expect(within(tabs[2]).getByText("Generating...")).toHaveAttribute("data-ds-component", "Badge")
+    expect(within(tabs[3]).getByText("1/3")).toHaveAttribute("data-ds-component", "Badge")
 
     await user.click(screen.getByRole("tab", { name: /chapters/i }))
     expect(screen.getByTestId("chapter-workflow")).toBeVisible()

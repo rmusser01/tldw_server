@@ -1118,6 +1118,36 @@ describe("RolePlaySetupDrawer", () => {
     )
   })
 
+  // A library prompt alone leaves no text to save, so the setup must not carry its name.
+  it("saves no behavior when only a library prompt is selected", async () => {
+    const onSaveRolePlaySetup = vi.fn()
+    renderDrawer({
+      beforeState: {
+        ...beforeState,
+        behavior: { source: "custom", title: "Research brief", modified: false }
+      },
+      currentSystemPrompt: "",
+      savedRolePlaySetups: [],
+      savedSetupDraftName: "Mira saved",
+      savedSetupNameFallback: "Mira setup",
+      onSavedSetupDraftNameChange: vi.fn(),
+      onSaveRolePlaySetup,
+      onPreviewSavedSetup: vi.fn(),
+      onApplySavedSetup: vi.fn(),
+      onRenameSavedSetup: vi.fn(),
+      onDeleteSavedSetup: vi.fn()
+    })
+
+    await screen.findByText(/1 detail/)
+    fireEvent.click(screen.getByRole("button", { name: "Save setup" }))
+
+    expect(onSaveRolePlaySetup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        rolePlay: expect.objectContaining({ behavior: null })
+      })
+    )
+  })
+
   it("saves the staged role-play setup metadata", async () => {
     const onSaveRolePlaySetup = vi.fn()
     renderDrawer({

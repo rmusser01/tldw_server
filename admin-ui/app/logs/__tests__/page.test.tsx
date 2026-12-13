@@ -86,7 +86,10 @@ const mockLogsResponse = {
 
 beforeEach(() => {
   mockSearchParams = new URLSearchParams();
-  apiMock.getSystemLogs.mockResolvedValue(mockLogsResponse);
+  apiMock.getSystemLogs.mockImplementation(async (params = {}) => {
+    const items = mockLogsResponse.items.filter(row => !params.request_id || row.request_id === params.request_id);
+    return { items, total: items.length };
+  });
 });
 
 afterEach(() => {
@@ -154,6 +157,22 @@ describe('LogsPage', () => {
       expect(screen.queryByText('Primary failure for request', { selector: 'summary' })).not.toBeInTheDocument();
       expect(screen.getByText('Different request activity', { selector: 'summary' })).toBeInTheDocument();
     });
+  });
+
+  it('retains the server total and opens the second scoped page from an audit correlation URL', async () => {
+    mockSearchParams = new URLSearchParams('request_id=audit-run');
+    apiMock.getSystemLogs.mockImplementation(async (params = {}) => ({
+      items: [{ ...mockLogsResponse.items[0], request_id: 'audit-run', message: `Correlated row ${params.offset}` }],
+      total: 52,
+    }));
+    const user = userEvent.setup();
+    render(<LogsPage />);
+    await screen.findByText('Correlated row 0', { selector: 'summary' });
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }));
+    expect(await screen.findByText('Correlated row 25', { selector: 'summary' })).toBeInTheDocument();
+    expect(apiMock.getSystemLogs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ request_id: 'audit-run', offset: '25' }), expect.any(Object),
+    );
   });
 
   it('keeps the request id filter in sync with client-side URL changes', async () => {

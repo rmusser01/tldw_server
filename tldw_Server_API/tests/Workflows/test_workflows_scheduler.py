@@ -862,3 +862,73 @@ async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(mo
     monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
     await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
     assert len(stub.submissions) == 1 and db.get_schedule("s1").last_status == "queued"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "interval"),
+    [(None, 30), ("", 30), ("invalid", 30), ("0", 1), ("-60", 1), ("15", 15), ("2", 2)],
+)
+async def test_recurring_rescan_settings_use_positive_cadence(monkeypatch, tmp_path, configured, interval):
+    """Advance the recurring owner's clock without running an actual short-period loop."""
+    from types import SimpleNamespace
+
+    if configured is None:
+        monkeypatch.delenv("WORKFLOWS_SCHEDULER_RESCAN_SEC", raising=False)
+    else:
+        monkeypatch.setenv("WORKFLOWS_SCHEDULER_RESCAN_SEC", configured)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "rescan.db"))
+    core = _CoreSchedulerStub()
+    _patch_core_scheduler(monkeypatch, core)
+    service = workflows_scheduler_mod._WFRecurringScheduler()
+    initial_load = AsyncMock()
+    monkeypatch.setattr(service, "_load_all", initial_load)
+
+    elapsed = 0
+    delays = []
+    scans = []
+    scanned_twice = asyncio.Event()
+    paused_until_cancelled = asyncio.Event()
+
+    async def clock_sleep(delay):
+        nonlocal elapsed
+        # Fail promptly if a bad value would spin. Block after two observed scans.
+        assert delay > 0
+        if len(scans) == 2:
+            scanned_twice.set()
+            await paused_until_cancelled.wait()
+        delays.append(delay)
+        assert len(delays) <= 12
+        elapsed += delay
+
+    async def scan():
+        scans.append(elapsed)
+
+    fake_asyncio = SimpleNamespace(
+        CancelledError=asyncio.CancelledError, create_task=asyncio.create_task,
+        sleep=clock_sleep, get_running_loop=lambda: SimpleNamespace(time=lambda: elapsed),
+    )
+    monkeypatch.setattr(workflows_scheduler_mod, "asyncio", fake_asyncio)
+    monkeypatch.setattr(service, "_rescan_once", scan)
+
+    await service.start()
+    task = service._rescan_task
+    try:
+        assert service._started and service._aps.running and task is not None
+        initial_load.assert_awaited_once()
+        await asyncio.wait_for(scanned_twice.wait(), timeout=3)
+        assert delays == [min(interval, 5)] * (2 * interval // min(interval, 5))
+        assert scans == [interval, 2 * interval]
+    finally:
+        await service.stop()
+    assert task.done() and service._rescan_task is None and not service._started
+    core.leader_election.release_leadership.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_explicit_disable_skips_recurring_scheduler_start(monkeypatch):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_ENABLED", "false")
+    service = AsyncMock()
+    monkeypatch.setattr(workflows_scheduler_mod, "get_workflows_scheduler", lambda: service)
+    assert await workflows_scheduler_mod.start_workflows_scheduler() is None
+    service.start.assert_not_awaited()

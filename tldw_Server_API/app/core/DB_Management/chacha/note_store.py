@@ -6,12 +6,13 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import NoteIdentityUniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import MAX_FTS_QUERY_LENGTH
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
@@ -21,8 +22,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
     ConflictError,
-    FTSQueryTranslator,
     InputError,
+    NoteAlreadyExistsError,
     logger,
 )
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
@@ -69,6 +70,72 @@ _SNIPPET_SOURCE_MAX_CHARS = 20_000
 # The search endpoint pages at most 100 notes.
 _SNIPPET_MAX_NOTES = 100
 _SNIPPET_MARKER_RE = re.compile(f"({_SNIPPET_OPEN}|{_SNIPPET_CLOSE})")
+
+
+# A quoted phrase (the closing quote may still be untyped) or a bare chunk: the
+# split the WebUI uses to highlight hits (useRevealFirstSearchHit.ts).
+_NOTE_SEARCH_PART_RE = re.compile(r'"([^"]*)("?)|([^\s"]+)')
+_NOTE_SEARCH_MAX_PHRASES = 64
+
+
+def note_search_phrases(term: str) -> tuple[list[list[str]], bool]:
+    """Split a notes search box query into phrases and say whether the last is a prefix.
+
+    Quoted text is one phrase; every other whitespace-separated chunk is its
+    own, and a note must hold every phrase, in any order. A phrase is a list of
+    words (runs of letters, digits and underscores, as the index splits text),
+    so quotes and punctuation never reach MATCH or tsquery syntax. The last
+    phrase is a prefix unless a closing quote ends it, so the box matches while
+    the reader types: 'videogame n' finds 'videogame notes'.
+    """
+    phrases: list[list[str]] = []
+    prefix = False
+    for match in _NOTE_SEARCH_PART_RE.finditer(str(term or "")[:MAX_FTS_QUERY_LENGTH]):
+        quoted, closed, bare = match.groups()
+        words = re.findall(r"\w+", bare if quoted is None else quoted)
+        if words:
+            phrases.append(words)
+            prefix = quoted is None or not closed
+            if len(phrases) == _NOTE_SEARCH_MAX_PHRASES:
+                break
+    return phrases, prefix
+
+
+def sqlite_note_search_match(term: str) -> str:
+    """Return the FTS5 MATCH string every SQLite notes text search uses (see ``note_search_phrases``)."""
+    phrases, prefix = note_search_phrases(term)
+    if not phrases:
+        return '""'  # An empty phrase matches no note.
+    parts = ['"' + " ".join(words) + '"' for words in phrases]
+    if prefix:
+        parts[-1] += "*"
+    return " ".join(parts)
+
+
+def postgres_note_search_tsquery(term: str) -> str:
+    """Return the ``to_tsquery`` text every PostgreSQL notes text search uses; empty when there are no words."""
+    phrases, prefix = note_search_phrases(term)
+    lexemes = [[f"'{word}'" for word in words] for words in phrases]
+    if lexemes and prefix:
+        lexemes[-1][-1] += ":*"
+    return " & ".join("(" + " <-> ".join(words) + ")" for words in lexemes)
+
+
+def note_search_substring_filter(term: str, alias: str, like: str) -> tuple[str, list[str]]:
+    """Return SQL and params matching every phrase of ``term`` as a substring of a note's title or body.
+
+    Searches use it when the index matches no note for the text (``NoteStore.note_text_indexed``):
+    a half-typed word longer than its stem ('runni' for 'running', indexed as 'run'), or a
+    PostgreSQL query of stopwords alone. ``like`` is ``LIKE`` (SQLite) or ``ILIKE`` (PostgreSQL).
+    """
+    # ponytail: substrings only when the index matches nothing at all; a companion unstemmed index if that falls short.
+    clauses: list[str] = []
+    params: list[str] = []
+    for words in note_search_phrases(term)[0]:
+        pattern = "%" + " ".join(words).replace("_", "\\_") + "%"
+        clauses.append(f"({alias}.title {like} ? ESCAPE '\\' OR {alias}.content {like} ? ESCAPE '\\')")
+        params += [pattern, pattern]
+    return " AND ".join(clauses) or "1 = 0", params
 
 
 def note_search_snippet_segments(marked: str | None) -> list[dict[str, Any]] | None:
@@ -274,6 +341,10 @@ class NoteStore:
                             f"Note with ID '{final_note_id}' already exists.", entity="notes", entity_id=final_note_id
                         ) from e  # noqa: TRY003
                     raise
+                except NoteIdentityUniqueConstraintError as e:
+                    raise NoteAlreadyExistsError(
+                        "Note already exists.", entity="notes", entity_id=final_note_id
+                    ) from e
                 except BackendDatabaseError as e:
                     if "foreign key" in str(e).lower():
                         raise ConflictError(
@@ -334,12 +405,14 @@ class NoteStore:
         object_hash: str,
         expected_product_version: int | None = None,
         projection_timestamp: str | None = None,
+        create_envelope_id: str | None = None,
         conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
         semantic_dataset_id: str | None = None,
     ) -> bool:
         """Create or update a note projection from an accepted Sync v2 envelope."""
 
-        del object_hash
+        if create_envelope_id is not None and (not semantic_dataset_id or not object_hash or expected_product_version != 0):
+            raise InputError("A create projection requires its dataset, payload hash and absent product precondition.")
         normalized_note_id = str(note_id).strip()
         exact_title = title if isinstance(title, str) else ""
         if not normalized_note_id:
@@ -399,6 +472,11 @@ class NoteStore:
 
         try:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> bool:
+                if create_envelope_id is not None and not self._ctx.db.note_provenance_store.claim_sync_note_create(
+                    dataset_id=semantic_dataset_id, envelope_id=create_envelope_id,
+                    note_id=normalized_note_id, payload_hash=object_hash, conn=transaction_conn,
+                ):
+                    return False
                 self._ctx.require_owner_row(transaction_conn, "messages", normalized_message_id, self._ctx.client_id)
                 self._ctx.require_owner_row(transaction_conn, "conversations", normalized_conversation_id, self._ctx.client_id)
                 previous = transaction_conn.execute(
@@ -410,8 +488,15 @@ class NoteStore:
                     if cursor.rowcount == 0:
                         raise ConflictError("Note not found for Sync projection", entity="notes", entity_id=normalized_note_id)  # noqa: TRY003
                 elif expected_product_version == 0:
-                    cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    try:
+                        cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    except NoteIdentityUniqueConstraintError as exc:
+                        raise NoteAlreadyExistsError(
+                            "Note already exists.", entity="notes", entity_id=normalized_note_id
+                        ) from exc
                     if cursor.rowcount == 0:
+                        if create_envelope_id is not None:
+                            raise NoteAlreadyExistsError("Note already exists.", entity="notes", entity_id=normalized_note_id)
                         if self._matches_ingestion_postcondition(
                             transaction_conn,
                             note_id=normalized_note_id,
@@ -2029,12 +2114,19 @@ class NoteStore:
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Backend error updating note studio diagram manifest: {e}") from e  # noqa: TRY003
 
-    def _note_list_order_clause(self, sort_by: str, sort_order: str, alias: str = "") -> str:
+    def _note_list_order_clause(
+        self, sort_by: str, sort_order: str, alias: str = "", *, pinned_first: bool = False
+    ) -> str:
         """Build a whitelisted ORDER BY clause for note listings.
 
         ``id`` breaks ties so that LIMIT/OFFSET pages never overlap or skip
         notes that share a timestamp or title. ``alias`` qualifies the columns
         when the notes table is joined (search queries join ``notes_fts``).
+        ``pinned_first`` puts pinned notes ahead of the rest, each group in the
+        requested order, as the WebUI's local pins did; pin recency plays no
+        part. ``(pinned_at IS NULL)`` is false for a pinned note on both
+        backends, so it sorts first without ``NULLS LAST``. The whole list is
+        ordered before paging, so page 2 continues after the pinned block (NL-10).
         """
         column = str(sort_by or "").strip().lower()
         direction = _NOTE_LIST_SORT_DIRECTIONS.get(str(sort_order or "").strip().lower())
@@ -2047,24 +2139,44 @@ class NoteStore:
             primary = self._ctx.case_insensitive_order_expression(f"{prefix}title", direction)
         else:
             primary = f"{prefix}{column} {direction}"
-        return f"ORDER BY {primary}, {prefix}id ASC"
+        pins = f"{self._unpinned_sort_key(alias)}, " if pinned_first else ""
+        return f"ORDER BY {pins}{primary}, {prefix}id ASC"
+
+    @staticmethod
+    def _unpinned_sort_key(alias: str = "") -> str:
+        """The pinned-first sort key: false (first) for a pinned note, true for the rest (NL-10)."""
+        prefix = f"{alias}." if alias else ""
+        return f"({prefix}pinned_at IS NULL)"
 
     def _note_search_order(
-        self, sort_by: str | None, sort_order: str | None, alias: str, relevance_clause: str
+        self,
+        sort_by: str | None,
+        sort_order: str | None,
+        alias: str,
+        relevance_clause: str,
+        *,
+        pinned_first: bool = False,
     ) -> tuple[str, str]:
         """Return ``(extra_select, order_clause)`` for a note search (NL-07).
 
-        No sort, or ``relevance``, keeps ``relevance_clause``. Any other sort is
-        whitelisted by ``_note_list_order_clause``. A PostgreSQL title sort also
-        selects its ``LOWER(title)`` key, because ``SELECT DISTINCT`` (tag
-        searches) only orders by expressions in the select list.
+        No sort, or ``relevance``, keeps ``relevance_clause`` and ignores
+        ``pinned_first``: best match stays best match (NL-10). Any other sort is
+        whitelisted by ``_note_list_order_clause``. On PostgreSQL the select
+        list also gets the ``LOWER(title)`` key of a title sort and the
+        ``(pinned_at IS NULL)`` key of ``pinned_first``, because ``SELECT
+        DISTINCT`` (tag searches) only orders by expressions it selects.
         """
         if sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT:
             return "", relevance_clause
-        order_clause = self._note_list_order_clause(sort_by, sort_order or "desc", alias)
+        order_clause = self._note_list_order_clause(
+            sort_by, sort_order or "desc", alias, pinned_first=pinned_first
+        )
         extra_select = ""
-        if self._ctx.backend_type == BackendType.POSTGRESQL and str(sort_by).strip().lower() == "title":
-            extra_select = f", LOWER({alias}.title) AS note_title_sort_key"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            if str(sort_by).strip().lower() == "title":
+                extra_select += f", LOWER({alias}.title) AS note_title_sort_key"
+            if pinned_first:
+                extra_select += f", {self._unpinned_sort_key(alias)} AS note_unpinned_sort_key"
         return extra_select, order_clause
 
     def _text_match_filter(self, text_query: str | None) -> tuple[str, list[Any]]:
@@ -2089,6 +2201,7 @@ class NoteStore:
         sort_by: str = "last_modified",
         sort_order: str = "desc",
         text_query: str | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """List notes, most recently modified first by default.
 
@@ -2102,10 +2215,13 @@ class NoteStore:
 
         ``text_query`` keeps notes whose title or content contains it, ignoring case.
 
+        ``pinned_first`` lists pinned notes first, then the rest, each group in
+        the requested order (NL-10).
+
         Raises:
             InputError: If ``sort_by`` or ``sort_order`` is not supported.
         """
-        order_clause = self._note_list_order_clause(sort_by, sort_order)
+        order_clause = self._note_list_order_clause(sort_by, sort_order, pinned_first=pinned_first)
         where_clause = " WHERE 1 = 1"
         params: list[Any] = []
         if only_deleted:
@@ -2700,6 +2816,104 @@ class NoteStore:
             return _execute(transaction_conn)
 
     # ------------------------------------------------------------------
+    # Server-side pins (NL-10, decision 29)
+    # ------------------------------------------------------------------
+    # ``pinned_at`` is not part of the Sync object. These writes leave ``version``
+    # and ``last_modified`` alone, so open editors keep their expected-version, and
+    # the ``sync_log`` triggers (title, content, last_modified, version, deleted)
+    # stay quiet. They publish nothing to Sync v2; that pin domain lands with #3182.
+    # Any matched UPDATE still fires the notes FTS trigger (SQLite) or the
+    # tsvector trigger (PostgreSQL) and reindexes the row, so pin and unpin only
+    # write a row whose pin actually changes.
+
+    def _active_note_exists(self, conn: Any, note_id: str) -> bool:
+        """Whether ``note_id`` is an active (not trashed) note of this owner."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        row = conn.execute(
+            f"SELECT 1 FROM notes WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
+            (note_id, self._deleted_value(False)) + owner_params,
+        ).fetchone()
+        return row is not None
+
+    def _pin_active_note(self, conn: Any, note_id: str, pinned_at: str) -> str:
+        """Pin one active owned note unless it is pinned already.
+
+        Returns ``"pinned"``, ``"already_pinned"`` or ``"skipped"`` (missing,
+        trashed or another owner's note).
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"UPDATE notes SET pinned_at = ? WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NULL",  # nosec B608
+            (pinned_at, note_id, self._deleted_value(False)) + owner_params,
+        )
+        if cursor.rowcount:
+            return "pinned"
+        return "already_pinned" if self._active_note_exists(conn, note_id) else "skipped"
+
+    def _unpin_active_note(self, conn: Any, note_id: str) -> bool:
+        """Unpin one active owned note if it is pinned; return whether the note was found."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"UPDATE notes SET pinned_at = NULL WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NOT NULL",  # nosec B608
+            (note_id, self._deleted_value(False)) + owner_params,
+        )
+        return bool(cursor.rowcount) or self._active_note_exists(conn, note_id)
+
+    def set_note_pinned(self, note_id: str, pinned: bool) -> dict[str, Any]:
+        """Pin or unpin an active note without touching its Sync object.
+
+        Both directions are idempotent and write the row only when its pin
+        changes: pinning keeps an existing ``pinned_at`` and unpinning an
+        unpinned note writes nothing. No expected-version is
+        needed, because ``version`` and ``last_modified`` never change.
+
+        Returns:
+            ``{"id", "pinned_at", "version"}`` as stored; ``pinned_at`` is None when unpinned.
+
+        Raises:
+            ConflictError: The note is missing, trashed or another owner's ("not found").
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        with self._ctx.transaction() as conn:
+            if pinned:
+                found = self._pin_active_note(conn, note_id, self._ctx.utc_now_iso()) != "skipped"
+            else:
+                found = self._unpin_active_note(conn, note_id)
+            if not found:
+                raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003
+            row = conn.execute(
+                f"SELECT id, pinned_at, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
+                (note_id,) + owner_params,
+            ).fetchone()
+        return {"id": row["id"], "pinned_at": row["pinned_at"], "version": int(row["version"])}
+
+    def import_note_pins(self, note_ids_newest_first: list[str]) -> dict[str, list[str]]:
+        """Pin a device's local pins once, keeping their order (NL-10).
+
+        The first id gets the newest ``pinned_at`` and each later one a
+        millisecond less, so ``pinned_at`` keeps the device's pin order.
+        Pinned-first lists do not use it (they keep the requested sort inside
+        the pinned group); it keeps pin recency true for anything that wants
+        it later, such as Wave 11's chat pins. Notes that are pinned already
+        keep their ``pinned_at``; nothing is unpinned. Missing, trashed or
+        another owner's notes are skipped. Repeated ids count once.
+
+        Returns:
+            ``{"pinned", "already_pinned", "skipped"}``, each a list of note ids in input order.
+        """
+        result: dict[str, list[str]] = {"pinned": [], "already_pinned": [], "skipped": []}
+        note_ids = list(dict.fromkeys(str(note_id) for note_id in note_ids_newest_first))
+        if not note_ids:
+            return result
+        newest = datetime.fromisoformat(self._ctx.utc_now_iso().replace("Z", "+00:00"))
+        with self._ctx.transaction() as conn:
+            for index, note_id in enumerate(note_ids):
+                stamp = (newest - timedelta(milliseconds=index)).isoformat(timespec="milliseconds")
+                outcome = self._pin_active_note(conn, note_id, stamp.replace("+00:00", "Z"))
+                result[outcome].append(note_id)
+        return result
+
+    # ------------------------------------------------------------------
     # Note deletion and restoration
     # ------------------------------------------------------------------
 
@@ -3138,6 +3352,74 @@ class NoteStore:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
 
+    def list_trash_purge_candidates(
+        self,
+        older_than: str | None = None,
+        limit: int | None = None,
+        after: tuple[Any, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return ``{"id", "version", "last_modified"}`` for the current owner's notes in Trash, oldest first.
+
+        Trash keeps no ``deleted_at``. A soft delete stamps ``last_modified``, and
+        a note in Trash changes again only when it is restored or a Sync tombstone
+        restamps it, so ``last_modified`` is when it went to Trash (or later).
+
+        Args:
+            older_than: ISO 8601 instant. When given, only notes trashed before it
+                are returned. On SQLite the column mixes the app's
+                ``2026-01-02T03:04:05.678Z`` with ``CURRENT_TIMESTAMP``'s
+                ``2026-01-02 03:04:05``, which do not compare as text, so both
+                sides go through ``julianday``. On PostgreSQL the column is
+                ``timestamptz``.
+            limit: Maximum number of notes; ``None`` returns them all.
+            after: ``(last_modified, id)`` of the last note of the previous page,
+                as this method returned them. Only notes after it in this order
+                are returned, so a caller paging through Trash moves past notes it
+                left in place.
+
+        Returns:
+            One dict per note with its ``id``, its current ``version`` (the
+            version a guarded purge expects) and its ``last_modified``.
+        """
+        is_postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        params: list[Any] = [self._deleted_value(True)]
+        age_clause = ""
+        if older_than is not None:
+            age_clause = (
+                " AND last_modified < CAST(? AS TIMESTAMPTZ)"
+                if is_postgres
+                else " AND julianday(last_modified) < julianday(?)"
+            )
+            params.append(str(older_than))
+        if after is not None:
+            after_modified, after_id = after
+            if is_postgres:
+                age_clause += " AND (last_modified, id) > (CAST(? AS TIMESTAMPTZ), ?)"
+                modified_text = after_modified.isoformat() if hasattr(after_modified, "isoformat") else after_modified
+                params.extend([str(modified_text), str(after_id)])
+            else:
+                age_clause += (
+                    " AND (julianday(last_modified) > julianday(?)"
+                    " OR (julianday(last_modified) = julianday(?) AND id > ?))"
+                )
+                params.extend([str(after_modified), str(after_modified), str(after_id)])
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        params.extend(owner_params)
+        order_column = "last_modified" if is_postgres else "julianday(last_modified)"
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = " LIMIT ?"
+            params.append(max(0, int(limit)))
+        query = (
+            f"SELECT id, version, last_modified FROM notes WHERE deleted = ?{age_clause}{owner_clause} "  # nosec B608 - fixed SQL fragments; values stay bound.
+            f"ORDER BY {order_column} ASC, id ASC{limit_clause}"
+        )
+        cursor = self._ctx.execute_query(query, tuple(params))
+        return [
+            {"id": str(row["id"]), "version": int(row["version"]), "last_modified": row["last_modified"]}
+            for row in cursor.fetchall()
+        ]
+
     def restore_note(
         self,
         note_id: str,
@@ -3256,6 +3538,29 @@ class NoteStore:
     # Note search
     # ------------------------------------------------------------------
 
+    def note_text_indexed(self, search_term: str) -> bool:
+        """Whether the notes index matches any live note for search box text.
+
+        When it matches none, text searches and their totals match every word as a
+        substring instead (``note_search_substring_filter``). Deciding once per query,
+        not per page, keeps every page and the total on the same rule.
+        """
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            tsquery = postgres_note_search_tsquery(search_term)
+            if not tsquery:
+                return False
+            owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
+            query = (
+                f"SELECT 1 AS hit FROM notes n WHERE n.deleted = FALSE{owner_clause} "  # nosec B608 - owner clause is fixed SQL
+                "AND n.notes_fts_tsv @@ to_tsquery('english', ?) LIMIT 1"
+            )
+            return self._ctx.execute_query(query, (*owner_params, tsquery)).fetchone() is not None
+        query = (
+            "SELECT 1 AS hit FROM notes_fts JOIN notes AS main ON notes_fts.rowid = main.rowid "
+            "WHERE notes_fts MATCH ? AND main.deleted = 0 LIMIT 1"
+        )
+        return self._ctx.execute_query(query, (sqlite_note_search_match(search_term),)).fetchone() is not None
+
     def search_notes(
         self,
         search_term: str,
@@ -3265,12 +3570,15 @@ class NoteStore:
         match_any: bool = False,
         sort_by: str | None = None,
         sort_order: str | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
-        """Search note text, retaining literal phrases unless RAG requests term matching.
+        """Search note text with the search box rules of ``note_search_phrases``; RAG (``match_any``) wants any word.
 
         Results come in relevance order (bm25 / ts_rank, then most recently
         modified). ``sort_by`` ``last_modified``, ``created_at`` or ``title``
-        with ``sort_order`` orders the whole result in SQL instead (NL-07).
+        with ``sort_order`` orders the whole result in SQL instead (NL-07), and
+        ``pinned_first`` then puts pinned notes first (NL-10). Relevance order
+        ignores ``pinned_first``.
         """
         # ponytail: bound questions to 64 lexical terms; semantic expansion stays in RAG.
         terms = list(dict.fromkeys(re.findall(r"\w+", search_term[:MAX_FTS_QUERY_LENGTH])))[:64] if match_any else []
@@ -3295,21 +3603,24 @@ class NoteStore:
                 return []
             owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             sort_select, order_clause = self._note_search_order(
-                sort_by, sort_order, "n", "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
+                sort_by,
+                sort_order,
+                "n",
+                "ORDER BY rank DESC, n.last_modified DESC, n.id ASC",
+                pinned_first=pinned_first,
             )
             fallback_select, fallback_order = self._note_search_order(
-                sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC"
+                sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC", pinned_first=pinned_first
             )
-            tsquery = (
-                " | ".join(f"'{term}'" for term in terms)
-                if match_any
-                else FTSQueryTranslator.normalize_query(search_term, "postgresql")
-            )
-            fallback_match = "n.title ILIKE ? OR n.content ILIKE ?"
-            fallback_values = (f"%{search_term}%", f"%{search_term}%")
             if match_any:
-                fallback_match = " OR ".join([fallback_match] * len(terms))
+                tsquery = " | ".join(f"'{term}'" for term in terms)
+                fallback_match = " OR ".join(["n.title ILIKE ? OR n.content ILIKE ?"] * len(terms))
                 fallback_values = tuple(value for term in terms for value in ["%" + term.replace("_", "\\_") + "%"] * 2)
+            else:
+                # An empty tsquery sends the search box straight to the substring match below.
+                tsquery = postgres_note_search_tsquery(search_term) if self.note_text_indexed(search_term) else ""
+                fallback_match, substring_params = note_search_substring_filter(search_term, "n", "ILIKE")
+                fallback_values = tuple(substring_params)
             fallback_query = """
                 SELECT n.*{fallback_select}
                 FROM notes n
@@ -3339,7 +3650,7 @@ class NoteStore:
             try:
                 cursor = self._ctx.execute_query(query, (tsquery, *owner_params, tsquery, limit, offset))
                 rows = cursor.fetchall()
-                if rows:
+                if rows or not match_any:  # the search box chose its rule up front (note_text_indexed)
                     return [dict(row) for row in rows]
                 # Fallback: if FTS vectors are missing/stale, use ILIKE search.
                 cursor = self._ctx.execute_query(fallback_query, fallback_params)
@@ -3348,10 +3659,35 @@ class NoteStore:
                 logger.error("PostgreSQL FTS search failed for notes term '{}': {}", search_term, exc)
                 raise
 
-        safe_literal = search_term.replace('"', '""')
-        safe_search_term = " OR ".join(f'"{term}"' for term in terms) if match_any else f'"{safe_literal}"'
+        if not match_any and not self.note_text_indexed(search_term):
+            substring_match, substring_params = note_search_substring_filter(search_term, "main", "LIKE")
+            _, substring_order = self._note_search_order(
+                sort_by,
+                sort_order,
+                "main",
+                "ORDER BY main.last_modified DESC, main.id ASC",
+                pinned_first=pinned_first,
+            )
+            query = """
+                SELECT main.*
+                FROM notes AS main
+                WHERE main.deleted = 0
+                  AND ({substring_match})
+                {substring_order}
+                LIMIT ? OFFSET ?
+                """.format_map(locals())  # nosec B608 - fixed SQL; values stay bound.
+            cursor = self._ctx.execute_query(query, (*substring_params, limit, offset))
+            return [dict(row) for row in cursor.fetchall()]
+
+        safe_search_term = (
+            " OR ".join(f'"{term}"' for term in terms) if match_any else sqlite_note_search_match(search_term)
+        )
         _, order_clause = self._note_search_order(
-            sort_by, sort_order, "main", "ORDER BY bm25_score, main.last_modified DESC, main.id ASC"
+            sort_by,
+            sort_order,
+            "main",
+            "ORDER BY bm25_score, main.last_modified DESC, main.id ASC",
+            pinned_first=pinned_first,
         )
 
         query = """
@@ -3385,7 +3721,7 @@ class NoteStore:
             return {}
         placeholders = ", ".join(["?"] * len(ids))
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(term, "postgresql")
+            tsquery = postgres_note_search_tsquery(term)
             if not tsquery:
                 return {}
             owner_clause, owner_params = self._owner_filter("n")
@@ -3408,7 +3744,7 @@ class NoteStore:
                 *ids,
             )
         else:
-            phrase = '"' + term.replace('"', '""') + '"'
+            phrase = sqlite_note_search_match(term)
             # Column 1 is the body; the title already shows in the row. The
             # unmarked copy tells inserted markers from the note's own.
             query = (
@@ -3582,6 +3918,13 @@ class NoteStore:
             params.extend(ids)
         return clause, params
 
+    def _note_substring_filter(self, search_term: str | None) -> tuple[str, list[str]]:
+        """``note_search_substring_filter`` for alias ``n`` on this backend; a no-op filter without text."""
+        if search_term is None:
+            return "1 = 1", []
+        like = "ILIKE" if self._ctx.backend_type == BackendType.POSTGRESQL else "LIKE"
+        return note_search_substring_filter(str(search_term), "n", like)
+
     def search_notes_with_keywords(
         self,
         search_term: str | None,
@@ -3593,6 +3936,7 @@ class NoteStore:
         sort_by: str | None = None,
         sort_order: str | None = None,
         required_tokens: list[str] | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Search notes with an optional FTS query and keyword-token filter.
 
@@ -3601,7 +3945,9 @@ class NoteStore:
         must all match as well, whatever ``match`` is (NL-12). With a query the
         order is relevance; tokens alone list the most recently modified first.
         ``sort_by``/``sort_order`` order the whole result in SQL instead, as
-        in ``search_notes`` (NL-07).
+        in ``search_notes`` (NL-07), with ``pinned_first`` as there (NL-10).
+        Tokens alone have no best match, so their default order is a plain
+        ``last_modified`` sort and ``pinned_first`` applies to it as well.
         """
         tokens = dedupe_keywords(t for t in keyword_tokens if isinstance(t, str))
         required = dedupe_keywords(t for t in (required_tokens or []) if isinstance(t, str))
@@ -3609,32 +3955,36 @@ class NoteStore:
             if not search_term or not str(search_term).strip():
                 return []
             return self.search_notes(
-                search_term=str(search_term), limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order
+                search_term=str(search_term),
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                pinned_first=pinned_first,
             )
 
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
         has_query = bool(search_term and str(search_term).strip())
+        # Text the index cannot match falls back to substrings, which carry no rank (note_text_indexed).
+        ranked = has_query and self.note_text_indexed(str(search_term))
+        substring_match, substring_params = self._note_substring_filter(search_term if has_query and not ranked else None)
+        if not ranked and (sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT):
+            sort_by, sort_order = "last_modified", "desc"
         # ``n.id`` breaks ties, so pages never overlap or skip notes.
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            relevance_clause = (
-                "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
-                if has_query
-                else "ORDER BY n.last_modified DESC, n.id ASC"
-            )
+            relevance_clause = "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
         else:
-            relevance_clause = (
-                "ORDER BY bm25(notes_fts), n.last_modified DESC, n.id ASC"
-                if has_query
-                else "ORDER BY n.last_modified DESC, n.id ASC"
-            )
-        sort_select, order_clause = self._note_search_order(sort_by, sort_order, "n", relevance_clause)
+            relevance_clause = "ORDER BY bm25(notes_fts), n.last_modified DESC, n.id ASC"
+        sort_select, order_clause = self._note_search_order(
+            sort_by, sort_order, "n", relevance_clause, pinned_first=pinned_first
+        )
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
-            if has_query:
-                tsquery = FTSQueryTranslator.normalize_query(str(search_term), 'postgresql')
+            if ranked:
+                tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return []
@@ -3661,19 +4011,19 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = FALSE{note_scope}{keyword_scope}
                       AND k.deleted = FALSE
+                      AND ({substring_match})
                       AND ({like_clause})
                     {order_clause}
                     LIMIT ? OFFSET ?
                 """.format_map(
                     locals()
                 )  # nosec B608
-                params = (*note_owner_params, *keyword_owner_params, *like_params, limit, offset)
+                params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params, limit, offset)
             cursor = self._ctx.execute_query(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
-        if has_query:
-            safe_literal = str(search_term).replace('"', '""')
-            safe_search_term = f'"{safe_literal}"'
+        if ranked:
+            safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT DISTINCT n.*
                     FROM notes_fts
@@ -3696,11 +4046,12 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = 0
                       AND k.deleted = 0
+                      AND ({substring_match})
                       AND ({like_clause})
                     {order_clause}
                     LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
-            params = (*like_params, limit, offset)
+            params = (*substring_params, *like_params, limit, offset)
 
         cursor = self._ctx.execute_query(query, params)
         return [dict(row) for row in cursor.fetchall()]
@@ -3727,12 +4078,15 @@ class NoteStore:
 
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
+        has_query = bool(search_term and str(search_term).strip())
+        ranked = has_query and self.note_text_indexed(str(search_term))  # as search_notes_with_keywords decides
+        substring_match, substring_params = self._note_substring_filter(search_term if has_query and not ranked else None)
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
-            if search_term and str(search_term).strip():
-                tsquery = FTSQueryTranslator.normalize_query(str(search_term), 'postgresql')
+            if ranked:
+                tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return 0
@@ -3757,18 +4111,18 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = FALSE{note_scope}{keyword_scope}
                       AND k.deleted = FALSE
+                      AND ({substring_match})
                       AND ({like_clause})
                 """.format_map(
                     locals()
                 )  # nosec B608
-                params = (*note_owner_params, *keyword_owner_params, *like_params)
+                params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params)
             cursor = self._ctx.execute_query(query, params)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
 
-        if search_term and str(search_term).strip():
-            safe_literal = str(search_term).replace('"', '""')
-            safe_search_term = f'"{safe_literal}"'
+        if ranked:
+            safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT COUNT(DISTINCT n.id) AS cnt
                     FROM notes_fts
@@ -3789,9 +4143,10 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = 0
                       AND k.deleted = 0
+                      AND ({substring_match})
                       AND ({like_clause})
                     """.format_map(locals())  # nosec B608
-            params = tuple(like_params)
+            params = (*substring_params, *like_params)
 
         cursor = self._ctx.execute_query(query, params)
         row = cursor.fetchone()

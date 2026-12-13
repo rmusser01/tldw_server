@@ -90,7 +90,7 @@ const createProps = (
   mcpControl: <button type="button">MCP</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
-  toolsButton: <button type="button">Tools</button>,
+  toolsButton: <button type="button">More tools</button>,
   voiceChatButton: null,
   modelUsageBadge: null,
   selectedSystemPrompt: undefined,
@@ -201,6 +201,20 @@ describe("calm composer", () => {
       expect(
         screen.queryByRole("button", { name: "Advanced controls" }),
       ).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps More tools immediately before History with Tools closed (mobile: %s)",
+    async (isMobile) => {
+      render(<ToolbarHarness isMobile={isMobile} />);
+      const moreTools = screen.getByRole("button", { name: "More tools" });
+      expect(moreTools).toBeVisible();
+      moreTools.focus();
+      await userEvent.setup().tab();
+      expect(
+        screen.getByRole("button", { name: "Chat history: History on" }),
+      ).toHaveFocus();
     },
   );
 
@@ -623,6 +637,68 @@ describe("composer context review actions", () => {
     fireEvent.click(screen.getByRole("button", { name: /files/ }));
     expect(onOpenKnowledgePanel).toHaveBeenCalledExactlyOnceWith("context");
     expect(onToggleKnowledgePanel).not.toHaveBeenCalled();
+  });
+
+  it("keeps at-rest budget readouts out of Tools and surfaces them only as warnings", () => {
+    const readouts = (tone: "neutral" | "warning") => [
+      { id: "truncationRisk", label: "Truncation", value: "Low risk", tone, onClick: vi.fn() },
+      { id: "contextMix", label: "Context mix", value: "0% non-message", tone },
+    ];
+    const view = render(
+      <ToolbarHarness optionsExpanded contextItems={readouts("neutral")} />,
+    );
+    expect(screen.queryByText(/Truncation/)).toBeNull();
+    expect(screen.queryByText(/Context mix/)).toBeNull();
+    view.unmount();
+    render(<ToolbarHarness contextItems={readouts("warning")} />);
+    expect(screen.getByTitle("Truncation: Low risk")).toBeVisible();
+    expect(screen.getByTitle("Context mix: 0% non-message")).toBeVisible();
+  });
+
+  it.each([false, true])(
+    "keeps one Search & Context name and shows open state without renaming (open %s)",
+    (open) => {
+      render(<ToolbarHarness optionsExpanded contextToolsOpen={open} />);
+      const toggle = screen.getByTestId("knowledge-search-toggle");
+      expect(toggle).toHaveAccessibleName("Search & Context");
+      expect(toggle).toHaveAttribute("aria-expanded", String(open));
+      expect(toggle).not.toHaveAttribute("aria-pressed");
+      expect(toggle.className.includes("bg-primary/10")).toBe(open);
+    },
+  );
+
+  // The muted text class won over text-primaryStrong in the stylesheet, so an
+  // "on" toggle showed only a faint tint (seen in the 2026-12-10 review).
+  it("gives every on toggle the primary text colour without the muted one", async () => {
+    const user = userEvent.setup();
+    render(
+      <ToolbarHarness
+        optionsExpanded
+        contextToolsOpen
+        webSearch
+        hasDictation
+        speechAvailable
+        isListening
+      />,
+    );
+    await user.click(screen.getByTestId("composer-formatting-guide-toggle"));
+    for (const id of [
+      "knowledge-search-toggle",
+      "web-search-toggle",
+      "composer-formatting-guide-toggle",
+      "dictation-button",
+    ]) {
+      const toggle = screen.getByTestId(id);
+      expect(toggle).toHaveClass("text-primaryStrong");
+      expect(toggle).not.toHaveClass("text-text-muted");
+    }
+  });
+
+  it("names Chat settings in sentence case like its neighbours", () => {
+    render(<ToolbarHarness optionsExpanded />);
+    expect(
+      screen.getByRole("button", { name: "Chat settings" }),
+    ).toBeVisible();
   });
 
   it("keeps session insights actionable inside Tools", () => {

@@ -61,7 +61,7 @@ class RagSecurityAuditStore:
         """Read the active audit trail after giving due maintenance a turn."""
         sql = "SELECT * FROM audit_log WHERE 1=1"
         args: list[Any] = []
-        if user_id:
+        if user_id is not None:
             sql += " AND user_id = ?"
             args.append(user_id)
         if start:

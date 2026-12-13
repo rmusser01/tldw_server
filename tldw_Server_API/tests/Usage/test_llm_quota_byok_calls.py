@@ -8,6 +8,9 @@ from typing import Any
 
 import pytest
 
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import ResolvedByokCredentials
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
@@ -772,8 +775,8 @@ async def test_chat_completions_records_its_reply_with_the_source_of_its_key(mon
         """Keep the row."""
         logged.append(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", _log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", _log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
     cleaned_args = {
         "api_endpoint": "openai", "messages_payload": [{"role": "user", "content": "hi"}], "model": "gpt-4o-mini",
@@ -818,9 +821,9 @@ async def test_a_failover_reply_is_recorded_with_the_fallback_providers_key(monk
         args = {"api_endpoint": provider, "messages_payload": [], "model": "claude-x", "streaming": False}
         return {**args, PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: server_handle}, "claude-x"
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", _log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", _fallback_call)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", _log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", _fallback_call)
     cleaned_args = {
         "api_endpoint": "openai", "messages_payload": [], "model": "gpt-4o-mini", "streaming": False,
         PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: await _handle("user"),
@@ -874,10 +877,10 @@ async def test_a_streamed_failover_reply_is_recorded_with_the_fallback_providers
         args = {"api_endpoint": provider, "messages_payload": [], "model": "claude-x", "streaming": True}
         return {**args, PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: server_handle}, "claude-x"
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", _log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", _log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", _fallback_call)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", _fallback_call)
     cleaned_args = {
         "api_endpoint": "openai", "messages_payload": [], "model": "gpt-4o-mini", "streaming": True,
         PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: await _handle("user"),
@@ -925,7 +928,7 @@ async def test_a_refused_failover_does_not_mark_the_fallback_provider_unhealthy(
         args = {"api_endpoint": "openai", "messages_payload": [{"role": "user", "content": "hi"}], "model": "m"}
         return {**args, "streaming": False, PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: server_handle}, "m"
 
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(llm_gateway, "_get_llm_registry", lambda: SimpleNamespace(get_adapter=lambda _name: _Provider()))
     cleaned_args = {
         "api_endpoint": "openai", "messages_payload": [], "model": "gpt-4o-mini", "streaming": False,

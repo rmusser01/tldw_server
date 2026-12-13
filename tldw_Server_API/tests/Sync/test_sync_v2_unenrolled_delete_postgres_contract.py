@@ -23,9 +23,11 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.note_store import NoteStore
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Notes.trash_purge import NotePurgeResult, purge_trashed_note
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     USER,
@@ -51,7 +53,13 @@ from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import 
     _service,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
+    _envelope as _object_envelope,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
     _is_deleted as _object_is_deleted,
+)
+from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
+    _push as _push_object,
 )
 from tldw_Server_API.tests.Sync.test_sync_v2_satisfied_tombstone_objects import (
     _push_tombstone as _push_object_tombstone,
@@ -176,6 +184,47 @@ def test_postgres_a_blocked_dataset_still_takes_a_direct_delete_and_publishes_no
     assert _is_deleted(chacha_db, LEGACY_QUESTION)
     assert _log(sync_service) == before
     assert not _has_sync_history(sync_service, "chat.message", LEGACY_QUESTION)
+
+
+def _notes_log(sync_service: SyncV2Service) -> list[tuple[str, str, str]]:
+    envelopes = sync_service.store.list_envelopes_after(_dataset_id(sync_service), 0, domains=["notes.note"], limit=50)
+    return [(item.operation, item.object_id, item.apply_status) for item in envelopes]
+
+
+def _trash_outside_sync(chacha_db: CharactersRAGDB, note_id: str) -> int:
+    _copy_outside_sync(chacha_db, "notes.note", note_id)
+    assert chacha_db.soft_delete_note(note_id=note_id, expected_version=1) is True
+    return int(chacha_db.get_note_by_id(note_id, include_deleted=True)["version"])
+
+
+def test_postgres_note_purge_publishes_an_id_only_tombstone_and_never_blocks(
+    stack: tuple[TestClient, CharactersRAGDB, SyncV2Service],
+) -> None:
+    """NL-06, decision 28 of #3101: a purged note Sync never saw is published by id; a blocked dataset takes none."""
+    _client, chacha_db, sync_service = stack
+    version = _trash_outside_sync(chacha_db, "legacy-note")
+
+    purged = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="legacy-note", expected_version=version,
+        reason="user_purged", sync_service=sync_service,
+    )
+
+    assert purged == NotePurgeResult(purged=True, tombstone_published=True)
+    assert chacha_db.get_note_by_id("legacy-note", include_deleted=True) is None
+    assert _notes_log(sync_service) == [("tombstone", "legacy-note", "applied")]
+    assert _object_state(sync_service, "notes.note", "legacy-note").deleted is True
+
+    blocked_version = _trash_outside_sync(chacha_db, "blocked-note")
+    _block_dataset(sync_service)
+
+    blocked = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="blocked-note", expected_version=blocked_version,
+        reason="retention_purged", sync_service=sync_service,
+    )
+
+    assert blocked == NotePurgeResult(purged=True, tombstone_published=False)
+    assert chacha_db.get_note_by_id("blocked-note", include_deleted=True) is None
+    assert _notes_log(sync_service) == [("tombstone", "legacy-note", "applied")]
 
 
 def test_postgres_chat_with_both_kinds_of_row_tombstones_only_the_published_ones(
@@ -366,6 +415,43 @@ def object_stack(
             database.close_all_connections()
         for backend in backends:
             backend.get_pool().close_all()
+
+
+def test_postgres_purge_completes_the_tombstone_whose_projection_failed(
+    object_stack: tuple[CharactersRAGDB, SyncV2Service],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NL-06 re-review: a note the log holds live, whose first tombstone failed to project, is not blocked for good."""
+    chacha_db, sync_service = object_stack
+    pushed = _push_object(sync_service, _object_envelope(sync_service, "notes.note", "upsert", "synced-note"))
+    assert [item.apply_status for item in pushed.accepted] == ["applied"], (pushed.rejected, pushed.conflicts)
+    live_version = int(chacha_db.get_note_by_id("synced-note")["version"])
+    assert chacha_db.soft_delete_note(note_id="synced-note", expected_version=live_version) is True
+    trash_version = int(chacha_db.get_note_by_id("synced-note", include_deleted=True)["version"])
+    real = NoteStore.tombstone_note_from_sync
+
+    def fails_once(self: NoteStore, **kwargs):
+        monkeypatch.setattr(NoteStore, "tombstone_note_from_sync", real)
+        raise CharactersRAGDBError("database is locked")
+
+    monkeypatch.setattr(NoteStore, "tombstone_note_from_sync", fails_once)
+
+    deferred = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="synced-note", expected_version=trash_version,
+        reason="retention_purged", sync_service=sync_service, defer_unpublished=True,
+    )
+    assert deferred == NotePurgeResult(purged=False, tombstone_published=False, deferred=True)
+    assert _notes_log(sync_service) == [("upsert", "synced-note", "applied"), ("tombstone", "synced-note", "failed")]
+
+    purged = purge_trashed_note(
+        chacha_db, user_id=USER, note_id="synced-note", expected_version=trash_version,
+        reason="user_purged", sync_service=sync_service,
+    )
+
+    assert purged == NotePurgeResult(purged=True, tombstone_published=True)
+    assert chacha_db.get_note_by_id("synced-note", include_deleted=True) is None
+    assert _notes_log(sync_service) == [("upsert", "synced-note", "applied"), ("tombstone", "synced-note", "applied")]
+    assert _object_state(sync_service, "notes.note", "synced-note").deleted is True
 
 
 @pytest.mark.parametrize("domain", OBJECT_DOMAINS)

@@ -13,6 +13,7 @@ import type {
   NotesNotebookSetting,
 } from "@/services/settings/ui-settings";
 import { createSafeStorage } from "@/utils/safe-storage";
+import { capSavedFilterKeywords } from "@/services/notes-filter-tokens";
 import {
   withRecordLock,
   type LocalRegistryRecord,
@@ -1441,18 +1442,19 @@ export const KEYWORD_FREQUENCY_DOT_CLASS: Record<KeywordFrequencyTone, string> =
 export const toKeywordTestIdSegment = (keyword: string) =>
   keyword.toLowerCase().replace(/[^a-z0-9_-]/g, '_')
 
-export const normalizeNotebookKeywords = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return []
-  const deduped: string[] = []
-  const seen = new Set<string>()
-  for (const keyword of value) {
-    const normalized = String(keyword || '').trim().toLowerCase()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    deduped.push(normalized)
-    if (deduped.length >= 25) break
-  }
-  return deduped
+/** A saved filter's tags: at most the 20 a notes search takes (W7-4). */
+export const normalizeNotebookKeywords = (value: unknown): string[] =>
+  Array.isArray(value) ? capSavedFilterKeywords(value).keywords : []
+
+/** A saved filter with its tags capped at 20, keeping the names it left out (W7-4). */
+const toNotebookOption = (
+  id: number,
+  name: string,
+  rawKeywords: unknown[],
+  droppedEarlier?: unknown
+): NotebookFilterOption => {
+  const { keywords, droppedKeywords } = capSavedFilterKeywords(rawKeywords, droppedEarlier)
+  return { id, name, keywords, ...(droppedKeywords.length > 0 ? { droppedKeywords } : {}) }
 }
 
 export const normalizeNotebookName = (value: unknown): string => String(value || '').trim()
@@ -1472,11 +1474,10 @@ export const normalizeNotebookOptions = (value: unknown): NotebookFilterOption[]
     if (seenIds.has(id) || seenNames.has(key)) continue
     seenIds.add(id)
     seenNames.add(key)
-    out.push({
-      id,
-      name,
-      keywords: normalizeNotebookKeywords((entry as any).keywords)
-    })
+    const keywords = (entry as any).keywords
+    out.push(
+      toNotebookOption(id, name, Array.isArray(keywords) ? keywords : [], (entry as any).droppedKeywords)
+    )
     if (out.length >= 100) break
   }
   return out
@@ -1485,39 +1486,28 @@ export const normalizeNotebookOptions = (value: unknown): NotebookFilterOption[]
 export const NOTEBOOK_COLLECTION_PAGE_SIZE = 200
 export const NOTEBOOK_COLLECTION_MAX_PAGES = 5
 
-export const normalizeNotebookKeywordsFromServer = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return []
-  const deduped: string[] = []
-  const seen = new Set<string>()
-  for (const raw of value) {
-    const keyword =
-      typeof raw === 'string'
-        ? raw
-        : String(
-            (raw as any)?.keyword ??
-              (raw as any)?.keyword_text ??
-              (raw as any)?.text ??
-              ''
-          )
-    const normalized = keyword.trim().toLowerCase()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    deduped.push(normalized)
-    if (deduped.length >= 25) break
-  }
-  return deduped
-}
+const readServerKeyword = (raw: unknown): string =>
+  typeof raw === 'string'
+    ? raw
+    : String(
+        (raw as any)?.keyword ??
+          (raw as any)?.keyword_text ??
+          (raw as any)?.text ??
+          ''
+      )
 
+/** A saved filter from the server; one with more than 20 tags is trimmed on load (W7-4). */
 export const normalizeNotebookCollectionFromServer = (value: unknown): NotebookFilterOption | null => {
   if (!value || typeof value !== 'object') return null
   const idRaw = Number((value as any).id)
   const name = normalizeNotebookName((value as any).name)
   if (!Number.isFinite(idRaw) || idRaw <= 0 || !name) return null
-  return {
-    id: Math.floor(idRaw),
+  const keywords = (value as any).keywords
+  return toNotebookOption(
+    Math.floor(idRaw),
     name,
-    keywords: normalizeNotebookKeywordsFromServer((value as any).keywords)
-  }
+    Array.isArray(keywords) ? keywords.map(readServerKeyword) : []
+  )
 }
 
 export const normalizeNotebookCollectionsResponse = (value: unknown): NotebookFilterOption[] => {

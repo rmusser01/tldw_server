@@ -11,7 +11,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     validate_offset_pagination_aliases,
 )
 
-from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
+from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trigger
 
 
 ReminderScheduleKind = Literal["one_time", "recurring"]

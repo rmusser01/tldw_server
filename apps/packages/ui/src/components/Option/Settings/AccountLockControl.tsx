@@ -148,19 +148,21 @@ export const AccountLockControl = (): JSX.Element | null => {
             )}
           </li>
           {sentTo.length > 0 && (
-            <li>
-              {t("settings:activeSessions.lockConfirm4", {
-                addresses,
-                defaultValue: `An unlock link goes to ${addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.`
-              })}
-            </li>
+            <>
+              <li>
+                {t("settings:activeSessions.lockConfirm4", {
+                  addresses,
+                  defaultValue: `An unlock link goes to ${addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.`
+                })}
+              </li>
+              <li>
+                {t(
+                  "settings:activeSessions.lockConfirm5",
+                  "To come back, open that link. It works once and expires; the sign-in page can send a new one."
+                )}
+              </li>
+            </>
           )}
-          <li>
-            {t(
-              "settings:activeSessions.lockConfirm5",
-              "To come back, open that link. It works once and expires; the sign-in page can send a new one."
-            )}
-          </li>
           <li>
             {t(
               "settings:activeSessions.lockConfirm6",

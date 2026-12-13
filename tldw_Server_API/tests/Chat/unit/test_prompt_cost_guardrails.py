@@ -11,6 +11,8 @@ import pytest
 from fastapi import HTTPException
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import (
     execute_non_stream_call,
@@ -241,7 +243,7 @@ def test_chat_prompt_guardrail_envelope_includes_separate_system_message(
 async def test_execute_non_stream_call_attaches_prompt_guardrail_warnings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(
         chat_service,
         "load_prompt_cost_guardrail_config",
@@ -251,7 +253,7 @@ async def test_execute_non_stream_call_attaches_prompt_guardrail_warnings(
     async def fake_log_llm_usage(**_kwargs: object) -> None:
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
 
     response = await execute_non_stream_call(
         current_loop=asyncio.get_running_loop(),

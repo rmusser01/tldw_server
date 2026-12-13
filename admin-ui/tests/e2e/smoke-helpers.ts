@@ -16,6 +16,7 @@ type AdminUserRecord = {
   updated_at: string;
   last_login?: string;
   metadata?: Record<string, unknown>;
+  can_manage?: boolean;
 };
 
 const origin = (process.env.TLDW_ADMIN_UI_URL || 'http://127.0.0.1:3001').replace('localhost', '127.0.0.1');
@@ -53,6 +54,7 @@ export const targetUser: AdminUserRecord = {
   metadata: {
     force_password_change: true,
   },
+  can_manage: true,
 };
 
 const jsonHeaders = {
@@ -99,7 +101,7 @@ export const setAuthenticatedSession = async (page: Page) => {
     },
     {
       name: 'admin_session',
-      value: '1',
+      value: crypto.randomUUID(),
       url: origin,
       sameSite: 'Lax',
     },
@@ -153,9 +155,21 @@ export const installAdminApiRoutes = async (page: Page) => {
       await toJsonResponse(route, adminUser);
       return;
     }
+    if (path === '/api/proxy/users/me/capabilities') {
+      await toJsonResponse(route, { user_id: adminUser.id, can_access_admin: true });
+      return;
+    }
 
-    if (path === '/api/proxy/admin/orgs') {
-      await toJsonResponse(route, [{ id: 100, name: 'Acme Org', slug: 'acme-org' }]);
+    if (url.pathname === '/api/proxy/admin/orgs' && route.request().method() === 'GET') {
+      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const org = { id: 100, name: 'Acme Org', slug: 'acme-org' };
+      const pagination = { total: 1, limit, offset, has_more: false, next_offset: null };
+      await toJsonResponse(route, {
+        items: offset === 0 ? [org] : [],
+        ...pagination,
+        pagination: { mode: 'offset', ...pagination },
+      });
       return;
     }
 

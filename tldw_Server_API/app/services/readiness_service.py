@@ -144,6 +144,10 @@ async def collect_readiness_snapshot(app: FastAPI) -> ReadinessSnapshot:
 
         db_pool = await get_db_pool()
         db_health = _public_database_health(await db_pool.health_check())
+        if "active_connections" in db_health:
+            from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+
+            get_metrics_registry().set_gauge("db_connections_active", db_health["active_connections"], {"database": "authnz"})
 
         workflow_backend_is_pg = False
         try:

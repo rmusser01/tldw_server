@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
 from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
-from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
+from tldw_Server_API.app.core.Evaluations.recipes.reporting import reference_judgment_score
 from tldw_Server_API.app.core.exceptions import ChatAPIError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
@@ -770,16 +770,7 @@ def _blend_with_reference_artifact(
     rubric: dict[str, Any],
     reference_comparison: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    if not reference_comparison or reference_comparison.get("status") == "error":
-        return rubric
-    metrics = reference_comparison.get("metrics") or {}
-    scores = [
-        _coerce_geval_score(key, metrics.get(key))
-        for key in ("consistency", "relevance", "coherence", "fluency")
-    ]
-    reference_score = statistics.mean(score for score in scores if score is not None) if any(
-        score is not None for score in scores
-    ) else None
+    reference_score = reference_judgment_score(reference_comparison)
     if reference_score is None:
         return rubric
     blended = dict(rubric)
@@ -963,16 +954,6 @@ def _build_pairwise_artifact(
         "score": answer_score,
         "expected_behavior": expected_behavior,
     }
-
-
-def _coerce_geval_score(metric: str, value: Any) -> float | None:
-    if value is None:
-        return None
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return None
-    return normalize_geval_metric(metric, numeric)
 
 
 def _contains_citation(answer: str) -> bool:

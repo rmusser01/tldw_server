@@ -25,6 +25,7 @@ import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { OrgContextSwitcher, OrgContextBanner } from '@/components/OrgContextSwitcher';
 import { usePermissions } from '@/components/PermissionGuard';
 import { useToast } from '@/components/ui/toast';
+import { useHostedBillingCapabilities } from '@/lib/use-hosted-billing';
 import { isBillingEnabled } from '@/lib/billing';
 import {
   buildBreadcrumbs,
@@ -81,10 +82,11 @@ function MobileHeader() {
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, hasPermission, hasRole, loading: permLoading, refresh } = usePermissions();
+  const { user, hasRole, loading: permLoading, refresh } = usePermissions();
   const { error: showError } = useToast();
   const [navQuery, setNavQuery] = useState('');
   const searchInputId = useId();
+  const hostedBilling = useHostedBillingCapabilities(isBillingEnabled() && !!user && !permLoading && hasRole(['admin', 'super_admin', 'owner']));
 
   const handleLogout = async () => {
     try {
@@ -105,13 +107,12 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const isItemVisible = useCallback((item: NavigationItem) => {
     // Filter out billing-only items when billing is disabled
     if (item.billingOnly && !isBillingEnabled()) return false;
-    if (!item.permission && !item.role) return true;
+    if (item.hostedCapability && !hostedBilling?.[item.hostedCapability]) return false;
+    if (!item.role) return true;
     if (permLoading) return false;
     if (item.href === '/debug' && isSingleUserMode() && hasRole('admin')) return true;
-    if (item.permission && hasPermission(item.permission)) return true;
-    if (item.role && hasRole(item.role)) return true;
-    return false;
-  }, [hasPermission, hasRole, permLoading]);
+    return hasRole(item.role);
+  }, [hasRole, permLoading, hostedBilling]);
 
   // Get visible sections with visible items
   const visibleSections = useMemo(
@@ -259,10 +260,10 @@ function MobileSidebar() {
     const getFocusableElements = () =>
       Array.from(drawerRef.current?.querySelectorAll<HTMLElement>(focusableSelector) ?? []);
 
-    const focusTimer = window.setTimeout(() => {
+    if (!drawerRef.current?.contains(document.activeElement)) {
       const nextFocus = closeButtonRef.current ?? getFocusableElements()[0] ?? drawerRef.current;
       nextFocus?.focus();
-    }, 0);
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -297,7 +298,6 @@ function MobileSidebar() {
     document.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      window.clearTimeout(focusTimer);
       document.removeEventListener('keydown', handleKeyDown);
       previousFocus?.focus();
     };

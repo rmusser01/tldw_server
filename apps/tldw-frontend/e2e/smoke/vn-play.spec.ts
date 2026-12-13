@@ -11,7 +11,9 @@ const fulfillJson = async (route: Route, status: number, data: unknown) => {
 };
 
 test.describe('VN play smoke', () => {
-  test('creates a story session and submits a mocked choice', async ({ page }) => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('creates a story session and fits the stage at phone width', async ({ page }) => {
     await seedAuth(page);
     await page.addInitScript(() => {
       localStorage.setItem('assistant_setup_dismissed', 'true');
@@ -144,6 +146,7 @@ test.describe('VN play smoke', () => {
           scene_state: {
             scene_version: 1,
             location_key: 'archive',
+            background: { item_id: 13, content_url: '/icon/128.png' },
             visible_choices: [{ id: 'c2', text: 'Step inside' }],
           },
         };
@@ -175,6 +178,11 @@ test.describe('VN play smoke', () => {
     await page.getByRole('button', { name: 'Open the door' }).click();
 
     await expect(page.getByText('The door opens onto the archive.')).toBeVisible();
+    const background = page.getByAltText('Scene background');
+    await expect(background).toBeVisible();
+    await expect.poll(() => background.evaluate(
+      (image) => image.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    )).toBe(true);
     await expect(page.getByText('Scene version')).toBeVisible();
     await expect(page.getByText('1').first()).toBeVisible();
   });

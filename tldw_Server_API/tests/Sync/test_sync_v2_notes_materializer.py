@@ -317,6 +317,71 @@ def test_exact_retry_of_applied_update_does_not_rematerialize_or_conflict(
     assert note["content"] == "Updated outline."
 
 
+def test_server_pin_is_outside_the_sync_object_and_survives_materialized_upserts(
+    sync_service: SyncV2Service,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """NL-10 (decision 29): a pin publishes nothing and a synced edit or restore keeps it."""
+    sync_service.adapters = SyncAdapterRegistry([NotesDomainAdapter()])
+    _push_one(sync_service, _note_envelope())
+    created = sync_service.store.get_object_state("dataset-1", "notes.note", "note-1")
+    assert created is not None
+
+    pinned_at = chacha_db.note_store.set_note_pinned("note-1", True)["pinned_at"]
+
+    assert sync_service.store.get_object_state("dataset-1", "notes.note", "note-1") == created
+    assert len(sync_service.store.list_envelopes_for_entity("dataset-1", "notes.note", entity_id="note-1", limit=10)) == 1
+    _push_one(
+        sync_service,
+        _note_envelope(
+            client_envelope_id="env-update",
+            client_sequence=2,
+            base_server_cursor=created.latest_server_cursor,
+            base_object_revision=created.object_revision,
+            base_object_hash=created.object_hash,
+            object_revision=2,
+            payload={"title": "Trip notes revised", "content": "Updated outline."},
+            payload_hash="sha256:note-v2",
+        ),
+    )
+    updated = chacha_db.get_note_by_id("note-1")
+    assert (updated["content"], updated["version"], updated["pinned_at"]) == ("Updated outline.", 2, pinned_at)
+
+    edited = sync_service.store.get_object_state("dataset-1", "notes.note", "note-1")
+    _push_one(
+        sync_service,
+        _note_envelope(
+            client_envelope_id="env-delete",
+            client_sequence=3,
+            operation="tombstone",
+            base_server_cursor=edited.latest_server_cursor,
+            base_object_revision=edited.object_revision,
+            base_object_hash=edited.object_hash,
+            object_revision=3,
+            payload={"deleted_at": "2026-05-23T18:35:00+00:00"},
+            payload_hash="sha256:note-delete",
+            deleted=True,
+        ),
+    )
+    tombstone = sync_service.store.get_object_state("dataset-1", "notes.note", "note-1")
+    _push_one(
+        sync_service,
+        _note_envelope(
+            client_envelope_id="env-restore",
+            client_sequence=4,
+            base_server_cursor=tombstone.latest_server_cursor,
+            base_object_revision=tombstone.object_revision,
+            base_object_hash=tombstone.object_hash,
+            object_revision=4,
+            payload={"title": "Restored", "content": "Back.", "conversation_id": None, "message_id": None},
+            payload_hash="sha256:note-restored",
+            routing_metadata={"restore_intent": True},
+        ),
+    )
+    restored = chacha_db.get_note_by_id("note-1")
+    assert (restored["title"], restored["version"], restored["pinned_at"]) == ("Restored", 4, pinned_at)
+
+
 @pytest.mark.parametrize(
     ("base_revision", "base_hash"),
     [(1, "sha256:note-v1"), (2, "sha256:stale-hash")],

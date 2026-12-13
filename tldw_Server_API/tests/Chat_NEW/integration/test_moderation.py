@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.core.Chat.persistence_service as _persistence_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import get_audit_service_for_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME, get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.chat import router as chat_router
@@ -335,7 +336,6 @@ def test_execution_failure_never_returns_or_saves_reply(
 ):
     from unittest.mock import AsyncMock
 
-    from tldw_Server_API.app.core.Chat import chat_service
     from tldw_Server_API.app.core.Moderation.execution_incidents import prepare_moderation_incident_store
 
     monkeypatch.setenv("MODERATION_REVIEW_DB_PATH", str(tmp_path / "review.db"))
@@ -343,7 +343,7 @@ def test_execution_failure_never_returns_or_saves_reply(
     prepare_moderation_incident_store()
     db, db_path = _make_test_db()
     save = AsyncMock()
-    monkeypatch.setattr(chat_service, "save_assistant_message", save)
+    monkeypatch.setattr(_persistence_service, "save_assistant_message", save)
     policy = _StubPolicy()
 
     class Service(_StubModerationService):
@@ -383,7 +383,7 @@ def test_execution_failure_never_returns_or_saves_reply(
         with (
             patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=service),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value=upstream() if surface.startswith("stream") else reply,
             ) as provider,
         ):
@@ -428,7 +428,7 @@ def test_input_block_fails_closed_when_mandatory_audit_fails(credentialed_test_c
         policy = _StubPolicy(enabled=True, input_action='block', output_action='redact')
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_provider:
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_provider:
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -460,7 +460,7 @@ def test_input_block_fails_closed_when_audit_service_missing(credentialed_test_c
         policy = _StubPolicy(enabled=True, input_action='block', output_action='redact')
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_provider:
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call') as mock_provider:
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -502,7 +502,7 @@ def test_output_redaction_non_streaming(monkeypatch, credentialed_test_client_fa
         }
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=reply):
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=reply):
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -573,7 +573,7 @@ def test_output_redaction_non_streaming_with_real_moderation_service(
             "tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service",
             return_value=service,
         ), patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
             return_value=reply,
         ):
             with credentialed_test_client_factory(app) as client:
@@ -627,7 +627,7 @@ def test_output_redaction_non_streaming_fails_closed_when_mandatory_audit_fails(
         }
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=reply):
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=reply):
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -670,7 +670,7 @@ def test_output_block_non_streaming_fails_closed_when_mandatory_audit_fails(
         }
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=reply):
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=reply):
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -710,7 +710,7 @@ def test_streaming_redaction_applied(credentialed_test_client_factory):
         with (
             patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service",
                   return_value=_StubModerationService(policy)),
-            patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                   return_value=upstream_stream()),
         ):
             with credentialed_test_client_factory(app) as client:
@@ -779,7 +779,7 @@ def test_streaming_cross_chunk_redaction_output(
         with (
             patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service",
                   return_value=_EvalModerationService(policy)),
-            patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                   return_value=upstream_stream()),
         ):
             with credentialed_test_client_factory(app) as client:
@@ -843,7 +843,7 @@ def test_streaming_block_emits_sse_error_and_finishes(
             yield "data: [DONE]\n\n"
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=upstream_stream()):
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=upstream_stream()):
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -889,7 +889,7 @@ def test_streaming_block_emits_audit_failure_when_mandatory_audit_fails(
             yield "data: [DONE]\n\n"
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_StubModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=upstream_stream()):
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=upstream_stream()):
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -934,7 +934,7 @@ def test_streaming_redaction_emits_audit_failure_and_fails_closed(
         with (
             patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service",
                   return_value=_StubModerationService(policy)),
-            patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+            patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                   return_value=upstream_stream()),
         ):
             with credentialed_test_client_factory(app) as client:
@@ -999,7 +999,7 @@ def test_streaming_cross_chunk_redaction_persisted(
             yield "data: [DONE]\n\n"
 
         with patch("tldw_Server_API.app.core.Moderation.moderation_service.get_moderation_service", return_value=_EvalModerationService(policy)), \
-             patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=upstream_stream()):
+             patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value=upstream_stream()):
             with credentialed_test_client_factory(app) as client:
                 resp = client.get("/api/v1/health")
                 client.csrf_token = resp.cookies.get("csrf_token", "")
@@ -1064,7 +1064,7 @@ def test_character_chat_input_guardian_overlay_uses_character_chat_type(credenti
             patch("tldw_Server_API.app.core.feature_flags.is_guardian_enabled", return_value=True),
             patch("tldw_Server_API.app.core.feature_flags.is_self_monitoring_enabled", return_value=False),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value={
                     "id": "chatcmpl-guard-input-1",
                     "object": "chat.completion",
@@ -1139,7 +1139,7 @@ def test_continued_character_conversation_input_guardian_overlay_uses_saved_conv
             patch("tldw_Server_API.app.core.feature_flags.is_guardian_enabled", return_value=True),
             patch("tldw_Server_API.app.core.feature_flags.is_self_monitoring_enabled", return_value=False),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value={
                     "id": "chatcmpl-guard-input-2",
                     "object": "chat.completion",
@@ -1215,7 +1215,7 @@ def test_continued_ordinary_conversation_input_guardian_overlay_stays_regular_fo
             patch("tldw_Server_API.app.core.feature_flags.is_guardian_enabled", return_value=True),
             patch("tldw_Server_API.app.core.feature_flags.is_self_monitoring_enabled", return_value=False),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value={
                     "id": "chatcmpl-guard-input-ordinary",
                     "object": "chat.completion",
