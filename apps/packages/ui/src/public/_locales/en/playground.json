@@ -5429,5 +5429,65 @@
   },
   "composer_tools_configureTools": {
     "message": "Configure tools"
+  },
+  "composer_tools_thisChat": {
+    "message": "This chat"
+  },
+  "composer_tools_thisChatHint": {
+    "message": "Saved with this conversation"
+  },
+  "composer_tools_thisChatTemporaryHint": {
+    "message": "Kept while this temporary chat is open"
+  },
+  "composer_tools_nextMessage": {
+    "message": "Next message only"
+  },
+  "composer_tools_nextMessageHint": {
+    "message": "Turns off after you send"
+  },
+  "composer_tools_sources": {
+    "message": "Sources"
+  },
+  "composer_tools_sourcesPinned": {
+    "message": "{{count}} pinned"
+  },
+  "composer_tools_sourcesNone": {
+    "message": "Nothing pinned"
+  },
+  "composer_tools_sourcesOnly": {
+    "message": "answers only from sources"
+  },
+  "composer_tools_webSearchOn": {
+    "message": "Searches the web before each answer"
+  },
+  "composer_tools_off": {
+    "message": "Off"
+  },
+  "composer_tools_webSearchSourcesOnly": {
+    "message": "Can't search the web while answers come only from your sources"
+  },
+  "composer_tools_character": {
+    "message": "Character"
+  },
+  "composer_tools_characterNone": {
+    "message": "None"
+  },
+  "composer_tools_characterSceneOn": {
+    "message": "{{name}} · scene on"
+  },
+  "composer_tools_interactive": {
+    "message": "Interactive response"
+  },
+  "composer_tools_interactiveHint": {
+    "message": "Answer with an interactive view"
+  },
+  "composer_tools_newChatDefaults": {
+    "message": "Defaults for new chats"
+  },
+  "composer_tools_newChatDefaultsHint": {
+    "message": "Markdown formatting, default instructions and more · Settings"
+  },
+  "composer_tools_advancedSettingsHint": {
+    "message": "Context window, sampling, request overrides"
   }
 }

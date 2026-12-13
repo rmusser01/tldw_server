@@ -849,7 +849,27 @@
       "modelToolsCount": "{{count}} tools available",
       "modelToolsUnchecked": "Open the menu to check for tools",
       "modelToolsCharacter": "Character chats can't use model tools",
-      "configureTools": "Configure tools"
+      "configureTools": "Configure tools",
+      "thisChat": "This chat",
+      "thisChatHint": "Saved with this conversation",
+      "thisChatTemporaryHint": "Kept while this temporary chat is open",
+      "nextMessage": "Next message only",
+      "nextMessageHint": "Turns off after you send",
+      "sources": "Sources",
+      "sourcesPinned": "{{count}} pinned",
+      "sourcesNone": "Nothing pinned",
+      "sourcesOnly": "answers only from sources",
+      "webSearchOn": "Searches the web before each answer",
+      "off": "Off",
+      "webSearchSourcesOnly": "Can't search the web while answers come only from your sources",
+      "character": "Character",
+      "characterNone": "None",
+      "characterSceneOn": "{{name}} · scene on",
+      "interactive": "Interactive response",
+      "interactiveHint": "Answer with an interactive view",
+      "newChatDefaults": "Defaults for new chats",
+      "newChatDefaultsHint": "Markdown formatting, default instructions and more · Settings",
+      "advancedSettingsHint": "Context window, sampling, request overrides"
     }
   },
   "tour": {
