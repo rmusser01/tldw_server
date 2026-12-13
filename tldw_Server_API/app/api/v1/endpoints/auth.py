@@ -913,9 +913,9 @@ async def _fetch_user_by_email_for_verification(db: Any, email: str) -> dict[str
 async def _mark_user_verified(user_id: int, now_utc: datetime) -> None:
     """Mark the user verified in its own short, committed transaction.
 
-    The versioned users gateway locks the user row ``FOR NO KEY UPDATE`` (before TASK-16076 ``FOR UPDATE``,
-    which made the session and membership inserts on other connections self-deadlock). The short transaction
-    stays.
+    The versioned users gateway locks the row ``FOR NO KEY UPDATE`` (TASK-16076). The short, committed
+    transaction is still required: ``create_session`` then reads the row ``FOR SHARE`` and the membership
+    writer locks it ``FOR UPDATE`` on other connections, and both conflict with it.
     """
     pool = await get_db_pool()
     async with pool.transaction() as conn:

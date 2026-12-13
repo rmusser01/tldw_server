@@ -70,8 +70,12 @@ async def _until_blocked(pool, pid: int) -> None:
 
 _TEMPORARY = "Tmp-Str0ng-Pass!2026"
 # route -> (method, path suffix under /api/v1/admin/users/{other}, body extras, stored check SQL, expected)
+_ADMIN_MEMBERSHIPS = (
+    "SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1 AND r.name = 'admin'"
+)
 _MUTUAL = {
-    "role": ("PUT", "", {"role": "user"}, "SELECT role FROM users WHERE id = $1", "user"),
+    # users.role is already "user" at registration; the write replaces the membership, so the admin one is what goes
+    "role": ("PUT", "", {"role": "user"}, _ADMIN_MEMBERSHIPS, 0),
     "reset-password": (
         "POST", "/reset-password", {"temporary_password": _TEMPORARY}, "SELECT password_hash FROM users WHERE id = $1", None
     ),
@@ -118,6 +122,8 @@ async def test_admins_acting_on_each_other_at_once_both_succeed_pg(
     repo = AuthnzUsersRepo(await get_db_pool())
     for uid in ids.values():
         await repo.assign_role_if_missing(user_id=uid, role_name="admin")
+    pool = await get_db_pool()
+    assert [await pool.fetchval(_ADMIN_MEMBERSHIPS, uid) for uid in ids.values()] == [1, 1]
     calls = []
     for name, other in (("bob", "alice"), ("alice", "bob")):
         body = {
