@@ -307,13 +307,13 @@ async def test_core_worker_cleans_export_file_and_stops_renew_after_midflight_ca
     import tldw_Server_API.app.services.core_jobs_worker as worker
 
     renew_calls = {"count": 0}
-    original_renew = jm.renew_job_lease
+    original_renew = jm.renew_owned_job_lease
 
     def _counted_renew(*args, **kwargs):
         renew_calls["count"] += 1
         return original_renew(*args, **kwargs)
 
-    monkeypatch.setattr(jm, "renew_job_lease", _counted_renew)
+    monkeypatch.setattr(jm, "renew_owned_job_lease", _counted_renew)
 
     class JMProxy:
         def __init__(self):
@@ -441,13 +441,13 @@ async def test_core_worker_stops_renew_after_successful_export(
     import tldw_Server_API.app.services.core_jobs_worker as worker
 
     renew_calls = {"count": 0}
-    original_renew = jm.renew_job_lease
+    original_renew = jm.renew_owned_job_lease
 
     def _counted_renew(*args, **kwargs):
         renew_calls["count"] += 1
         return original_renew(*args, **kwargs)
 
-    monkeypatch.setattr(jm, "renew_job_lease", _counted_renew)
+    monkeypatch.setattr(jm, "renew_owned_job_lease", _counted_renew)
 
     class JMProxy:
         def __init__(self):
