@@ -131,7 +131,9 @@ class _ProfileLookupPool(Executor):
     ``PROFILE_LOOKUP_THREADS`` lookups hold threads; one queued behind them
     times out at its bound like one that runs, and is cancelled before it
     starts. The shutdown never waits for a lookup, and a lookup after it builds
-    a new pool.
+    a new pool. A known limit: should all of its threads hang for good, every
+    completion's lookup times out, and their rows wait for the sweep until the
+    process restarts.
     """
 
     def __init__(self) -> None:
