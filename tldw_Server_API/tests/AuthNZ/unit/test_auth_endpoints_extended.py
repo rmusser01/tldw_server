@@ -201,6 +201,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
         await _auth.reset_password(
             data=_auth.ResetPasswordRequest(token="tok", new_password="weak"),
             request=request,
+            rg=(True, None),
             db=_StubDB(),
             jwt_service=_StubJWT(),
             password_service=_StubPwd(weak=True),
@@ -210,6 +211,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
     out = await _auth.reset_password(
         data=_auth.ResetPasswordRequest(token="tok", new_password="Strong@12345"),
         request=request,
+        rg=(True, None),
         db=_StubDB(),
         jwt_service=_StubJWT(),
         password_service=_StubPwd(weak=False),
@@ -223,11 +225,6 @@ async def test_reset_password_weak_and_success(monkeypatch):
 async def test_forgot_password_rate_limited_returns_generic_message(monkeypatch):
     reset_settings()
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
-
-    async def _deny_rg(*args, **kwargs):
-        return False, 1
-
-    monkeypatch.setattr(auth, "_reserve_auth_rg_requests", _deny_rg)
 
     scope = {
         "type": "http",
@@ -244,6 +241,7 @@ async def test_forgot_password_rate_limited_returns_generic_message(monkeypatch)
     out = await auth.forgot_password(
         request=request,
         data=auth.ForgotPasswordRequest(email="rate@example.com"),
+        rg=(False, 1),
         db=object(),
         jwt_service=object(),
     )
@@ -819,11 +817,6 @@ async def test_reset_password_rate_limited_returns_429(monkeypatch):
     reset_settings()
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
-    async def _deny_rg(*args, **kwargs):
-        return False, 7
-
-    monkeypatch.setattr(auth, "_reserve_auth_rg_requests", _deny_rg)
-
     scope = {
         "type": "http",
         "method": "POST",
@@ -840,6 +833,7 @@ async def test_reset_password_rate_limited_returns_429(monkeypatch):
         await auth.reset_password(
             data=auth.ResetPasswordRequest(token="tok", new_password="Strong@12345"),
             request=request,
+            rg=(False, 7),
             db=object(),
             jwt_service=object(),
             password_service=object(),
