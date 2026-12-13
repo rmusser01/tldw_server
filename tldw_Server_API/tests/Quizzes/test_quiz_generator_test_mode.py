@@ -1,9 +1,11 @@
+import sqlite3
 import uuid
 from unittest.mock import Mock
 
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import ArtifactVerificationResult
+from tldw_Server_API.app.core.DB_Management.backends.base import ConstraintViolationError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -1543,8 +1545,9 @@ def generated_quiz_store(request, tmp_path):
 
 def test_generated_quiz_rolls_back_failed_second_question_and_can_retry(generated_quiz_store):
     db = generated_quiz_store
-    with pytest.raises(CharactersRAGDBError, match="question_text"):
+    with pytest.raises(CharactersRAGDBError, match="Failed to create generated quiz") as failed:
         _persist_numbered_questions(db, 3, fail_second=True)
+    assert isinstance(failed.value.__cause__, (sqlite3.IntegrityError, ConstraintViolationError))
     assert db.list_quizzes()["count"] == 0
     with db.transaction() as conn:
         assert conn.execute("SELECT count(*) AS total FROM quiz_questions").fetchone()["total"] == 0

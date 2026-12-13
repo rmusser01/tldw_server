@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
+from tldw_Server_API.app.core.Sync.v2.models import NOTE_CREATE_ONLY_ROUTING_KEY
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     PlannedNotesMutation,
@@ -120,6 +121,8 @@ def plan_compound_note(
     expected_provenance_version: int | None = None,
     expected_note_version: int = 0,
     restore: bool = False,
+    create_only: bool = False,
+    note_client_envelope_id: str | None = None,
 ) -> PlannedNotesMutation:
     """Build one request-bound note-and-organization mutation plan."""
 
@@ -160,6 +163,8 @@ def plan_compound_note(
             object_id=note_id,
             payload=dict(note_payload),
             **parent_base,
+            client_envelope_id=note_client_envelope_id,
+            routing_metadata={NOTE_CREATE_ONLY_ROUTING_KEY: True} if create_only else {},
             stable_key=server_origin_stable_key(
                 source="notes-api",
                 domain="notes.note",

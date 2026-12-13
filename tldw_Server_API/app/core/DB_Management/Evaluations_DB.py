@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestDefinitionConflict,
     EmbeddingsABTestConfig,
 )
+from tldw_Server_API.app.core.DB_Management.evaluation_creation import CREATE_RECEIPTS_DDL, RECEIPT_RLS_DDL
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
@@ -74,6 +75,8 @@ _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
     sqlite3.Error,
     json.JSONDecodeError,
 )
+
+_DATASET_SUMMARY_COLUMNS = "id, name, description, sample_count, created_at, created_by, metadata"
 
 
 @contextmanager
@@ -655,6 +658,8 @@ class EvaluationsDatabase:
                 """
             )
 
+            cursor.execute(CREATE_RECEIPTS_DDL)
+
             # Embeddings A/B test tables
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtests (
@@ -1138,6 +1143,9 @@ class EvaluationsDatabase:
         """Create or upgrade evaluation-owned tables in the caller's transaction."""
         schema = (
             EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + CREATE_RECEIPTS_DDL
+            + ";\n"
+            + RECEIPT_RLS_DDL
             + SCORE_RUNS_DDL
             + ";\n"
             + "\n".join(build_owned_ephemeral_collections_rls_sql())
@@ -1212,24 +1220,32 @@ class EvaluationsDatabase:
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO evaluations (id, name, description, eval_type, eval_spec,
-                                       dataset_id, created_by, metadata)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                eval_id,
-                name,
-                description,
-                eval_type,
-                json.dumps(eval_spec),
-                dataset_id,
-                created_by,
-                json.dumps(metadata) if metadata else None
-            ))
+            self.insert_evaluation(cursor, eval_id, name, description, eval_type, eval_spec, dataset_id, created_by, metadata)
             conn.commit()
 
         logger.info(f"Created evaluation: {eval_id}")
         return eval_id
+
+    @staticmethod
+    def insert_evaluation(
+        cursor: Any, eval_id: str, name: str, description: str | None, eval_type: str,
+        eval_spec: dict[str, Any], dataset_id: str | None, created_by: str | None, metadata: dict[str, Any] | None,
+    ) -> None:
+        """Insert on the caller's Evaluations transaction."""
+        cursor.execute("""
+            INSERT INTO evaluations (id, name, description, eval_type, eval_spec,
+                                   dataset_id, created_by, metadata)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            eval_id,
+            name,
+            description,
+            eval_type,
+            json.dumps(eval_spec),
+            dataset_id,
+            created_by,
+            json.dumps(metadata) if metadata else None
+        ))
 
     def get_evaluation(self, eval_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get evaluation by ID"""
@@ -1251,6 +1267,7 @@ class EvaluationsDatabase:
         after: Optional[str] = None,
         eval_type: Optional[str] = None,
         created_by: Optional[str] = None,
+        order: Literal["asc", "desc"] = "desc",
     ) -> tuple[list[dict[str, Any]], bool]:
         """List evaluations with pagination"""
         with self.get_connection() as conn:
@@ -1264,15 +1281,19 @@ class EvaluationsDatabase:
 
             query, params = apply_filters("SELECT * FROM evaluations WHERE deleted_at IS NULL", [])
             if after:
+                query += " AND (created_at, id) > (" if order == "asc" else " AND (created_at, id) < ("
                 query += (
-                    " AND (created_at, id) < (SELECT created_at, id FROM evaluations"
+                    "SELECT created_at, id FROM evaluations"
                     " WHERE id = ? AND deleted_at IS NULL"
                 )
                 params.append(after)
                 query, params = apply_filters(query, params)
                 query += ")"
 
-            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+            query += (
+                " ORDER BY created_at ASC, id ASC LIMIT ?"
+                if order == "asc" else " ORDER BY created_at DESC, id DESC LIMIT ?"
+            )
             params.append(limit + 1)
 
             cursor.execute(query, params)
@@ -1316,7 +1337,7 @@ class EvaluationsDatabase:
                 query += " AND created_at <= ?"
                 params.append(end_value)
 
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1 if return_has_more else limit)
             if offset:
                 query += " OFFSET ?"
@@ -2517,21 +2538,29 @@ class EvaluationsDatabase:
 
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO evaluation_runs (id, eval_id, status, target_model, config, webhook_url)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                run_id,
-                eval_id,
-                "pending",
-                target_model,
-                json.dumps(config) if config else None,
-                webhook_url
-            ))
+            self.insert_run(cursor, run_id, eval_id, target_model, config, webhook_url)
             conn.commit()
 
         logger.info(f"Created run: {run_id} for evaluation: {eval_id}")
         return run_id
+
+    @staticmethod
+    def insert_run(
+        cursor: Any, run_id: str, eval_id: str, target_model: str | None, config: dict[str, Any] | None,
+        webhook_url: str | None,
+    ) -> None:
+        """Insert on the caller's Evaluations transaction."""
+        cursor.execute("""
+            INSERT INTO evaluation_runs (id, eval_id, status, target_model, config, webhook_url)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            run_id,
+            eval_id,
+            "pending",
+            target_model,
+            json.dumps(config) if config else None,
+            webhook_url
+        ))
 
     def get_run(self, run_id: str, *, created_by: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Get run by ID"""
@@ -2570,32 +2599,27 @@ class EvaluationsDatabase:
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            if created_by:
-                query = (
-                    "SELECT r.* FROM evaluation_runs r "
-                    "JOIN evaluations e ON e.id = r.eval_id "
-                    "WHERE e.deleted_at IS NULL"
-                )
+            scope = " FROM evaluation_runs r"
+            if created_by is not None:
+                scope += " JOIN evaluations e ON e.id = r.eval_id WHERE e.deleted_at IS NULL"
             else:
-                query = "SELECT * FROM evaluation_runs WHERE 1=1"
-            params = []
-
+                scope += " WHERE 1=1"
+            params: list[Any] = []
             if eval_id:
-                query += " AND r.eval_id = ?" if created_by else " AND eval_id = ?"
+                scope += " AND r.eval_id = ?"
                 params.append(eval_id)
-
             if status:
-                query += " AND r.status = ?" if created_by else " AND status = ?"
+                scope += " AND r.status = ?"
                 params.append(status)
+            scope, params = self._append_user_filter(scope, params, "e.created_by", created_by)
 
+            query = "SELECT r.*" + scope
             if after:
-                query += " AND r.created_at < (SELECT created_at FROM evaluation_runs WHERE id = ?)" if created_by else " AND created_at < (SELECT created_at FROM evaluation_runs WHERE id = ?)"
-                params.append(after)
+                # Resolve the ID against the same visible rows in the same statement.
+                query += " AND (r.created_at, r.id) < (SELECT r.created_at, r.id" + scope + " AND r.id = ?)"
+                params = [*params, *params, after]
 
-            if created_by:
-                query, params = self._append_user_filter(query, params, "e.created_by", created_by)
-
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY r.created_at DESC, r.id DESC LIMIT ?"
             params.append(limit + 1)
 
             cursor.execute(query, params)
@@ -2737,9 +2761,10 @@ class EvaluationsDatabase:
         description: Optional[str],
         created_by: Optional[str],
         metadata: Optional[dict[str, Any]],
+        dataset_id: str | None = None,
     ) -> tuple[str, int]:
         """Insert on the caller's transaction and return the ID and persisted creation version."""
-        dataset_id = f"dataset_{uuid.uuid4().hex[:12]}"
+        dataset_id = dataset_id or f"dataset_{uuid.uuid4().hex[:12]}"
         cursor.execute("""
             INSERT INTO datasets (id, name, description, samples, sample_count, created_by, metadata)
             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING created_at
@@ -2759,22 +2784,60 @@ class EvaluationsDatabase:
         sample_limit: Optional[int] = None,
         sample_offset: int = 0,
     ) -> Optional[dict[str, Any]]:
-        """Get dataset by ID"""
+        """Get an owner-scoped dataset with optional database-side sample paging."""
+        columns = _DATASET_SUMMARY_COLUMNS
+        params: list[Any] = []
+        if include_samples:
+            samples_column, params = self._dataset_samples_projection(sample_limit, sample_offset)
+            columns += f", {samples_column}"
+
+        query = f"SELECT {columns} FROM datasets WHERE id = ?"  # nosec B608 - Fixed projection fragments; values are bound.
+        params.append(dataset_id)
+        query, params = self._append_user_filter(query, params, "created_by", created_by)
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            query = "SELECT * FROM datasets WHERE id = ?"
-            params: list[Any] = [dataset_id]
-            query, params = self._append_user_filter(query, params, "created_by", created_by)
             cursor.execute(query, params)
             row = cursor.fetchone()
             if row:
-                return self._row_to_dataset_dict(
-                    row,
-                    include_samples=include_samples,
-                    sample_limit=sample_limit,
-                    sample_offset=sample_offset,
-                )
+                return self._row_to_dataset_dict(row, include_samples=include_samples)
         return None
+
+    def _dataset_samples_projection(self, limit: int | None, offset: int) -> tuple[str, list[Any]]:
+        """Return fixed SQL that projects the requested array slice with bound positions."""
+        start = max(0, int(offset or 0))
+        if limit is None and start == 0:
+            return "samples", []
+
+        # SQL positions use signed 64-bit integers, well beyond either engine's maximum JSON size.
+        stop = 2**63 - 1
+        if limit is not None:
+            stop = min(stop, start + max(0, int(limit)))
+        if start >= stop:
+            return "NULL AS samples", []
+
+        if self.backend_type == BackendType.POSTGRESQL:
+            projection = """(
+                SELECT COALESCE(jsonb_agg(item ORDER BY position), '[]'::jsonb)
+                FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(datasets.samples) = 'array' THEN datasets.samples END
+                ) WITH ORDINALITY AS entries(item, position)
+                WHERE position > ? AND position <= ?
+            ) AS samples"""
+        else:
+            projection = """(
+                SELECT json_group_array(json(item))
+                FROM (
+                    SELECT datasets.samples -> entry.key AS item
+                    FROM json_each(
+                        CASE WHEN json_valid(datasets.samples) THEN
+                            CASE WHEN json_type(datasets.samples) = 'array' THEN datasets.samples END
+                        END
+                    ) AS entry
+                    WHERE entry.key >= ? AND entry.key < ?
+                    ORDER BY entry.key
+                )
+            ) AS samples"""
+        return projection, [start, stop]
 
     def list_datasets(
         self,
@@ -2783,11 +2846,15 @@ class EvaluationsDatabase:
         offset: int = 0,
         created_by: Optional[str] = None,
     ) -> tuple[list[dict[str, Any]], bool]:
-        """List datasets with pagination"""
+        """List dataset summaries without reading their sample payloads."""
         with self.get_connection() as conn:
             cursor = conn.cursor()
 
-            query, params = self._filter_dataset_catalog("SELECT * FROM datasets WHERE 1=1", after, created_by)
+            query, params = self._filter_dataset_catalog(
+                f"SELECT {_DATASET_SUMMARY_COLUMNS} FROM datasets WHERE 1=1",  # nosec B608 - Fixed projection.
+                after,
+                created_by,
+            )
             query += " ORDER BY created_at DESC, id DESC LIMIT ?"
             params.append(limit + 1)
             if offset:
@@ -3414,8 +3481,6 @@ class EvaluationsDatabase:
         self,
         row,
         include_samples: bool = True,
-        sample_limit: Optional[int] = None,
-        sample_offset: int = 0,
     ) -> dict[str, Any]:
         """Convert database row to dataset dictionary"""
         created_timestamp = self._ensure_unix_timestamp(row["created_at"], fallback_now=True)
@@ -3433,14 +3498,7 @@ class EvaluationsDatabase:
         }
 
         if include_samples:
-            samples = self._json_maybe(row["samples"], default=[])
-            normalized_offset = max(0, int(sample_offset or 0))
-            if sample_limit is not None:
-                normalized_limit = max(0, int(sample_limit))
-                samples = samples[normalized_offset:normalized_offset + normalized_limit]
-            elif normalized_offset:
-                samples = samples[normalized_offset:]
-            result["samples"] = samples
+            result["samples"] = self._json_maybe(row["samples"], default=[])
 
         return result
 

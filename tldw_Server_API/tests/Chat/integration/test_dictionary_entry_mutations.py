@@ -44,6 +44,19 @@ async def json_response(client, method, path, *, status=200, **kwargs):
     return response.json()
 
 
+def trace_catalog_sql(catalog, monkeypatch, trace):
+    if catalog.backend_type == BackendType.SQLITE:
+        catalog.get_connection().set_trace_callback(trace)
+    else:
+        execute = BackendConnectionWrapper.execute
+
+        def record_query(conn, query, params=None):
+            trace(query)
+            return execute(conn, query, params)
+
+        monkeypatch.setattr(BackendConnectionWrapper, "execute", record_query)
+
+
 @pytest.mark.parametrize(
     ("kind", "pattern", "update", "final_kind", "sample", "processed"),
     [
@@ -127,16 +140,7 @@ async def test_create_and_edit_project_only_the_written_row(catalog, monkeypatch
         if completed and "from dictionary_entries" in normalized:
             reads.append(normalized)
 
-    if catalog.backend_type == BackendType.SQLITE:
-        catalog.get_connection().set_trace_callback(trace)
-    else:
-        execute = BackendConnectionWrapper.execute
-
-        def record_query(conn, query, params=None):
-            trace(query)
-            return execute(conn, query, params)
-
-        monkeypatch.setattr(BackendConnectionWrapper, "execute", record_query)
+    trace_catalog_sql(catalog, monkeypatch, trace)
 
     decode = ChatDictionaryEntry.from_dict
 
@@ -212,3 +216,90 @@ async def test_explicit_literal_slash_text_round_trips_on_create(catalog):
         assert (await json_response(client, "GET", path))["entries"] == [entry]
         result = await json_response(client, "POST", "/process", json={"text": "text /[/", "dictionary_id": did})
         assert result["processed_text"] == "text seen"
+
+
+async def test_empty_dictionary_statistics(catalog):
+    async with mounted_client(catalog) as client:
+        info = await json_response(client, "POST", "", status=201, json={"name": "Empty"})
+        stats = await json_response(client, "GET", f"/{info['id']}/statistics")
+    for key in (
+        "total_entries", "literal_entries", "regex_entries", "enabled_entries", "disabled_entries",
+        "probabilistic_entries", "timed_effect_entries", "zero_usage_entries", "average_probability",
+        "total_usage_count", "pattern_conflict_count",
+    ):
+        assert stats[key] == 0, key
+    assert stats["groups"] == stats["entry_usage"] == stats["pattern_conflicts"] == []
+    assert stats["last_used"] is None
+
+
+async def test_global_dictionary_statistics_on_empty_catalog(catalog):
+    assert ChatDictionaryService(catalog).get_statistics() == {
+        "total_dictionaries": 0, "active_dictionaries": 0, "total_entries": 0, "literal_entries": 0,
+        "regex_entries": 0, "probabilistic_entries": 0, "average_entries_per_dictionary": 0.0,
+    }
+
+
+async def test_global_dictionary_statistics_follow_live_parents(catalog):
+    service = ChatDictionaryService(catalog)
+    service.create_dictionary("Live and empty")
+    live = service.create_dictionary("Live but inactive")
+    service.add_entry(live, "lit", "value", enabled=False)
+    service.update_dictionary(live, is_active=False)
+    removed = service.create_dictionary("Soft deleted")
+    service.add_entry(removed, "r.g", "value", type="regex", probability=0.5)
+    async with mounted_client(catalog) as client:
+        response = await client.delete(f"{BASE}/{removed}")
+        assert response.status_code == 204
+        assert (await client.get(f"{BASE}/{removed}/statistics")).status_code == 404
+    assert service.get_statistics() == {
+        "total_dictionaries": 2, "active_dictionaries": 1, "total_entries": 1, "literal_entries": 1,
+        "regex_entries": 0, "probabilistic_entries": 0, "average_entries_per_dictionary": 0.5,
+    }
+
+
+@pytest.mark.parametrize("size", [2, 100])
+async def test_dictionary_mutation_response_entry_counts(catalog, monkeypatch, size):
+    service = ChatDictionaryService(catalog)
+    other = service.create_dictionary("Other dictionary")
+    service.add_entry(other, "unrelated", "value", record_snapshot=False)
+    reads = []
+
+    def trace(query):
+        sql = " ".join(query.lower().split())
+        if sql.startswith("select") and "dictionary_entries" in sql:
+            reads.append(sql)
+
+    trace_catalog_sql(catalog, monkeypatch, trace)
+
+    def observe_write(write):
+        def observe(*args, **kwargs):
+            result = write(*args, **kwargs)
+            # The version snapshot belongs to the write; measure the response read separately.
+            reads.clear()
+            return result
+
+        return observe
+
+    for name in ("create_dictionary", "update_dictionary"):
+        monkeypatch.setattr(ChatDictionaryService, name, observe_write(getattr(ChatDictionaryService, name)))
+
+    async with mounted_client(catalog) as client:
+        created = await json_response(client, "POST", "", status=201, json={"name": "All entries"})
+        creation_reads = reads.copy()
+        did = created["id"]
+        for index in range(size):
+            service.add_entry(did, f"entry-{index}", "value", enabled=index % 2 == 0, record_snapshot=False)
+        active = await json_response(client, "PUT", f"/{did}", json={"name": "Renamed"})
+        active_reads = reads.copy()
+        inactive = await json_response(client, "PUT", f"/{did}", json={"is_active": False})
+        inactive_reads = reads.copy()
+        detail = await json_response(client, "GET", f"/{did}")
+        listed = await json_response(client, "GET", "?include_inactive=true")
+
+    assert created["entry_count"] == 0
+    listed_counts = {item["id"]: item["entry_count"] for item in listed["dictionaries"]}
+    assert listed_counts == {did: size, other: 1}
+    assert active["entry_count"] == inactive["entry_count"] == detail["entry_count"] == len(detail["entries"]) == size
+    for queries in (creation_reads, active_reads, inactive_reads):
+        assert len(queries) == 1 and "count(*)" in queries[0], queries
+        assert all(column not in queries[0] for column in ("e.*", "pattern", "content", "compiled"))

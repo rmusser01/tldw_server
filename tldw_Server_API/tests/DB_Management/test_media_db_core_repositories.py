@@ -1,5 +1,5 @@
-from contextlib import contextmanager
 import sys
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -89,6 +89,7 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(mo
             "chunks": None,
             "visibility": "personal",
             "owner_user_id": None,
+            "touch_existing": True,
         }
     finally:
         db.close_connection()

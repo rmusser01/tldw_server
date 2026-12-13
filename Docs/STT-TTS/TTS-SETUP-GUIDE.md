@@ -732,6 +732,34 @@ kokoro:
   device: cuda  # or mps/cpu
 ```
 
+#### Voice mixes
+
+Kokoro can blend several voices into a new one. The mix is a weighted average of the voices' style vectors, computed on the server. Mixes need no extra model files.
+
+Pass a recipe as the `voice`: terms joined by `+`, each `voice` or `voice(weight)`. A term without a weight counts as 1.
+
+```bash
+curl -X POST "$TLDW_BASE_URL/api/v1/audio/speech" \
+  -H "X-API-KEY: $TLDW_API_KEY" -H "Content-Type: application/json" \
+  -d '{"model": "kokoro", "input": "Hello from a mixed voice.", "voice": "af_nicole+af_aoede(0.2)", "response_format": "mp3"}' \
+  --output mix.mp3
+```
+
+- 1 to 5 terms, no repeated voice, every weight finite and above 0.
+- The first term is the base voice. It decides the language and accent.
+- English voices only (the `af_`, `am_`, `bf_` and `bm_` voices).
+- An invalid recipe or an unknown voice returns HTTP 400. The response does not echo the voice string.
+
+**Mix IDs.** Use `mix:<id>` anywhere a voice is accepted. The server ships seven starter mixes (`mix:starter-grace`, `-kate`, `-emily`, `-james`, `-matthew`, `-ben`, `-santa`). Your saved mixes are `mix:<preset_id>`. Another user's ID returns the same 400 as an unknown one. Both kinds are listed in `GET /api/v1/audio/voices/catalog` and `GET /api/v1/audio/providers`, with `kind: "mix"`, `starter`, `recipe` and `speed`.
+
+**Saving a mix.** Create an audio preset with `kind: "voice_mix"` (see `POST /api/v1/audio/presets`). `config` takes `provider: "kokoro"`, `voices` (a list of `{"id", "weight"}`, weight above 0 and at most 100) and `speed` (0.5 to 2.0, default 1.0). An invalid config returns 422. A voice mix cannot be the default preset.
+
+A deleted mix disappears from the catalog but still resolves, so a screen that already picked it keeps speaking it.
+
+**WebUI.** Open Speech Playground, then the inspector's Advanced tab, then Voice mixer. It appears only when the provider is Kokoro. The Voice tab has a "Mix a voice" link. Saved mixes show up in every voice picker.
+
+The voice mixer idea and the starter mixes come from [soundglade/kokoro-voice-mixer](https://github.com/soundglade/kokoro-voice-mixer) (MIT).
+
 #### System Requirements
 - **Disk Space**: ~300–330MB for `model.onnx`, plus voices directory
 - **RAM**: 2GB minimum
