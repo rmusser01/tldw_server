@@ -5,6 +5,7 @@ import { useShallow } from "zustand/react/shallow"
 import { X } from "lucide-react"
 
 import { AssistantSelect } from "@/components/Common/AssistantSelect"
+import { dispatchOpenAssistantSelect, type AssistantSelectOpenDetail } from "@/utils/assistant-select-events"
 import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useActorStore } from "@/store/actor"
@@ -101,6 +102,9 @@ type RolePlaySetupDrawerProps = {
   onRenameSavedSetup?: (id: string, name: string) => void
   onDeleteSavedSetup?: (id: string) => void
   returnFocusRef?: React.RefObject<HTMLElement>
+  /** A request to open the assistant picker that opened this sheet; its picker opens once mounted. */
+  openPickerRequest?: AssistantSelectOpenDetail | null
+  onPickerRequestHandled?: () => void
   /** Lets Behavior say "{{name}}'s own prompt" when a saved character chat sends the character's. */
   instructionsCharacter?: InstructionsCharacter | null
 }
@@ -146,12 +150,23 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   onRenameSavedSetup,
   onDeleteSavedSetup,
   returnFocusRef,
+  openPickerRequest = null,
+  onPickerRequestHandled,
   instructionsCharacter
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
   const personaGuidanceId = React.useId()
   const savedSetupsId = React.useId()
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!openPickerRequest) return
+    onPickerRequestHandled?.()
+    // After this render, so the sheet's own picker is listening.
+    const frame = window.requestAnimationFrame(() => dispatchOpenAssistantSelect(openPickerRequest))
+    return () => window.cancelAnimationFrame(frame)
+    // Once, on mount: the request belongs to the open that mounted the sheet.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const applyScene = useActorStore(state => state.applyScene)
   const [modal, modalContextHolder] = Modal.useModal()
   const editRevisionRef = React.useRef(0)

@@ -21,8 +21,7 @@ import playground from "@/assets/locale/en/playground.json"
 import common from "@/assets/locale/en/common.json"
 import { ComposerToolbar } from "../ComposerToolbar"
 import { useCasualComposerDisclosure } from "../hooks/useCasualComposerDisclosure"
-import { PlaygroundMcpControl } from "../PlaygroundMcpControl"
-import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
+import { RowsPanel } from "./harness/tools-rows-panel"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
 import { MemoryRouter } from "react-router-dom"
 import { ConfigProvider } from "antd"
@@ -101,25 +100,15 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   isConnectionReady: true,
   isSending: false,
   modelSelectButton: <button type="button">Choose model</button>,
-  mcpControl: <button type="button">MCP tools</button>,
   sendControl: <button type="button">Send</button>,
   attachmentButton: <button type="button">Attach</button>,
   toolsButton: <button type="button">More tools</button>,
   voiceChatButton: <button type="button">Voice chat</button>,
-  modelUsageBadge: null,
   temporaryChat: false,
   onToggleTemporaryChat: vi.fn(),
   privateChatLocked: false,
   isFireFoxPrivateMode: false,
   persistenceTooltip: "History on",
-  contextToolsOpen: false,
-  onToggleKnowledgePanel: vi.fn(),
-  webSearch: false,
-  onToggleWebSearch: vi.fn(),
-  hasWebSearch: true,
-  onOpenModelSettings: vi.fn(),
-  modelSummaryLabel: "Mira model",
-  promptSummaryLabel: "No prompt",
   hasDictation: true,
   speechAvailable: true,
   speechUsesServer: false,
@@ -128,30 +117,30 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   voiceChatEnabled: false,
   speechTooltip: "Dictation",
   onDictationToggle: vi.fn(),
-  onOpenInstructions: vi.fn(),
-  selectedModel: "mira-model",
-  resolvedProviderKey: "openai",
-  messages: [],
   selectedDocumentsCount: 0,
   uploadedFilesCount: 0,
   serverChatId: null,
   showServerPersistenceHint: false,
   onDismissServerPersistenceHint: vi.fn(),
   onFocusConnectionCard: vi.fn(),
-  modeLauncherButton: <button type="button">Chat modes</button>,
-  compareControl: <button type="button">Compare models</button>,
-  openUIRequestButton: <button type="button">Interactive response</button>,
-  researchLaunchButton: <button type="button">Research</button>,
   rolePlayActions: { onOpenRolePlaySetup: vi.fn() },
   contextItems: [],
   ...overrides
 })
+/** The Tools rows plus a Pro-only control, as the parent supplies the panel (the Pro presets used to be one). */
+const TestPanel = ({ pro }: { pro: boolean }) => (
+  <>
+    <RowsPanel />
+    {pro ? <button type="button">Pro-only control</button> : null}
+  </>
+)
 const StoredToolbar = (value: Props) => {
   const { open, setExplicitOpen, loading, unavailable } =
     useCasualComposerDisclosure("playgroundComposerOptionsExpanded")
   return (
     <ComposerToolbar
       {...value}
+      toolsPanel={value.toolsPanel ?? <TestPanel pro={value.isProMode} />}
       optionsExpanded={open}
       optionsLoading={loading}
       optionsUnavailable={unavailable}
@@ -192,7 +181,7 @@ describe("Casual task-based customization", () => {
     mount()
     const region = await openCustomize()
     const generationStyle = within(region).getByRole("button", {
-      name: "Generation style"
+      name: "Creative"
     })
     generationStyle.focus()
     fireEvent.click(customize())
@@ -210,7 +199,7 @@ describe("Casual task-based customization", () => {
       within(region).getByRole("button", { name: "Character & scene" })
     ).toBeVisible()
     expect(
-      within(region).getByRole("button", { name: "Generation style" })
+      within(region).getByRole("button", { name: "Creative" })
     ).toBeVisible()
     expect(
       within(region).getByRole("button", { name: "Instructions" })
@@ -221,63 +210,18 @@ describe("Casual task-based customization", () => {
     const value = props()
     const view = mount(value)
     const region = await openCustomize()
-    const control = within(region).getByRole("button", { name: "MCP tools" })
+    const control = within(region).getByRole("button", { name: "Model tools: Off" })
     control.focus()
     view.rerenderToolbar({ ...value, isProMode: true })
     expect(control).toHaveFocus()
   })
 
-  it("preserves focus on another task when the actual picker closes after a watched close", async () => {
-    io.realAssistant = true
-    const user = userEvent.setup()
-    render(
-      <ConfigProvider theme={{ token: { motion: false } }}>
-        <I18nextProvider i18n={translations}>
-          <button>Other task</button>
-          <StoredToolbar {...props()} />
-        </I18nextProvider>
-      </ConfigProvider>
-    )
-    await openCustomize()
-    await user.click(screen.getByTestId("character-select"))
-    const tab = await screen.findByRole("tab", { name: "Characters" })
-    tab.focus()
-    await act(async () => {
-      await new Storage().set("playgroundComposerOptionsExpanded", false)
-    })
-    await user.click(screen.getByRole("button", { name: "Other task" }))
-    await act(async () => {
-      await new Promise<void>((resolve) =>
-        window.requestAnimationFrame(() =>
-          window.requestAnimationFrame(() => resolve())
-        )
-      )
-    })
-    expect(screen.getByRole("button", { name: "Other task" })).toHaveFocus()
-  })
 
-  it("returns to visible Customize after a watched close and the actual portalled picker closes later", async () => {
-    io.realAssistant = true
-    const user = userEvent.setup()
-    mount()
-    await openCustomize()
-    await user.click(screen.getByTestId("character-select"))
-    const tab = await screen.findByRole("tab", { name: "Characters" })
-    tab.focus()
-    await act(async () => {
-      await new Storage().set("playgroundComposerOptionsExpanded", false)
-    })
-    expect(customize()).toHaveAttribute("aria-expanded", "false")
-    expect(tab).toBeVisible()
-    await user.keyboard("{Escape}")
-    await waitFor(() => expect(customize()).toHaveFocus())
-    expect(customize()).toBeVisible()
-  })
 
   it("returns focus to visible Customize when another window hides its currently focused controls", async () => {
     mount()
     const region = await openCustomize()
-    within(region).getByRole("button", { name: "MCP tools" }).focus()
+    within(region).getByRole("button", { name: "Model tools: Off" }).focus()
     await act(async () => {
       await new Storage().set("playgroundComposerOptionsExpanded", false)
     })
@@ -293,7 +237,7 @@ describe("Casual task-based customization", () => {
       </I18nextProvider>
     )
     const region = await openCustomize()
-    within(region).getByRole("button", { name: "MCP tools" }).focus()
+    within(region).getByRole("button", { name: "Model tools: Off" }).focus()
     screen.getByRole("button", { name: "Other task" }).focus()
     await act(async () => {
       await new Storage().set("playgroundComposerOptionsExpanded", false)
@@ -367,11 +311,7 @@ describe("Casual task-based customization", () => {
   })
 
   it.each([
-    { kind: "MCP", focus: "content" },
-    { kind: "Modes", focus: "content" },
     { kind: "Tools", focus: "content" },
-    { kind: "MCP", focus: "trigger" },
-    { kind: "Modes", focus: "trigger" },
     { kind: "Tools", focus: "trigger" }
   ])(
     "closes the actual $kind popup from $focus before closing Customize",
@@ -381,38 +321,7 @@ describe("Casual task-based customization", () => {
         translations.t(key, { defaultValue: fallback, ...(options as object) })
       const Harness = () => {
         const [open, setOpen] = React.useState(false)
-        const control =
-          kind === "MCP" ? (
-            <PlaygroundMcpControl
-              hasMcp
-              mcpHealthState="healthy"
-              mcpToolsLoading={false}
-              mcpToolsCount={2}
-              toolChoice="auto"
-              onToolChoiceChange={noop}
-              toolRunStatusLabel="Ready"
-              mcpAriaLabel="MCP tools"
-              mcpSummaryLabel="2 tools"
-              mcpChoiceLabel="Auto"
-              mcpDisabledReason=""
-              mcpPopoverOpen={open}
-              onMcpPopoverChange={setOpen}
-              onOpenMcpSettings={noop}
-              t={t}
-            />
-          ) : kind === "Modes" ? (
-            <PlaygroundModeLauncher
-              open={open}
-              onOpenChange={setOpen}
-              compareModeActive={false}
-              compareFeatureEnabled
-              onToggleCompare={noop}
-              selectedCharacterName={null}
-              onOpenCharacterScene={noop}
-              onModeAnnouncement={noop}
-              t={t}
-            />
-          ) : (
+        const control = (
             <PlaygroundToolsPopover
               toolsPopoverOpen={open}
               onToolsPopoverChange={setOpen}
@@ -421,10 +330,6 @@ describe("Casual task-based customization", () => {
               useOCR={false}
               onUseOCRChange={noop}
               hasWebSearch
-              simpleInternetSearch={false}
-              onSimpleInternetSearchChange={noop}
-              defaultInternetSearchOn={false}
-              onDefaultInternetSearchOnChange={noop}
               onNavigateWebSearchSettings={noop}
               advancedToolsExpanded={false}
               onAdvancedToolsExpandedChange={noop}
@@ -447,7 +352,7 @@ describe("Casual task-based customization", () => {
               onClearContext={noop}
               t={t}
             />
-          )
+        )
         return (
           <MemoryRouter>
             <ConfigProvider theme={{ token: { motion: false } }}>
@@ -455,11 +360,7 @@ describe("Casual task-based customization", () => {
                 <StoredToolbar
                   {...props({
                     nestedDisclosureOpen: open,
-                    ...(kind === "MCP"
-                      ? { mcpControl: control }
-                      : kind === "Modes"
-                        ? { modeLauncherButton: control }
-                        : { toolsButton: control })
+                    toolsButton: control
                   })}
                 />
               </I18nextProvider>
@@ -470,26 +371,14 @@ describe("Casual task-based customization", () => {
       const user = userEvent.setup()
       render(<Harness />)
       await openCustomize()
-      const trigger = screen.getByRole("button", {
-        name:
-          kind === "MCP"
-            ? "MCP tools"
-            : kind === "Modes"
-              ? "Modes"
-              : "More tools"
-      })
+      const trigger = screen.getByRole("button", { name: `More ${kind.toLowerCase()}` })
       trigger.focus()
       await user.keyboard("{Enter}")
       // The tray's own Compare control shares the glossary name, so look
       // inside the open popup.
-      const child =
-        kind === "MCP"
-          ? await screen.findByRole("radio", { name: "Always" })
-          : (
-              await screen.findAllByRole("button", {
-                name: kind === "Modes" ? /Compare models/ : "Generate image"
-              })
-            ).find((element) => element.closest(".ant-popover"))!
+      const child = (
+        await screen.findAllByRole("button", { name: "Generate image" })
+      ).find((element) => element.closest(".ant-popover"))!
       if (focus === "content") child.focus()
       else expect(trigger).toHaveFocus()
       await user.keyboard("{Escape}")
@@ -503,6 +392,35 @@ describe("Casual task-based customization", () => {
       expect(customize()).toHaveFocus()
     }
   )
+
+  it("closes the Model tools menu with Escape before closing Customize", async () => {
+    const Harness = () => {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <MemoryRouter>
+          <ConfigProvider theme={{ token: { motion: false } }}>
+            <I18nextProvider i18n={translations}>
+              <StoredToolbar
+                {...props({ toolsPanel: <RowsPanel modelTools={{
+                  choice: "auto", onChoiceChange: () => undefined, toolCount: 2, loading: false, checked: true,
+                  unavailableReason: null, characterChat: false, open, onOpenChange: setOpen, onConfigure: () => undefined
+                }} /> })}
+              />
+            </I18nextProvider>
+          </ConfigProvider>
+        </MemoryRouter>
+      )
+    }
+    const user = userEvent.setup()
+    render(<Harness />)
+    await openCustomize()
+    await user.click(screen.getByTestId("mcp-tools-toggle"))
+    const always = await screen.findByRole("button", { name: "Always" })
+    always.focus()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Always" })).toBeNull())
+    expect(customize()).toHaveAttribute("aria-expanded", "true")
+  })
 
   it.each([
     { label: "desktop", isMobile: false, optionsExpanded: true },
@@ -530,29 +448,10 @@ describe("Casual task-based customization", () => {
           screen.queryByRole("button", { name })
         ).not.toBeInTheDocument()
       const region = await openCustomize()
-      const research = within(region).getByRole("region", {
-        name: "Context setup"
-      })
-      const character = within(region).getByRole("region", {
-        name: "Prompts & people"
-      })
-      const response = within(region).getByRole("region", {
-        name: "Prompts & people"
-      })
-      expect(
-        within(research).getByRole("button", { name: "MCP tools" })
-      ).toBeVisible()
-      expect(
-        within(character).getByRole("button", {
-          name: "Choose character or persona"
-        })
-      ).toBeVisible()
-      expect(
-        within(character).getByRole("button", { name: "Character & scene" })
-      ).toBeVisible()
-      expect(
-        within(region).getByRole("button", { name: "Compare models" })
-      ).toBeVisible()
+      const thisChat = within(region).getByRole("group", { name: "This chat" })
+      expect(within(thisChat).getByRole("button", { name: "Model tools: Off" })).toBeVisible()
+      expect(within(thisChat).getByRole("button", { name: "Character & scene" })).toBeVisible()
+      expect(within(region).getByRole("group", { name: "Next message only" })).toBeVisible()
       expect(customize()).toHaveAttribute("aria-expanded", "true")
     }
   )
@@ -651,41 +550,6 @@ describe("Casual task-based customization", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("keeps selected tool/formatting/interactive response effects visible without turning them off", async () => {
-    await new Storage().set(
-      PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY,
-      true
-    )
-    const value = props({
-      toolChoice: "required",
-      openUIRequestMode: true,
-      webSearch: true,
-      contextItems: [
-        { id: "webSearch", label: "Web search", value: "On", tone: "active" },
-        {
-          id: "prompt",
-          label: "Prompt",
-          value: "Story instructions",
-          tone: "active"
-        },
-        {
-          id: "json",
-          label: "JSON mode",
-          value: "Object responses",
-          tone: "active"
-        }
-      ]
-    })
-    mount(value)
-    expect(
-      await screen.findByText("MCP tools selected: Always")
-    ).toBeVisible()
-    expect(screen.getByText("Formatting guide on")).toBeVisible()
-    expect(screen.getByText("Interactive response on")).toBeVisible()
-    expect(screen.getByText("Story instructions")).toBeVisible()
-    expect(screen.getByText("Object responses")).toBeVisible()
-    expect(value.onToggleWebSearch).not.toHaveBeenCalled()
-  })
 
   it.each([
     { isListening: true },
@@ -735,19 +599,12 @@ describe("Casual task-based customization", () => {
     expect(customize()).toBeVisible()
   })
 
-  it("keeps Pro presets and costs reachable through the shared disclosure", async () => {
-    mount(
-      props({
-        isProMode: true,
-        messages: [{ role: "user", content: "Hello" }]
-      })
-    )
+  // The session cost moved to the token meter's tooltip beside the model picker.
+  it("keeps Pro-only controls reachable through the shared disclosure", async () => {
+    mount(props({ isProMode: true }))
     const region = await openCustomize()
     expect(
-      within(region).getByRole("button", { name: "Parameter presets" })
-    ).toBeVisible()
-    expect(
-      within(region).getByRole("button", { name: "Session cost" })
+      within(region).getByRole("button", { name: "Pro-only control" })
     ).toBeVisible()
   })
 
@@ -760,7 +617,7 @@ describe("Casual task-based customization", () => {
     const region = await screen.findByRole("region", {
       name: "Composer tools"
     })
-    within(region).getByRole("button", { name: "MCP tools" }).focus()
+    within(region).getByRole("button", { name: "Model tools: Off" }).focus()
     await user.keyboard("{Escape}")
     await waitFor(() =>
       expect(customize()).toHaveAttribute("aria-expanded", "false")
@@ -772,7 +629,7 @@ describe("Casual task-based customization", () => {
     const value = props({ nestedDisclosureOpen: true })
     const rendered = mount(value)
     const region = await openCustomize()
-    const input = within(region).getByRole("button", { name: "MCP tools" })
+    const input = within(region).getByRole("button", { name: "Model tools: Off" })
     input.focus()
     fireEvent.keyDown(input, { key: "Escape" })
     expect(customize()).toHaveAttribute("aria-expanded", "true")
@@ -787,7 +644,7 @@ describe("Casual task-based customization", () => {
   it("closing a disclosure restores focus before hiding the focused child", async () => {
     mount()
     const region = await openCustomize()
-    within(region).getByRole("button", { name: "MCP tools" }).focus()
+    within(region).getByRole("button", { name: "Model tools: Off" }).focus()
     fireEvent.click(customize())
     await waitFor(() =>
       expect(customize()).toHaveAttribute("aria-expanded", "false")
@@ -799,7 +656,7 @@ describe("Casual task-based customization", () => {
     const value = props({ isProMode: true })
     const rendered = mount(value)
     const region = await openCustomize()
-    within(region).getByRole("button", { name: "Parameter presets" }).focus()
+    within(region).getByRole("button", { name: "Pro-only control" }).focus()
     rendered.rerenderToolbar({ ...value, isProMode: false })
     await waitFor(() => expect(customize()).toHaveFocus())
   })
@@ -863,7 +720,7 @@ it("waits for the shared Tools preference before accepting a Pro toggle", async 
   })
   const writes = spyOnStorageSet("sync")
   mount(
-    props({ isProMode: true, messages: [{ role: "user", content: "Hello" }] })
+    props({ isProMode: true })
   )
   try {
     const toggle = customize()
@@ -879,7 +736,7 @@ it("waits for the shared Tools preference before accepting a Pro toggle", async 
   fireEvent.click(customize())
   await waitFor(() =>
     expect(
-      screen.getByRole("button", { name: "Parameter presets" })
+      screen.getByRole("button", { name: "Pro-only control" })
     ).toBeVisible()
   )
   await waitFor(() =>
@@ -898,7 +755,7 @@ it("keeps Pro Tools usable for this visit after an unread preference fails", asy
   })
   const writes = spyOnStorageSet("sync")
   mount(
-    props({ isProMode: true, messages: [{ role: "user", content: "Hello" }] })
+    props({ isProMode: true })
   )
   await screen.findByText(
     "Display preference unavailable. Tools still work for this visit."
@@ -907,7 +764,7 @@ it("keeps Pro Tools usable for this visit after an unread preference fails", asy
   fireEvent.click(customize())
   await waitFor(() =>
     expect(
-      screen.getByRole("button", { name: "Parameter presets" })
+      screen.getByRole("button", { name: "Pro-only control" })
     ).toBeVisible()
   )
   expect(writes).not.toHaveBeenCalled()
@@ -927,7 +784,7 @@ it("keeps a newer watched Pro choice when the original preference read resolves 
     return storageOriginal.get.call(this, key)
   })
   mount(
-    props({ isProMode: true, messages: [{ role: "user", content: "Hello" }] })
+    props({ isProMode: true })
   )
   try {
     await act(async () => {
@@ -935,7 +792,7 @@ it("keeps a newer watched Pro choice when the original preference read resolves 
     })
     await waitFor(() =>
       expect(
-        screen.getByRole("button", { name: "Parameter presets" })
+        screen.getByRole("button", { name: "Pro-only control" })
       ).toBeVisible()
     )
   } finally {
@@ -946,12 +803,12 @@ it("keeps a newer watched Pro choice when the original preference read resolves 
   })
   expect(customize()).toHaveAttribute("aria-expanded", "true")
   expect(
-    screen.getByRole("button", { name: "Parameter presets" })
+    screen.getByRole("button", { name: "Pro-only control" })
   ).toBeVisible()
 })
 it("retains Pro session controls when saving its display choice fails", async () => {
   mount(
-    props({ isProMode: true, messages: [{ role: "user", content: "Hello" }] })
+    props({ isProMode: true })
   )
   await waitFor(() => expect(customize()).toBeEnabled())
   spyOnStorageSet("sync").mockRejectedValueOnce(
@@ -962,7 +819,7 @@ it("retains Pro session controls when saving its display choice fails", async ()
     "Display preference unavailable. Tools still work for this visit."
   )
   expect(
-    screen.getByRole("button", { name: "Parameter presets" })
+    screen.getByRole("button", { name: "Pro-only control" })
   ).toBeVisible()
   expect(customize()).toHaveAttribute("aria-expanded", "true")
 })

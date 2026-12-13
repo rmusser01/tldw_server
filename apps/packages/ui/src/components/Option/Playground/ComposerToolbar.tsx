@@ -1,15 +1,11 @@
 import React from "react";
-import { Modal, Tooltip } from "antd";
+import { Tooltip } from "antd";
 import {
   ChevronDown,
   Ellipsis,
   FileText,
-  Gauge,
-  Globe,
   MicIcon,
-  Search,
   SlidersHorizontal,
-  Users,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -17,10 +13,6 @@ import {
   getPersistenceModeControlLabel,
   getPersistenceModePillLabel,
 } from "@/hooks/playground/usePersistenceMode";
-import type { AssistantSelection } from "@/types/assistant-selection";
-import { useStorage } from "@plasmohq/storage/hook";
-import { AssistantSelect } from "@/components/Common/AssistantSelect";
-import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY } from "@/utils/output-formatting-guide";
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import {
   SHORT_VIEWPORT_COLLAPSE,
@@ -28,15 +20,7 @@ import {
   SHORT_VIEWPORT_INLINE_GROUP,
 } from "./composer-short-viewport";
 import { composerShortcutHint } from "./composer-shortcut-hint";
-import {
-  ParameterPresets,
-  ParameterPresetsDropdown,
-  SessionCostEstimation,
-} from "./playground-features";
-import {
-  OPEN_ASSISTANT_SELECT_EVENT,
-  OPEN_PROMPT_SELECT_EVENT,
-} from "./playground-cockpit-actions";
+import { OPEN_PROMPT_SELECT_EVENT } from "./playground-cockpit-actions";
 
 export type ComposerToolbarProps = {
   isProMode: boolean;
@@ -52,29 +36,17 @@ export type ComposerToolbarProps = {
   focusFallbackRef?: React.RefObject<HTMLElement | null>;
   openUIRequestMode?: boolean;
   toolChoice?: "auto" | "none" | "required";
-  trackedAssistantSelectionLoading?: boolean;
-  onTrackedAssistantSelection?: (
-    selection: AssistantSelection,
-    isCurrent?: () => boolean,
-  ) => boolean | Promise<boolean>;
   onToggleOptions: () => void;
-  promptAssistAction?: React.ReactNode;
+  /** The Tools panel's rows (ComposerToolsPanel), shown while Tools is open. */
+  toolsPanel?: React.ReactNode;
   /** Improve, just before Send in the bottom bar. */
   improveAction?: React.ReactNode;
   sendControlPlacement?: "toolbar" | "external";
-  modeLauncherButton?: React.ReactNode;
-  compareControl?: React.ReactNode;
-  openUIRequestButton?: React.ReactNode;
-  // Row 1: primary selectors (pre-rendered by parent)
   modelSelectButton: React.ReactNode;
-  mcpControl: React.ReactNode;
-  // Row action controls (pre-rendered by parent)
   sendControl: React.ReactNode;
-  researchLaunchButton?: React.ReactNode;
   attachmentButton: React.ReactNode;
   toolsButton: React.ReactNode;
   voiceChatButton: React.ReactNode;
-  modelUsageBadge: React.ReactNode;
   /** The token meter, beside the model picker in the bottom bar. */
   tokenMeter?: React.ReactNode;
   // Ephemeral toggle
@@ -83,18 +55,7 @@ export type ComposerToolbarProps = {
   privateChatLocked: boolean;
   isFireFoxPrivateMode: boolean;
   persistenceTooltip: React.ReactNode;
-  // Knowledge / context
-  contextToolsOpen: boolean;
-  onToggleKnowledgePanel: (tab: string) => void;
   onOpenKnowledgePanel: (tab: string) => void;
-  // Web search
-  webSearch: boolean;
-  onToggleWebSearch: () => void;
-  hasWebSearch: boolean;
-  // Model settings
-  onOpenModelSettings: () => void;
-  modelSummaryLabel: string;
-  promptSummaryLabel: string;
   // Dictation
   hasDictation: boolean;
   speechAvailable: boolean;
@@ -104,13 +65,6 @@ export type ComposerToolbarProps = {
   voiceChatEnabled: boolean;
   speechTooltip: string;
   onDictationToggle: () => void;
-  /** Opens the Instructions sheet. */
-  onOpenInstructions: () => void;
-  // Pro-only: cost estimation
-  selectedModel: string | null;
-  resolvedProviderKey: string;
-  messages: any[];
-  // Pro-only: context counts
   selectedDocumentsCount: number;
   uploadedFilesCount: number;
   // Persistence hints
@@ -162,34 +116,17 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     attachmentButton,
     sendControl,
     sendControlPlacement = "toolbar",
-    modeLauncherButton,
-    mcpControl,
-    compareControl,
-    openUIRequestButton,
-    researchLaunchButton,
+    toolsPanel,
     toolsButton,
     voiceChatButton,
-    promptAssistAction,
     improveAction,
-    modelUsageBadge,
     tokenMeter,
-    selectedModel,
-    resolvedProviderKey,
-    messages,
     temporaryChat,
     onToggleTemporaryChat,
     privateChatLocked,
     isFireFoxPrivateMode,
     persistenceTooltip,
-    contextToolsOpen,
-    onToggleKnowledgePanel,
     onOpenKnowledgePanel,
-    webSearch,
-    onToggleWebSearch,
-    hasWebSearch,
-    onOpenModelSettings,
-    modelSummaryLabel,
-    promptSummaryLabel,
     hasDictation,
     speechAvailable,
     speechUsesServer,
@@ -198,7 +135,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     voiceChatEnabled,
     speechTooltip,
     onDictationToggle,
-    onOpenInstructions,
     selectedDocumentsCount,
     uploadedFilesCount,
     serverChatId,
@@ -211,9 +147,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
   const toggleRef = React.useRef<HTMLButtonElement>(null);
   const toolbarRef = React.useRef<HTMLDivElement>(null);
   const lastFocusedControlRef = React.useRef<HTMLElement | null>(null);
-  const previousPickerOpenRef = React.useRef(false);
-  const [assistantPickerOpen, setAssistantPickerOpen] = React.useState(false);
-  const pendingCustomizationRevealRef = React.useRef(false);
   // AX-04, decision [14]: in short viewports (max-height 500px, e.g. 400%
   // zoom) this row collapses first, behind one "Composer options" button;
   // the input and Send stay. The textarea shares Send's row there
@@ -222,35 +155,21 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
   // panel.
   const [shortRowOpen, setShortRowOpen] = React.useState(false);
   const shortHidden = shortRowOpen ? "" : SHORT_VIEWPORT_COLLAPSE;
-  const handleAssistantPickerOpen = React.useCallback((open: boolean) => {
-    setAssistantPickerOpen(open);
-    if (open) pendingCustomizationRevealRef.current = true;
-  }, []);
   React.useEffect(() => {
-    if (!assistantPickerOpen) pendingCustomizationRevealRef.current = false;
-    if (!pendingCustomizationRevealRef.current || optionsLoading) return;
-    pendingCustomizationRevealRef.current = false;
-    setShortRowOpen(true);
-    if (!optionsExpanded) onToggleOptions();
-  }, [assistantPickerOpen, optionsLoading, optionsExpanded, onToggleOptions]);
-  React.useEffect(() => {
-    const revealTools = () => {
-      setShortRowOpen(true);
-      if (optionsLoading) pendingCustomizationRevealRef.current = true;
-      else if (!optionsExpanded) onToggleOptions();
-    };
     // Saved prompts open from the paperclip, which the short row holds.
     const revealShortRow = () => setShortRowOpen(true);
-    window.addEventListener(OPEN_ASSISTANT_SELECT_EVENT, revealTools);
+    // Modes is gone; its shortcut opens Tools.
+    const openTools = () => {
+      setShortRowOpen(true);
+      if (!optionsExpanded && !optionsLoading) onToggleOptions();
+    };
     window.addEventListener(OPEN_PROMPT_SELECT_EVENT, revealShortRow);
+    window.addEventListener("tldw:toggle-mode-launcher", openTools);
     return () => {
-      window.removeEventListener(OPEN_ASSISTANT_SELECT_EVENT, revealTools);
       window.removeEventListener(OPEN_PROMPT_SELECT_EVENT, revealShortRow);
+      window.removeEventListener("tldw:toggle-mode-launcher", openTools);
     };
   }, [optionsExpanded, optionsLoading, onToggleOptions]);
-  const [appendFormattingGuidePrompt, setAppendFormattingGuidePrompt] =
-    useStorage(PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, false);
-  const [generationStyleOpen, setGenerationStyleOpen] = React.useState(false);
   // Retained hidden controls and detached portals are both invalid return targets.
   // Repair only focus still owned by that disappearing control, never another task.
   React.useLayoutEffect(() => {
@@ -304,12 +223,8 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       else if (isVisible(props.focusFallbackRef?.current ?? null))
         props.focusFallbackRef?.current?.focus();
     };
-    const pickerOpen = assistantPickerOpen;
-    const pickerClosing = previousPickerOpenRef.current && !pickerOpen;
-    previousPickerOpenRef.current = pickerOpen;
-    // Let an existing picker return to its visible trigger before qualifying it.
-    if (!pickerClosing) repairOwnedFocus();
-    // Existing picker focus return is scheduled; qualify its eventual target too.
+    repairOwnedFocus();
+    // A closing popup's focus return is scheduled; qualify its eventual target too.
     const frame = window.requestAnimationFrame(repairOwnedFocus);
     return () => window.cancelAnimationFrame(frame);
   }, [
@@ -317,9 +232,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     isMobile,
     optionsExpanded,
     optionsLoading,
-    assistantPickerOpen,
     nestedDisclosureOpen,
-    generationStyleOpen,
     props.focusFallbackRef,
   ]);
 
@@ -356,19 +269,9 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         selectedDocumentsCount > 0 ||
         uploadedFilesCount > 0 ||
         toolChoice !== "none" ||
-        appendFormattingGuidePrompt ||
         openUIRequestMode
       ? "active"
       : null;
-  // At-rest budget readouts are noise in Tools; as warnings they join the
-  // strip above, and the token meter's context window dialog keeps the detail.
-  const neutralContextItems = contextItems.filter(
-    (item) =>
-      item.tone === "neutral" &&
-      !activeContextItems.includes(item) &&
-      item.id !== "truncationRisk" &&
-      item.id !== "contextMix",
-  );
   const dictationControl = hasDictation ? (
     <Tooltip title={speechTooltip}>
       <button
@@ -402,24 +305,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     </Tooltip>
   ) : null;
 
-  const characterSelectControl = React.useMemo(
-    () => (
-      <AssistantSelect
-        variant="dropdown"
-        onTrackedSelection={props.onTrackedAssistantSelection}
-        trackedSelectionLoading={props.trackedAssistantSelectionLoading}
-        showLabel
-        onOpenChange={handleAssistantPickerOpen}
-        iconClassName="h-4 w-4"
-        className="text-text-muted hover:text-text"
-      />
-    ),
-    [
-      props.onTrackedAssistantSelection,
-      props.trackedAssistantSelectionLoading,
-      handleAssistantPickerOpen,
-    ],
-  );
 
   return (
     <div
@@ -435,8 +320,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           !event.defaultPrevented &&
           !event.nativeEvent.isComposing &&
           !nestedDisclosureOpen &&
-          !assistantPickerOpen &&
-          !generationStyleOpen &&
           !(event.target as HTMLElement).closest(
             '[role="dialog"], [role="listbox"], [role="menu"]',
           ) &&
@@ -450,17 +333,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       }}
       className={`w-full ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE}`}
     >
-      <Modal
-        title={t("playground:presets.title", "Generation style") as string}
-        open={generationStyleOpen}
-        onCancel={() => setGenerationStyleOpen(false)}
-        footer={null}
-        width={420}
-      >
-        <ParameterPresetsDropdown
-          onChange={() => setGenerationStyleOpen(false)}
-        />
-      </Modal>
 
       {(activeContextItems.length > 0 ||
         selectedDocumentsCount > 0 ||
@@ -491,11 +363,9 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               item.id === "sessionStatus"
                 ? "composer-session-status-chip"
                 : undefined;
-            // Character & scene has no Generation style, so its chip opens the Generation style window.
             const resolvedClick =
               item.id === "rolePlayGenerationStyle"
-                ? (rolePlayActions?.onOpenGenerationStyle ??
-                  (() => setGenerationStyleOpen(true)))
+                ? (rolePlayActions?.onOpenGenerationStyle ?? item.onClick)
                 : (item.id === "rolePlayIdentity" || item.id === "character") &&
                     rolePlayActions?.onOpenRolePlaySetup
                   ? rolePlayActions.onOpenRolePlaySetup
@@ -606,39 +476,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           )}
         </p>
       )}
-      {(toolChoice !== "none" ||
-        appendFormattingGuidePrompt ||
-        openUIRequestMode) && (
-        <div className={`flex flex-wrap gap-2 px-2 pb-2 text-xs text-text-muted ${shortHidden}`}>
-          {toolChoice !== "none" && (
-            <span>
-              {t("playground:composer.mcpSelectedSummary", {
-                defaultValue: "MCP tools selected: {{choice}}",
-                choice:
-                  toolChoice === "required"
-                    ? t("playground:composer.toolChoiceRequired", "Required")
-                    : t("playground:composer.toolChoiceAuto", "Auto"),
-              })}
-            </span>
-          )}
-          {appendFormattingGuidePrompt && (
-            <span>
-              {t(
-                "playground:composer.formattingGuideActive",
-                "Formatting guide on",
-              )}
-            </span>
-          )}
-          {openUIRequestMode && (
-            <span>
-              {t(
-                "playground:composer.interactiveResponseActive",
-                "Interactive response on",
-              )}
-            </span>
-          )}
-        </div>
-      )}
       <section
         id="composer-options-panel"
         data-testid="composer-options-panel"
@@ -649,174 +486,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
         hidden={!optionsExpanded}
         className={`mb-3 max-h-[35dvh] overflow-y-auto overscroll-contain border-y border-border py-4 [scrollbar-color:rgb(var(--color-border))_transparent] ${shortHidden}`}
       >
-        <div className="grid gap-5 px-2 md:grid-cols-3 md:gap-0 md:divide-x md:divide-border">
-          <section
-            aria-labelledby="composer-context-heading"
-            className="min-w-0 md:pr-4"
-          >
-            <h2
-              id="composer-context-heading"
-              className="mb-2 text-sm font-semibold text-text"
-            >
-              {t("playground:composer.groups.contextSetup", "Context setup")}
-            </h2>
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onToggleKnowledgePanel("search")}
-                  aria-expanded={contextToolsOpen}
-                  data-testid="knowledge-search-toggle"
-                  className={toggleClass(contextToolsOpen)}
-                >
-                  <Search className="h-4 w-4" aria-hidden="true" />
-                  {t("playground:composer.contextKnowledge", "Search & Context")}
-                </button>
-                {hasWebSearch && (
-                  <button
-                    type="button"
-                    onClick={onToggleWebSearch}
-                    aria-pressed={webSearch}
-                    aria-label={
-                      t("playground:tools.webSearch", "Web search") as string
-                    }
-                    data-testid="web-search-toggle"
-                    className={toggleClass(webSearch)}
-                  >
-                    <Globe className="h-4 w-4" aria-hidden="true" />
-                    {t("playground:tools.webSearch", "Web search")}
-                  </button>
-                )}
-                {researchLaunchButton}
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {modeLauncherButton}
-                {mcpControl}
-              </div>
-            </div>
-          </section>
-          <section
-            aria-labelledby="composer-instructions-heading"
-            className="min-w-0 border-t border-border pt-4 md:border-0 md:px-4 md:pt-0"
-          >
-            <h2
-              id="composer-instructions-heading"
-              className="mb-2 text-sm font-semibold text-text"
-            >
-              {t(
-                "playground:composer.instructionsAndPeople",
-                "Prompts & people",
-              )}
-            </h2>
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="composer-instructions-button"
-                  onClick={onOpenInstructions}
-                  className={controlClass}
-                >
-                  {t("playground:composer.instructions", "Instructions")}
-                </button>
-                {promptAssistAction}
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {characterSelectControl}
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {rolePlayActions?.onOpenRolePlaySetup && (
-                  <button
-                    type="button"
-                    onClick={rolePlayActions.onOpenRolePlaySetup}
-                    data-testid="composer-role-play-setup"
-                    className={controlClass}
-                  >
-                    <Users className="h-4 w-4" aria-hidden="true" />
-                    {t("playground:composer.characterScene", "Character & scene")}
-                  </button>
-                )}
-              </div>
-            </div>
-          </section>
-          <section
-            aria-labelledby="composer-response-heading"
-            className="min-w-0 border-t border-border pt-4 md:border-0 md:pl-4 md:pt-0"
-          >
-            <h2
-              id="composer-response-heading"
-              className="mb-2 text-sm font-semibold text-text"
-            >
-              {t("playground:composer.responseAndTools", "Response & tools")}
-            </h2>
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={onOpenModelSettings}
-                  className={controlClass}
-                  title={`${modelSummaryLabel} · ${promptSummaryLabel}`}
-                >
-                  <Gauge className="h-4 w-4" aria-hidden="true" />
-                  {t("playground:composer.chatSettings", "Chat settings")}
-                </button>
-                <button
-                  type="button"
-                  onClick={
-                    rolePlayActions?.onOpenGenerationStyle ??
-                    (() => setGenerationStyleOpen(true))
-                  }
-                  className={controlClass}
-                >
-                  {t("playground:presets.generationStyle", "Generation style")}
-                </button>
-                {isProMode && <ParameterPresets compact={isMobile} />}
-                {compareControl}
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAppendFormattingGuidePrompt(!appendFormattingGuidePrompt)
-                  }
-                  aria-pressed={appendFormattingGuidePrompt}
-                  data-testid="composer-formatting-guide-toggle"
-                  className={toggleClass(appendFormattingGuidePrompt)}
-                >
-                  <FileText className="h-4 w-4" aria-hidden="true" />
-                  {t(
-                    "playground:composer.outputFormattingGuide",
-                    "Formatting guide",
-                  )}
-                </button>
-                {openUIRequestButton}
-                {messages.length > 0 && modelUsageBadge}
-                {isProMode && messages.length > 0 && (
-                  <SessionCostEstimation
-                    modelId={selectedModel}
-                    provider={resolvedProviderKey}
-                    messages={messages}
-                  />
-                )}
-                {neutralContextItems.map((item) =>
-                  item.onClick ? (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={item.onClick}
-                      className={controlClass}
-                    >
-                      {item.label}: {item.value}
-                    </button>
-                  ) : (
-                    <span key={item.id} className="text-xs text-text-muted">
-                      {item.label}: {item.value}
-                    </span>
-                  ),
-                )}
-              </div>
-            </div>
-          </section>
-        </div>
+        {toolsPanel}
         {isProMode && !temporaryChat && !isConnectionReady && (
           <button
             type="button"

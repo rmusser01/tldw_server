@@ -782,9 +782,6 @@
       "rolePlayExternal": "External"
     },
     "customizeChat": "Customize chat",
-    "mcpSelectedSummary": "MCP tools selected: {{choice}}",
-    "formattingGuideActive": "Formatting guide on",
-    "interactiveResponseActive": "Interactive response on",
     "groups": {
       "researchContext": "Research & context",
       "characterRole": "Character & your role",
@@ -829,7 +826,6 @@
     "shortOptions": "Composer options",
     "shortOptionsWarning": "Some hidden options need attention.",
     "shortOptionsActive": "Some hidden options are in use.",
-    "instructionsAndPeople": "Prompts & people",
     "toolsPanel": "Composer tools",
     "calmPlaceholder": "Write a message…",
     "responseAndTools": "Response & tools",

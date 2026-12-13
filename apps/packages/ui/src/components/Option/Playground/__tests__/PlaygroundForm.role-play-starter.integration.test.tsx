@@ -1253,11 +1253,9 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     sendControl,
     rolePlayActions,
     contextItems,
-    onOpenModelSettings,
-    onOpenInstructions
+    toolsPanel
   }: {
-    onOpenModelSettings?: () => void
-    onOpenInstructions?: () => void
+    toolsPanel?: React.ReactNode
     modelSelectButton?: React.ReactNode
     researchLaunchButton?: React.ReactNode
     toolsButton?: React.ReactNode
@@ -1267,8 +1265,7 @@ vi.mock("../ComposerToolbar", async importOriginal => {
   }) => (
     <div data-testid="composer-toolbar">
       <span data-testid="composer-context-items">{JSON.stringify(contextItems?.map(item => ({label: item.label, value: item.value})))}</span>
-      <button type="button" onClick={onOpenModelSettings}>Open default model settings</button>
-      <button type="button" onClick={onOpenInstructions}>Open instructions</button>
+      {toolsPanel}
       {modelSelectButton}
       {researchLaunchButton}
       {toolsButton}
@@ -4980,7 +4977,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       if (scope) act(() => window.dispatchEvent(new CustomEvent("tldw:open-model-settings", { detail: { settingsScope: scope } })))
-      else await user.click(screen.getByRole("button", { name: "Open default model settings" }))
+      else await user.click(screen.getByRole("button", { name: "Advanced model settings" }))
       await screen.findByTestId("held-model-editor")
       await user.click(screen.getByRole("button", { name: "Edit in Instructions" }))
       expect(await screen.findByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
@@ -5000,7 +4997,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.click(screen.getByRole("button", { name: "Close held model editor" }))
       const completion = modelSettingsBoundary.afterClose
       if (!completion) throw new Error("expected held native close completion")
-      await user.click(screen.getByRole("button", { name: "Open default model settings" }))
+      await user.click(screen.getByRole("button", { name: "Advanced model settings" }))
       const editor = screen.getByTestId("held-model-editor")
       expect(editor).toHaveAttribute("data-open", "true")
       expect(editor).toHaveAttribute("data-scope", "")
@@ -5148,7 +5145,7 @@ describe("PlaygroundForm role-play starter", () => {
     expect(customization).toBeVisible()
     // Avatar lives in Character & scene now, not in Tools.
     expect(within(customization).queryByRole("button", { name: "Avatar", hidden: true })).toBeNull()
-    expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Character & scene" })).toBeVisible()
+    expect(within(screen.getByRole("group", { name: "This chat" })).getByRole("button", { name: "Character & scene" })).toBeVisible()
   })
 
   it("allows Customize Escape while the real embedded Search & Context section remains open", async () => {
@@ -5168,26 +5165,25 @@ describe("PlaygroundForm role-play starter", () => {
     expect(screen.getByTestId("knowledge-ask")).toBeVisible()
   })
 
-  it("keeps the actual character starter event and popup keyboard layers when Customize begins closed", async () => {
+  // The Tools picker is gone: the starter event opens Character & scene with its picker (Stage 4, Task 18).
+  it("opens Character & scene with its picker for the character starter event", async () => {
     viewportState.mode = "casual"
     viewportState.realToolbar = true
+    nativeSetupFixture.realDrawer = true
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
     const trigger = screen.getByTestId("composer-options-toggle")
     await waitFor(() => expect(trigger).toBeEnabled())
-    expect(trigger).toHaveAttribute("aria-expanded", "false")
     act(() => window.dispatchEvent(new CustomEvent("tldw:open-assistant-select", { detail: { tab: "character" } })))
+    const sheet = await screen.findByTestId("role-play-setup-drawer")
     const tab = await screen.findByRole("tab", { name: "Characters" })
-    expect(trigger).toHaveAttribute("aria-expanded", "true")
     expect(tab).toHaveAttribute("aria-selected", "true")
     tab.focus()
     await user.keyboard("{Escape}")
-    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
-    expect(trigger).toHaveAttribute("aria-expanded", "true")
-    await waitFor(() => expect(screen.getByTestId("character-select")).toHaveFocus())
-    await user.keyboard("{Escape}")
+    // The picker takes Escape first; the sheet stays, and Tools never opened.
+    await waitFor(() => expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument())
+    expect(sheet).toBeInTheDocument()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
-    expect(trigger).toHaveFocus()
     expect(selectedAssistantMock.setSelectedAssistant).not.toHaveBeenCalled()
     expect(playgroundFormMessageOptionState.value.setMessages).not.toHaveBeenCalled()
   })
@@ -7183,14 +7179,14 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = "Conversation override"
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     let sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
     await user.click(within(sheet).getByRole("button", { name: "Save" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Instructions" })).toBeNull())
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await user.click(within(sheet).getByRole("tab", { name: /Templates/ }))
     const template = PROMPT_TEMPLATES[0]
@@ -7216,7 +7212,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     expect(
       within(sheet).getByText("In a character chat like this, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
@@ -7229,7 +7225,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = "Typed instructions"
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
     await user.click(within(sheet).getByRole("button", { name: "Save" }))
@@ -7244,7 +7240,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     const template = PROMPT_TEMPLATES[0]
     await user.click(within(within(sheet).getByText(template.title).closest("li")!).getByRole("button", { name: "Use" }))
@@ -7263,7 +7259,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("Library · Brief"))
     expect(within(sheet).getByRole("textbox", { name: "Instructions text" })).toHaveValue("Be brief.")
@@ -7280,7 +7276,7 @@ describe("PlaygroundForm role-play starter", () => {
     playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     expect(within(sheet).getByRole("button", { name: "Save" })).toBeDisabled()
   })
@@ -7293,7 +7289,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     const box = within(sheet).getByRole("textbox", { name: "Instructions text" })
     await waitFor(() => expect(box).toHaveValue("Be brief."))
@@ -7311,7 +7307,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("None"))
   })

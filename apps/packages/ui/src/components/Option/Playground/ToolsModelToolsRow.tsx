@@ -1,7 +1,8 @@
-import { ChevronDown } from "lucide-react"
+import { ChevronDown, Wrench } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import type { ToolChoice } from "@/store/option/types"
+import { ToolsRow } from "./ToolsRow"
 
 type Props = {
   choice: ToolChoice
@@ -50,53 +51,58 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
   const characterReason = t("playground:composer.tools.modelToolsCharacter", "Character chats can't use model tools")
   // Off always works, so an option that is on can always be turned off.
   const canTurnOn = !loading && toolCount > 0 && !characterChat
-  return (
-    <div className="space-y-1">
-      <div className="text-sm font-medium text-text">{name}</div>
-      <div className="text-xs text-text-muted">{value}</div>
-      <button
-        type="button"
-        data-testid="mcp-tools-toggle"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        aria-label={`${name}: ${labels[choice]}`}
-        disabled={Boolean(unavailableReason)}
-        onClick={() => onOpenChange(!open)}
-        className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
-        {labels[choice]}
-        <ChevronDown className="h-3 w-3" aria-hidden="true" />
-      </button>
-      {open ? (
-        <div
-          id={menuId}
-          className="space-y-1 rounded-md border border-border bg-surface p-2"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation()
-              onOpenChange(false)
-            }
-          }}>
-          <div role="group" aria-label={name} className="flex flex-wrap gap-1">
-            {CHOICES.map((option) => (
-              <button
-                key={option}
-                type="button"
-                aria-pressed={choice === option}
-                disabled={option !== "none" && !canTurnOn}
-                onClick={() => onChoiceChange(option)}
-                className={`min-h-8 rounded-md border px-2 text-xs ${
-                  choice === option ? "border-primary bg-primary/10 text-text" : "border-border text-text-muted hover:bg-surface2"
-                } disabled:cursor-not-allowed disabled:opacity-50`}>
-                {labels[option]}
-              </button>
-            ))}
-          </div>
-          {characterChat ? <p className="text-xs text-warn">{characterReason}</p> : null}
-          <button type="button" onClick={onConfigure} className="text-xs text-primary underline underline-offset-2">
-            {t("playground:composer.tools.configureTools", "Configure tools")}
+  const menu = open ? (
+    <div
+      id={menuId}
+      className="mt-2 space-y-1 rounded-md border border-border bg-surface p-2"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation()
+          onOpenChange(false)
+        }
+      }}>
+      <div role="group" aria-label={name} className="flex flex-wrap gap-1">
+        {CHOICES.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={choice === option}
+            disabled={option !== "none" && !canTurnOn}
+            onClick={() => onChoiceChange(option)}
+            className={`min-h-8 rounded-md border px-2 text-xs ${
+              choice === option ? "border-primary bg-primary/10 text-text" : "border-border text-text-muted hover:bg-surface2"
+            } disabled:cursor-not-allowed disabled:opacity-50`}>
+            {labels[option]}
           </button>
-        </div>
-      ) : null}
+        ))}
+      </div>
+      {characterChat ? <p className="text-xs text-warn">{characterReason}</p> : null}
+      <button type="button" onClick={onConfigure} className="text-xs text-primary underline underline-offset-2">
+        {t("playground:composer.tools.configureTools", "Configure tools")}
+      </button>
     </div>
+  ) : null
+  return (
+    <ToolsRow
+      id="modelTools"
+      icon={Wrench}
+      name={name}
+      value={value}
+      control={
+        <button
+          type="button"
+          data-testid="mcp-tools-toggle"
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          aria-label={`${name}: ${labels[choice]}`}
+          disabled={Boolean(unavailableReason)}
+          onClick={() => onOpenChange(!open)}
+          className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
+          {labels[choice]}
+          <ChevronDown className="h-3 w-3" aria-hidden="true" />
+        </button>
+      }>
+      {menu}
+    </ToolsRow>
   )
 }

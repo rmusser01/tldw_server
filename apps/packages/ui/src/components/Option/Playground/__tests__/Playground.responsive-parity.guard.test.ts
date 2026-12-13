@@ -122,7 +122,8 @@ describe("Playground responsive parity guard", () => {
     expect(toolbarSource).toContain('data-testid="composer-bottom-bar"')
     expect(contextItemsSource).toContain('id: "messageCount"')
     expect(contextItemsSource).toContain('id: "sessionStatus"')
-    expect(toolbarSource).toContain("neutralContextItems.map")
+    // The at-rest readouts left Tools (Stage 4); the session status chip keeps cockpit status in the composer.
+    expect(toolbarSource).not.toContain("neutralContextItems")
     expect(toolbarSource).toContain("composer-session-status-chip")
   })
 })

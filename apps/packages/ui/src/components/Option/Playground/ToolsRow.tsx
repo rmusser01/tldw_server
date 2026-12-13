@@ -10,15 +10,18 @@ type Props = {
   /** Why an option can't be used here; shown under the value line. */
   reason?: string | null
   control: React.ReactNode
+  /** Full-width content under the row, such as an open menu. */
+  children?: React.ReactNode
 }
 
 /** One Tools row: icon, name, value line and one control, which the value line describes. */
-export const ToolsRow: React.FC<Props> = ({ id, icon: Icon, name, value, reason, control }) => {
+export const ToolsRow: React.FC<Props> = ({ id, icon: Icon, name, value, reason, control, children }) => {
   const valueId = `tools-row-${id}-value`
   const reasonId = `tools-row-${id}-reason`
   const describedBy = reason ? `${valueId} ${reasonId}` : valueId
   return (
-    <div data-tools-row={id} tabIndex={-1} className="flex min-w-0 items-start gap-2 rounded-md p-2 outline-none focus-visible:ring-2 focus-visible:ring-focus">
+    <div data-tools-row={id} tabIndex={-1} className="min-w-0 rounded-md p-2 outline-none focus-visible:ring-2 focus-visible:ring-focus">
+      <div className="flex min-w-0 items-start gap-2">
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-text-subtle" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-text">{name}</div>
@@ -36,6 +39,8 @@ export const ToolsRow: React.FC<Props> = ({ id, icon: Icon, name, value, reason,
           ? React.cloneElement(control, { "aria-describedby": describedBy })
           : control}
       </div>
+      </div>
+      {children}
     </div>
   )
 }

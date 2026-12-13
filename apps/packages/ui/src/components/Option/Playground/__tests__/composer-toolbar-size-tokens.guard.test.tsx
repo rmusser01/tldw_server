@@ -12,7 +12,6 @@ import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
 import { CompareToggle } from "../CompareToggle"
 import { TokenProgressBar } from "../TokenProgressBar"
 import { PromptAssistMenu } from "@/components/Common/PromptAssist/PromptAssistMenu"
-import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
 
@@ -123,20 +122,10 @@ describe("composer toolbar size tokens", () => {
     expectTokens(screen.getByTestId("compare-compact-pill"), COMPOSER_TOOLBAR_TOKENS.textControl)
   })
 
-  it("sizes the Modes and More tools triggers with the tokens", () => {
+  // Modes is gone (Compare starts from the model picker); More tools keeps its token.
+  it("sizes the More tools trigger with the tokens", () => {
     render(
       <>
-        <PlaygroundModeLauncher
-          open={false}
-          onOpenChange={vi.fn()}
-          compareModeActive={false}
-          compareFeatureEnabled={false}
-          onToggleCompare={vi.fn()}
-          selectedCharacterName={null}
-          onOpenCharacterScene={vi.fn()}
-          onModeAnnouncement={vi.fn()}
-          t={t}
-        />
         <PlaygroundToolsPopover
           toolsPopoverOpen={false}
           onToolsPopoverChange={vi.fn()}
@@ -145,10 +134,6 @@ describe("composer toolbar size tokens", () => {
           useOCR={false}
           onUseOCRChange={vi.fn()}
           hasWebSearch={false}
-          simpleInternetSearch={false}
-          onSimpleInternetSearchChange={vi.fn()}
-          defaultInternetSearchOn={false}
-          onDefaultInternetSearchOnChange={vi.fn()}
           onNavigateWebSearchSettings={vi.fn()}
           advancedToolsExpanded={false}
           onAdvancedToolsExpandedChange={vi.fn()}
@@ -174,10 +159,6 @@ describe("composer toolbar size tokens", () => {
       </>
     )
 
-    expectTokens(
-      screen.getByRole("button", { name: "Modes" }),
-      COMPOSER_TOOLBAR_TOKENS.textControl
-    )
     expectTokens(
       screen.getByTestId("tools-button"),
       COMPOSER_TOOLBAR_TOKENS.iconButton
