@@ -30,6 +30,7 @@ Implemented guide movement, localized Home dialogue, inline fallback and shared 
 Verified identical guide files on a clean HEAD snapshot: all 440 tests passed across 37 suites including the Prompts contract. ESLint, focused TypeScript, locale parity and diff check passed. Bandit had no Python to scan. Browser smoke also passed with a fixture-backed attached avatar. All three stages of IMPLEMENTATION_PLAN_persona_tutorial_16350.md complete, temporary plan removed per AGENTS.md.
 PR #5035 against dev at https://github.com/rmusser01/tldw_server/pull/5035 covers TASK-16371, TASK-16372, TASK-16373 and TASK-16374. Integration preserved dev’s avatar video callbacks. All 260 tests in 17 suites, focused TypeScript and ESLint passed. No new ADR required. ADR-009, ADR-046 and ADR-137 retain the existing Chat, Persona Live and Buddy boundaries.
 Renumbered the Persona Guide tasks for #5035 to avoid collisions with #4943, #4948, #4466 and #3491. No Python code changed. Bandit has no applicable files. The full all-pages smoke suite, extension parity and hosted models remain unverified.
+The extended UI run passed 477 of 479 tests. Both stale tutorial selector expectations reproduced on unchanged dev 4d1bce92fd. Updated the Watchlists sequence for Reports and verified current Prompts targets and both faceted filter controls. All 13 selector contract tests passed on rerun. No runtime code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

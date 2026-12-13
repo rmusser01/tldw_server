@@ -54,8 +54,8 @@ describe("P0/P1 tutorial selector contracts", () => {
     expect(tutorial?.steps.map((step) => step.target)).toEqual([
       '[data-testid="watchlists-outcome-first-region"]',
       '[data-tour="watchlists-add-feeds"]',
-      '[data-tour="watchlists-create-monitors"]',
-      '[data-tour="watchlists-review-updates"]'
+      '[data-tour="watchlists-review-updates"]',
+      '[data-tour="watchlists-view-reports"]'
     ])
 
     for (const step of tutorial?.steps ?? []) {
@@ -209,12 +209,21 @@ describe("P0/P1 tutorial selector contracts", () => {
 
   it("keeps required prompts tutorial anchors in source", () => {
     const content = readSource("components/Option/Prompt/index.tsx")
+    const filters = readSource("components/Option/Prompt/FacetedFilters.tsx")
+    const tutorial = getTutorialById("prompts-basics")
+    expect(tutorial?.steps.map((step) => step.target)).toEqual([
+      '[data-testid="prompts-add"]',
+      '[data-testid="prompts-search"]',
+      '[data-testid="prompts-segmented"]'
+    ])
+    expect(content).toContain("<FacetedFilters")
+    expect(filters).toContain('data-testid={`facet-type-${opt.value}`}')
+    expect(filters).toContain('data-testid={`facet-tag-${tag}`}')
     const anchors = [
       'data-testid="prompts-segmented"',
       'data-testid="prompts-add"',
       'data-testid="prompts-search"',
-      'data-testid="prompts-type-filter"',
-      'data-testid="prompts-tag-filter"',
+      'data-testid="prompts-filters-drawer"',
       'data-testid="prompts-export"',
       'data-testid="prompts-import"'
     ]
