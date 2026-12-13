@@ -27,7 +27,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 20
+_SCHEMA_VERSION = 21
 _WEBHOOK_WINDOW_SECONDS = 60
 _WEBHOOK_RECEIPT_SECONDS = 300
 SESSION_LEASE_SECONDS = 300

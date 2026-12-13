@@ -610,7 +610,7 @@ ACP_AUDIT_RETENTION_DAYS=30
 
 Every worker that provisions ACP sessions must use the same ACP sessions SQLite
 file and `ACP_MAX_CONCURRENT_SESSIONS_PER_USER` setting. Upgrade the API and
-Scheduler workers together. The slot table first appears in schema 19.
+Scheduler workers together. The slot table first appears in schema 21.
 
 The per-user count includes active sessions and pending allocations across
 workspaces and personas. A dispatch with an automatic reviewer reserves two
