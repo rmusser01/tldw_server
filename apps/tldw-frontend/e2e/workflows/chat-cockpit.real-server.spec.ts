@@ -2635,7 +2635,7 @@ test.describe('/chat cockpit real-server parity', () => {
           JSON.parse(init.body).tool_name === 'mcp.tools.list';
         const response = await fetchNative(input, init);
         if (isList) {
-          await (window as Window & { waitForToolDelivery: () => Promise<void> }).waitForToolDelivery();
+          await (window as typeof window & { waitForToolDelivery: () => Promise<void> }).waitForToolDelivery();
         }
         return response;
       };
