@@ -1233,6 +1233,7 @@ class VNAssetGenerationWorker:
         try:
             importer = VNPackImporter(
                 repo=self.repo,
+                item_limit=self.item_limit,
                 owner_user_id=user_id,
                 save_vn_asset_image=self.save_vn_asset_image,
                 unregister_generated_file=self.unregister_generated_file,
