@@ -70,7 +70,15 @@ const useMessageOptionState = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, defaultValue?: string) => defaultValue || key
+    t: (
+      key: string,
+      fallback?: string | ({ defaultValue?: string } & Record<string, unknown>),
+      values?: Record<string, unknown>
+    ) => {
+      const template = typeof fallback === "string" ? fallback : fallback?.defaultValue ?? key
+      const args = typeof fallback === "string" ? values : fallback
+      return template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(args?.[name] ?? match))
+    }
   })
 }))
 
@@ -141,6 +149,37 @@ it("pauses automatic scrolling when the reader navigates the Chat transcript wit
   expect(lastTurn).toHaveTextContent("Assistant response for search highlighting")
   expect(lastTurn).toHaveFocus()
   expect(pauseAutoScroll).toHaveBeenCalledOnce()
+})
+
+it("moves between Chat turns across a compaction summary without counting it as a turn", () => {
+  const clearCompaction = vi.fn()
+  render(<PlaygroundChat
+    compactionBoundary={{
+      boundaryMessageId: "m-user",
+      archivedCount: 1,
+      summaryText: "Earlier conversation summary"
+    }}
+    onClearCompactionBoundary={clearCompaction}
+  />)
+
+  const log = screen.getByRole("log", { name: "Chat messages" })
+  const groups = within(log).getAllByRole("group")
+  const first = groups[0]
+  const last = groups.at(-1)!
+  log.focus()
+  fireEvent.keyDown(log, { altKey: true, key: "ArrowDown" })
+  expect(first).toHaveFocus()
+  fireEvent.keyDown(first, { altKey: true, key: "ArrowDown" })
+  expect(last).toHaveFocus()
+  expect(last).toHaveAccessibleName("Chat item 2 of 2")
+  fireEvent.keyDown(last, { altKey: true, key: "ArrowUp" })
+  expect(first).toHaveFocus()
+
+  const summary = within(log).getByRole("region", { name: "Conversation compaction boundary" })
+  fireEvent.click(within(summary).getByRole("button", { name: /earlier turns compacted/ }))
+  expect(within(summary).getByText("Earlier conversation summary")).toBeInTheDocument()
+  fireEvent.click(within(summary).getByRole("button", { name: "Clear" }))
+  expect(clearCompaction).toHaveBeenCalledOnce()
 })
 
 describe("PlaygroundChat search integration", () => {

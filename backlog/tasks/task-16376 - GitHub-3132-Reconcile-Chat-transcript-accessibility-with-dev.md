@@ -33,6 +33,7 @@ ADR required: no. This reconciles existing Chat navigation, editing and error ha
 Resolved all three conflicts against dev 9c039f852a and verified that its successor 5dc32728de adds no frontend changes. Kept user-bubble edit gating, transcript headings, the compaction summary and dev provider guidance alongside the draft scope-change copy.
 All 391 focused tests passed in 18 files. Two new regressions failed before correction and passed afterward. Chromium exercised native keyboard moves across the summary and legacy Compare row using production components. Scoped ESLint, copy lint and git diff --check passed. TypeScript reproduced the 32 dev diagnostics. There is no Python in the resulting PR diff.
 Rebased #3994 onto dd0e3bb636. Renumbered from TASK-16157 because dev uses that ID for another task. The rebase matched the clean integration tree, including prior conflict resolutions. Verified all 283 tests in the 10 changed suites with one React instance, and scoped ESLint across 32 UI files. No Python code changed.
+Rebased #3994 with the saved Chat files display. The turn heading precedes the attachment list and the user bubble retains its disabled reasons and saved originals. Restored the original merge resolution for visible-turn keyboard navigation and Compare results. The ten changed suites and the saved-files suite passed all 291 tests. Scoped ESLint passed across 32 UI files.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
