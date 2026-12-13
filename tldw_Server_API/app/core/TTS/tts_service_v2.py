@@ -63,6 +63,7 @@ from .circuit_breaker import (
     build_qwen_runtime_breaker_key,
     get_circuit_manager,
 )
+from .kokoro_starter_mixes import resolve_mix_voice
 from .realtime_session import (
     BufferedRealtimeSession,
     RealtimeSessionConfig,
@@ -599,6 +600,8 @@ class TTSServiceV2:
         adapter: Optional[TTSAdapter] = None
         try:
             self._apply_token_defaults(tts_request)
+            if isinstance(tts_request.voice, str) and tts_request.voice.startswith("mix:"):
+                tts_request.voice = await resolve_mix_voice(tts_request.voice, user_id)
             # Run a generic validation pass first so provider-specific requirements
             # can be satisfied by stored custom voice enrichment before the final check.
             validate_tts_request(

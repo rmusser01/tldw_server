@@ -1541,7 +1541,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(mockSetServerChatId).toHaveBeenCalledWith("server-chat-b")
   })
 
-  it("renders full diagnostics link to a valid chat route", () => {
+  it("excludes roleplay lorebook diagnostics link from Research Chat (ADR-145)", () => {
     messageOptionState.messages = [
       {
         id: "m1",
@@ -1554,17 +1554,11 @@ describe("ChatPane Stage 1 reliability and controls", () => {
 
     renderChatPane()
 
-    fireEvent.click(screen.getByRole("button", { name: "Lorebook Activity" }))
-    const link = screen.getByRole("link", {
-      name: "Open full lorebook diagnostics"
-    })
-    const href = link.getAttribute("href")
-    expect(href).toBeTruthy()
-
-    const parsed = new URL(String(href), "https://example.local")
-    expect(parsed.pathname).toBe(CHAT_PATH)
-    expect(parsed.searchParams.get("focus")).toBe(LOREBOOK_DEBUG_FOCUS)
-    expect(parsed.searchParams.get("from")).toBe("research-workspace")
+    expect(
+      screen.queryByRole("link", {
+        name: "Open full lorebook diagnostics"
+      })
+    ).not.toBeInTheDocument()
   })
 
   it.each([true, false])(
