@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Ada
 from tldw_Server_API.app.core.TTS.adapters.qwen3_runtime_remote import RemoteQwenRuntime
 from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
 from tldw_Server_API.app.core.TTS.tts_config import TTSConfig
-from tldw_Server_API.app.core.TTS.tts_exceptions import TTSValidationError
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSTextTooLongError, TTSValidationError
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -77,6 +77,18 @@ async def test_global_and_resolved_limits_stop_synthesis(provider, text, speed, 
     with pytest.raises(TTSValidationError):
         await factory.speak(text, speed)
     assert not factory.calls
+
+
+async def test_global_limit_precedes_saved_mix_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject overlong text before fetching an account's stored voice recipe."""
+    async def unexpected_lookup(voice: str, user_id: int | None) -> str:
+        pytest.fail("A globally oversized input must not load a voice mix")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.TTS.tts_service_v2.resolve_mix_voice", unexpected_lookup)
+    service = TTSServiceV2(factory=SpeechFactory("kokoro", {"max_text_length": 4}))
+    request = OpenAISpeechRequest(input="Hello", model="kokoro", voice="mix:saved", stream=False)
+    with pytest.raises(TTSTextTooLongError):
+        _ = [part async for part in service.generate_speech(request, user_id=1, fallback=False)]
 
 
 async def test_empty_text_stops_before_adapter_lookup():
