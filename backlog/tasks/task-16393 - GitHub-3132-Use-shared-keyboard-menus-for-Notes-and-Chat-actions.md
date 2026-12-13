@@ -1,5 +1,5 @@
 ---
-id: TASK-16153
+id: TASK-16393
 title: 'GitHub #3132: Use shared keyboard menus for Notes and Chat actions'
 status: Done
 labels:
@@ -31,6 +31,7 @@ N24 standardizes accessible menus in Notes and Chat. The Notes editor More actio
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 The existing N24 MenuButton contract governs these consumers. The change uses the current shared primitive and adds no durable architecture decision.
 All 63 tests in seven suites passed in the final serial run. Both regression cases reproduced missing initial menu focus on dev. Chromium verified native Enter, Escape, focus return, and pointer selection with both production components at 390 px. The full Notes WebUI page build timed out and the focused browser fixture exercised the production components. Scoped ESLint matched the two existing NotesEditorHeader warnings. The 32 shared UI TypeScript diagnostics match clean dev. Bandit applies to Python and this diff changes TypeScript and Backlog Markdown.
+Rebased #4444 onto fefbdfe348. Renumbered from TASK-16153 because dev uses that ID for another task. New ID TASK-16393. Reviewed shared controls for the Notes editor and Chat conversation menu. 10 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
