@@ -42,7 +42,11 @@ from tldw_Server_API.app.core.Evaluations.webhook_security import (
     WebhookPermissionManager,
     webhook_validator,
 )
-from tldw_Server_API.app.core.Evaluations.webhook_transport import send_webhook_request
+from tldw_Server_API.app.core.Evaluations.webhook_transport import (
+    WebhookCertificateError,
+    WebhookDestinationRejected,
+    send_webhook_request,
+)
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
 
 _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS = (
@@ -631,7 +635,7 @@ class WebhookManager:
                 response_body = response.text
                 if not response.acknowledged:
                     error = f"status={status_code}"
-            except EgressPolicyError:
+            except (EgressPolicyError, WebhookDestinationRejected):
                 error = "Webhook destination rejected"
                 final_attempt = True
             except (HTTPError, NetworkError, RetryExhaustedError, *_WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS) as exc:
@@ -883,6 +887,8 @@ class WebhookManager:
                 "response_time_ms": int((asyncio.get_running_loop().time() - started) * 1000),
                 "response_body": response.text,
             }
+        except WebhookCertificateError:
+            return {"success": False, "error": "Webhook TLS certificate verification failed"}
         except asyncio.TimeoutError:
             return {
                 "success": False,

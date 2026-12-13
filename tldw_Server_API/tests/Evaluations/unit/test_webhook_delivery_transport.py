@@ -88,7 +88,7 @@ def receiver(monkeypatch):
 @pytest.fixture
 async def manager(tmp_path, receiver):
     service = WebhookManager(str(tmp_path / "webhooks.db"))
-    await service.register_webhook("owner", URL, [EVENT], retry_count=1, skip_validation=True)
+    await service.register_webhook("owner", URL, [EVENT], retry_count=0, skip_validation=True)
     return service
 
 
@@ -196,7 +196,7 @@ async def test_empty_acknowledgement_closes_response(manager, receiver):
 @pytest.mark.asyncio
 async def test_fanout_yields_to_loop_and_dns_cancellation_stops_delivery(manager, receiver):
     await manager.register_webhook(
-        "owner", "https://second.example.com/notify", [EVENT], retry_count=1, skip_validation=True
+        "owner", "https://second.example.com/notify", [EVENT], retry_count=0, skip_validation=True
     )
     receiver.delay = 0.1
     send = asyncio.create_task(manager.send_webhook("owner", EVENT, "evaluation", {}))
@@ -236,7 +236,7 @@ async def test_redirect_retries_use_the_same_checked_target(manager, receiver):
     await manager.register_webhook("owner", URL, [EVENT], retry_count=2, skip_validation=True)
     await manager.send_webhook("owner", EVENT, "evaluation", {})
     assert len(receiver.lookups) == 1
-    assert [request.url.path for request in receiver.requests] == ["/notify", "/notify"]
+    assert [request.url.path for request in receiver.requests] == ["/notify"] * 3
     assert len({request.headers["X-Webhook-Delivery"] for request in receiver.requests}) == 1
     (record,) = await manager.get_webhook_status("owner")
     assert record["statistics"]["failed_deliveries"] == 1

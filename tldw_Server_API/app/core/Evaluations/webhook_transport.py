@@ -8,9 +8,18 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
+from loguru import logger
 
 from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
+
+
+class WebhookCertificateError(ConnectionError):
+    """TLS verification failed before the receiver returned a response."""
+
+
+class WebhookDestinationRejected(ConnectionError):
+    """The configured outbound policy refused this operation permanently."""
 
 
 @dataclass(frozen=True)
@@ -68,6 +77,7 @@ async def send_webhook_request(
     """Stream one attempt using the shared HTTP client's pinned Host and TLS identity."""
     if not target.addresses:
         raise ValueError("Webhook hostname could not be resolved")
+    result: WebhookResponse | None = None
     deadline = time.monotonic() + timeout
     try:
         async with asyncio.timeout(timeout):
@@ -93,16 +103,23 @@ async def send_webhook_request(
                     timeout=timeout,
                     accepted_resolved_ips=target.addresses,
                 ) as (response, _):
-                    return WebhookResponse(
-                        response.status_code,
-                        await _preview(response, preview_limit),
-                        response.headers.get("location", "")[:200],
-                    )
-    except (httpx.TimeoutException, TimeoutError) as exc:
-        raise TimeoutError("Webhook request timed out") from exc
-    except (httpx.ConnectError, ssl.SSLError) as exc:
-        if isinstance(exc, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in str(exc).upper():
-            raise ConnectionError("Webhook TLS certificate verification failed") from exc
-        raise ConnectionError("Webhook connection failed") from exc
-    except (httpx.HTTPError, EgressPolicyError, NetworkError) as exc:
+                    # A reply is authoritative once headers arrive. Preview or
+                    # cleanup failures must not cause another acknowledged POST.
+                    status = response.status_code
+                    location = response.headers.get("location", "")[:200]
+                    result = WebhookResponse(status, "", location)
+                    result = WebhookResponse(status, await _preview(response, preview_limit), location)
+                    return result
+    except (httpx.HTTPError, OSError, RuntimeError, EgressPolicyError, NetworkError) as exc:
+        if result is not None:
+            logger.warning("Webhook response received but preview or cleanup failed")
+            return result
+        if isinstance(exc, EgressPolicyError):
+            raise WebhookDestinationRejected("Webhook destination rejected") from exc
+        if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+            raise TimeoutError("Webhook request timed out") from exc
+        if isinstance(exc, (httpx.ConnectError, ssl.SSLError)):
+            if isinstance(exc, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in str(exc).upper():
+                raise WebhookCertificateError("Webhook TLS certificate verification failed") from exc
+            raise ConnectionError("Webhook connection failed") from exc
         raise ConnectionError("Webhook request failed") from exc
