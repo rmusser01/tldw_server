@@ -314,3 +314,38 @@ async def test_blank_optional_strings_normalized_to_none() -> None:
     assert result["ok"] is True  # nosec B101
     assert backend.calls[0]["content_country"] is None  # nosec B101
     assert backend.calls[0]["safesearch"] is None  # nosec B101
+
+
+async def test_deepseek_engine_exposed_and_rejects_overlong_query() -> None:
+    backend = _FakeBackend(_ok_payload(engine="deepseek", query="deepseek api"))
+    module = _module(backend)
+
+    tools = await module.get_tools()
+    assert "deepseek" in tools[0]["inputSchema"]["properties"]["engine"]["enum"]  # nosec B101
+
+    ok = await module.execute_tool("web.search", {"query": "deepseek api", "engine": "deepseek"})
+    assert ok["ok"] is True  # nosec B101
+    assert ok["engine"] == "deepseek"  # nosec B101
+
+    too_long = await module.execute_tool(
+        "web.search",
+        {"query": "a" * 120, "engine": "deepseek", "site_whitelist": ["example.com"]},
+    )
+    assert too_long["ok"] is False  # nosec B101
+    assert too_long["reason_code"] == "invalid_arguments"  # nosec B101
+    assert len(backend.calls) == 1  # nosec B101
+
+
+async def test_deepseek_backend_validation_error_maps_to_invalid_arguments() -> None:
+    backend = _FakeBackend(
+        {
+            "results": [],
+            "processing_error": "DeepSeek search query exceeds the 128-character limit",
+            "error_type": "validation_error",
+        }
+    )
+    module = _module(backend)
+
+    result = await module.execute_tool("web.search", {"query": "deepseek api", "engine": "deepseek"})
+    assert result["ok"] is False  # nosec B101
+    assert result["reason_code"] == "invalid_arguments"  # nosec B101

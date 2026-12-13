@@ -181,6 +181,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
 | [ADR-152](152-research-citation-bound-claims-verification.md) | Proposed | Verify research claims against their cited owned passages through Claims, preserving coverage and portable findings separately from generation and reviewer decisions. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
+| [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

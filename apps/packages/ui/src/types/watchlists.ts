@@ -106,6 +106,11 @@ export interface WatchlistSourceUpdate {
   group_ids?: number[]
 }
 
+export interface WatchlistSourceWriteResult {
+  was_created?: boolean | null
+  was_attached?: boolean | null
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Group Types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1234,7 +1239,7 @@ export interface SourcesCheckNowResponse {
   failed: number
 }
 
-export interface SourcesBulkCreateItem {
+export interface SourcesBulkCreateItem extends WatchlistSourceWriteResult {
   name?: string | null
   url: string
   id?: number | null
@@ -1260,6 +1265,9 @@ export interface SourcesImportItem {
 export interface SourcesImportResponse {
   items: SourcesImportItem[]
   total: number
+  created: number
+  skipped: number
+  errors: number
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
