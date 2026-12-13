@@ -8314,6 +8314,7 @@ class JobManager:
             completion_token=completion_token,
             expected_uuid=expected_uuid,
             enforce=enforce,
+            require_live_lease=require_live_lease,
         )
 
     def _complete_job(
@@ -8327,6 +8328,7 @@ class JobManager:
         expected_uuid: str | None = None,
         enforce: bool | None = None,
         successor: AudioStageSuccessor | None = None,
+        require_live_lease: bool = False,
     ) -> bool:
         # Strong exactly-once finalize (optional): require a completion_token when enabled
         if (
