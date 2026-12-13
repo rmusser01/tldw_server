@@ -9546,16 +9546,29 @@ class SyncDatabase:
         keys = [(domain, version) for domain, allowed in versions.items() for version in allowed]
         if not keys:
             return {}
+        # Match unpublished_research_step before filtering to selected heads. Even
+        # an unselected pending step would advance the published cursor range.
+        if self.backend_type == BackendType.POSTGRESQL:
+            placement = """CAST(CAST(e.routing_metadata_json AS json) -> '_research_note_placement_v1' AS text) = 'true'
+                AND CAST(e.routing_metadata_json AS json) ->> 'source' IN ('notes-api', 'research-workspace-note-edit')"""
+        else:
+            placement = """json_type(e.routing_metadata_json, '$._research_note_placement_v1') = 'true'
+                AND json_extract(e.routing_metadata_json, '$.source') IN ('notes-api', 'research-workspace-note-edit')"""
         sql = f"""
             WITH allowed(domain, version) AS ({self._restore_key_pairs_sql()})
             SELECT e.domain, MIN(e.server_sequence) AS first_cursor, MAX(e.server_sequence) AS last_cursor,
-                   COUNT(*) AS n, SUM(COALESCE(e.payload_size_bytes, 0)) AS payload_bytes
+                   COUNT(*) AS n, SUM(COALESCE(e.payload_size_bytes, 0)) AS payload_bytes,
+                   MAX(CASE WHEN e.device_id = 'server-origin' AND e.mutation_group_id IS NOT NULL
+                             AND e.apply_status NOT IN ('applied', 'superseded')
+                             AND {placement} THEN 1 ELSE 0 END) AS placement_pending
               FROM sync_envelopes e JOIN allowed a
                 ON a.domain=e.domain AND CAST(a.version AS INTEGER)=e.adapter_version
              WHERE e.dataset_id=? AND e.status='accepted' AND e.server_sequence>0
              GROUP BY e.domain
-        """  # nosec B608 - fixed native JSON-table expression, all data is bound.
+        """  # nosec B608 - fixed native JSON expressions, all data is bound.
         rows = self.execute(sql, (json.dumps(keys), dataset_id), connection=connection).rows
+        if any(row["placement_pending"] for row in rows):
+            raise SyncStoreError("research_note_placement_pending")
         return {
             row["domain"]: SyncRestoreCandidateRange(
                 int(row["first_cursor"]), int(row["last_cursor"]), int(row["n"]), int(row["payload_bytes"]),

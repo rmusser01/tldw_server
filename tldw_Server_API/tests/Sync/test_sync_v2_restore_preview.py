@@ -826,6 +826,48 @@ def test_notes_link_restore_uses_later_restored_note_as_identity_provider() -> N
     assert ordered.index(target) < ordered.index(link)
 
 
+@pytest.mark.parametrize("source", ["notes-api", "research-workspace-note-edit"])
+def test_restore_preview_rejects_unpublished_research_steps(
+    sync_service: SyncV2Service, source: str,
+) -> None:
+    """A selective preview must not publish a range containing a pending note."""
+    sync_service.store.insert_envelopes_atomic(
+        _organization_group(
+            "pending-research",
+            _note_envelope(
+                device_id="server-origin",
+                apply_status="pending",
+                routing_metadata={"source": source, "_research_note_placement_v1": True},
+            ),
+        )
+    )
+    with pytest.raises(SyncStoreError, match="research_note_placement_pending"):
+        sync_service.restore_preview(
+            user_id="user-1", dataset_ids=["dataset-1"], local_inventory=[], selected_object_ids=["other"],
+        )
+
+
+@pytest.mark.parametrize("status, marker", [("applied", True), ("superseded", True), ("pending", "true")])
+def test_restore_preview_only_blocks_pending_research_placements(
+    sync_service: SyncV2Service, status: str, marker: bool | str,
+) -> None:
+    """Published steps and unmarked rows still contribute to the selected range."""
+    sync_service.store.insert_envelopes_atomic(
+        _organization_group(
+            "finished-research",
+            _note_envelope(
+                device_id="server-origin",
+                apply_status=status,
+                routing_metadata={"source": "notes-api", "_research_note_placement_v1": marker},
+            ),
+        )
+    )
+    preview = sync_service.restore_preview(
+        user_id="user-1", dataset_ids=["dataset-1"], local_inventory=[], selected_object_ids=["other"],
+    )
+    assert preview.datasets[0].latest_cursors["notes.note"] == 1
+
+
 def test_restore_preview_empty_inventory_returns_safe_applies_ranges_counts_and_key_status(
     sync_service: SyncV2Service,
 ) -> None:
