@@ -190,6 +190,30 @@ def test_migrated_media_passes_actual_startup_validation_as_nonowner(migrated_ru
     assert flags and not any(flags.values())  # nosec B101
 
 
+def test_missing_chat_metadata_requires_owner_repair(migrated_runtime):
+    """The runtime must decline a missing table, then reopen after owner repair and grants."""
+    f = migrated_runtime
+    with f.admin.transaction() as conn:
+        conn.execute("DROP TABLE message_metadata")
+    with pytest.raises(CharactersRAGDBError, match="schema-owner"):
+        CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    assert not f.admin.table_exists("message_metadata")  # nosec B101 - verify no runtime DDL
+
+    owner = DatabaseBackendFactory.create_backend(f.owner.config)
+    try:
+        repaired = CharactersRAGDB(":memory:", client_id="101", backend=owner)
+        repaired.close_all_connections()
+    finally:
+        owner.get_pool().close_all()
+    with f.admin.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT ON message_metadata TO {}").format(sql.Identifier(f.role)))
+    reopened = CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
+    try:
+        assert reopened.get_message_metadata("missing") is None  # nosec B101
+    finally:
+        reopened.close_all_connections()
+
+
 def test_migrated_chacha_supports_nonowner_runtime_as_connected_control(migrated_runtime):
     """The same role can use the existing catalog-verified ChaCha path."""
     f = migrated_runtime
