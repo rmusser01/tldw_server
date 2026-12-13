@@ -2121,7 +2121,11 @@ def save_chat_knowledge(
 async def list_chat_conversations(
     query: str | None = Query(
         None,
-        description="Search term, matched against the fields named by search_in (the title by default)",
+        description=(
+            "Search term, matched against the fields named by search_in (the title by default). Plain text "
+            "matches every word in any order and form, the last word as a prefix while it is being typed, "
+            "and quoted text exactly. FTS syntax (OR, AND, NOT, NEAR, title:word, word*) keeps its meaning."
+        ),
     ),
     search_in: str | None = Query(
         None,

@@ -181,7 +181,7 @@ def test_literal_retry_failure_is_propagated_without_further_retries(db: Charact
 
     monkeypatch.setattr(db, "execute_query", fail_after_parse_error)
     with pytest.raises(CharactersRAGDBError, match="literal read failed"):
-        _ids(db, "cedar-maple", paged=paged)
+        _ids(db, "cedar -maple", paged=paged)  # FTS5 rejects the NOT operator here
     assert len(attempts) == 2
 
 

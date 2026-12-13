@@ -18,6 +18,12 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
     UniqueConstraintError,
 )
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+    note_search_phrases,
+    postgres_search_tsquery,
+    sqlite_note_search_match,
+    uses_search_operators,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets import (
     build_match_snippet,
     extract_search_terms,
@@ -2290,7 +2296,7 @@ class ConversationStore:
             return (-(row.get("bm25_norm") or 0), recency_key, row.get("id") or "")
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(title_query, "postgresql")
+            tsquery = postgres_search_tsquery(title_query)
             if not tsquery:
                 logger.debug("Conversation title query normalized to empty tsquery for input '{}'", title_query)
                 return []
@@ -2330,7 +2336,10 @@ class ConversationStore:
             rows.sort(key=_title_search_sort_key)
             return rows[offset: offset + limit]
 
-        sqlite_fts_query = FTSQueryTranslator.normalize_query(title_query, "sqlite")
+        if uses_search_operators(title_query):
+            sqlite_fts_query = FTSQueryTranslator.normalize_query(title_query, "sqlite")
+        else:  # Plain text by the search box rules; no words means no query.
+            sqlite_fts_query = sqlite_note_search_match(title_query) if note_search_phrases(title_query)[0] else ""
         if not sqlite_fts_query:
             logger.debug(
                 "Conversation title query normalized to empty sqlite FTS query for input '{}'",
@@ -2534,13 +2543,20 @@ class ConversationStore:
             )  # noqa: TRY003
         return tuple(field for field in _CONVERSATION_SEARCH_FIELDS if field in normalized)
 
+    @staticmethod
+    def _sqlite_match(query: str) -> str:
+        """Plain text by the search box rules; text with FTS operators as written (rejected syntax retries as a literal)."""
+        return query if uses_search_operators(query) else sqlite_note_search_match(query)
+
     def _resolve_sqlite_fts_match_query(self, fts_table: str, query: str) -> str:
-        """Return ``query`` when ``fts_table`` accepts it as MATCH syntax, else its literal phrase.
+        """Return plain text by the search box rules; FTS syntax when ``fts_table`` accepts it, else its literal phrase.
 
         The title and message indexes are checked separately because a column
         filter such as ``title:word`` is valid for one and a parse error for the
         other. The probe reads at most one row and never writes to the index.
         """
+        if not uses_search_operators(query):
+            return sqlite_note_search_match(query)
         probe = f"SELECT 1 FROM {fts_table} WHERE {fts_table} MATCH ? LIMIT 1"  # nosec B608 - fixed table names
         try:
             self._ctx.get_connection().execute(probe, (query,)).fetchone()
@@ -2574,7 +2590,7 @@ class ConversationStore:
         owner_clause = " AND mc.client_id = ?" if client_filter is not None else ""
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(query, "postgresql")
+            tsquery = postgres_search_tsquery(query)
             if not tsquery:
                 return None
             if "title" in fields:
@@ -2730,7 +2746,7 @@ class ConversationStore:
                     base_query += f" AND {text_clause}"
                     params.extend(text_params)
                 else:
-                    tsquery = FTSQueryTranslator.normalize_query(safe_query, "postgresql")
+                    tsquery = postgres_search_tsquery(safe_query)
                     if not tsquery:
                         return []
                     base_query = (
@@ -2782,7 +2798,7 @@ class ConversationStore:
                 base_query = f"SELECT {select_columns}, 0.0 AS bm25_raw FROM conversations c WHERE 1 = 1"  # nosec B608 - projection is internal-only (no user input reaches it)
             else:
                 filters.append("conversations_fts MATCH ?")
-                params.append(safe_query)
+                params.append(self._sqlite_match(safe_query))
                 base_query = (
                     f"SELECT {select_columns}, (bm25(conversations_fts) * -1) AS bm25_raw "  # nosec B608 - projection is internal-only (no user input reaches it)
                     "FROM conversations_fts JOIN conversations c ON conversations_fts.rowid = c.rowid "
@@ -2930,7 +2946,7 @@ class ConversationStore:
                     base_params.extend(text_params)
                     count_params.extend(text_params)
                 else:
-                    tsquery = FTSQueryTranslator.normalize_query(safe_query, "postgresql")
+                    tsquery = postgres_search_tsquery(safe_query)
                     if not tsquery:
                         return [], 0, 0.0
                     bm25_expr = "ts_rank(c.conversations_fts_tsv, to_tsquery('english', ?))"
@@ -2988,8 +3004,8 @@ class ConversationStore:
                 else:
                     bm25_expr = "(bm25(conversations_fts) * -1)"
                     where_clauses.append("conversations_fts MATCH ?")
-                    base_params.append(safe_query)
-                    count_params.append(safe_query)
+                    base_params.append(self._sqlite_match(safe_query))
+                    count_params.append(base_params[-1])
 
             extra_filters, extra_params = self._build_conversation_search_filters(
                 alias="c",

@@ -15,7 +15,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
-from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+    FTSQueryTranslator,
+    note_search_phrases,
+    postgres_search_tsquery,
+    sqlite_note_search_match,
+    uses_search_operators,
+)
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
@@ -1557,7 +1563,10 @@ class FlashcardStore:
         return "", (), False
 
     @staticmethod
-    def _normalize_flashcard_sqlite_query(q: str) -> str:
+    def _flashcard_sqlite_match(q: str) -> str:
+        """Plain text by the search box rules; text with FTS operators (``front:word``, ``-word``) as FTS syntax."""
+        if not uses_search_operators(q):
+            return sqlite_note_search_match(q) if note_search_phrases(q)[0] else ""  # no words: no query
         return FTSQueryTranslator.normalize_query(
             q,
             'sqlite',
@@ -1628,7 +1637,7 @@ class FlashcardStore:
         fts_filter = ""
         if q:
             if self._ctx.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(q, 'postgresql')
+                tsquery = postgres_search_tsquery(q)
                 if not tsquery:
                     logger.debug("Flashcard query normalized to empty tsquery for input '{}'", q)
                     return None
@@ -1636,7 +1645,7 @@ class FlashcardStore:
                 params.append(tsquery)
             else:
                 # Normalize query for SQLite FTS5 (quotes/operators)
-                norm_q = self._normalize_flashcard_sqlite_query(q)
+                norm_q = self._flashcard_sqlite_match(q)
                 if not norm_q:
                     logger.debug("Flashcard query normalized to empty sqlite tsquery for input '{}'", q)
                     return None
@@ -1790,13 +1799,13 @@ class FlashcardStore:
         fts_filter = ""
         if q:
             if self._ctx.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(q, 'postgresql')
+                tsquery = postgres_search_tsquery(q)
                 if not tsquery:
                     return 0
                 fts_filter = "AND f.flashcards_fts_tsv @@ to_tsquery('english', ?)"
                 params.append(tsquery)
             else:
-                norm_q = self._normalize_flashcard_sqlite_query(q)
+                norm_q = self._flashcard_sqlite_match(q)
                 if not norm_q:
                     return 0
                 fts_filter = "AND f.rowid IN (SELECT rowid FROM flashcards_fts WHERE flashcards_fts MATCH ?)"

@@ -3090,10 +3090,28 @@ def _ensure_character_cards_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -
         raise SchemaError(f"Failed ensuring character_cards FTS triggers: {exc}") from exc  # noqa: TRY003
 
 
+def _fts_table_stems(conn: sqlite3.Connection, table: str) -> bool:
+    """Whether the FTS5 ``table`` exists and uses the porter (stemming) tokenizer."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+    return row is not None and "porter" in str(row[0]).lower()
+
+
 def _ensure_messages_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Normalize message triggers so only indexed live rows relinquish FTS terms."""
+    """Normalize message triggers so only indexed live rows relinquish FTS terms.
+
+        An index from before stemming is recreated and refilled from live
+        messages only, as the triggers keep it, in the same transaction.
+        """
     try:
         with TransactionContextManager(ctx.db):
+            if not _fts_table_stems(conn, "messages_fts"):
+                logger.info("Rebuilding messages_fts to the current definition (stemmed chat search).")
+                conn.execute("DROP TABLE IF EXISTS messages_fts")
+                conn.execute(
+                    "CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', "
+                    "content_rowid='rowid', tokenize='porter unicode61')"
+                )
+                conn.execute("INSERT INTO messages_fts(rowid,content) SELECT rowid,content FROM messages WHERE deleted = 0")
             conn.execute("DROP TRIGGER IF EXISTS messages_ai")
             conn.execute("DROP TRIGGER IF EXISTS messages_au")
             conn.execute("DROP TRIGGER IF EXISTS messages_ad")
@@ -3126,13 +3144,17 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
         """
 
     try:
+        if not _fts_table_stems(conn, "conversations_fts"):
+            # Refilled by _rebuild_conversations_fts_sqlite, which runs on every open right after this.
+            conn.execute("DROP TABLE IF EXISTS conversations_fts")
         conn.executescript(
             """
                 CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
                 USING fts5(
                   title,
                   content='conversations',
-                  content_rowid='rowid'
+                  content_rowid='rowid',
+                  tokenize='porter unicode61'
                 );
 
                 DROP TRIGGER IF EXISTS conversations_ai;
@@ -3969,7 +3991,8 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
                 USING fts5(
                   front_search, back_search, notes_search,
                   content='flashcards',
-                  content_rowid='id'
+                  content_rowid='id',
+                  tokenize='porter unicode61'
                 );
 
                 CREATE TRIGGER flashcards_ai
