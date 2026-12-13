@@ -39,7 +39,8 @@ import {
   getPromptById,
   updateLastUsedModel,
   updateLastUsedPrompt,
-  updateChatHistoryCreatedAt
+  updateChatHistoryCreatedAt,
+  copyChatToolState
 } from "@/db/dexie/helpers"
 import {
   linkServerChatMirror,
@@ -5465,6 +5466,15 @@ export const useChatActions = ({
         signal: owner.scopeInvalidatedSignal,
         validate_lease: isCurrent
       })
+      if (!isCurrent()) return null
+      // The branch starts with its source chat's values (best effort: it still opens with defaults).
+      if (draft.historyId && draft.historyId !== "temp") {
+        try {
+          await copyChatToolState(draft.historyId, branchHistoryId)
+        } catch (error) {
+          console.warn("Chat tool state was not copied to the branch", error)
+        }
+      }
       if (!isCurrent()) return null
       // Only this synchronous route receiver may acknowledge its own restore cancellation.
       let routeReceiptOpen = true

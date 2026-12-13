@@ -401,6 +401,8 @@ vi.mock("@/db/dexie/helpers", () => ({
   getRecentChatFromWebUI: vi.fn(async () => null),
 }));
 
+// Per-chat tool state has its own tests; these mocked stores don't subscribe.
+vi.mock("@/hooks/chat/useChatToolState", () => ({ useChatToolState: () => undefined }))
 vi.mock("@/store/model", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/store/model")>();
   const useSettings = Object.assign(
@@ -1055,9 +1057,9 @@ describe("Playground cockpit controls", () => {
       await screen.findByTestId("playground-cockpit-left-rail"),
     ).getByTestId("playground-context-rail");
     expect(within(contextRail).getByText("Web search")).toBeInTheDocument();
-    // Web search stays on across messages, so the rail must not say "next message".
+    // Web search stays on for the chat, so the rail must not say "next message".
     expect(
-      within(contextRail).getByText("On until you turn it off."),
+      within(contextRail).getByText("On for this chat."),
     ).toBeInTheDocument();
     expect(
       within(contextRail).getByRole("button", { name: "Disable web search" }),

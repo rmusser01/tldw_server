@@ -20,7 +20,8 @@ import {
 import {
   formatToChatHistory,
   formatToMessage,
-  updateMessageById
+  updateMessageById,
+  copyChatToolState
 } from "@/db/dexie/helpers"
 import type { HistoryEditAndSendBoundary } from "@/types/chat-modes"
 import { loadHistoryTurnRecoveries } from "@/db/dexie/history-selection"
@@ -934,6 +935,13 @@ export const createBranchMessage =
           })
         return result
       }
+      // The fork starts with its source chat's values; useChatToolState applies them when it opens.
+      // Best effort: a fork without them still opens, with defaults.
+      try {
+        await copyChatToolState(request.input.selection.conversation_id, result.child_id)
+      } catch (error) {
+        console.warn("Chat tool state was not copied to the fork", error)
+      }
       await controller.loadConversation(
         { historyId: result.child_id, isCurrent: acceptDraft.isCurrent },
         undefined,
@@ -954,10 +962,6 @@ export const createBranchMessage =
           options.setHistory(formatToChatHistory(local.messages))
           options.setMessages(formatToMessage(local.messages))
           options.setContext?.(local.files?.files ?? [])
-          options.setSelectedSystemPrompt?.("")
-          options.setSystemPrompt?.(
-            local.history.last_used_prompt?.prompt_content ?? ""
-          )
           options.setHistoryId(result.child_id)
           options.onOpened?.(result.child_id)
         }

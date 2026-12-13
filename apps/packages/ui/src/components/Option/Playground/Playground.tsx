@@ -146,6 +146,7 @@ import {
 import { usePlaygroundDropTarget } from "./hooks/usePlaygroundDropTarget";
 import { useTranslation } from "react-i18next";
 import { useStoreMessageOption, type Message } from "@/store/option";
+import { useChatToolState } from "@/hooks/chat/useChatToolState";
 import { useArtifactsStore } from "@/store/artifacts";
 import { DEGRADED_STATE_LABEL, READY_STATE_LABEL } from "@/design-system";
 import { useSetting } from "@/hooks/useSetting";
@@ -729,6 +730,8 @@ const PlaygroundContent = () => {
     setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS);
     return () => setChatLevelKeys([]);
   }, [setChatLevelKeys]);
+  // The one owner of each chat's web search, model tools, instructions and style.
+  useChatToolState();
   const [selectedSystemPromptRecord, setSelectedSystemPromptRecord] =
     React.useState<{ id?: string; title?: string; name?: string } | null>(null);
   const [selectedSystemPromptStatus, setSelectedSystemPromptStatus] =
@@ -1923,22 +1926,6 @@ const PlaygroundContent = () => {
             setMessages(formatToMessage(recentChat.messages));
           }
 
-          const lastUsedPrompt = recentChat?.history?.last_used_prompt;
-          if (lastUsedPrompt) {
-            if (lastUsedPrompt.prompt_id) {
-              const prompt = await getPromptById(lastUsedPrompt.prompt_id);
-              if (!canPublish()) return;
-              if (prompt) {
-                setSelectedSystemPrompt(lastUsedPrompt.prompt_id);
-                if (!lastUsedPrompt.prompt_content?.trim()) {
-                  setSystemPrompt(prompt.content);
-                }
-              }
-            }
-            if (lastUsedPrompt.prompt_content?.trim()) {
-              setSystemPrompt(lastUsedPrompt.prompt_content);
-            }
-          }
         }
       } finally {
         snapshot.release();
@@ -3337,7 +3324,7 @@ const PlaygroundContent = () => {
             detail: toText(
               t(
                 "playground:cockpit.webSearchPlanned",
-                "On until you turn it off.",
+                "On for this chat.",
               ),
             ),
             state: "active" as const,

@@ -1,0 +1,93 @@
+import React from "react"
+import { pageAssistDatabase } from "@/db/dexie/chat"
+import { getChatToolState, getPromptById, saveChatToolState } from "@/db/dexie/helpers"
+import { useStoreChatModelSettings } from "@/store/model"
+import { useStoreMessageOption } from "@/store/option"
+import {
+  applyChatToolValues,
+  captureChatToolValues,
+  CHAT_TOOL_MODEL_KEYS,
+  legacyChatToolValues,
+  newChatArrival
+} from "@/utils/chat-tool-state"
+
+const isSavedChat = (historyId: string | null): historyId is string =>
+  Boolean(historyId) && historyId !== "temp"
+
+const saveLiveValues = (historyId: string) =>
+  saveChatToolState({ history_id: historyId, ...captureChatToolValues(), updatedAt: Date.now() })
+
+const readLegacyValues = async (historyId: string) => {
+  const info = await pageAssistDatabase.getHistoryInfo(historyId).catch(() => undefined)
+  const lastUsed = info?.last_used_prompt ?? null
+  let libraryContent: string | null = null
+  if (lastUsed?.prompt_id && !lastUsed.prompt_content) {
+    libraryContent = (await getPromptById(lastUsed.prompt_id).catch(() => null))?.content ?? null
+  }
+  return legacyChatToolValues(lastUsed, libraryContent)
+}
+
+/**
+ * The one owner of each chat's web search, model tools, instructions and style in /chat.
+ * Mount once (Playground). It loads a chat's record when the chat opens and saves every change.
+ */
+export function useChatToolState(): void {
+  const historyId = useStoreMessageOption((state) => state.historyId)
+  // The chat whose record finished loading; saves go only there.
+  const loadedRef = React.useRef<string | null>(null)
+
+  React.useEffect(() => {
+    loadedRef.current = null
+    if (!isSavedChat(historyId)) return
+    // Decided now: the draft system's record says how this chat arrived.
+    const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
+    let cancelled = false
+    const stillHere = () => !cancelled && useStoreMessageOption.getState().historyId === historyId
+    void (async () => {
+      try {
+        const saved = await getChatToolState(historyId)
+        if (!stillHere()) return
+        if (saved) {
+          applyChatToolValues(saved)
+        } else if (arrival === "created") {
+          // A chat just made from the draft keeps the draft's values.
+          await saveLiveValues(historyId)
+        } else {
+          const legacy = await readLegacyValues(historyId)
+          if (!stillHere()) return
+          applyChatToolValues(legacy)
+          await saveChatToolState({ history_id: historyId, ...legacy, updatedAt: Date.now() })
+        }
+        if (stillHere()) loadedRef.current = historyId
+      } catch (error) {
+        console.warn("Chat tool state could not be loaded", error)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [historyId])
+
+  React.useEffect(() => {
+    const save = () => {
+      const id = loadedRef.current
+      if (!id || useStoreMessageOption.getState().historyId !== id) return
+      void saveLiveValues(id).catch((error) => console.warn("Chat tool state could not be saved", error))
+    }
+    const stopOption = useStoreMessageOption.subscribe((state, previous) => {
+      if (
+        state.webSearch !== previous.webSearch ||
+        state.toolChoice !== previous.toolChoice ||
+        state.selectedSystemPrompt !== previous.selectedSystemPrompt
+      )
+        save()
+    })
+    const stopModel = useStoreChatModelSettings.subscribe((state, previous) => {
+      if (CHAT_TOOL_MODEL_KEYS.some((key) => state[key] !== previous[key])) save()
+    })
+    return () => {
+      stopOption()
+      stopModel()
+    }
+  }, [])
+}

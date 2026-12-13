@@ -24,6 +24,7 @@ vi.mock('@/db/dexie/fork-operations', () => ({
   forkOperationResult: (record: any) => record.result,
 }));
 const edits = vi.hoisted(() => ({ update: vi.fn() }));
+const toolState = vi.hoisted(() => ({ copy: vi.fn(async () => {}) }));
 vi.mock('@/db/dexie/branch', () => ({
   prepareLocalFork: forks.prepare,
   commitLocalFork: forks.commit
@@ -33,7 +34,8 @@ vi.mock("@/db/dexie/helpers", () => ({
     rows.map((row) => ({ content: row.content })),
   formatToMessage: (rows: any[]) =>
     rows.map((row) => ({ id: row.id, message: row.content })),
-  updateMessageById: edits.update
+  updateMessageById: edits.update,
+  copyChatToolState: toolState.copy
 }))
 import {
   createBranchMessage,
@@ -99,8 +101,19 @@ describe("typed fork handler", () => {
     const options = setup()
     expect(await createBranchMessage(options)(request)).toEqual(committed)
     expect(options.setHistoryId).toHaveBeenCalledWith("child")
-    expect(options.setSystemPrompt).toHaveBeenCalledWith("literal")
     expect(forks.commit).toHaveBeenCalledTimes(1)
+  })
+
+  it("copies the source chat's values to a fork without changing the source", async () => {
+    const options = setup({ setSelectedSystemPrompt: vi.fn() })
+    await createBranchMessage(options)(request)
+    expect(toolState.copy).toHaveBeenCalledExactlyOnceWith("source", "child")
+    expect(toolState.copy.mock.invocationCallOrder[0]).toBeLessThan(
+      options.setHistoryId.mock.invocationCallOrder[0]
+    )
+    // The fork's instructions come from the copied record, not from writes to the live chat.
+    expect(options.setSystemPrompt).not.toHaveBeenCalled()
+    expect(options.setSelectedSystemPrompt).not.toHaveBeenCalled()
   })
   it("retains a committed result after navigation without replacing the new view", async () => {
     let current = true
