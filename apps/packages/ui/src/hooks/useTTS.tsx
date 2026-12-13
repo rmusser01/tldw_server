@@ -11,6 +11,10 @@ import {
 } from "@/services/tts"
 import { splitMessageContent } from "@/utils/tts"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
+import {
+  interruptBrowserSpeech,
+  registerInterruptibleBrowserSpeech
+} from "@/services/browser-speech"
 import { useAntdNotification } from "./useAntdNotification"
 import { useTranslation } from "react-i18next"
 import { isChromiumTarget } from "@/config/platform"
@@ -239,17 +243,23 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
             ? await extensionTts.isSpeaking()
             : synthesis?.speaking || synthesis?.pending
           if (busy || browserSpeechOwner || !isCurrent()) return
+        } else {
+          interruptBrowserSpeech()
         }
         const owner = Symbol()
         await new Promise<void>((resolve, reject) => {
           let done = false
           let cleanup = () => {}
+          const release = preserveBrowserSpeech
+            ? registerInterruptibleBrowserSpeech(cancel)
+            : undefined
           const finish = (error?: Error) => {
             if (done) return
             done = true
             if (settlePlaybackRef.current === settle)
               settlePlaybackRef.current = null
             cleanup()
+            release?.()
             if (browserSpeechOwner === owner) browserSpeechOwner = null
             if (browserSpeech.current === owner) browserSpeech.current = null
             if (error) reject(error)

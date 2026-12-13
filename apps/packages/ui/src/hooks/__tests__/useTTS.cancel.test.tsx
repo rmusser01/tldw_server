@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { useTTS } from "@/hooks/useTTS"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
 import { getVoice } from "@/services/tts"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 
 const mocks = vi.hoisted(() => ({
   runtime: {} as { id?: string },
@@ -175,6 +176,40 @@ describe("useTTS cancel-during-playback", () => {
     unmount()
     expect(speak).not.toHaveBeenCalled()
     expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it("preserves foreground speech that starts after guide narration", async () => {
+    const queued: string[] = []
+    const speak = vi.fn((utterance: SpeechSynthesisUtterance) => queued.push(utterance.text))
+    const cancel = vi.fn(() => queued.splice(0))
+    vi.stubGlobal("SpeechSynthesisUtterance", class {
+      constructor(readonly text: string) {}
+    })
+    vi.stubGlobal("speechSynthesis", {
+      speaking: false,
+      pending: false,
+      speak,
+      cancel,
+      getVoices: () => []
+    })
+    vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+      provider: "browser",
+      utterance: "Guide narration",
+      normalizeText: (text: string) => text,
+      playbackSpeed: 1,
+      supported: true
+    })
+    const { result, unmount } = renderHook(() => useTTS({ preserveBrowserSpeech: true }))
+    let speaking!: Promise<void>
+    act(() => { speaking = result.current.speak({ utterance: "Guide narration" }) })
+    await waitFor(() => expect(queued).toEqual(["Guide narration"]))
+    await act(async () => {
+      speakBrowserUtterance(window.speechSynthesis, new SpeechSynthesisUtterance("Read along"))
+      await speaking
+    })
+    unmount()
+    expect(queued).toEqual(["Read along"])
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it("stops only its own browser narration when canceled", async () => {
