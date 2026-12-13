@@ -6,7 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react'
-import { bgRequest } from '@/services/background-proxy'
+import { bgRequest, bgUpload } from '@/services/background-proxy'
 import {
   deleteManualNoteLink,
   emptyNotesTrash as emptyNotesTrashApi,
@@ -2569,12 +2569,13 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         const placeholder = placeholders[index]
         let markdown = ''
         try {
-          const formData = new FormData()
-          formData.append('file', file, uploadNames[index])
-          const result = await bgRequest<any>({
+          // Bytes, not FormData: the extension sends requests to its
+          // background worker as messages, which cannot carry FormData.
+          const result = await bgUpload<any>({
             path: `/api/v1/notes/${encodeURIComponent(noteId)}/attachments` as any,
             method: 'POST' as any,
-            body: formData
+            fileFieldName: 'file',
+            file: { name: uploadNames[index], type: file.type, data: new Uint8Array(await file.arrayBuffer()) }
           })
           const attachmentUrl = String(result?.url || '').trim()
           if (attachmentUrl) {

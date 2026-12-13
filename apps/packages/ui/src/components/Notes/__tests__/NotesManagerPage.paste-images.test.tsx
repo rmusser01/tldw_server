@@ -84,7 +84,14 @@ vi.mock('react-router-dom', () => ({
 }))
 
 vi.mock('@/services/background-proxy', () => ({
-  bgRequest: mockBgRequest
+  // The extension hands requests to its background worker as messages, which
+  // cannot carry FormData: the server gets no file. Fail the same way here.
+  bgRequest: async (request: any, ...rest: unknown[]) => {
+    if (request?.body instanceof FormData) throw new Error('FormData cannot reach the background worker')
+    return mockBgRequest(request, ...rest)
+  },
+  // Uploads reach the same fake server; `upload` keeps the file for assertions.
+  bgUpload: async (init: any) => mockBgRequest({ path: init.path, method: init.method ?? 'POST', upload: init })
 }))
 
 vi.mock('@/hooks/useServerOnline', () => ({
@@ -396,8 +403,10 @@ describe('NotesManagerPage pasting images', () => {
     await waitFor(() => expect(getTextarea().value).toContain(UPLOAD_MARKDOWN))
     expect(getTextarea().value).toMatch(/^Body/)
     expect(getTextarea().value).not.toMatch(PLACEHOLDER_PATTERN)
-    const form = uploadCalls()[0][0].body as FormData
-    expect((form.get('file') as File).name).toMatch(/^screenshot-\d{8}-\d{6}\.png$/)
+    const upload = uploadCalls()[0][0].upload
+    expect(upload.fileFieldName).toBe('file')
+    expect(upload.file.name).toMatch(/^screenshot-\d{8}-\d{6}\.png$/)
+    expect(upload.file.type).toBe('image/png')
     // An existing note stays the user's to save.
     await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalledWith(expect.stringContaining('Uploaded')))
     expect(noteUpdateCalls()).toHaveLength(updatesBefore)
