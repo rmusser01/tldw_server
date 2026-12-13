@@ -437,6 +437,7 @@ async def update_user(
             request.email is not None and principal.user_id is not None and int(principal.user_id) == int(user_id)
         )
         if request.role is not None or request.is_active is not None or own_email_change:
+            # must stay first: a refused step-up commits (TASK-16022)
             reason = await verify_privileged_action(
                 principal,
                 db,
@@ -645,6 +646,7 @@ async def reset_user_password(
             user_id,
             require_hierarchy=True,
         )
+        # must stay first: a refused step-up commits (TASK-16022)
         reason = await verify_privileged_action(
             principal,
             db,
@@ -770,6 +772,7 @@ async def set_user_mfa_requirement(
             user_id,
             require_hierarchy=True,
         )
+        # must stay first: a refused step-up commits (TASK-16022)
         reason = await verify_privileged_action(
             principal,
             db,
@@ -906,6 +909,7 @@ async def delete_user(
         gateway = VersionedUserWriteGateway("postgres" if is_pg else "sqlite")
         reason: str | None = None
         async with step_up_transaction(pool) as db:
+            # must stay first: a refused step-up commits (TASK-16022)
             reason = await verify_privileged_action(
                 principal,
                 db,

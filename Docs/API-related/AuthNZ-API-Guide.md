@@ -703,7 +703,7 @@ Known limits are in the ADR. The token can also be pasted into the "Magic link t
 {"token": "123456", "current_password": "..."}
 ```
 
-Without the password it answers 403 with code `current_password_required`, with a wrong one `current_password_invalid`; a locked account gets the 423. After five wrong current passwords in 15 minutes (counted per user, together with change-password, the email change and `POST /auth/mfa/disable`) it answers 429 with code `current_password_rate_limited` and `Retry-After`. An account whose password nobody knows (made by an emailed link or by SSO) sets one through forgot-password first.
+Without the password it answers 403 with code `current_password_required`, with a wrong one `current_password_invalid`; a locked account gets the 423. After five wrong current passwords in 15 minutes (counted per user, together with change-password, the email change, `POST /auth/mfa/disable` and the administrator step-up check) it answers 429 with code `current_password_rate_limited` and `Retry-After`. An account whose password nobody knows (made by an emailed link or by SSO) sets one through forgot-password first.
 
 **Turning it off needs the password too.** `POST /auth/mfa/disable` takes the form field `password`. A wrong one answers 401 `{"detail": "Invalid credentials"}` and is counted like the others; over the limit the answer is 429 with `Retry-After`.
 
