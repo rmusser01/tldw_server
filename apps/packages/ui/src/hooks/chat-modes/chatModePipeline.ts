@@ -195,6 +195,10 @@ export type ChatModePrompt = {
   rawRagResponse?: Record<string, unknown> | null
   promptId?: string
   promptContent?: string
+  /** The answer's web search returned (with or without results). */
+  webSearchRan?: boolean
+  /** The answer's web search threw; it was answered without web results. */
+  webSearchFailed?: boolean
 }
 
 export type ChatModePreflightResult = {
@@ -1318,7 +1322,14 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
           source_trust_summary: params.researchContext.source_trust_summary ?? null
         }
       : null
+    // What the answer's notes say: whether its web search ran or failed, and whether it was asked to be interactive.
+    const answerNotes = {
+      ...(promptData.webSearchRan ? { webSearchRan: true } : {}),
+      ...(promptData.webSearchFailed ? { webSearchFailed: true } : {}),
+      ...(params.dynamicUIRequest ? { interactiveRequested: true } : {})
+    }
     const assistantMetadataExtra =
+      Object.keys(answerNotes).length > 0 ||
       dynamicUIEnvelope ||
       sourceProvenance ||
       documentCitations ||
@@ -1327,6 +1338,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
       retainedThinking ||
       sanitizedContinuation
         ? {
+            ...answerNotes,
             ...(dynamicUIEnvelope ? { dynamic_ui: dynamicUIEnvelope } : {}),
             ...(sourceProvenance
               ? { [WORKSPACE_RAG_SOURCES_KEY]: sourceProvenance }
