@@ -120,6 +120,7 @@ Audio Studio job payloads are sanitized before persistence. Client requests must
   - `GET /api/v1/jobs/queue/status` - `{ paused, drain }` for a queue
   - `GET /api/v1/jobs/{job_id}/attachments` - list attachments/logs (optionally scoped with `domain` for RBAC/RLS)
   - `GET /api/v1/jobs/sla/policies` - SLA policies (optionally filtered; respects domain RBAC when enabled)
+  - `GET /api/v1/jobs/sla/breaches` lists active jobs whose queue wait or processing duration exceeds an enabled policy threshold. Elapsed seconds use UTC, including legacy SQLite timestamps stored without an offset.
   - `GET /api/v1/jobs/archive/meta` - archive compression metadata for a job (if archived; optionally scoped with `domain` for RBAC/RLS)
 
 - Admin writes (require `X-Confirm: true` unless `dry_run: true`)

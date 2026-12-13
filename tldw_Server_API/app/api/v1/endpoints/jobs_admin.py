@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc as _parse_dt_safe
 
 _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -584,7 +585,7 @@ async def list_sla_breaches_endpoint(
     # 2. Load active jobs (queued + processing)
     active_jobs = admin_operations.list_active_jobs(jm, domain=domain, queue=queue, job_type=job_type)
 
-    now = datetime.now(timezone.utc)
+    now = jm._clock.now_utc()
     breaches: list[dict] = []
     for job in active_jobs:
         jd = str(job.get("domain", ""))
@@ -635,17 +636,6 @@ async def list_sla_breaches_endpoint(
             })
 
     return breaches
-
-
-def _parse_dt_safe(value: Any) -> datetime | None:
-    """Parse a datetime string safely, returning None on failure."""
-    if value is None:
-        return None
-    try:
-        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 # --- Maintenance: Encryption key rotation ---
