@@ -4026,7 +4026,8 @@
               "chunk_overlap": null,
               "chunk_language": null,
               "require_existing_index": false,
-              "hybrid_alpha": 0.7
+              "hybrid_alpha": 0.7,
+              "query_vector": null
             },
             "allowed_ids": null,
             "namespace": "user_0_media_embeddings",
