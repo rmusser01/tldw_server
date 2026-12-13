@@ -126,6 +126,18 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+### Saved conversation citations
+
+`GET /api/v1/chat/conversations/{conversation_id}/citations` returns the saved
+bibliography for the entire active conversation. The response includes
+`conversation_id`, `citations` and `total_count`. Each document keeps its
+first recorded fields, `first_cited_at` and the ordered list of distinct
+`message_ids` that cited it. Deleted messages are excluded.
+
+An empty bibliography has a count of zero. A missing or deleted conversation
+returns HTTP 404. A failed citation read returns HTTP 500 so clients can retry
+without replacing a previously saved bibliography with an empty one.
+
 ### Evidence and OCR confidence
 
 With `require_hard_citations`, the service reports the number of supported
