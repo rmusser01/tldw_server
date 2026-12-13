@@ -1,7 +1,7 @@
 ---
 id: TASK-16417
 title: Keep legacy chat instructions visible after a failed history read
-status: In Progress
+status: Done
 ---
 
 ## Description
@@ -33,19 +33,21 @@ The closed dock does not mount its inner tab until the Inspect trigger opens it.
 Both the live desktop and mobile picker tests failed keyboard focus. Browser focus events showed the Search characters and personas input obtaining focus outside the dialog, followed by the modal moving focus back to Close. Keep the dropdown inside the active dialog and return focus to its own selector first, then to the originating Context button when the sheet closes.
 A keyboard retest raised actor_settings_scope_changed in a pending scene load after its owner changed. Reproduce the stale read separately from active load errors and keep all ownership validation and visible failure reporting.
 Merged the reviewed Stage 3 parent 92fa630001. Live tests caught stale editor cancellation, a picker outside the modal, character picks during model loading, a missing persona overlay and an Apply that retired itself when the selected character rendered ahead of its receipt. Added failing tests before the repairs. Only the current action may retain its original scene for the expected character. Explicit persona selection resolves its profile prompt before publication. Verified the real outgoing prompt, both imports, mobile focus, and one versioned character turn through reload on the isolated API and deterministic provider. The test helper counted a nested body twice, corrected to count message wrappers. All 2587 tests across 88 UI suites and 84 page-object tests passed, as did ESLint, TypeScript diagnostics on 168 modules, and diff checks. No Python changed for Bandit. Next integrate parent 2d4a5fd9c3 after #5055.
+Integrated #4821 at 2d4a5fd9c3 after #5055 merged. Stage 4 patch byte-identical. All 492 tests in 9 affected suites passed after integration with an 8 GB worker heap following default heap exhaustion. Live cockpit passed 24/24 after one history refresh timeout and three consecutive isolated passes. Phase 7 passed two real-backend journeys with a local deterministic provider. The opt-in failure journey had no deliberately failing provider configured. ESLint, scoped TypeScript checks and copy checks passed. No Python change for Bandit relative to the parent.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Preserve existing instructions when history reads or migration writes fail, integrate the shared save protection and keep Tools, character selection, linked document replies and mobile sending usable. Verified persisted conversations, keyboard behavior and recovery through the local API and Chromium.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

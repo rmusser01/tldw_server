@@ -2447,6 +2447,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       flushSync(() => {
         if (target && typeof document.execCommand === 'function') {
           target.focus()
+          // A pending attachment is an insertion. Replacing a selection now
+          // would lose it if the upload fails or the note is saved meanwhile.
+          if (target instanceof HTMLTextAreaElement) {
+            target.setSelectionRange(target.selectionEnd, target.selectionEnd)
+          } else {
+            const selection = target.ownerDocument.defaultView?.getSelection()
+            if (!selection?.rangeCount || !target.contains(selection.getRangeAt(0).endContainer)) return
+            selection.collapseToEnd()
+          }
           document.execCommand('insertText', false, block)
         }
       })
@@ -2458,10 +2467,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         const missingBlock = missing.join('\n')
         const textarea = wysiwyg ? null : ed.contentTextareaRef.current
         if (textarea) {
-          const start = textarea.selectionStart ?? latest.length
-          const end = textarea.selectionEnd ?? start
-          flushSync(() => writeContent(`${latest.slice(0, start)}${missingBlock}${latest.slice(end)}`))
-          const cursor = start + missingBlock.length
+          const end = textarea.selectionEnd ?? latest.length
+          flushSync(() => writeContent(`${latest.slice(0, end)}${missingBlock}${latest.slice(end)}`))
+          const cursor = end + missingBlock.length
           ed.contentTextareaRef.current?.setSelectionRange(cursor, cursor)
         } else {
           flushSync(() => writeContent(latest.trim().length > 0 ? `${latest}\n${missingBlock}` : missingBlock))
