@@ -1579,6 +1579,10 @@ class FlashcardStore:
             except CharactersRAGDBError:
                 return postgres_note_search_tsquery(q)
             return tsquery
+        return self._normalize_flashcard_sqlite_query(q)
+
+    def _normalize_flashcard_sqlite_query(self, q: str) -> str:
+        """Build a SQLite MATCH expression, using plain text when FTS rejects the syntax."""
         plain = sqlite_note_search_match(q) if note_search_phrases(q)[0] else ""  # no words: no query
         if not uses_search_operators(q):
             return plain

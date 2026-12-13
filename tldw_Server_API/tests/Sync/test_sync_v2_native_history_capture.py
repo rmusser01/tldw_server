@@ -109,8 +109,8 @@ def sync_service(tmp_path: Path, projection_db: CharactersRAGDB) -> SyncV2Servic
     return _active_profile(SyncDatabase(sqlite_path=tmp_path / "Sync_v2.db"), projection_db)
 
 
-def _active_profile(sync_database: SyncDatabase, projection_db: CharactersRAGDB) -> SyncV2Service:
-    """Bootstrap the profile on the given Sync store, projecting into ``projection_db``."""
+def _active_profile(sync_database: SyncDatabase, projection_db: CharactersRAGDB, *, user_id: str = USER) -> SyncV2Service:
+    """Bootstrap ``user_id``'s profile on the given Sync store, projecting into ``projection_db``."""
     registry = SyncAdapterRegistry(
         [StaticSyncAdapter(domain=domain, supported_adapter_versions={1}) for domain in M1_SYNC_DOMAINS]
     )
@@ -130,13 +130,13 @@ def _active_profile(sync_database: SyncDatabase, projection_db: CharactersRAGDB)
         ),
     )
     service.bootstrap_profile(
-        user_id=USER,
+        user_id=user_id,
         mode="server_frontend",
         device_id="frontend-device",
         device_name="Server frontend",
     )
     service.register_device(
-        user_id=USER,
+        user_id=user_id,
         display_name="Offline laptop",
         client_type="chatbook",
         device_id="offline-device",

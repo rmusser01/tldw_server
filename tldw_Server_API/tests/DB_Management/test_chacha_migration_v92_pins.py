@@ -47,8 +47,8 @@ def _schema_version(db: CharactersRAGDB) -> int:
 
 
 def test_current_versions_add_the_pin_migration() -> None:
-    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION == 92  # nosec B101
-    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION == 98  # nosec B101
+    assert CharactersRAGDB._CURRENT_SCHEMA_VERSION >= 92  # nosec B101
+    assert CharactersRAGDB._POSTGRES_SCHEMA_VERSION >= 98  # nosec B101
 
 
 def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
@@ -71,7 +71,8 @@ def test_pin_migration_keeps_existing_rows_and_starts_them_unpinned(
         old.close_all_connections()
 
     db = db_factory()
-    expected = 98 if db.backend_type.value == "postgresql" else 92
+    postgres = db.backend_type.value == "postgresql"
+    expected = CharactersRAGDB._POSTGRES_SCHEMA_VERSION if postgres else CharactersRAGDB._CURRENT_SCHEMA_VERSION
     assert _schema_version(db) == expected
 
     note = db.get_note_by_id(note_id)

@@ -1307,8 +1307,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 92  # Server-side pins on notes and conversations (NL-10)
-    _POSTGRES_SCHEMA_VERSION = 98
+    _CURRENT_SCHEMA_VERSION = 93  # The Sync v2 outbox (#3182)
+    _POSTGRES_SCHEMA_VERSION = 99
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1649,6 +1649,7 @@ class CharactersRAGDB:
             SharedWorkspaceChatStore,
         )
         from tldw_Server_API.app.core.DB_Management.chacha.study_assistant_store import StudyAssistantStore
+        from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SyncOutboxStore
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
@@ -1683,6 +1684,7 @@ class CharactersRAGDB:
         self.quiz_store = QuizStore(self)
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(self)
+        self.sync_outbox = SyncOutboxStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
