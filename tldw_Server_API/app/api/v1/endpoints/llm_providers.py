@@ -909,6 +909,14 @@ def _unavailable_provider_listing() -> dict[str, Any]:
     }
 
 
+def _configured_provider_count(providers: list[dict[str, Any]]) -> int:
+    """Exclude disabled and catalog-only entries, including during local fallback."""
+    return sum(
+        1 for provider in providers
+        if provider.get("is_configured") and provider.get("readiness_reason_code") != "provider_disabled"
+    )
+
+
 def _finalize_provider_listing(
     config_parser: configparser.ConfigParser,
     providers: list[dict[str, Any]],
@@ -927,10 +935,7 @@ def _finalize_provider_listing(
         'default_provider': (
             None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
         ),
-        'total_configured': sum(
-            1 for provider in providers
-            if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
-        ),
+        'total_configured': _configured_provider_count(providers),
     }
     if warnings:
         listing['warnings'] = warnings
@@ -956,7 +961,11 @@ def _local_only_provider_listing(listing: dict[str, Any]) -> dict[str, Any]:
     return {
         **listing,
         "providers": providers,
-        "total_configured": len(providers),
+        "total_configured": _configured_provider_count(providers),
+        "default_provider": next(
+            (entry["name"] for entry in providers if entry.get("name") == listing.get("default_provider")),
+            None,
+        ),
         "error": "Provider credential store is unavailable.",
         "error_code": _CATALOG_CREDENTIAL_STORE_UNAVAILABLE,
     }
@@ -1935,9 +1944,11 @@ async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     try:
         return await _build_users_listing(user_id, **options)
     except ByokResolutionError as exc:
-        if exc.code != "credential_store_unavailable":
+        if exc.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
             raise
-        return _unavailable_provider_listing()
+        return await get_configured_providers_async(
+            **options, credentials=_ProviderListingCredentials(local_only=True),
+        )
 
 
 async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
@@ -1958,12 +1969,6 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
             try:
                 snapshot = _llm_provider_overrides.capture_provider_override_call_snapshot(provider)
                 disabled = snapshot.policy_error(None, allowlist=False) is not None
-            except ByokResolutionError as error:
-                if error.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
-                    raise
-                return await get_configured_providers_async(
-                    **options, credentials=_ProviderListingCredentials(local_only=True),
-                )
             except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
                 disabled = True
             if disabled:

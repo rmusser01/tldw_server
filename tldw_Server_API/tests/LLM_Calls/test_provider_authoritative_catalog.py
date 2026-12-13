@@ -181,7 +181,30 @@ def test_credential_store_failure_drops_only_commercial_entries(inventory, monke
     names = {provider["name"] for provider in result["providers"]}
     assert "ollama" in names
     assert "anthropic" not in names
+    assert result["default_provider"] is None
+    assert result["total_configured"] == sum(
+        1 for entry in result["providers"]
+        if entry["is_configured"] and entry["readiness_reason_code"] != "provider_disabled"
+    )
     assert result["error"] == "Provider credential store is unavailable."
+    inventory.assert_not_called()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_store_outage_during_own_key_lookup_keeps_only_local_models(inventory, monkeypatch):
+    """A failed own-key read must not hide the local catalog or fall back to cloud discovery."""
+    _with_local_provider(monkeypatch)
+
+    async def unavailable(*_args, **_kwargs):
+        raise ByokResolutionError("credential_store_unavailable", "stored-key")
+
+    monkeypatch.setattr(catalog._usage_quota_deps, "users_own_key_credentials", unavailable)
+    result = await catalog._users_listing(42)
+    assert result["error_code"] == "credential_store_unavailable"
+    assert result["total_configured"] == 1
+    assert all(provider["type"] == "local" for provider in result["providers"])
+    assert any(provider["name"] == "ollama" for provider in result["providers"])
     inventory.assert_not_called()
 
 
