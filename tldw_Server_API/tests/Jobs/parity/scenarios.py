@@ -480,7 +480,17 @@ def run_release_lease_ownership_scenario(make_manager: ManagerFactory) -> None:
     assert reacquired is not None
     assert int(reacquired["id"]) == int(job["id"])
     assert int(reacquired["retry_count"]) > 0
-    assert reacquired["available_at"] is not None
+    # Reschedule normalizes a queued job shifted into the past to ready
+    # (available_at NULL), so populate the leased row's available_at instead;
+    # release must clear it.
+    assert manager.reschedule_jobs(
+        domain="parity-release",
+        queue="default",
+        job_type="release",
+        status="processing",
+        set_now=False,
+        delta_seconds=-60,
+    ) == 1
     lease_id = str(reacquired["lease_id"])
     assert manager.renew_job_lease(
         int(job["id"]),
