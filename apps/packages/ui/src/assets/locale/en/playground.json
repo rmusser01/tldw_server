@@ -846,8 +846,8 @@
       "savedRoleplayBlocked": "A saved role-play chat can't send this. Start a new chat to use it.",
       "advancedSettings": "Advanced model settings",
       "modelTools": "Model tools",
-      "modelToolsCount": "{{count}} MCP tools available",
-      "modelToolsUnchecked": "Open the menu to check for MCP tools",
+      "modelToolsCount": "{{count}} tools available",
+      "modelToolsUnchecked": "Open the menu to check for tools",
       "modelToolsCharacter": "Character chats can't use model tools",
       "configureTools": "Configure tools"
     }

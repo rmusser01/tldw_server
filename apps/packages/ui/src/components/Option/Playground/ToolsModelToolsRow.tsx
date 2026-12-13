@@ -45,8 +45,8 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
   const value =
     unavailableReason ??
     (checked
-      ? t("playground:composer.tools.modelToolsCount", "{{count}} MCP tools available", { count: toolCount })
-      : t("playground:composer.tools.modelToolsUnchecked", "Open the menu to check for MCP tools"))
+      ? t("playground:composer.tools.modelToolsCount", "{{count}} tools available", { count: toolCount })
+      : t("playground:composer.tools.modelToolsUnchecked", "Open the menu to check for tools"))
   const characterReason = t("playground:composer.tools.modelToolsCharacter", "Character chats can't use model tools")
   // Off always works, so an option that is on can always be turned off.
   const canTurnOn = !loading && toolCount > 0 && !characterChat

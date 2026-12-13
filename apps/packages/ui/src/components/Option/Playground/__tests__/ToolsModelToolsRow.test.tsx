@@ -45,12 +45,12 @@ describe("ToolsModelToolsRow", () => {
     expect(trigger).toBeEnabled()
     fireEvent.click(trigger)
     expect(p.onOpenChange).toHaveBeenCalledWith(true)
-    expect(screen.getByText("Open the menu to check for MCP tools")).toBeInTheDocument()
+    expect(screen.getByText("Open the menu to check for tools")).toBeInTheDocument()
   })
 
   it("shows how many MCP tools are available", () => {
     render(<ToolsModelToolsRow {...props({ open: false })} />)
-    expect(screen.getByText("12 MCP tools available")).toBeInTheDocument()
+    expect(screen.getByText("12 tools available")).toBeInTheDocument()
   })
 
   it("says why model tools are unavailable", () => {

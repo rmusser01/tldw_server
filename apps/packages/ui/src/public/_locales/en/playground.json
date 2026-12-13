@@ -5419,10 +5419,10 @@
     "message": "Model tools"
   },
   "composer_tools_modelToolsCount": {
-    "message": "{{count}} MCP tools available"
+    "message": "{{count}} tools available"
   },
   "composer_tools_modelToolsUnchecked": {
-    "message": "Open the menu to check for MCP tools"
+    "message": "Open the menu to check for tools"
   },
   "composer_tools_modelToolsCharacter": {
     "message": "Character chats can't use model tools"
