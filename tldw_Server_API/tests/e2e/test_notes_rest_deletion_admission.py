@@ -162,7 +162,10 @@ def test_postgres_owner_probe_never_initializes_sync_schema(pg_database_config, 
         require_owner_notes_reads("owner")
     assert not backend.table_exists("sync_notes_deletion_home")
     with backend.transaction() as conn:
-        ensure_notes_deletion_schema(SimpleNamespace(execute=backend.execute), conn)
+        db = SimpleNamespace(
+            execute=backend.execute, backend=backend, backend_type=pg_database_config.backend_type
+        )
+        ensure_notes_deletion_schema(db, conn)
         backend.execute(
             """INSERT INTO sync_notes_deletion_home
         (owner_id,dataset_id,generation,authority_id,ledger_id,sequence,stamp_mac,default_personal,genesis_mac)

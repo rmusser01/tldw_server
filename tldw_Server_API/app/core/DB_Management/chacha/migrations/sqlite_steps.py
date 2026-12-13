@@ -2641,6 +2641,39 @@ def _migrate_from_v100_to_v101_sqlite(ctx, conn) -> None:
     conn.execute("UPDATE db_schema_version SET version=101 WHERE schema_name=? AND version=100", (ctx.schema_name,))
 
 
+SQLITE_OUTBOX = (
+    """CREATE TABLE sync_outbox (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
+            object_domain TEXT NOT NULL
+                CHECK (object_domain IN ('chat.conversation', 'chat.message', 'notes.note')),
+            object_id TEXT NOT NULL CHECK (length(object_id) > 0),
+            conversation_id TEXT,
+            kind TEXT NOT NULL CHECK (kind IN ('create', 'tombstone')),
+            tombstone_payload_json TEXT,
+            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            last_attempt_at TEXT,
+            last_error_code TEXT,
+            error_since TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (owner_id, object_domain, object_id),
+            CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
+        )""",
+    """CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)""",
+)
+
+
+def _migrate_from_v101_to_v102_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Keep a previously installed outbox and every queued entry."""
+    from .sync_history import sqlite_outbox_present
+
+    if not sqlite_outbox_present(conn):
+        for statement in SQLITE_OUTBOX:
+            conn.execute(statement)
+    conn.execute("UPDATE db_schema_version SET version=102 WHERE schema_name=? AND version=101", (ctx.schema_name,))
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2743,4 +2776,5 @@ SQLITE_STEPS: dict[int, str] = {
     98: "_migrate_from_v98_to_v99_sqlite",
     99: "_migrate_from_v99_to_v100_sqlite",
     100: "_migrate_from_v100_to_v101_sqlite",
+    101: "_migrate_from_v101_to_v102_sqlite",
 }

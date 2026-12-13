@@ -51,7 +51,7 @@ tool content and native forks stay at the source. The first linked server snapsh
 a physical revision greater than one, with no base, a verified server origin and
 `routing_metadata.source` of `chat-first-link`. Device writes still need their
 normal bases. A first device write that collides with an unadopted native object
-receives `chat_adoption_required`. See [ADR-154](../ADR/154-personal-chat-first-link.md).
+receives `chat_adoption_required`. See [ADR-314](../ADR/314-personal-chat-first-link.md).
 
 ## First link for existing Database Notes
 
@@ -71,7 +71,7 @@ Attachment counts cover qualified native Note references. Replacing an attachmen
 
 Both endpoints return counts, `scan_complete` and `through_server_cursor`. The cursor is the highest accepted, non-superseded `notes.note` adapter v1 sequence in the enrolled dataset, or zero for an empty stream. A competing create recorded as a conflict candidate leaves the cursor unchanged on every device. An accepted change awaiting projection, a retry or conflict resolution still contributes to the cursor. Consumers must pull through it and commit each accepted change with its local product receipt. A completed product scan can still report held or divergent records.
 
-Clients that understand permanent deletion can add the query parameter `include_retired_cursor=true` to either first-link endpoint. After a verified deletion the response can include `retired_through_server_cursor`, the highest certified retired `notes.note` v1 position in that authenticated dataset. A returning client uses it to check a position it previously delivered. It still pulls surviving changes through `through_server_cursor`, including on a fresh installation. A historical barrier without that journal evidence omits the optional field. Replaying a verified external deletion against a restored copy of its accepted journal can recover the evidence. If the database could reuse a certified position, Notes publication pauses for operator recovery. [Deletion authority](../ADR/153-permanent-notes-purge-barriers.md)
+Clients that understand permanent deletion can add the query parameter `include_retired_cursor=true` to either first-link endpoint. After a verified deletion the response can include `retired_through_server_cursor`, the highest certified retired `notes.note` v1 position in that authenticated dataset. A returning client uses it to check a position it previously delivered. It still pulls surviving changes through `through_server_cursor`, including on a fresh installation. A historical barrier without that journal evidence omits the optional field. Replaying a verified external deletion against a restored copy of its accepted journal can recover the evidence. If the database could reuse a certified position, Notes publication pauses for operator recovery. [Deletion authority](../ADR/313-permanent-notes-purge-barriers.md)
 
 A recorded source envelope carries the existing Note's revision, Markdown and supported backlinks. An initially trashed Note carries the recoverable fields in its server-authored tombstone. Each subsequent edit names the exact recorded predecessor. Public push continues to require the ordinary device bases. The owner database retains the original row, timestamps and historical records. Capture publishes the current source revision and subsequent mutations.
 

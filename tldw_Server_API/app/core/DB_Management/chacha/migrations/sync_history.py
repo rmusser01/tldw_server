@@ -21,6 +21,8 @@ from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statement
 
 # These objects never existed before either published fork.
 FORK_OBJECTS = (
+    "sync_outbox",
+    "idx_sync_outbox_owner_state_seq",
     "message_files",
     "notes_sync_first_create_receipts",
     "notes_purged_identities",
@@ -170,6 +172,32 @@ def _review_undo_columns(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def sqlite_outbox_present(conn: sqlite3.Connection) -> bool:
+    """Require the released table, owner index and no extra triggers."""
+    from .sqlite_steps import SQLITE_OUTBOX
+
+    found = {
+        name: _sql_tokens(sql)
+        for name, sql in conn.execute(
+            "SELECT name,sql FROM sqlite_schema WHERE (tbl_name='sync_outbox' "
+            "OR name='idx_sync_outbox_owner_state_seq') AND sql IS NOT NULL"
+        )
+    }
+    if found and found != _sqlite_definitions(SQLITE_OUTBOX):
+        raise SchemaError("Unexpected SQLite Sync outbox schema.")
+    return bool(found)
+
+
+def incoming_sqlite_history(conn: sqlite3.Connection, version: int) -> str:
+    """Dev v93 is v92 plus the outbox. The product v93 joined the two histories."""
+    outbox = sqlite_outbox_present(conn)
+    if outbox and version != 93 and version < 102:
+        raise SchemaError("Unexpected SQLite outbox before the published version.")
+    if version >= 102 and not outbox:
+        raise SchemaError("Missing SQLite Sync outbox.")
+    return sqlite_history(conn, 92 if version == 93 and outbox else min(version, 93))
+
+
 def sqlite_history(conn: sqlite3.Connection, version: int) -> str:
     """Inspect complete tables, checks, referenced keys, indexes and reservation triggers."""
     has_undo_columns = _review_undo_columns(conn)
@@ -272,7 +300,7 @@ def preflight_sqlite_file(ctx: Any, path: Path, target_version: int) -> None:
             if version > target_version:
                 raise SchemaError(f"ChaCha database version {version} is newer than supported ({target_version}).")
             if version >= 87:
-                sqlite_history(conn, min(version, 93))
+                incoming_sqlite_history(conn, version)
                 if version >= 94:
                     from ..owned_workspace_schema import verify_sqlite
 
@@ -351,7 +379,7 @@ def upgrade_sqlite(ctx: Any, conn: sqlite3.Connection, version: int) -> None:
     """Complete only missing fork steps under the caller's single SQLite transaction."""
     from tldw_Server_API.app.core.DB_Management.chacha.migrations import sqlite_steps
 
-    history = sqlite_history(conn, version)
+    history = incoming_sqlite_history(conn, version)
     if history == "joined":
         return
     if history == "checkpoint":

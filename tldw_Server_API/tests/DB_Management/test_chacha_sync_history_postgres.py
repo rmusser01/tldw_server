@@ -30,7 +30,11 @@ def test_supported_postgres_histories_converge_and_reopen(pg_restricted_backend,
             assert db.runtime_schema_version == db._POSTGRES_SCHEMA_VERSION
             assert db.get_note_by_id("old-note")["content"] == "Iridium bookmark"
             if version >= 96:
-                revision = db.workspace_store.get_tool_binding_revision("binding-ws", owner_id="300001")
+                # Binding evidence is request-scoped even on the migration owner's connection.
+                with scoped_context(user_id=300002, org_ids=[], team_ids=[], is_admin=False):
+                    assert db.workspace_store.get_tool_binding_revision("binding-ws", owner_id="300001") is None
+                with scoped_context(user_id=300001, org_ids=[], team_ids=[], is_admin=False):
+                    revision = db.workspace_store.get_tool_binding_revision("binding-ws", owner_id="300001")
                 assert revision and (existing_revision is None or revision.revision == existing_revision)
                 existing_revision = revision.revision
             with db.transaction() as conn:

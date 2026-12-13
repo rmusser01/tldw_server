@@ -1,4 +1,4 @@
-# ADR-159 — Native Prompt Library exchange
+# ADR-317 — Native Prompt Library exchange
 
 Accepted December 10, 2026 for TASK-12464.15. The paired Chatbook design is ADR-381, Manual sync for Prompt Library artifacts.
 

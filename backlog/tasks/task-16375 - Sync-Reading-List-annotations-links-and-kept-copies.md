@@ -26,7 +26,7 @@ Companion task in tldw_chatbook is TASK-45613. The cross-product field definitio
 
 <!-- SECTION:PLAN:BEGIN -->
 ADR required: yes
-ADR path: Docs/ADR/167-reading-list-content-sync.md
+ADR path: Docs/ADR/318-reading-list-content-sync.md
 Reason: native child identities, per-device selection, reviewed conflicts and verified archive custody.
 Implement the paired plan in Chatbook Docs/superpowers/plans/2026-12-10-reading-list-content.md. Verify native edits, ordinary reads, pending dependencies, concurrent changes, offline restart, and byte integrity through both products.
 <!-- SECTION:PLAN:END -->
@@ -38,6 +38,12 @@ Implemented the authenticated per-device content selection and conditional recor
 
 The final server run passed all 124 targeted Reading, storage and service checks across SQLite and real PostgreSQL. Six cross-product scenarios passed against the authenticated home and the legacy client export fixture passed separately. The paired checks exercised mounted Settings, two file-backed clients, concurrent changes, offline restart and ordinary download of the original archive bytes. A home retirement preserves a returning device's own annotation and file. This change adds no shared permanent-erasure operation or backup erasure promise for Reading List.
 
-[ADR-167](../../Docs/ADR/167-reading-list-content-sync.md) · [Reading List API](../../Docs/API-related/Reading_List_API.md) · [Native exchange tests](../../tldw_Server_API/tests/Sync/test_reading_content_exchange.py)
+[ADR-318](../../Docs/ADR/318-reading-list-content-sync.md) · [Reading List API](../../Docs/API-related/Reading_List_API.md) · [Native exchange tests](../../tldw_Server_API/tests/Sync/test_reading_content_exchange.py)
 Renumbered from TASK-16166 to preserve the existing documentation task on dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The enrolled Reading List now exchanges annotations, saved searches, Note and Media relationships and verified kept copies through the native Collections owner. It preserves pending links and previously readable archives on a failed replacement. This scope does not add shared permanent erasure. The local #4766 integration passed 92 Reading List, collections and prompt tests across SQLite and PostgreSQL. Paired-client qualification remains open for the branch.
+<!-- SECTION:FINAL_SUMMARY:END -->

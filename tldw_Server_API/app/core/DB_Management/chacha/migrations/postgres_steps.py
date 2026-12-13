@@ -2632,6 +2632,45 @@ def _migrate_from_v106_to_v107_postgres(ctx, conn) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 107)
 
 
+POSTGRES_OUTBOX = (
+    """CREATE TABLE sync_outbox (
+            seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
+            object_domain TEXT NOT NULL
+                CHECK (object_domain IN ('chat.conversation', 'chat.message', 'notes.note')),
+            object_id TEXT NOT NULL CHECK (length(object_id) > 0),
+            conversation_id TEXT,
+            kind TEXT NOT NULL CHECK (kind IN ('create', 'tombstone')),
+            tombstone_payload_json TEXT,
+            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            last_attempt_at TEXT,
+            last_error_code TEXT,
+            error_since TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (owner_id, object_domain, object_id),
+            CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
+        )""",
+    """CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)""",
+    """ALTER TABLE sync_outbox ENABLE ROW LEVEL SECURITY""",
+    """ALTER TABLE sync_outbox FORCE ROW LEVEL SECURITY""",
+    """CREATE POLICY sync_outbox_owner ON sync_outbox
+           USING (owner_id = current_setting('app.current_user_id', true))
+           WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
+)
+
+
+def _migrate_from_v107_to_v108_postgres(ctx, conn: Any) -> None:
+    """Only install an outbox on histories that did not already ship one."""
+    from .postgres_sync_history import postgres_history
+
+    if not ctx.backend.table_exists("sync_outbox", connection=conn):
+        for statement in POSTGRES_OUTBOX:
+            ctx.backend.execute(statement, connection=conn)
+    postgres_history(ctx, conn, 99, require_outbox=True)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 108)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2672,4 +2711,5 @@ POSTGRES_STEPS: dict[int, str] = {
     104: "_migrate_from_v104_to_v105_postgres",
     105: "_migrate_from_v105_to_v106_postgres",
     106: "_migrate_from_v106_to_v107_postgres",
+    107: "_migrate_from_v107_to_v108_postgres",
 }

@@ -1309,8 +1309,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 101  # Owner-local Research Studio saved versions
-    _POSTGRES_SCHEMA_VERSION = 107
+    _CURRENT_SCHEMA_VERSION = 102  # Preserve installed Sync outboxes across both published histories
+    _POSTGRES_SCHEMA_VERSION = 108
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -3225,12 +3225,12 @@ class CharactersRAGDB:
 
             verify_sqlite_predecessor(conn, current_db_version)
         if target_version >= 93 and current_db_version >= 87:
-            from .chacha.migrations.sync_history import sqlite_history, upgrade_sqlite
+            from .chacha.migrations.sync_history import incoming_sqlite_history, upgrade_sqlite
 
             if current_db_version > target_version:
                 raise SchemaError(f"ChaCha database version {current_db_version} is newer than supported ({target_version}).")
             if current_db_version == target_version:
-                sqlite_history(conn, min(current_db_version, 93))
+                incoming_sqlite_history(conn, current_db_version)
                 if current_db_version >= 94:
                     from .chacha.owned_workspace_schema import verify_sqlite
 

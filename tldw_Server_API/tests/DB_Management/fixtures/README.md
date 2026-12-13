@@ -13,4 +13,4 @@ To regenerate a catalog, run its historical `CharactersRAGDB` constructor with t
 
 SQLite preflight uses a read-only transaction when the live WAL and shared-memory index exist. SQLite may update a reader mark in the existing `-shm` file. A rejected open preserves the database and durable `-wal` bytes. A closed rejected database retains its original set of files. If a committed WAL outlives its index, or a rollback journal requires recovery, preflight validates a stable private copy before allowing the ordinary database open.
 
-The historical version comes from the constructor that creates each snapshot. Tests restore these archives before running the joined constructor. [Migration decision](../../../../Docs/ADR/152-converge-native-notes-chat-sync-histories.md)
+The historical version comes from the constructor that creates each snapshot. Tests restore these archives before running the joined constructor. [Migration decision](../../../../Docs/ADR/312-converge-native-notes-chat-sync-histories.md)

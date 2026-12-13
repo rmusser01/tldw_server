@@ -1,5 +1,5 @@
 ---
-id: TASK-16168
+id: TASK-16411
 title: Exchange editable personal collections with Chatbook
 status: Done
 labels:
@@ -31,6 +31,7 @@ ADR path: Docs/ADR/158-editable-personal-collections.md
 Reason: distinct product, personal ownership, revisioned aggregate and reversible editing.
 Implement and verify native API, web editor, durable device receipts and both storage backends using the paired Chatbook plan under Docs/superpowers/plans/2026-12-10-personal-collections.md.
 Implemented the authenticated product and exchange under Docs/ADR/158-editable-personal-collections.md. The native web editor, idempotent create, version evidence, conditional writes and per-device selections share an account-scoped Collections database on SQLite and PostgreSQL. The Chatbook paired suite verified both directions and backup rollback in addition to native backend, cache, schema and browser checks. Bandit reported no new medium or high findings. A separate existing PostgreSQL file-export test also fails on the unchanged base because its fixture omits AuthNZ user 2 (test_export_job_failure_cleans_its_temp_file_under_rls). The final server suite passed 108 targeted checks and the paired client suite passed five authenticated scenarios. A live browser also retried a committed create using the same draft UUID and Chatbook verified ancestry before applying the browser edit.
+Renumbered for #4766 because #4478 already uses TASK-16168.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

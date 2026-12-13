@@ -13,6 +13,27 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
 # Actual shapes published by the two backends. Each column names its type and
 # uses ! for NOT NULL. Constraints and index keys use PostgreSQL catalog syntax.
 _TABLES = {
+    "sync_outbox": (
+        "seq bigint!, owner_id text!, object_domain text!, object_id text!, conversation_id text, kind text!, "
+        "tombstone_payload_json text, state text!, attempts integer!, last_attempt_at text, last_error_code text, "
+        "error_since text, created_at text!",
+        {
+            "CHECK (((kind = 'tombstone'::text) = (tombstone_payload_json IS NOT NULL)))",
+            'CHECK ((attempts >= 0))',
+            "CHECK ((kind = ANY (ARRAY['create'::text, 'tombstone'::text])))",
+            'CHECK ((length(object_id) > 0))',
+            'CHECK ((length(owner_id) > 0))',
+            "CHECK ((object_domain = ANY (ARRAY['chat.conversation'::text, 'chat.message'::text, 'notes.note'::text])))",
+            "CHECK ((state = ANY (ARRAY['pending'::text, 'failed'::text])))",
+            'PRIMARY KEY (seq)',
+            'UNIQUE (owner_id, object_domain, object_id)',
+        },
+        {
+            'idx_sync_outbox_owner_state_seq USING btree (owner_id, state, seq)',
+            'sync_outbox_owner_id_object_domain_object_id_key USING btree (owner_id, object_domain, object_id)',
+            'sync_outbox_pkey USING btree (seq)',
+        },
+    ),
     "document_chat_links": (
         "conversation_id text!, source_incarnation_id text!, owner_id text!, media_uuid text!",
         {
@@ -141,6 +162,7 @@ _VISUAL_CHECKS = {
 
 _OWNER = "NULLIF(current_setting('app.current_user_id', true), '')"
 _POLICIES = {
+    "sync_outbox": ("sync_outbox_owner", "(owner_id = current_setting('app.current_user_id'::text, true))"),
     "document_chat_links": ("document_chat_links_owner", "owner_id = current_setting('app.current_user_id', true)"),
     "research_study_outputs": ("research_study_owner", "owner_user_id = current_setting('app.current_user_id', true)"),
     "persona_visual_conversion_sources": (
@@ -372,7 +394,9 @@ def _postgres_revision_features(ctx: Any, conn: Any) -> tuple[bool, bool]:
     return present[0], present[1]
 
 
-def postgres_history(ctx: Any, conn: Any, version: int) -> str:
+def postgres_history(
+    ctx: Any, conn: Any, version: int, *, incoming: bool = False, require_outbox: bool = False
+) -> str:
     """Read both branches' columns, keys, indexes, tenant authority and visual constraints."""
     has_undo_columns = _review_undo_columns(ctx, conn)
     pins = _postgres_pins_present(ctx, conn)
@@ -389,6 +413,12 @@ def postgres_history(ctx: Any, conn: Any, version: int) -> str:
            FROM pg_class c WHERE c.relnamespace=current_schema()::regnamespace AND c.relname=ANY(%s)"""
         )
     }
+    if require_outbox and "sync_outbox" not in relations:
+        raise SchemaError("Missing PostgreSQL Sync outbox.")
+    if incoming and "sync_outbox" in relations:
+        if version != 99:
+            raise SchemaError("Unexpected PostgreSQL outbox before the published version.")
+        version = 98  # The deployed v99 outbox was added to either installed v98 history.
     columns = defaultdict(list)
     for r in rows(
         """SELECT c.relname, a.attname, format_type(a.atttypid,a.atttypmod) AS typ, a.attnotnull,
@@ -403,7 +433,12 @@ def postgres_history(ctx: Any, conn: Any, version: int) -> str:
             if (r["relname"], r["attname"]) == ("persona_visual_conversion_sources", "publication_generation")
             else None
         )
-        if r["default_expr"] != default or r["attidentity"] or r["attgenerated"]:
+        identity = ""
+        if r["relname"] == "sync_outbox":
+            default = {"state": "'pending'::text", "attempts": "0"}.get(r["attname"])
+            if r["attname"] == "seq":
+                identity = "a"
+        if r["default_expr"] != default or r["attidentity"] != identity or r["attgenerated"]:
             raise SchemaError(f"Changed PostgreSQL default or generated column on {r['relname']}.")
         columns[r["relname"]].append(r["attname"] + " " + r["typ"] + ("!" if r["attnotnull"] else ""))
     constraints = defaultdict(set)
@@ -540,7 +575,7 @@ def upgrade_postgres(ctx: Any, conn: Any, version: int) -> None:
     """Join both release ladders while holding the schema writer's PostgreSQL transaction."""
     from . import postgres_steps
 
-    history = postgres_history(ctx, conn, version)
+    history = postgres_history(ctx, conn, version, incoming=True)
     if history == "joined":
         return
     if not _review_undo_columns(ctx, conn):

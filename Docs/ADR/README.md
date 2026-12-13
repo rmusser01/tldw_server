@@ -180,18 +180,8 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-150](150-research-workspace-study-publication.md) | Proposed | Commit native Research Study records and their replay receipts in one authenticated Workspace transaction. |
 | [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
 | [ADR-155](155-owner-scoped-scheduler-idempotency.md) | Proposed | Scope Scheduler admission by task owner and return the committed task ID for each SQL submission with an idempotency key. |
-| [ADR-152](152-converge-native-notes-chat-sync-histories.md) | Accepted | Reconcile the deployed SQLite and PostgreSQL Notes and Chat histories and preserve native access controls. |
-| [ADR-153](153-permanent-notes-purge-barriers.md) | Proposed | Preserve a permanent Notes identity barrier across replica restores. |
-| [ADR-154](154-personal-chat-first-link.md) | Accepted | # ADR-123. Explicit first link for retained personal Chat history. |
-| [ADR-155](155-personal-chat-message-attachments.md) | Accepted | # ADR-124. Original attachments on personal Chat messages. |
-| [ADR-156](156-managed-library-originals.md) | Proposed | # ADR-125 · Native Library original exchange. |
 | [ADR-157](157-audio-studio-section-editing-and-ready-mixes.md) | Proposed | Keep section audio state and Ready selections in Audio Studio, with browser mixdown and project export from pinned mixes or takes. |
-| [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
-| [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |
-| [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
-| [ADR-157](157-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 | [ADR-158](158-editable-personal-collections.md) | Accepted | Editable mixed personal collections and separately enrolled exchange. |
-| [ADR-159](159-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
 | [ADR-160](160-owned-workspace-sync.md) | Accepted | Exchange an owner's named workspaces and preserve existing shared access. |
 | [ADR-161](161-research-studio-files.md) | Accepted | Verify and sync saved Studio files in owned workspaces. |
 | [ADR-162](162-studio-linked-presentations.md) | Accepted | Carry verified images and narration with their slides in saved Research Studio presentations. |
@@ -199,7 +189,16 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-164](164-studio-presentation-history.md) | Accepted | Sync workspace presentation history and restore earlier versions on the same card. |
 | [ADR-165](165-studio-artifact-history.md) | Accepted | Retain and restore saved Studio outputs and original files in the same workspace. |
 | [ADR-166](166-studio-text-history.md) | Accepted | Include saved Studio mind maps, timelines and data tables in version history. |
-| [ADR-167](167-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
+| [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
+| [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |
+| [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
+| [ADR-312](312-converge-native-notes-chat-sync-histories.md) | Accepted | Reconcile the deployed SQLite and PostgreSQL Notes and Chat histories and preserve native access controls. |
+| [ADR-313](313-permanent-notes-purge-barriers.md) | Proposed | Preserve a permanent Notes identity barrier across replica restores. |
+| [ADR-314](314-personal-chat-first-link.md) | Accepted | Explicit first link for retained personal Chat history. |
+| [ADR-315](315-personal-chat-message-attachments.md) | Accepted | Original attachments on personal Chat messages. |
+| [ADR-316](316-managed-library-originals.md) | Proposed | Native Library original exchange. |
+| [ADR-317](317-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
+| [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

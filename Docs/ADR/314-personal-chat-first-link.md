@@ -1,4 +1,4 @@
-# ADR-154. Explicit first link for retained personal Chat history
+# ADR-314. Explicit first link for retained personal Chat history
 
 **Status** Accepted
 

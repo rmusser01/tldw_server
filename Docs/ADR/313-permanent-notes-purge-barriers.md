@@ -1,4 +1,4 @@
-# ADR-153 — Preserve a permanent Notes identity barrier across replica restores
+# ADR-313 — Preserve a permanent Notes identity barrier across replica restores
 
 **Status:** Proposed
 **Date:** 2026-12-01

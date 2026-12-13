@@ -1,4 +1,4 @@
-# ADR-152 — Converge native Notes and Chat sync histories
+# ADR-312 — Converge native Notes and Chat sync histories
 
 Accepted December 10, 2026.
 

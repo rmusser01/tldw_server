@@ -1,6 +1,6 @@
 # Permanent Notes deletion across enrolled replicas
 
-**Native Database Notes implementation, 2026-12-02.** Separately provisioned homes can accept a confirmed selection after verifying exclusive ownership, dependent records, authenticated replica membership and the external ledger. Server TASK-15920, TASK-15931, TASK-15940, TASK-15948 and Chatbook TASK-1602.6 cover the home server and Chatbook Database Notes. The examples below form one versioned conformance corpus for both applications. [Shared fixture](../API/fixtures/notes-purge-v1.json) · [Proposed ADR-153](../ADR/153-permanent-notes-purge-barriers.md)
+**Native Database Notes implementation, 2026-12-02.** Separately provisioned homes can accept a confirmed selection after verifying exclusive ownership, dependent records, authenticated replica membership and the external ledger. Server TASK-15920, TASK-15931, TASK-15940, TASK-15948 and Chatbook TASK-1602.6 cover the home server and Chatbook Database Notes. The examples below form one versioned conformance corpus for both applications. [Shared fixture](../API/fixtures/notes-purge-v1.json) · [Proposed ADR-313](../ADR/313-permanent-notes-purge-barriers.md)
 
 ## Identity and consent
 
@@ -57,7 +57,7 @@ Home status has separate `barrier_state` (accepted), `server_cleanup` (pending, 
 
 The product Note store's local hard-delete branch removes its row and some sidecars inside a product DB transaction. It precedes the ordinary expected-version and trash checks. It cannot stop reads or replay from Sync history. The Sync database has a per-dataset transactional writer lock, versioned device watermarks and reference-aware attachment cleanup. Neither its current-head pointer nor its compactable envelopes implement a permanent Note identity reservation. Personal Context cleanup is bound to a verified profile-level claim and currently has SQLite-specific retention prerequisites. Reusing it would grant the wrong scope of authority. The product and ordinary Sync databases are normal restore targets. TASK-15931 provides the independently provisioned external authority. The checked consent and receipt implementation below uses it. [Note store](../../tldw_Server_API/app/core/DB_Management/chacha/note_store.py) · [Sync database](../../tldw_Server_API/app/core/DB_Management/Sync_DB.py) · [Sync service](../../tldw_Server_API/app/core/Sync/v2/service.py) · [Retention and attachment GC](../API/Sync_V2_M3.md)
 
-ADR assessment: a new proposed decision is required for permanent owner identity barriers and restore admission. Existing ADR-031 and ADR-034 govern reversible Notes and ordered mutation batches. ADR-037, ADR-039, ADR-040 and ADR-048 continue to govern the relevant dependencies. [ADR-153](../ADR/153-permanent-notes-purge-barriers.md)
+ADR assessment: a new proposed decision is required for permanent owner identity barriers and restore admission. Existing ADR-031 and ADR-034 govern reversible Notes and ordered mutation batches. ADR-037, ADR-039, ADR-040 and ADR-048 continue to govern the relevant dependencies. [ADR-313](../ADR/313-permanent-notes-purge-barriers.md)
 
 ### Authenticated native Notes deletion
 

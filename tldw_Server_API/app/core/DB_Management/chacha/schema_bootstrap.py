@@ -1092,7 +1092,7 @@ def _postgres_schema_is_current(
     if current_version >= 99:
         from .migrations.postgres_sync_history import postgres_history
 
-        postgres_history(ctx, conn, min(current_version, 99))
+        postgres_history(ctx, conn, 99, require_outbox=current_version >= 108)
         if current_version >= 100:
             from .owned_workspace_schema import verify_postgres
 
@@ -1243,7 +1243,7 @@ def _initialize_schema_postgres(ctx):
             raise SchemaError(  # noqa: TRY003
                 f"Database schema version ({current_version}) is newer than supported by code ({target_version})."
             )
-        if target_version >= 99 and 93 <= current_version <= 98:
+        if target_version >= 99 and 93 <= current_version <= 99:
             from .migrations.postgres_sync_history import upgrade_postgres
 
             upgrade_postgres(ctx, conn, current_version)

@@ -1414,7 +1414,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     fireEvent.change(await screen.findByPlaceholderText("Search sources, chat, and notes..."), {
       target: { value: "Linked mineral note" }
     })
-    fireEvent.click(await screen.findByRole("button", { name: /Linked mineral note/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Linked mineral note/ }))
     await waitFor(() => expect(testState.loadNote).toHaveBeenCalledWith(expect.objectContaining({
       id: "linked", content: "Fresh body", version: 8, keywords: ["mineral"],
       workspaceTagBase: expect.objectContaining({ workspaceId: "workspace-1", tags: ["mineral"], version: 4 })
