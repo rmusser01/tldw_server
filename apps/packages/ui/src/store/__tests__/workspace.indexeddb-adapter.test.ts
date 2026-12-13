@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WORKSPACE_STORAGE_KEY } from "@/store/workspace-events"
 import { DEFAULT_AUDIO_SETTINGS, DEFAULT_WORKSPACE_NOTE } from "@/types/workspace"
-import { createWorkspaceStorage, flushWorkspacePersistence, useWorkspaceStore } from "../workspace"
+import { createEmptyWorkspaceSnapshot, createWorkspaceStorage, flushWorkspacePersistence, useWorkspaceStore } from "../workspace"
 
 const STORAGE_KEY = WORKSPACE_STORAGE_KEY
 type WorkspaceStorageOptions = Parameters<typeof createWorkspaceStorage>[0]
@@ -187,11 +187,20 @@ describe("workspace IndexedDB offload adapter", () => {
       }))
     }
     const partialize = useWorkspaceStore.persist.getOptions().partialize!
-    const base = { ...useWorkspaceStore.getState(), ...fixture,
-      ...fixture.workspaceSnapshots[workspaceId] }
-    const write = (messages: typeof session.messages) => storage.setItem(STORAGE_KEY, buildEnvelope(partialize({
+    const saved = fixture.savedWorkspaces[0]
+    const workspace = { ...saved, createdAt: new Date(saved.createdAt), lastAccessedAt: new Date(saved.lastAccessedAt) }
+    const snapshot = createEmptyWorkspaceSnapshot(workspace)
+    const artifact = fixture.workspaceSnapshots[workspaceId].generatedArtifacts[0]
+    snapshot.generatedArtifacts = [{
+      ...artifact, type: "summary", status: "completed", createdAt: new Date(artifact.createdAt)
+    }]
+    const base = {
+      ...useWorkspaceStore.getState(), ...snapshot, savedWorkspaces: [workspace],
+      workspaceSnapshots: { [workspaceId]: snapshot }
+    }
+    const write = (messages: typeof session.messages) => storage.setItem(STORAGE_KEY, buildEnvelope({ ...partialize({
       ...base, workspaceChatSessions: { [workspaceId]: { ...session, history: [], messages } }
-    } as Parameters<typeof partialize>[0]) as Record<string, unknown>))
+    }) }))
     const older = write(session.messages)
     await entered
     const latest = session.messages.map(message => ({ ...message, serverMessageId: "acknowledged-assistant" }))

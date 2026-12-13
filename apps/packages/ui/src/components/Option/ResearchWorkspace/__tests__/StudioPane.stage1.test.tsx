@@ -2269,7 +2269,7 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
     const prompts = await import("@/services/service-prompts")
     const persistence = await import("@/services/workspace-artifact-persistence")
     vi.spyOn(prompts, "loadServicePromptSnapshot").mockImplementation(async (_ids, options) => ({
-      scopeKey: "reader-owner", requestScope: { config: { serverUrl: "https://owned.test" }, userId: "alice" },
+      scopeKey: "reader-owner", requestScope: { config: { authMode: "multi-user" as const, serverUrl: "https://owned.test" }, userId: "alice" },
       scopeSignal: options!.signal!, scopeInvalidatedSignal: options!.signal!, release: vi.fn(), definitions: {}, capability: "unchecked"
     }))
     const save = vi.spyOn(persistence, "persistWorkspaceArtifactReview").mockImplementation((current, patch, options) => new Promise((resolve, reject) => {

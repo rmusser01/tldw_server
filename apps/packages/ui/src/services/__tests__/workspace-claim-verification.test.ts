@@ -8,8 +8,8 @@ vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.request }))
 const text = "The source proposes a transfer [1]."
 const receipt = () => ({ version: 1, text_sha256: claimTextHash(text), verdict: "needs_revision", provider: "openai", model: "test",
   coverage: { total: 1, evaluated: 1, supported: 0, uncovered: 0, complete: true }, findings: [{ id: "C1", text, start: 0, end: text.length, evidence_ids: ["1"], status: "unsupported", reason: "The cited source describes another agency." }], evidence: { "1": { text_sha256: "a".repeat(64) } }, limits: {}, context: {} })
-const input = () => ({ workspaceId: "owned", text, provider: "openai", model: "test", sources: [{ pageContent: "Exact source text", metadata: { media_id: 7, citation_index: 1, start_char: 10, end_char: 27 } }], signal: new AbortController().signal,
-  scope: { requestScope: { userId: "1", config: { serverUrl: "https://owned.test", authMode: "multi-user" } }, scopeSignal: new AbortController().signal, scopeInvalidatedSignal: new AbortController().signal } as unknown as ServicePromptSnapshot })
+const input = (scopeInvalidatedSignal = new AbortController().signal) => ({ workspaceId: "owned", text, provider: "openai", model: "test", sources: [{ pageContent: "Exact source text", metadata: { media_id: 7, citation_index: 1, start_char: 10, end_char: 27 } }], signal: new AbortController().signal,
+  scope: { requestScope: { userId: "1", config: { serverUrl: "https://owned.test", authMode: "multi-user" } }, scopeSignal: new AbortController().signal, scopeInvalidatedSignal } as unknown as ServicePromptSnapshot })
 beforeEach(() => { vi.clearAllMocks(); mocks.sources.mockResolvedValue([{ id: "source-1", workspace_id: "owned", media_id: 7 }]); mocks.request.mockResolvedValue(receipt()) })
 describe("final workspace answer citation check", () => {
   it("sends exact final text and enrolled source locators with captured ownership", async () => {
@@ -33,8 +33,7 @@ describe("final workspace answer citation check", () => {
     }))
   })
   it("does not expose a heading response after scope invalidation", async () => {
-    const owner = new AbortController(), args = input()
-    args.scope.scopeInvalidatedSignal = owner.signal
+    const owner = new AbortController(), args = input(owner.signal)
     mocks.request.mockImplementation(async () => { owner.abort(); return { context: "Other user" } })
     await expect(workspaceAnswerContext(args)).rejects.toThrow()
   })
@@ -48,8 +47,7 @@ describe("final workspace answer citation check", () => {
     expect(JSON.stringify(report)).not.toContain("private-provider-message")
   })
   it("does not dispatch after the captured account changes during source lookup", async () => {
-    const owner = new AbortController(), args = input()
-    args.scope.scopeInvalidatedSignal = owner.signal
+    const owner = new AbortController(), args = input(owner.signal)
     mocks.sources.mockImplementation(async () => { owner.abort(); return [] })
     await expect(verifyWorkspaceAnswer(args)).rejects.toThrow()
     expect(mocks.request).not.toHaveBeenCalled()

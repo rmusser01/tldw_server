@@ -518,7 +518,7 @@ it('compares two reviewed sections of one source through a durable job', async (
     { source_id: 'source-1', node_id: 'dsi:1', navigation_version: 'v1' },
     { source_id: 'source-1', node_id: 'dsi:2', navigation_version: 'v1' },
   ];
-  const row = { id: 'compare-1', workspace_id: 'owned', artifact_type: 'compare_sources', title: 'Section comparison',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'compare-1', workspace_id: 'owned', artifact_type: 'compare_sources', title: 'Section comparison',
     status: 'complete', content: 'Coverage: 2 of 2 selected sections completed.\nThe authors disagree [E1.1.1].', version: 2,
     created_at: new Date().toISOString(), version_metadata: { workspaceClient: { schemaVersion: 1,
       data: { sectionAnalysis: { sections: [{ status: 'completed' }, { status: 'completed' }] } } } } } as WorkspaceArtifactApiResponse;
@@ -535,7 +535,7 @@ it.each([{}, { reviewer_id: 'reviewer-a', revision_reason: 'Earlier review conte
   'saves a review immediately after first canonical section generation with metadata %j', async reviewMetadata => {
     io.migrated = false;
     io.state.workspaceId = 'first-section-review';
-    const row = {
+    const row = { total_tokens: null, total_cost_usd: null,
       id: 'section-output', workspace_id: io.state.workspaceId, artifact_type: 'summary', title: 'Selected section',
       status: 'completed', review_state: 'draft', review_metadata: reviewMetadata, version: 6,
       content: 'The source proposes retaining regional offices [E1.1.1].', content_type: 'text/markdown',
@@ -575,7 +575,7 @@ it.each([{}, { reviewer_id: 'reviewer-a', revision_reason: 'Earlier review conte
 
 it('routes an ordinary long report through complete-source generation rather than an opening excerpt', async () => {
   io.media.mockResolvedValue({ content: 'Opening material. ' + 'body '.repeat(1800) + 'Late opposing author.' });
-  const row = { id: 'report-1', workspace_id: 'owned', artifact_type: 'report', title: 'Report', status: 'complete',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'report-1', workspace_id: 'owned', artifact_type: 'report', title: 'Report', status: 'complete',
     content: 'Coverage: 1 of 1 selected sections completed. Late opposing author is represented.', version: 2,
     created_at: new Date().toISOString(), version_metadata: { workspaceClient: { schemaVersion: 1, data: { sectionAnalysis: { sections: [{ status: 'completed' }] } } } } } as WorkspaceArtifactApiResponse;
   io.submit.mockImplementation(async () => { stored.push(row); return { job_id: 42, artifact_id: row.id, workspace_id: 'owned', artifact_type: 'report', status: 'queued' }; });
@@ -608,7 +608,7 @@ it.each([{ cleared: false, cold: false }, { cleared: true, cold: false },
   const selections = [{ source_id: 'source-1', node_id: 'dsi:1', navigation_version: 'v1' }];
   const settings = { sections: selections, provider: 'deepseek', model: 'saved-model', temperature: 0.7, top_p: 0.8,
     max_tokens: 8192, summary_instruction: 'Saved instruction' };
-  const row = { id: 'summary-saved', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial summary', status: 'failed',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'summary-saved', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial summary', status: 'failed',
     content: 'Partial coverage with a completed quotation.', version: 2, created_at: new Date().toISOString(),
     producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings },
     version_metadata: { workspaceClient: { schemaVersion: 1, id: 'local-summary-card' } } } as WorkspaceArtifactApiResponse;
@@ -642,7 +642,7 @@ it.each([false, true])('distinguishes a failed overview after all 30 sections co
       title: `Chapter ${index + 1}`, status: 'completed', content: `Saved chapter ${index + 1} [E${index + 1}.1.1].`,
       batches: Array.from({ length: index < 27 ? 4 : 3 }, () => ({ status: 'completed' }))
     })) };
-  const row = { id: 'overview-failed', workspace_id: 'owned', artifact_type: 'summary', title: 'Chapter summaries',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'overview-failed', workspace_id: 'owned', artifact_type: 'summary', title: 'Chapter summaries',
     status: 'failed', content: 'All selected chapters and evidence are retained.', version: 6,
     created_at: new Date().toISOString(), producer_metadata: { origin: 'research_workspace_output_job', job_id: 41 },
     version_metadata: { workspaceClient: { schemaVersion: 1, data: { sectionAnalysis: analysis } } }
@@ -685,7 +685,7 @@ it('preserves partial status when only the client metadata save fails', async ()
 
 it.each(['foreign-origin', 'missing', 'wrong-workspace', 'ambiguous'])(
   'refuses cold section Retry with %s canonical authority', async (invalid) => {
-    const row = { id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial',
+    const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial',
       status: 'failed', content: 'Completed evidence', version: 2, created_at: new Date().toISOString(),
       producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings: {} }
     } as WorkspaceArtifactApiResponse;
@@ -705,7 +705,7 @@ it.each(['foreign-origin', 'missing', 'wrong-workspace', 'ambiguous'])(
 
 it.each(['account', 'workspace', 'edit', 'delete'])(
   'retires cold section Retry when %s changes during canonical reload', async (change) => {
-    const row = { id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial',
+    const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial',
       status: 'failed', content: 'Completed evidence', version: 2, created_at: new Date().toISOString(),
       producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings: {} }
     } as WorkspaceArtifactApiResponse;
@@ -729,7 +729,7 @@ it.each(['account', 'workspace', 'edit', 'delete'])(
 
 
 it.each(['edit', 'delete'])('retires cold section Retry after a local %s during source reload', async (change) => {
-  const row = { id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Partial',
     status: 'failed', content: 'Completed evidence', version: 2, created_at: new Date().toISOString(),
     producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings: {} }
   } as WorkspaceArtifactApiResponse;
@@ -758,7 +758,7 @@ it.each(['transient', 'offline', 'already-completed'])(
     vi.useFakeTimers();
     try {
       const selections = [{ source_id: 'source-1', node_id: 'n1', navigation_version: 'v1' }];
-      const row = { id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Summary',
+      const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'saved-summary', workspace_id: 'owned', artifact_type: 'summary', title: 'Summary',
         status: 'complete', content: 'Completed evidence', version: 2, created_at: new Date().toISOString(),
         producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings: { sections: selections } }
       } as WorkspaceArtifactApiResponse;
@@ -835,7 +835,7 @@ it('retains a submitted section job and its checkpoint when Studio unmounts with
 it.each(['regenerateCompleted', 'retryCitationChecks'] as const)('explicitly resumes a completed section for %s using its saved checkpoint', async (option) => {
   const settings = { sections: [{ source_id: 'source-1', node_id: 'n1', navigation_version: 'v1' }],
     provider: 'deepseek', model: 'saved-model', max_tokens: 8192, summary_instruction: 'Saved instruction' };
-  const row = { id: 'saved-overview', workspace_id: 'owned', artifact_type: 'summary', title: 'Complete chapters',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'saved-overview', workspace_id: 'owned', artifact_type: 'summary', title: 'Complete chapters',
     status: 'complete', content: 'Old overview', version: 2, created_at: new Date().toISOString(),
     producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings }
   } as WorkspaceArtifactApiResponse;
@@ -857,7 +857,7 @@ it.each(['regenerateCompleted', 'retryCitationChecks'] as const)('explicitly res
 });
 
 it.each(['completed', 'failed', 'cancelled'])('checks a terminal %s saved job without submitting a retry', async (jobStatus) => {
-  const row = { id: 'saved-partial', workspace_id: 'owned', artifact_type: 'summary', title: 'Saved chapters',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'saved-partial', workspace_id: 'owned', artifact_type: 'summary', title: 'Saved chapters',
     status: 'failed', content: 'Completed chapter evidence', version: 2, created_at: new Date().toISOString(),
     producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'],
       settings: { sections: [{ source_id: 'source-1', node_id: 'n1', navigation_version: 'v1' }] } }
@@ -944,7 +944,7 @@ it('carries native job lineage from checkpoint v285 through reconnect v308 and r
 it.each(['valid', 'edit', 'delete', 'foreign-origin'])('reloads cold new-version authority safely with %s target', async (change) => {
   const oldSettings = { sections: [{ source_id: 'source-1', node_id: 'old', navigation_version: 'v1' }], provider: 'deepseek', model: 'old-model' };
   const sections = ['new-a', 'new-b'].map(node_id => ({ source_id: 'source-1', node_id, navigation_version: 'v2' }));
-  const row = { id: 'old-canonical', workspace_id: 'owned', artifact_type: 'compare_sources', title: 'Old comparison',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'old-canonical', workspace_id: 'owned', artifact_type: 'compare_sources', title: 'Old comparison',
     status: 'complete', content: 'Original comparison', version: 2, created_at: new Date().toISOString(),
     producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings: oldSettings }
   } as WorkspaceArtifactApiResponse;
@@ -988,7 +988,7 @@ it.each(['valid', 'edit', 'delete', 'foreign-origin'])('reloads cold new-version
 });
 
 it.each([false, true])('shows new-version recovery for a changed section checkpoint with save retry %s', async (retrySave) => {
-  const row = { id: 'changed-checkpoint', workspace_id: 'owned', artifact_type: 'summary', title: 'Saved evidence',
+  const row = { total_tokens: null, total_cost_usd: null, completed_at: null, id: 'changed-checkpoint', workspace_id: 'owned', artifact_type: 'summary', title: 'Saved evidence',
     status: 'failed', content: 'Original completed evidence', version: 3, created_at: new Date().toISOString(),
     producer_metadata: { origin: 'research_workspace_output_job', job_id: 41, source_ids: ['source-1'], settings: {}, error: 'section_checkpoint_changed' }
   } as WorkspaceArtifactApiResponse;

@@ -114,7 +114,7 @@ const testState = {
     addedAt: Date
     status?: "processing" | "ready" | "error"
     url?: string
-  }>,
+  } & Pick<import("@/types/workspace").WorkspaceSource, "statusMessage" | "readiness" | "statusDetails">>,
   workspaceChatSessions: {} as Record<string, { messages: any[] }>,
   currentNote: {
     id: 7 as number | undefined,

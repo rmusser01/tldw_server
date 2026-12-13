@@ -858,7 +858,7 @@ it.each([['title', 'Note title'], ['content', 'Note content']] as const)(
 
 it('opens the editor before focusing a draft that was in Preview', async () => {
   render(<QuickNotesSection />)
-  fireEvent.click(screen.getByRole('button', { name: 'Preview', exact: true }))
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
   await act(async () => { useWorkspaceStore.getState().focusWorkspaceNote('content') })
   await waitFor(() => expect(screen.getByRole('textbox', { name: 'Note content' })).toHaveFocus())
   expect(useWorkspaceStore.getState().noteFocusTarget).toBeNull()

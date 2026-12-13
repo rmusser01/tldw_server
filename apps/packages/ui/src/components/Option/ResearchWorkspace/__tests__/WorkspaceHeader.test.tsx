@@ -1974,7 +1974,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       await vi.importActual<typeof import("@/store/workspace")>("@/store/workspace")
     const previous = realStore.getState()
     realStore.getState().initializeWorkspace("Existing local research")
-    realStore.getState().setCurrentNote({ title: "Retained original", content: "Original draft", isDirty: true })
+    realStore.getState().setCurrentNote({ keywords: [], title: "Retained original", content: "Original draft", isDirty: true })
     const startingId = realStore.getState().workspaceId
     const bundle = mockExportWorkspaceBundle()
     bundle.workspace.chatSession = { messages: [{ id: "import-message", isBot: false, name: "You", message: "Imported conversation", sources: [],
@@ -2016,7 +2016,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       await vi.importActual<typeof import("@/store/workspace")>("@/store/workspace")
     const previous = realStore.getState()
     realStore.getState().initializeWorkspace("Current research")
-    realStore.getState().setCurrentNote({ title: "Unsaved note", content: "Keep this draft", isDirty: true })
+    realStore.getState().setCurrentNote({ keywords: [], title: "Unsaved note", content: "Keep this draft", isDirty: true })
     const currentId = realStore.getState().workspaceId
     realStore.getState().saveWorkspaceChatSession(currentId, { messages: [{ id: "local-message", isBot: false, name: "You", message: "Keep this conversation", sources: [] }], history: [{ role: "user", content: "Keep this conversation" }], historyId: null, serverChatId: null })
     const chat = realStore.getState().getWorkspaceChatSession(currentId)

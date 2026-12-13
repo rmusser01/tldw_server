@@ -543,7 +543,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     expect(controls).not.toHaveAttribute("open")
     expect(controls).toContainElement(screen.getByTestId("workspace-header"))
     expect(controls).not.toContainElement(screen.getByTestId("workspace-mobile-tabs"))
-    const status = screen.getByText(/Knowledge evidence:/).closest('[role="status"]')
+    const status = screen.getByText(/Knowledge evidence:/).closest<HTMLElement>('[role="status"]')
     expect(status).toBeVisible()
     expect(controls).not.toContainElement(status)
   })

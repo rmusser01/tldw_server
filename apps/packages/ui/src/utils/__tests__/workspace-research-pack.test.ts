@@ -31,7 +31,7 @@ describe("complete research pack archive", () => {
     const blob = await buildCompleteResearchPack({
       bundle, chatbook: await chatbook(), notes: [currentNote], sourceWorkspaceId: "old"
     })
-    const restored = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "empty-views.zip"))
+    const restored = await parseCompleteResearchPack(new File([blob], "empty-views.zip"))
     expect(restored?.bundle.workspace.chatSession).toBeUndefined()
     expect(restored?.bundle.workspace.snapshot.generatedArtifacts[0].content).toBe("")
     expect(restored?.notes[0].content).toBe("")
@@ -64,7 +64,7 @@ describe("complete research pack archive", () => {
       expect(report).not.toContain("Unresolved prose")
       expect(report).toContain("Retry")
     }
-    const restored = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "review.zip"))
+    const restored = await parseCompleteResearchPack(new File([blob], "review.zip"))
     expect(restored?.bundle.workspace.snapshot.generatedArtifacts[0].content).toBe(artifact.content)
   })
 
@@ -117,7 +117,7 @@ describe("complete research pack archive", () => {
     expect(doc.body.textContent).toContain("Chapters cited in overview: 1 of 2 completed chapters.")
     expect(doc.body.textContent).toContain("Missing overview citations: Financial <review>.")
     expect(doc.querySelector("review")).toBeNull()
-    const restored = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "overview.zip"))
+    const restored = await parseCompleteResearchPack(new File([blob], "overview.zip"))
     expect(restored!.bundle.workspace.snapshot.generatedArtifacts[0].data!.sectionAnalysis).toEqual(analysis)
     expect(JSON.stringify(bundle)).toBe(original)
   })
@@ -150,7 +150,7 @@ describe("complete research pack archive", () => {
       expect(doc.body.textContent).toContain("Use the restored source citations to open evidence.")
       if (!path.endsWith("artifact-1.html")) expect(Array.from(doc.querySelectorAll("a")).some(link => link.getAttribute("href")?.endsWith("sources/media-2.pdf#page=352"))).toBe(true)
     }
-    const parsed = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "reexport.zip"))
+    const parsed = await parseCompleteResearchPack(new File([blob], "reexport.zip"))
     expect(JSON.stringify(parsed!.bundle.workspace.chatSession!.messages[0].metadataExtra?.claim_verification)).toBe(JSON.stringify(report))
   })
   it.each(["text_or_unit_limit", "report_size_limit"])("retains full unchecked text and its %s notice in complete and readable exports", async reason => {
@@ -165,7 +165,7 @@ describe("complete research pack archive", () => {
     bundle.workspace.chatSession!.history = [{ role: "assistant", content: draft }]
     const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
     const zip = await JSZip.loadAsync(await readBlobBytes(blob))
-    const restored = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "checked.zip"))
+    const restored = await parseCompleteResearchPack(new File([blob], "checked.zip"))
     expect(restored!.bundle.workspace.chatSession!.messages[0].metadataExtra?.claim_verification).toEqual(report)
     expect(await zip.file("offline/chat.md")!.async("string")).toContain(draft)
     const html = new DOMParser().parseFromString(await zip.file("offline/chat.html")!.async("string"), "text/html")
@@ -222,7 +222,7 @@ describe("complete research pack archive", () => {
     bundle.workspace.snapshot.generatedArtifacts[0].content = "Complete text\n".repeat(400_000)
     const notes = [bundle.workspace.snapshot.currentNote]
     const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes, sourceWorkspaceId: "old-workspace" })
-    const parsed = await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "complete.workspace.zip"))
+    const parsed = await parseCompleteResearchPack(new File([blob], "complete.workspace.zip"))
     expect(parsed?.bundle).toEqual(JSON.parse(JSON.stringify(bundle)))
     expect(parsed?.notes).toEqual(JSON.parse(JSON.stringify(notes)))
     const zip = await JSZip.loadAsync(await readBlobBytes(blob))
@@ -250,7 +250,7 @@ describe("complete research pack archive", () => {
   it("does not let the legacy snapshot importer bypass complete-pack identity restoration", async () => {
     const bundle = portableFixture()
     const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old-workspace" })
-    await expect(parseWorkspaceImportFile(new File([await readBlobBytes(blob)], "complete.workspace.zip"))).rejects.toThrow(/verified restore/i)
+    await expect(parseWorkspaceImportFile(new File([blob], "complete.workspace.zip"))).rejects.toThrow(/verified restore/i)
   })
 
   it("fails complete export if the original PDF is only a server pointer", async () => {
@@ -290,12 +290,12 @@ describe("complete research pack archive", () => {
     const blob = await buildCompleteResearchPack({ bundle, chatbook: await chatbook(), notes: [bundle.workspace.snapshot.currentNote], sourceWorkspaceId: "old" })
     const zip = await JSZip.loadAsync(await readBlobBytes(blob))
     zip.file("workspace.json", "{}")
-    await expect(parseCompleteResearchPack(new File([await zip.generateAsync({ type: "uint8array" })], "bad.zip"))).rejects.toThrow(/integrity/i)
+    await expect(parseCompleteResearchPack(new File([await zip.generateAsync({ type: "arraybuffer" })], "bad.zip"))).rejects.toThrow(/integrity/i)
   })
 
   it("rejects unsafe archive paths, and bounds actual expanded entry bytes", async () => {
     const zip = new JSZip().file("../escape.txt", "escape").file("research-pack.json", "{}")
-    await expect(parseCompleteResearchPack(new File([await zip.generateAsync({ type: "uint8array" })], "bad.zip"))).rejects.toThrow(/path/i)
+    await expect(parseCompleteResearchPack(new File([await zip.generateAsync({ type: "arraybuffer" })], "bad.zip"))).rejects.toThrow(/path/i)
     const normal = await JSZip.loadAsync(await new JSZip().file("large", "x".repeat(200)).generateAsync({ type: "uint8array" }))
     await expect(readBoundedZipEntry(normal.file("large")!, 100)).rejects.toThrow(/size/i)
   })
@@ -367,7 +367,7 @@ describe("complete research pack archive", () => {
     const manifest = JSON.parse(await outer.file("research-pack.json")!.async("string"))
     Object.assign(manifest.files.find((file: { path: string }) => file.path === "chatbook.zip"), { bytes: changed.length, sha256: await sha256Bytes(changed) })
     outer.file("research-pack.json", JSON.stringify(manifest))
-    await expect(parseCompleteResearchPack(new File([await outer.generateAsync({ type: "uint8array" })], "bad.zip"))).rejects.toThrow(/inventory|selection/i)
+    await expect(parseCompleteResearchPack(new File([await outer.generateAsync({ type: "arraybuffer" })], "bad.zip"))).rejects.toThrow(/inventory|selection/i)
   })
 
   it("resolves offline chat citations to bundled originals", async () => {
@@ -402,7 +402,7 @@ describe("complete research pack archive", () => {
       expect(target.hash).toBe(`#page=${871 + index}`)
       expect(await zip.file(target.pathname.slice(1))!.async("uint8array")).toEqual(pdf)
     }
-    expect((await parseCompleteResearchPack(new File([await readBlobBytes(blob)], "complete.zip")))?.bundle).toEqual(JSON.parse(JSON.stringify(bundle)))
+    expect((await parseCompleteResearchPack(new File([blob], "complete.zip")))?.bundle).toEqual(JSON.parse(JSON.stringify(bundle)))
   })
 
   it("keeps legacy fallback for malformed chat spans without linking unbundled media or interpreting HTML", async () => {
@@ -440,7 +440,7 @@ describe("complete research pack archive", () => {
     const manifest = JSON.parse(await outer.file("research-pack.json")!.async("string"))
     Object.assign(manifest.files.find((file: { path: string }) => file.path === "chatbook.zip"), { bytes: changed.length, sha256: await sha256Bytes(changed) })
     outer.file("research-pack.json", JSON.stringify(manifest))
-    await expect(parseCompleteResearchPack(new File([await outer.generateAsync({ type: "uint8array" })], "bad.zip"))).rejects.toThrow(/account/i)
+    await expect(parseCompleteResearchPack(new File([await outer.generateAsync({ type: "arraybuffer" })], "bad.zip"))).rejects.toThrow(/account/i)
   })
 
 })
