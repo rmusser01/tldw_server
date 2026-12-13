@@ -42,7 +42,7 @@ export const ComposerToolsPanel: React.FC<Props> = ({
   const { t } = useTranslation(["playground"])
   const thisChatId = React.useId()
   const nextMessageId = React.useId()
-  const link = "text-left text-sm text-primaryStrong underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+  const link = "text-left text-sm text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
   return (
     <div className="space-y-4 px-2">
       <section role="group" aria-labelledby={thisChatId}>

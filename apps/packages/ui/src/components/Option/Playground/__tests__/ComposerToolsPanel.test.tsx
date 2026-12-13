@@ -75,6 +75,17 @@ describe("ComposerToolsPanel", () => {
     expect(props.onOpenNewChatDefaults).toHaveBeenCalledOnce()
   })
 
+  // primaryStrong text is 3.6:1 on the dark surface, so axe failed the footer links
+  // (composer-calm, desktop dark); primary-text is 6.8:1 dark and 7.2:1 light.
+  it("gives the footer links the readable primary text colour", () => {
+    renderPanel()
+    for (const name of [/Advanced model settings/, /Defaults for new chats/]) {
+      const link = screen.getByRole("button", { name })
+      expect(link).toHaveClass("text-primary-text")
+      expect(link).not.toHaveClass("text-primaryStrong")
+    }
+  })
+
   it("focuses a row's control", () => {
     renderPanel()
     focusToolsRow("style")
