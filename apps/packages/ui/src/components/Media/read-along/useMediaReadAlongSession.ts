@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { speakBrowserUtterance } from '@/services/browser-speech'
 
 import {
   applyBrowserSpeechSynthesisVoice,
@@ -544,7 +545,7 @@ export function useMediaReadAlongSession(args: UseMediaReadAlongSessionArgs) {
         error: null,
         cacheDisabled: session.cacheDisabled
       })
-      window.speechSynthesis.speak(utterance)
+      speakBrowserUtterance(window.speechSynthesis, utterance)
     },
     [isCurrentPlayAttempt, mutateState]
   )

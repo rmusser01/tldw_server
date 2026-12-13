@@ -1,4 +1,5 @@
 import { SaveButton } from "@/components/Common/SaveButton"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import { generateSpeech, getModels, getVoices } from "@/services/elevenlabs"
 import { generateOpenAITTS } from "@/services/openai-tts"
 import {
@@ -1004,7 +1005,7 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
       utterance.onend = () => setPreviewState("idle")
       utterance.onerror = () => setPreviewState("idle")
       setPreviewState("playing")
-      window.speechSynthesis.speak(utterance)
+      speakBrowserUtterance(window.speechSynthesis, utterance)
       return
     }
 

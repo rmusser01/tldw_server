@@ -24,6 +24,8 @@ export interface TutorialStep {
   contentKey: string
   /** Fallback content if i18n key not found */
   contentFallback: string
+  /** Optional authored dialogue for the same step in an avatar-guided tour. */
+  guide?: { key: string; fallback: string }
   /** Placement of the tooltip relative to the target */
   placement?: Placement
   /** Whether to disable the beacon (pulsing dot) for this step */
