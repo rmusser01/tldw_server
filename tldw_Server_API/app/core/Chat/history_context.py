@@ -286,6 +286,8 @@ def project_history_context(
     if not supports_saved_character_extensions(card_extensions):
         _unsupported("character_extensions")
     card = render_saved_character_prompt(participant, values)
+    # Use only the owned snapshot for emote suggestions, never the mutable live card.
+    card["extensions"] = deepcopy(card_extensions)
     effective = values.get("effective_completion", state.get("effective_completion"))
     if not effective and any(key in settings for key in ("chatGenerationOverride", "generationOverrides")):
         _unsupported("unbound_sampling")

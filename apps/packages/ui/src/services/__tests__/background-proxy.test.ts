@@ -245,7 +245,8 @@ describe("background proxy fallback safety", () => {
     const setupTransport = async (
       transport: "direct" | "extension",
       data: unknown,
-      status: number
+      status: number,
+      responseHeaders: Record<string, string> = {}
     ) => {
       mocks.runtimeId = transport === "direct" ? null : "test-extension"
       mocks.storageGet.mockImplementation(async (key) =>
@@ -256,7 +257,7 @@ describe("background proxy fallback safety", () => {
       )
       const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(data), {
         status,
-        headers: { "content-type": "application/json", "retry-after": "12" }
+        headers: { "content-type": "application/json", "retry-after": "12", ...responseHeaders }
       }))
       vi.stubGlobal("fetch", fetchMock)
       mocks.tldwRequest.mockImplementation(actual.tldwRequest)
@@ -403,6 +404,27 @@ describe("background proxy fallback safety", () => {
           expect(warn).not.toHaveBeenCalled()
           expect(mocks.storageSet.mock.calls.some(([key]) => key === "__tldwLastRequestError")).toBe(false)
           expect(fetchMock).not.toHaveBeenCalled()
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      }
+    )
+
+    it.each(["direct", "extension"] as const)(
+      "passes fresh completion evidence through %s without changing the response body",
+      async (transport) => {
+        const body = { saved: true }
+        const { bgRequest } = await setupTransport(transport, body, 200, {
+          "Idempotency-Replayed": "false"
+        })
+        const onResponseHeaders = vi.fn()
+        try {
+          expect(await bgRequest({
+            path: "/api/v1/chats/12/complete-v2", method: "POST", body: request, onResponseHeaders
+          })).toEqual(body)
+          expect(onResponseHeaders).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ "idempotency-replayed": "false" })
+          )
         } finally {
           vi.unstubAllGlobals()
         }

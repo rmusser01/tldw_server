@@ -1403,6 +1403,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
 
   const showDeleteUndo = React.useCallback(
     (noteId: string, original: MutationOwner, offerMessage: string, initiator?: Element | null) => {
+      const restoredMessage = t('option:notesSearch.noteRestored', { defaultValue: 'Note restored' })
       const handleUndo = async (): Promise<boolean> => {
         if (!original.isOwnerCurrent()) return false
         const operation = beginNoteMutation(original)
@@ -1422,7 +1423,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             method: 'POST' as any
           })
           operation.requireCurrent()
-          message.success('Note restored')
+          message.success(restoredMessage)
           list.setListMode('active')
           list.setPage(1)
           await operation.refetch()
@@ -1440,7 +1441,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       showNotesUndo({
         key: noteId,
         message: offerMessage,
-        restoredMessage: t('option:notesSearch.noteRestored', { defaultValue: 'Note restored' }),
+        // The toast reports completion even if the offer was dismissed mid-restore.
+        restoredMessage: '',
         onUndo: handleUndo,
         initiator
       })
@@ -1765,10 +1767,21 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       }
       if (restoredIds.size > 0) {
         const count = restoredIds.size
-        message.success(t('option:notesSearch.bulkRestoreSuccess', {
+        const restoredCopy = t('option:notesSearch.bulkRestoreSuccess', {
           count,
           defaultValue: count === 1 ? 'Restored {{count}} note' : 'Restored {{count}} notes'
-        }).replace('{{count}}', String(count)))
+        }).replace('{{count}}', String(count))
+        if (action === 'undoDelete' && count < targets.length) {
+          const total = targets.length
+          const announcement = t('option:notesSearch.bulkRestorePartial', {
+            restored: count,
+            total,
+            defaultValue: 'Restored {{restored}} of {{total}} notes.'
+          }).replace('{{restored}}', String(count)).replace('{{total}}', String(total))
+          message.success({ content: restoredCopy, announcement })
+        } else {
+          message.success(restoredCopy)
+        }
         list.setBulkSelectedIds((current) => current.filter((id) => !restoredIds.has(id)))
         await operation.refetch()
         operation.requireCurrent()
@@ -1870,24 +1883,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             defaultValue: total === 1 ? 'Moved {{count}} note to Trash.' : 'Moved {{count}} notes to Trash.'
           }).replace('{{count}}', String(total)),
           initiator,
-          // Says what actually came back; failures stay listed with Retry.
-          onUndo: async () => {
-            const restored = await restoreSelectedBulk(
-              offerNotes.map((note) => ({ ...note, version: undefined })),
-              { action: 'undoDelete', original: operation }
-            )
-            if (!restored) return false
-            return restored === total
-              ? t('option:notesSearch.bulkRestoreSuccess', {
-                  count: total,
-                  defaultValue: total === 1 ? 'Restored {{count}} note' : 'Restored {{count}} notes'
-                }).replace('{{count}}', String(total))
-              : t('option:notesSearch.bulkRestorePartial', {
-                  restored,
-                  total,
-                  defaultValue: 'Restored {{restored}} of {{total}} notes.'
-                }).replace('{{restored}}', String(restored)).replace('{{total}}', String(total))
-          }
+          restoredMessage: '',
+          onUndo: async () => Boolean(await restoreSelectedBulk(
+            offerNotes.map((note) => ({ ...note, version: undefined })),
+            { action: 'undoDelete', original: operation }
+          ))
         })
         const editor = latestEditorRef.current
         editor.removeRecentNotes(Array.from(deletedIds))
@@ -2469,6 +2469,15 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       flushSync(() => {
         if (target && typeof document.execCommand === 'function') {
           target.focus()
+          // A pending attachment is an insertion. Replacing a selection now
+          // would lose it if the upload fails or the note is saved meanwhile.
+          if (target instanceof HTMLTextAreaElement) {
+            target.setSelectionRange(target.selectionEnd, target.selectionEnd)
+          } else {
+            const selection = target.ownerDocument.defaultView?.getSelection()
+            if (!selection?.rangeCount || !target.contains(selection.getRangeAt(0).endContainer)) return
+            selection.collapseToEnd()
+          }
           document.execCommand('insertText', false, block)
         }
       })
@@ -2480,10 +2489,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         const missingBlock = missing.join('\n')
         const textarea = wysiwyg ? null : ed.contentTextareaRef.current
         if (textarea) {
-          const start = textarea.selectionStart ?? latest.length
-          const end = textarea.selectionEnd ?? start
-          flushSync(() => writeContent(`${latest.slice(0, start)}${missingBlock}${latest.slice(end)}`))
-          const cursor = start + missingBlock.length
+          const end = textarea.selectionEnd ?? latest.length
+          flushSync(() => writeContent(`${latest.slice(0, end)}${missingBlock}${latest.slice(end)}`))
+          const cursor = end + missingBlock.length
           ed.contentTextareaRef.current?.setSelectionRange(cursor, cursor)
         } else {
           flushSync(() => writeContent(latest.trim().length > 0 ? `${latest}\n${missingBlock}` : missingBlock))
@@ -3799,6 +3807,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
         editorKeywords={kw.editorKeywords}
         keywordOptions={kw.keywordOptions}
         saveIndicator={ed.saveIndicator}
+        announceSavedStatus={ed.announceSavedStatus}
         saveIssue={ed.saveIssue}
         saveStatusDetail={ed.saveStatusDetail}
         selectedLastSavedAt={ed.selectedLastSavedAt}

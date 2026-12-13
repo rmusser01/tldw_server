@@ -156,14 +156,14 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
                     <span className="font-medium text-text">
                       {conflict.domain} · {conflict.objectId.slice(0, 12)}
                     </span>
-                    <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-text-muted">
+                    <span className="rounded bg-surface px-1.5 py-0.5 text-caption text-text-muted">
                       Server rev {conflict.serverRevision}
                     </span>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 text-xs">
                     <div className="rounded-lg border border-border bg-surface p-2">
-                      <div className="mb-1 text-[11px] font-medium text-text-muted">
+                      <div className="mb-1 text-caption font-medium text-text-muted">
                         This device
                       </div>
                       <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words font-sans text-text">
@@ -171,7 +171,7 @@ export const SyncConflictDrawer: React.FC<SyncConflictDrawerProps> = ({
                       </pre>
                     </div>
                     <div className="rounded-lg border border-border bg-surface p-2">
-                      <div className="mb-1 text-[11px] font-medium text-text-muted">
+                      <div className="mb-1 text-caption font-medium text-text-muted">
                         Server copy
                       </div>
                       <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words font-sans text-text">

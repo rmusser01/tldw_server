@@ -56,9 +56,53 @@ GET /api/v1/audio/tts/providers/{backend}/model-info
 GET /api/v1/audio/voices/catalog?provider={backend}&model={exact-model-id}
 ```
 
-The `model` query is exact-cased and filters the gateway voice catalog. An empty
-voice list can be valid; `requires_freeform_voice` tells the client when the
-administrator has not configured a finite list.
+The `model` query is exact-cased and filters the configured gateway voice catalog.
+Legacy `voices`, `default_voice`, and `requires_freeform_voice` still describe
+configured options. An empty voice list can be valid.
+
+Gateway model capabilities can also include `suggested_voices` (exact upstream
+IDs), `voice_catalog` (`source`, `freshness`, and `fetched_at` in Unix seconds or
+null), and `allows_manual_voice`. OpenRouter suggestions appear only for admitted
+models when the built-in official speech-filtered catalog is used and no voice
+list is configured. They do not change synthesis authorization or the response
+from `/voices/catalog`. A nonempty configured list excludes manual voices;
+`voices: []` suppresses suggestions but allows manual entry.
+
+Inspect `discovery.status` before treating missing models as a removal. A
+successful HTTP response can include only configured models when discovery is
+`unavailable`; `stale` metadata is the last successful snapshot, not a new result.
+
+#### Gateway speech price quotes
+
+`GET /api/v1/audio/providers` and the gateway `model-info` endpoint can return
+`model_capabilities[model].pricing` for admitted models. It is advisory and
+does not change model admission, synthesis routing, or fallback. If the field
+is absent, the price is unknown, not zero.
+
+- `currency` is `USD`. `basis` is `input_character`, `input_token`, or
+  `audio_second`. `rate` is a fixed-point decimal string for `per` units
+  (`1`, `1000`, or `1000000`). The amount per unit is `rate / per`. The
+  string `"0"` is a published zero rate. These four fields are omitted when
+  no simple tariff is available.
+- `status` is `comparable` for a complete character tariff, `incomparable`
+  for other units or additional/conditional charges, and `unknown` when the
+  unit or rate is unconfirmed or unavailable. Optional `reason` values are
+  `ambiguous_unit`, `additional_charge`, `invalid_rate`, or `suppressed`.
+- `source` is `openrouter`, `configuration`, or `unavailable`. `freshness`
+  is `fresh`, `stale`, `configured`, or `unavailable`. Live quotes share the
+  catalog's `fetched_at`, `fresh_until`, and `stale_until` (Unix seconds);
+  these fields are null for configured or suppressed quotes. Keep stale
+  quotes out of numeric rankings and stop displaying the amount after the
+  stale deadline.
+
+The [OpenRouter rate for Voxtral Mini TTS](https://openrouter.ai/mistralai/voxtral-mini-tts-2603)
+confirms character billing for that exact model ID. The amount comes from
+OpenRouter's official speech catalog, and is a published top-provider rate,
+not a guarantee of the final bill or the rate on other routes. A live quote
+is ranked only when the row has a valid prompt rate, explicit zero completion,
+and no extra pricing fields. See the
+[setup guide](../STT-TTS/TTS-SETUP-GUIDE.md#compare-speech-rates) for
+administrator overrides.
 
 For explicit gateway synthesis, successful responses include:
 

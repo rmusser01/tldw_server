@@ -50,6 +50,7 @@ import { useFeedback } from "@/hooks/useFeedback"
 import { useImplicitFeedback } from "@/hooks/useImplicitFeedback"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { getSourceFeedbackKey } from "@/utils/feedback"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ChatScope } from "@/types/chat-scope"
@@ -108,7 +109,6 @@ import {
 import { hasVisibleAssistantResponse } from "./message-visibility"
 import { isDeepResearchCompletionMetadata } from "@/components/Option/Playground/research-chat-context"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
@@ -503,9 +503,9 @@ const PlaygroundMessageImpl = (props: Props) => {
     DEFAULT_CHAT_SETTINGS.renderMermaidDiagrams
   )
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   const { t } = useTranslation(["common", "playground"])
-  const { message: messageApi } = App.useApp()
+  const { message: appMessage } = App.useApp()
+  const messageApi = useAnnouncingMessage(appMessage)
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
   const [developerToolsEnabled] = useChatDeveloperTools()
@@ -522,8 +522,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const { cancel, isSpeaking, speak } = useTTS()
   const ownAudioStatus = useTldwAudioStatus({
     enabled: props.audioStatus === undefined,
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
   const { healthState: audioHealthState, voicesAvailable } =
     props.audioStatus ?? ownAudioStatus

@@ -48,6 +48,7 @@ ADR check: ADR-142 header. Keep `notes-create-study-pack-button` (now the menu t
   - Typecheck: no new diagnostics.
 - Live (`out/p10-*.json`, 1440, both themes): the DOM lists the Study menu's four items, and ⋯ is Duplicate, From Template, Pin, Chat about this note, Copy note content, Export, Delete. The screenshot was taken before the popup finished opening.
 - Side effect: at 1440 the header now fits on one row and the editor is 475 px (52.8%, was 459).
+Integrated dev 32feec3251 into #4728 after #4444 removed the Dropdown import. Both Study Pack handoff tests reproduced the desktop Notes render crash on that integration. The desktop Study button now uses the same MenuButton as More actions. Verified first-item focus, Escape, accessible state, mobile overflow and Study handoff. Passed 124 focused tests and all 504 tests in 47 affected UI suites. ESLint, Ruff, Bandit, Python compilation and API drift checks passed. Frontend type checking passed with the shared dependency link pointed at this branch’s generated API types through a temporary path map. Existing ADR-142 and the shared menu pattern still apply.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
