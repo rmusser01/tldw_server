@@ -13,7 +13,7 @@ from starlette.datastructures import UploadFile
 from tldw_Server_API.app.api.v1.endpoints import ingestion_sources as api
 from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
-from tldw_Server_API.app.core.Ingestion_Sources import service
+from tldw_Server_API.app.core.Ingestion_Sources import access_policy, service
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import ingestion_sources_worker as worker
 
@@ -279,6 +279,10 @@ async def admission(pool, monkeypatch, tmp_path):
         source_dir.mkdir()
         (source_dir / "two.md").write_text("# Two", encoding="utf-8")
         monkeypatch.setenv("INGESTION_SOURCE_ALLOWED_ROOTS", str(source_dir.resolve()))
+        # The Postgres fixture runs multi-user, where local directories need a user-scoped grant.
+        flag_key = access_policy.LOCAL_DIRECTORY_INGESTION_SOURCE_FLAG_KEY
+        grant = {"key": flag_key, "scope": "user", "enabled": True, "user_id": 123}
+        monkeypatch.setattr(access_policy, "list_feature_flags", lambda: [grant])
         local_created = await client.post(
             "/ingestion-sources/",
             json={
