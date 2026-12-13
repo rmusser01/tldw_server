@@ -685,7 +685,29 @@ async def _grounded_overview(
         if not fits(edit, bindings):
             raise SectionGenerationError("synthesis_input_too_large")
         result.append(await write_with_sources(edit, bindings, {**call_context, "stage": "overview_grounding", "reduction_group": index}))
-    return "\n\n".join(result)
+    edited = "\n\n".join(result)
+    coverage = overview_coverage(edited, sections, evidence_by_id=evidence)
+    missing = {row["index"] for row in coverage["missing_sections"]}
+    if not missing:
+        return edited
+
+    # A complete draft lost coverage during editing. Retry at most one group,
+    # only when its original passages could restore every missing chapter.
+    for index, (part, bindings) in enumerate(groups):
+        if not missing.issubset({owners[key] for key in bindings}):
+            continue
+        retry = ("Coverage retry. Keep a separate cited sentence for each selected chapter. "
+                 "Copy a supporting ID from that chapter after its sentence.\n" + edit_prompt(part, bindings))
+        if not fits(retry, bindings):
+            continue
+        result[index] = await write_with_sources(
+            retry, bindings, {**call_context, "stage": "overview_grounding", "reduction_group": index + 1},
+        )
+        candidate = "\n\n".join(result)
+        if overview_coverage(candidate, sections, evidence_by_id=evidence)["complete"]:
+            return candidate
+        break
+    return edited
 
 
 async def _synthesize_sections(

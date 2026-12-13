@@ -2364,6 +2364,34 @@ async def test_large_overview_grounds_each_draft_group_with_its_own_exact_passag
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("repaired", [True, False])
+async def test_overview_retries_only_the_group_that_dropped_a_chapter(monkeypatch, repaired):
+    """Preserve the original partial overview if the one local retry still lacks coverage."""
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    monkeypatch.setattr(mod, "BATCH_CHARS", 480)
+    parts = ["One proposes oversight [E1.1.1].", "Two proposes devolution [E2.1.1]."]
+    sections = [{"title": f"Agency {i}", "status": "completed", "content": part,
+                 "batches": [{"evidence": [{"id": f"E{i}.1.1", "claim": part}]}]}
+                for i, part in enumerate(parts, 1)]
+    evidence = {f"E{i}.1.1": {"text": f"Exact source {i}. " * 25} for i in (1, 2)}
+    calls = []
+
+    async def complete(prompt, **kwargs):
+        calls.append((prompt, kwargs["supplied_parts"]))
+        responses = ["\n\n".join(parts), "Lost citation.", parts[1], parts[0] if repaired else "Still missing."]
+        return responses[len(calls) - 1]
+
+    result = await mod._synthesize_sections(parts, "Overview.", complete=complete, report_progress=lambda *args: None,
+                                            overview_sections=sections, overview_evidence=evidence)
+    assert len(calls) == 4
+    assert calls[3][1] == calls[1][1] == ["E1.1.1"]
+    assert "Lost citation." not in calls[3][0] and "Exact source 2" not in calls[3][0]
+    assert result == "\n\n".join([parts[0] if repaired else "Lost citation.", parts[1]])
+    assert mod.overview_coverage(result, sections, evidence_by_id=evidence)["complete"] is repaired
+
+
+@pytest.mark.asyncio
 async def test_overview_writer_rejects_one_oversized_claim_including_context_before_grounding(monkeypatch):
     from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
 
