@@ -811,8 +811,8 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
+              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
           - name: admin-byok-validation
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
@@ -834,7 +834,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
-              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_c*.py
               tldw_Server_API/tests/Admin/test_admin_data_*.py
           - name: admin-data-ops
@@ -855,10 +854,10 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_routes_fail_closed_without_configured_support_key
           - name: admin-e2e-seed
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_stable_fixture_ids
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_debug_role_principals
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_requires_explicit_fixture_passwords
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
           - name: admin-e2e-single-user
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_single_user_login_key
@@ -881,7 +880,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
-              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
               tldw_Server_API/tests/Admin/test_admin_g*.py
               tldw_Server_API/tests/Admin/test_admin_i*.py
           - name: admin-llm-providers
@@ -896,9 +894,9 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_llm_usage_reads.py
           - name: admin-maintenance-misc
             paths: >-
-              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
               tldw_Server_API/tests/Admin/test_admin_misc_endpoints.py
+              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_maintenance_*.py
           - name: admin-monitoring
             paths: >-
@@ -910,9 +908,11 @@ jobs:
           - name: admin-ops-endpoints
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
+              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -1072,6 +1072,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_clone_target_lifecycle_postgres.py
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py
+              tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py
               tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
@@ -1129,6 +1130,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_auto_*.py
               tldw_Server_API/tests/Chunking/test_chunker_*.py
               tldw_Server_API/tests/Chunking/test_chunking_runtime_lifecycle.py
+              tldw_Server_API/tests/Chunking/test_llm_chunk_results.py
               tldw_Server_API/tests/Chunking/test_process_text_components.py
               tldw_Server_API/tests/Chunking/test_process_text_refactor_equivalence.py
               tldw_Server_API/tests/Chunking/test_chunking_endpoint.py
@@ -1200,7 +1202,9 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_embeddings_stream_recovery.py
               tldw_Server_API/tests/Embeddings/test_dedup_banding.py
+              tldw_Server_API/tests/Embeddings/test_local_padding_batches.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -1367,6 +1371,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_claims_answer_override.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
@@ -1716,6 +1721,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_source_visibility.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
               tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
@@ -1736,6 +1742,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
+              tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
               tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
@@ -1777,7 +1784,9 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_core_hardening.py
               tldw_Server_API/tests/Evaluations/test_evaluations_benchmarks_*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_crud_*.py
+              tldw_Server_API/tests/Evaluations/test_keyed_crud_creates.py
               tldw_Server_API/tests/Evaluations/test_evaluations_datasets_*.py
+              tldw_Server_API/tests/Evaluations/test_evaluations_dataset_read_projection.py
               tldw_Server_API/tests/Evaluations/test_evaluations_migration_cli.py
               tldw_Server_API/tests/Evaluations/test_evaluations_postgres_crud.py
               tldw_Server_API/tests/Evaluations/test_evaluations_rag_pipeline_*.py
@@ -1908,15 +1917,20 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
+              tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_workflows_scheduler_presence.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_research_wait_recovery.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
               tldw_Server_API/tests/Workflows/test_events_*.py
+              tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
+              tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
               tldw_Server_API/tests/Workflows/test_malformed_cursor_400.py
               tldw_Server_API/tests/Workflows/test_runs_*.py
               tldw_Server_API/tests/Workflows/test_webhook_*.py
@@ -1992,7 +2006,6 @@ jobs:
               tldw_Server_API/tests/Services/test_ingestion_sources_startup.py
           - name: platform-services-shutdown-lifespan
             paths: >-
-              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
@@ -2018,6 +2031,8 @@ jobs:
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
               tldw_Server_API/tests/Services/test_notes_graph_suggestions_workers.py
               tldw_Server_API/tests/Services/test_notes_semantic_workers.py
+              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
+              tldw_Server_API/tests/Services/test_sync_outbox_drain_service.py
               tldw_Server_API/tests/Services/test_outputs_*.py
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
@@ -2676,8 +2691,8 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
+              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
           - name: admin-byok-validation
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
@@ -2699,7 +2714,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
-              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_c*.py
               tldw_Server_API/tests/Admin/test_admin_data_*.py
           - name: admin-data-ops
@@ -2720,10 +2734,10 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_routes_fail_closed_without_configured_support_key
           - name: admin-e2e-seed
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_stable_fixture_ids
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_debug_role_principals
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_requires_explicit_fixture_passwords
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
           - name: admin-e2e-single-user
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_single_user_login_key
@@ -2746,7 +2760,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
-              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
               tldw_Server_API/tests/Admin/test_admin_g*.py
               tldw_Server_API/tests/Admin/test_admin_i*.py
           - name: admin-llm-providers
@@ -2761,9 +2774,9 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_llm_usage_reads.py
           - name: admin-maintenance-misc
             paths: >-
-              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
               tldw_Server_API/tests/Admin/test_admin_misc_endpoints.py
+              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_maintenance_*.py
           - name: admin-monitoring
             paths: >-
@@ -2775,9 +2788,11 @@ jobs:
           - name: admin-ops-endpoints
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
+              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -2937,6 +2952,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_clone_target_lifecycle_postgres.py
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py
+              tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py
               tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
@@ -2994,6 +3010,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_auto_*.py
               tldw_Server_API/tests/Chunking/test_chunker_*.py
               tldw_Server_API/tests/Chunking/test_chunking_runtime_lifecycle.py
+              tldw_Server_API/tests/Chunking/test_llm_chunk_results.py
               tldw_Server_API/tests/Chunking/test_process_text_components.py
               tldw_Server_API/tests/Chunking/test_process_text_refactor_equivalence.py
               tldw_Server_API/tests/Chunking/test_chunking_endpoint.py
@@ -3066,7 +3083,9 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_embeddings_stream_recovery.py
               tldw_Server_API/tests/Embeddings/test_dedup_banding.py
+              tldw_Server_API/tests/Embeddings/test_local_padding_batches.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -3233,6 +3252,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_claims_answer_override.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
@@ -3584,6 +3604,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_source_visibility.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
               tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
@@ -3604,6 +3625,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
+              tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
               tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
@@ -3645,7 +3667,9 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_core_hardening.py
               tldw_Server_API/tests/Evaluations/test_evaluations_benchmarks_*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_crud_*.py
+              tldw_Server_API/tests/Evaluations/test_keyed_crud_creates.py
               tldw_Server_API/tests/Evaluations/test_evaluations_datasets_*.py
+              tldw_Server_API/tests/Evaluations/test_evaluations_dataset_read_projection.py
               tldw_Server_API/tests/Evaluations/test_evaluations_migration_cli.py
               tldw_Server_API/tests/Evaluations/test_evaluations_postgres_crud.py
               tldw_Server_API/tests/Evaluations/test_evaluations_rag_pipeline_*.py
@@ -3774,15 +3798,20 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
+              tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_workflows_scheduler_presence.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_research_wait_recovery.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
               tldw_Server_API/tests/Workflows/test_events_*.py
+              tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
+              tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
               tldw_Server_API/tests/Workflows/test_malformed_cursor_400.py
               tldw_Server_API/tests/Workflows/test_runs_*.py
               tldw_Server_API/tests/Workflows/test_webhook_*.py
@@ -3866,7 +3895,6 @@ jobs:
               tldw_Server_API/tests/Services/test_ingestion_sources_startup.py
           - name: platform-services-shutdown-lifespan
             paths: >-
-              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
@@ -3892,6 +3920,8 @@ jobs:
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
               tldw_Server_API/tests/Services/test_notes_graph_suggestions_workers.py
               tldw_Server_API/tests/Services/test_notes_semantic_workers.py
+              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
+              tldw_Server_API/tests/Services/test_sync_outbox_drain_service.py
               tldw_Server_API/tests/Services/test_outputs_*.py
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
@@ -4277,7 +4307,8 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        shard: &platform_shards
+        # Shared by macOS and Windows on both Python versions to stay under Actions' file limit.
+        shard: &native_os_shards
           - name: core-server-smoke
             paths: >-
               tldw_Server_API/tests/test_*.py
@@ -4355,8 +4386,8 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
+              tldw_Server_API/tests/Admin/test_admin_byok_usage_summary.py
           - name: admin-byok-validation
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_validation_*.py
@@ -4378,7 +4409,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
-              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_c*.py
               tldw_Server_API/tests/Admin/test_admin_data_*.py
           - name: admin-data-ops
@@ -4399,10 +4429,10 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_routes_fail_closed_without_configured_support_key
           - name: admin-e2e-seed
             paths: >-
-              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_stable_fixture_ids
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_debug_role_principals
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_requires_explicit_fixture_passwords
+              tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job
           - name: admin-e2e-single-user
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_seed_returns_single_user_login_key
@@ -4425,7 +4455,6 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_e2e_support_api.py::test_admin_e2e_backup_resolver_rejects_temp_root
           - name: admin-g-i
             paths: >-
-              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
               tldw_Server_API/tests/Admin/test_admin_g*.py
               tldw_Server_API/tests/Admin/test_admin_i*.py
           - name: admin-llm-providers
@@ -4440,9 +4469,9 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_llm_usage_reads.py
           - name: admin-maintenance-misc
             paths: >-
-              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_admin_maintenance_*.py
               tldw_Server_API/tests/Admin/test_admin_misc_endpoints.py
+              tldw_Server_API/tests/Admin/test_flag_maintenance_audit_reasons.py
               tldw_Server_API/tests/Admin/test_maintenance_*.py
           - name: admin-monitoring
             paths: >-
@@ -4454,9 +4483,11 @@ jobs:
           - name: admin-ops-endpoints
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_new_endpoints.py
+              tldw_Server_API/tests/Admin/test_hosted_billing_capabilities.py
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
             paths: >-
@@ -4616,6 +4647,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_clone_target_lifecycle_postgres.py
               tldw_Server_API/tests/Workspaces/test_workspace_job_status.py
               tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py
+              tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py
               tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
@@ -4673,6 +4705,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_auto_*.py
               tldw_Server_API/tests/Chunking/test_chunker_*.py
               tldw_Server_API/tests/Chunking/test_chunking_runtime_lifecycle.py
+              tldw_Server_API/tests/Chunking/test_llm_chunk_results.py
               tldw_Server_API/tests/Chunking/test_process_text_components.py
               tldw_Server_API/tests/Chunking/test_process_text_refactor_equivalence.py
               tldw_Server_API/tests/Chunking/test_chunking_endpoint.py
@@ -4745,7 +4778,9 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_embeddings_stream_recovery.py
               tldw_Server_API/tests/Embeddings/test_dedup_banding.py
+              tldw_Server_API/tests/Embeddings/test_local_padding_batches.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -4912,6 +4947,7 @@ jobs:
           - name: rag-new-unit-guardrails-source
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_citations_sanitizers.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_claims_answer_override.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py
               tldw_Server_API/tests/RAG_NEW/unit/test_guardrails*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_path_validation_security.py
@@ -5263,6 +5299,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_source_visibility.py
               tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
               tldw_Server_API/tests/Claims/test_claim_edit_vector_reconciliation.py
           - name: product-claims-engine
@@ -5283,6 +5320,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
+              tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py
               tldw_Server_API/tests/Claims/test_claims_response_format_contracts.py
               tldw_Server_API/tests/Claims/test_claims_review_*.py
               tldw_Server_API/tests/Claims/test_workspace_verification_ratios.py
@@ -5324,7 +5362,9 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_evaluations_core_hardening.py
               tldw_Server_API/tests/Evaluations/test_evaluations_benchmarks_*.py
               tldw_Server_API/tests/Evaluations/test_evaluations_crud_*.py
+              tldw_Server_API/tests/Evaluations/test_keyed_crud_creates.py
               tldw_Server_API/tests/Evaluations/test_evaluations_datasets_*.py
+              tldw_Server_API/tests/Evaluations/test_evaluations_dataset_read_projection.py
               tldw_Server_API/tests/Evaluations/test_evaluations_migration_cli.py
               tldw_Server_API/tests/Evaluations/test_evaluations_postgres_crud.py
               tldw_Server_API/tests/Evaluations/test_evaluations_rag_pipeline_*.py
@@ -5447,15 +5487,20 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
+              tldw_Server_API/tests/Workflows/test_recurring_occurrence_admission.py
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_workflows_scheduler_presence.py
               tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_research_wait_recovery.py
               tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
               tldw_Server_API/tests/Workflows/test_events_*.py
+              tldw_Server_API/tests/Workflows/test_workflow_submission_reservation.py
+              tldw_Server_API/tests/Workflows/test_workflow_event_sequence_recovery.py
               tldw_Server_API/tests/Workflows/test_malformed_cursor_400.py
               tldw_Server_API/tests/Workflows/test_runs_*.py
               tldw_Server_API/tests/Workflows/test_webhook_*.py
@@ -5539,7 +5584,6 @@ jobs:
               tldw_Server_API/tests/Services/test_ingestion_sources_startup.py
           - name: platform-services-shutdown-lifespan
             paths: >-
-              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
@@ -5565,6 +5609,8 @@ jobs:
               tldw_Server_API/tests/Services/test_notes_graph_projection_worker.py
               tldw_Server_API/tests/Services/test_notes_graph_suggestions_workers.py
               tldw_Server_API/tests/Services/test_notes_semantic_workers.py
+              tldw_Server_API/tests/Services/test_notes_trash_purge_service.py
+              tldw_Server_API/tests/Services/test_sync_outbox_drain_service.py
               tldw_Server_API/tests/Services/test_outputs_*.py
               tldw_Server_API/tests/Services/test_persona_*.py
               tldw_Server_API/tests/Services/test_phase5_crawl_outcomes.py
@@ -5860,7 +5906,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        shard: *platform_shards
+        shard: *native_os_shards
     env:
       PYTHONPATH: .
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
@@ -6071,7 +6117,7 @@ jobs:
       max-parallel: 10
       matrix:
         os: [macos-latest]
-        shard: *platform_shards
+        shard: *native_os_shards
     env: &release_os_env
       PYTHONPATH: .
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
@@ -6252,7 +6298,7 @@ jobs:
       max-parallel: 10
       matrix:
         os: [windows-latest]
-        shard: *platform_shards
+        shard: *native_os_shards
     env: *release_os_env
     steps: *release_os_steps
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import type { ConfigFieldSchema } from "@/types/workflow-editor"
+import { readTtsCatalog, useTtsCatalogRevision } from "@/hooks/useTtsCatalogScope"
 import { tldwClient, tldwModels } from "@/services/tldw"
 import { fetchTldwTtsModels } from "@/services/tldw/audio-models"
 import { fetchTtsProviders } from "@/services/tldw/audio-providers"
@@ -280,9 +281,11 @@ const cacheSet = (key: OptionSourceKey, options: Option[]) => {
 // The model lists come from the user's own listing (TASK-15583), which TldwModels caches per credential and clears
 // on a key change; a module-level copy here would show one user's own-key models to the next.
 const PER_CREDENTIAL_KEYS: ReadonlySet<OptionSourceKey> = new Set(["chatModels", "embeddingModels", "imageModels"])
+const isTtsCatalogSource = (key: OptionSourceKey) =>
+  key === "ttsModels" || key === "ttsProviders" || key.startsWith("ttsVoices:")
 
 const loadOptions = async (key: OptionSourceKey): Promise<Option[]> => {
-  const shared = !PER_CREDENTIAL_KEYS.has(key)
+  const shared = !PER_CREDENTIAL_KEYS.has(key) && !isTtsCatalogSource(key)
   const cached = shared ? cacheGet(key) : null
   if (cached) return cached
   const inflight = shared ? inFlight.get(key) : undefined
@@ -575,58 +578,40 @@ export const useWorkflowDynamicOptions = (params: {
     }
   }, [fields, stepType, config])
 
-  const [optionsBySource, setOptionsBySource] = useState<
-    Record<string, Option[]>
-  >({})
-  const [loadingBySource, setLoadingBySource] = useState<
-    Record<string, boolean>
-  >({})
-  const sourceSignature = useMemo(
-    () => resolvedSources.sources.join("|"),
-    [resolvedSources.sources]
-  )
+  const revision = useTtsCatalogRevision()
+  const sourceSignature = JSON.stringify(resolvedSources.sources)
+  const sources = useMemo(() => JSON.parse(sourceSignature) as OptionSourceKey[], [sourceSignature])
+  const ttsRevision = sources.some(isTtsCatalogSource) ? revision : null
+  const requestKey = `${ttsRevision}:${sourceSignature}`
+  const [snapshot, setSnapshot] = useState<{
+    key: string
+    options: Record<string, Option[]>
+  }>({ key: "", options: {} })
+  const optionsBySource = snapshot.key === requestKey ? snapshot.options : undefined
 
   useEffect(() => {
     let isActive = true
-    const pendingSources = resolvedSources.sources.filter(
-      (source) => !optionsBySource[source] && !loadingBySource[source]
-    )
-
-    if (pendingSources.length === 0) {
-      return () => {
-        isActive = false
-      }
+    for (const source of sources) {
+      const loading = ttsRevision !== null && isTtsCatalogSource(source)
+        ? readTtsCatalog(ttsRevision, () => loadOptions(source))
+        : loadOptions(source)
+      void loading.catch(() => []).then((options) => {
+        if (!isActive) return
+        setSnapshot((prev) => ({
+          key: requestKey,
+          options: { ...(prev.key === requestKey ? prev.options : {}), [source]: options }
+        }))
+      })
     }
-
-    const load = async () => {
-      await Promise.all(
-        pendingSources.map(async (source) => {
-          if (!isActive) return
-          setLoadingBySource((prev) =>
-            prev[source] ? prev : { ...prev, [source]: true }
-          )
-          try {
-            const options = await loadOptions(source)
-            if (!isActive) return
-            setOptionsBySource((prev) => ({ ...prev, [source]: options }))
-          } finally {
-            if (isActive) {
-              setLoadingBySource((prev) => ({ ...prev, [source]: false }))
-            }
-          }
-        })
-      )
-    }
-    void load()
     return () => {
       isActive = false
     }
-  }, [sourceSignature])
+  }, [requestKey, sources, ttsRevision])
 
   const optionsByKey = useMemo(() => {
     const output: Record<string, Option[]> = {}
     resolvedSources.fieldToSource.forEach((source, key) => {
-      if (optionsBySource[source]) {
+      if (optionsBySource?.[source]) {
         output[key] = optionsBySource[source]
       }
     })
@@ -636,12 +621,12 @@ export const useWorkflowDynamicOptions = (params: {
   const loadingByKey = useMemo(() => {
     const output: Record<string, boolean> = {}
     resolvedSources.fieldToSource.forEach((source, key) => {
-      if (loadingBySource[source]) {
+      if (!optionsBySource?.[source]) {
         output[key] = true
       }
     })
     return output
-  }, [resolvedSources.fieldToSource, loadingBySource])
+  }, [resolvedSources.fieldToSource, optionsBySource])
 
   return { optionsByKey, loadingByKey }
 }

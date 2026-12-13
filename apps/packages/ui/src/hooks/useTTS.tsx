@@ -5,8 +5,6 @@ import {
   getElevenLabsVoiceId,
   getOpenAITTSModel,
   getOpenAITTSVoice,
-  getTldwTTSModel,
-  getTldwTTSVoice,
   getVoice
 } from "@/services/tts"
 import { splitMessageContent } from "@/utils/tts"
@@ -157,11 +155,6 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
 
       const resolveProviderMeta = async (providerName: string) => {
         switch (providerName) {
-          case "tldw":
-            return {
-              model: await getTldwTTSModel(),
-              voice: await getTldwTTSVoice()
-            }
           case "openai":
             return {
               model: await getOpenAITTSModel(),
@@ -224,7 +217,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       let clipMimeType: string | undefined
       const requestedBackend = context.cacheSettings?.backend || undefined
       const providerMeta = shouldSaveClip
-        ? await resolveProviderMeta(provider)
+        ? provider === "tldw"
+          ? { model: context.cacheSettings?.model, voice: context.cacheSettings?.voice }
+          : await resolveProviderMeta(provider)
         : {}
       if (!isCurrent()) return
 
