@@ -456,6 +456,73 @@ describe('NotesManagerPage pasting images', () => {
     expect(getTextarea().value).toBe('Body')
   })
 
+  describe('attachments with selected text', () => {
+    beforeEach(() => {
+      const original = Object.getOwnPropertyDescriptor(document, 'execCommand')
+      return () => {
+        if (original) Object.defineProperty(document, 'execCommand', original)
+        else Reflect.deleteProperty(document, 'execCommand')
+      }
+    })
+
+    const rejectUpload = async () => {
+      throw Object.assign(new Error('Request failed'), {
+        status: 413, details: { detail: 'Attachment exceeds maximum size' }
+      })
+    }
+
+    it.each([true, false])('keeps selected Markdown and new typing on rejection (native insertion %s)', async (native) => {
+      if (native) installBrowserLikeExecCommand()
+      else Object.defineProperty(document, 'execCommand', { configurable: true, value: undefined })
+      const gate = deferred()
+      uploadImpl = async () => { await gate.promise; return rejectUpload() }
+      renderPage()
+      const textarea = await createSavedNote()
+      fireEvent.change(textarea, { target: { value: 'Keep this' } })
+      textarea.setSelectionRange(0, 4, 'backward')
+      fireEvent.change(screen.getByTestId('notes-attachment-input'), { target: { files: [png()] } })
+      await waitFor(() => expect(uploadCalls()).toHaveLength(1))
+      fireEvent.change(getTextarea(), { target: { value: getTextarea().value + ' too' } })
+      gate.resolve(undefined)
+
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+      expect(getTextarea().value).toBe('Keep this too')
+    })
+
+    it('keeps formatted text selected in the rich editor when a paste fails', async () => {
+      installBrowserLikeExecCommand()
+      uploadImpl = rejectUpload
+      renderPage()
+      const textarea = await createSavedNote()
+      fireEvent.change(textarea, { target: { value: '**Body** text' } })
+      fireEvent.click(screen.getByTestId('notes-input-mode-wysiwyg'))
+      const editor = await screen.findByTestId('notes-wysiwyg-editor')
+      editor.focus()
+      const text = editor.querySelector('strong')!.firstChild!
+      const range = document.createRange()
+      range.setStart(text, 0)
+      range.setEnd(text, 2)
+      window.getSelection()?.removeAllRanges()
+      window.getSelection()?.addRange(range)
+      expect(window.getSelection()?.toString()).toBe('Bo')
+
+      pasteFiles(editor, [png()])
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size'))
+      expect(editor.querySelector('strong')?.textContent).toBe('Body')
+      expect(await markdownAfterLeavingWysiwyg()).toBe('**Body** text')
+    })
+
+    it('inserts a successful upload after selected text without replacing it', async () => {
+      installBrowserLikeExecCommand()
+      renderPage()
+      const textarea = await createSavedNote()
+      textarea.setSelectionRange(1, 3)
+      pasteFiles(textarea, [png()])
+
+      await waitFor(() => expect(getTextarea().value).toBe('Bod' + UPLOAD_MARKDOWN + 'y'))
+    })
+  })
+
   it('does not insert when the placeholder was deleted mid-upload', async () => {
     const upload = deferred()
     uploadImpl = () => upload.promise
@@ -746,6 +813,19 @@ describe('NotesManagerPage pasting images', () => {
       await leaveDuringUpload(await createSavedNote(), gate)
 
       await waitFor(() => expect(savedContent).toBe('Body'))
+      expect(noteDeleteCalls()).toHaveLength(0)
+    })
+
+    it('saves the selected text if the user leaves before a failed upload completes', async () => {
+      const gate = deferred()
+      uploadImpl = async () => { await gate.promise; throw new Error('nope') }
+      renderPage()
+      const textarea = await createSavedNote()
+      textarea.setSelectionRange(0, 4)
+      await leaveDuringUpload(textarea, gate)
+
+      await waitFor(() => expect(savedContent).toBe('Body'))
+      expect(getTextarea().value).toBe('')
       expect(noteDeleteCalls()).toHaveLength(0)
     })
 
