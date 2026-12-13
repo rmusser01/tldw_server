@@ -32,7 +32,7 @@ def _utc_timestamp(value: str) -> Optional[str]:
 class SQLiteBackend(QueueBackend):
     """
     SQLite backend implementation with optimizations:
-    - INSERT OR IGNORE for idempotency
+    - Transactional owner-scoped idempotency
     - 2-query dependency resolution (no N+1)
     - Write-ahead logging for concurrency
     - JSON text for compatibility
@@ -219,11 +219,6 @@ class SQLiteBackend(QueueBackend):
             ON tasks(julianday(scheduled_at))
             WHERE scheduled_at IS NOT NULL AND status = 'queued';
 
-        -- CRITICAL: Unique index for idempotency with INSERT OR IGNORE
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_idempotency
-            ON tasks(idempotency_key)
-            WHERE idempotency_key IS NOT NULL;
-
         -- For efficient keyset pagination during migration
         CREATE INDEX IF NOT EXISTS idx_migration
             ON tasks(id)
@@ -292,62 +287,31 @@ class SQLiteBackend(QueueBackend):
             await self._connection.executescript(schema)
             await self._connection.commit()
 
-            # Backfill metadata column for existing deployments if missing
-            cursor = await self._connection.execute("PRAGMA table_info(tasks)")
-            columns = await cursor.fetchall()
-            column_names = {col[1] for col in columns}
-            if 'metadata' not in column_names:
+        async with self.transaction():
+            # The generated column also scopes pre-existing raw keys without rewriting their rows.
+            cursor = await self._connection.execute("PRAGMA table_xinfo(tasks)")
+            columns = {col[1] for col in await cursor.fetchall()}
+            if "metadata" not in columns:
                 await self._connection.execute("ALTER TABLE tasks ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
-                await self._connection.commit()
+            if "idempotency_owner" not in columns:
+                await self._connection.execute("""
+                    ALTER TABLE tasks ADD COLUMN idempotency_owner TEXT GENERATED ALWAYS AS (
+                        COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.user_id') END, '')
+                    ) VIRTUAL
+                """)
+            await self._connection.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_task_owner_key
+                ON tasks(idempotency_key, idempotency_owner) WHERE idempotency_key IS NOT NULL
+            """)
+            await self._connection.execute("DROP INDEX IF EXISTS idx_idempotency")
+            await self._connection.execute("INSERT OR IGNORE INTO schema_version(version) VALUES (2)")
 
     async def enqueue(self, task: Task) -> str:
-        """Add a task to the queue"""
-        # Check idempotency
-        if task.idempotency_key:
-            existing = await self.fetchval(
-                "SELECT id FROM tasks WHERE idempotency_key = ?",
-                task.idempotency_key
-            )
-            if existing:
-                logger.debug(f"Task with idempotency_key {task.idempotency_key} already exists")
-                return existing
-
-        # Insert task
-        await self.execute("""
-            INSERT INTO tasks (
-                id, queue_name, handler, payload, priority, status,
-                scheduled_at, expires_at, max_retries, retry_count,
-                retry_delay, timeout, depends_on, idempotency_key,
-                created_at, queued_at, payload_ref, metadata
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-            task.id,
-            task.queue_name,
-            task.handler,
-            json.dumps(task.payload) if task.payload else None,
-            task.priority,
-            TaskStatus.QUEUED.value,
-            task.scheduled_at.isoformat() if task.scheduled_at else None,
-            task.expires_at.isoformat() if task.expires_at else None,
-            task.max_retries,
-            task.retry_count,
-            task.retry_delay,
-            task.timeout,
-            json.dumps(task.depends_on) if task.depends_on else None,
-            task.idempotency_key,
-            datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-            datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-            task.payload_ref,
-            json.dumps(task.metadata) if task.metadata else '{}'
-        )
-
-        return task.id
+        """Return the durable ID chosen by the same transaction as a batch admission."""
+        return (await self.bulk_enqueue([task]))[0]
 
     async def bulk_enqueue(self, tasks: list[Task]) -> list[str]:
-        """
-        Efficiently enqueue multiple tasks using INSERT OR IGNORE.
-        This avoids N+1 queries for idempotency checks.
-        """
+        """Insert tasks and resolve all keyed receipts under one SQLite write lock."""
         if not tasks:
             return []
 
@@ -375,24 +339,32 @@ class SQLiteBackend(QueueBackend):
                 json.dumps(task.metadata) if task.metadata else '{}'
             ))
 
-        # Single atomic bulk insert with conflict handling
-        async with self._lock:
-            cursor = await self._connection.executemany("""
-                INSERT OR IGNORE INTO tasks (
+        keys = [(task.idempotency_key, task.idempotency_owner) for task in tasks if task.idempotency_key is not None]
+        async with self.transaction():
+            await self._connection.executemany("""
+                INSERT INTO tasks (
                     id, queue_name, handler, payload, priority, status,
                     scheduled_at, expires_at, max_retries, retry_count,
                     retry_delay, timeout, depends_on, idempotency_key,
                     created_at, queued_at, payload_ref, metadata
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
             """, values)
+            if not keys:
+                return [task.id for task in tasks]
 
-            await self._connection.commit()
-
-            inserted_count = cursor.rowcount
-            logger.info(f"Bulk inserted {inserted_count} tasks (duplicates ignored)")
-
-            # Return IDs of tasks (SQLite doesn't tell us which were ignored)
-            return [task.id for task in tasks]
+            # Use one bound set regardless of batch size and return only the requested owners.
+            cursor = await self._connection.execute("""
+                SELECT tasks.idempotency_key, tasks.idempotency_owner, tasks.id
+                FROM json_each(?) AS requested JOIN tasks
+                  ON tasks.idempotency_key = json_extract(requested.value, '$[0]')
+                 AND tasks.idempotency_owner = json_extract(requested.value, '$[1]')
+            """, (json.dumps(keys),))
+            canonical = {(key, owner): task_id for key, owner, task_id in await cursor.fetchall()}
+            return [
+                canonical[task.idempotency_key, task.idempotency_owner] if task.idempotency_key is not None else task.id
+                for task in tasks
+            ]
 
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """
@@ -646,12 +618,14 @@ class SQLiteBackend(QueueBackend):
             return await self._row_to_task(row)
         return None
 
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
-        """Get task ID by idempotency key"""
-        return await self.fetchval(
-            "SELECT id FROM tasks WHERE idempotency_key = ?",
-            idempotency_key
-        )
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
+        """Get the scoped task, or an unambiguous legacy lookup when the owner is omitted."""
+        if owner_id is not None:
+            return await self.fetchval(
+                "SELECT id FROM tasks WHERE idempotency_key = ? AND idempotency_owner = ?", idempotency_key, owner_id
+            )
+        rows = await self.fetch("SELECT id FROM tasks WHERE idempotency_key = ? LIMIT 2", idempotency_key)
+        return rows[0]["id"] if len(rows) == 1 else None
 
     async def update_task(self, task: Task) -> bool:
         """Update task"""
