@@ -1,5 +1,5 @@
 ---
-id: TASK-16189
+id: TASK-16406
 title: Tell the truth about permanent delete and Trash retention
 status: Done
 labels:
@@ -42,6 +42,7 @@ ADR check: aligns the UI with the ADR-142 2026-12-10 amendment (sync_retention_a
   - Vitest: 3 cases in `NotesManagerPage.nl15.trash-polish.test.tsx`. That file's `t` mock now interpolates `{{name}}`.
   - Playwright: `e2e/ux-regression/notes-round2.spec.ts` R2-SAF-01.
 - Live, after restarting the audit backend with the purge job on (`trash_retention_days: 30`): `ux-audit/notes-round2/out/p07b.json` and `shots/p07b-trash-retention.png`.
+Renumbered from TASK-16189 on 2026-12-13: a task on dev took that id first. Commits made before then cite TASK-16189.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

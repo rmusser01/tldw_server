@@ -1,5 +1,5 @@
 ---
-id: TASK-16187
+id: TASK-16405
 title: Give Rich and Markdown [[wikilink]] suggestions the same reach
 status: Done
 labels:
@@ -43,6 +43,7 @@ ADR check: completes ADR-142 consequence 4 (wikilink combobox parity across edit
   - Rich `[[Long` now lists "Long-form manuscript draft (10k words)" from page 31 of 31.
   - Markdown `[[Zebra quantum xyz` offers `+ Create note "Zebra quantum xyz"`.
 - Found while verifying: typing straight after loading /notes?new=1 moves the text into a separate saved note and resets the editor (R2-WRI-10, new).
+Renumbered from TASK-16187 on 2026-12-13: a task on dev took that id first. Commits made before then cite TASK-16187.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

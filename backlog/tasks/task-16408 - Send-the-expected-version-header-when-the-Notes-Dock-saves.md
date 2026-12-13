@@ -1,5 +1,5 @@
 ---
-id: TASK-16191
+id: TASK-16408
 title: Send the expected-version header when the Notes Dock saves
 status: Done
 labels:
@@ -41,6 +41,7 @@ ADR check: no ADR change; the client now follows the existing optimistic-locking
 - Live:
   - Before (curl): `PUT ...?expected_version=1` returned 422 `{"loc":["header","expected-version"],"msg":"Field required"}`.
   - After (`ux-audit/notes-round2/out/p07c-open-in-notes-save.json`): the dock PUT returned 200 with the header. The server holds the edit at version 2, and `/notes?note=<id>` shows it (`out/p07d-check.json`).
+Renumbered from TASK-16191 on 2026-12-13: a task on dev took that id first. Commits made before then cite TASK-16191.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -1,5 +1,5 @@
 ---
-id: TASK-16186
+id: TASK-16404
 title: Open the Tasks workspace from /notes?view=tasks links
 status: Done
 labels:
@@ -32,6 +32,7 @@ ADR check: restores ADR-142 consequence 6 (Tasks is addressable at /notes?view=t
 - Vitest: a route test in `NotesManagerPage.stage28.note-address.test.tsx` that opens Tasks and goes Back to notes. Before the fix the worker ran out of memory (an effect ping-pong); after it, the test passes.
 - Playwright: `e2e/ux-regression/notes-round2.spec.ts` R2-TSK-01, passing against a live stack.
 - Live: before, the URL was rewritten to /notes and the workspace never showed (`ux-audit/notes-round2/out/p04.json`). After: `/notes?view=tasks` with the workspace visible (`out/p04b.json`, `shots/p04b-tasks-deeplink-after.png`).
+Renumbered from TASK-16186 on 2026-12-13: a task on dev took that id first. Commits made before then cite TASK-16186.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

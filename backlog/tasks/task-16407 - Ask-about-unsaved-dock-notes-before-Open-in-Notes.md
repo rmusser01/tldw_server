@@ -1,5 +1,5 @@
 ---
-id: TASK-16190
+id: TASK-16407
 title: Ask about unsaved dock notes before Open in Notes
 status: Done
 labels:
@@ -42,6 +42,7 @@ ADR check: no ADR change. The dock keeps its existing unsaved-notes modal and te
   - Before (`out/p07d.json`): the URL changed to /notes at once and no modal appeared.
   - After (`out/p07c-open-in-notes-discard.json`): the page stays on /chat with the Unsaved notes modal open. Discard then opens `/notes?note=<id>`.
 - Found while verifying: dock Save of an already-saved note fails with 422, because the dock sends `?expected_version=` and the server requires the `expected-version` header. That is pre-existing on origin/dev and fixed separately as R2-XS-03 (TASK-16191).
+Renumbered from TASK-16190 on 2026-12-13: a task on dev took that id first. Commits made before then cite TASK-16190.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
