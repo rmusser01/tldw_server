@@ -1,5 +1,6 @@
 import React from "react"
 import { Dropdown, type DropdownProps } from "antd"
+import { ChevronRight } from "lucide-react"
 import { getFirstVisibleFocusableElement } from "@/utils/focus-return"
 
 type MenuTriggerProps = {
@@ -44,7 +45,7 @@ export function MenuButton({
       const popup = document.getElementById(menuId)
       if (!popup) return
       const focusTarget = getFirstVisibleFocusableElement(
-        '[role="menuitem"]:not([aria-disabled="true"])',
+        ':is([role="menuitem"], [role="menuitemcheckbox"]):not([aria-disabled="true"])',
         popup
       ) ?? popup
       // Focusing during placement must not scroll the page to the portal.
@@ -68,6 +69,9 @@ export function MenuButton({
       trigger={["click"]}
       onOpenChange={changeOpen}
       menu={{
+        expandIcon: (
+          <ChevronRight aria-hidden="true" className="size-3 text-text-subtle rtl:rotate-180" />
+        ),
         ...menu,
         id: menuId,
         tabIndex: -1,

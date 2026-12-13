@@ -848,7 +848,7 @@ export const chatRagMethods = {
     this: TldwApiClientCore,
     chat_id: string | number,
     payload: Record<string, unknown>,
-    options?: ScopedRequestOptions & {onDispatch?: () => void}
+    options?: ScopedRequestOptions & { onDispatch?: () => void; onFreshCompletion?: () => void }
   ): Promise<Record<string, unknown>> {
     const cid = String(chat_id)
     const protectedResume = Object.prototype.hasOwnProperty.call(
@@ -866,6 +866,7 @@ export const chatRagMethods = {
       cid,
       async () => {
         // Feeds the model chip's readiness (CC-01).
+        let fresh = false
         const result = await trackChatModelRequestOutcome(chatModelOutcomeTarget(body), () => bgRequest<Record<string, unknown>>({
           ...fields,
           path: `/api/v1/chats/${encodeURIComponent(cid)}/complete-v2`,
@@ -873,15 +874,20 @@ export const chatRagMethods = {
           headers: { "Content-Type": "application/json", ...fields.headers },
           body,
           abortSignal: options?.signal,
-          onDispatch: options?.onDispatch
+          onDispatch: options?.onDispatch,
+          onResponseHeaders: (headers) => {
+            fresh = headers["idempotency-replayed"] === "false"
+          }
         }))
-        return protectedResume
-          ? parseRoleplayResumeCompletionReceipt(
-              cid,
-              parseRoleplayResumeCompletionRequest(body),
-              result
-            )
-          : result
+        if (!protectedResume) return result
+        const receipt = parseRoleplayResumeCompletionReceipt(
+          cid,
+          parseRoleplayResumeCompletionRequest(body),
+          result
+        )
+        // Freshness is transport evidence. Never persist it in a recovery journal.
+        if (fresh && receipt.saved) options?.onFreshCompletion?.()
+        return receipt
       },
       { isAcknowledgedResult: (result) => result?.saved === true }
     )

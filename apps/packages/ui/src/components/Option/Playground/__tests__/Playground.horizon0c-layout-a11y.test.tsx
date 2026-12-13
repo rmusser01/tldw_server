@@ -59,7 +59,7 @@ describe("Horizon 0C layout safety, touch targets, keyboard & ARIA contracts", (
     expect(modelTools).toContain("aria-expanded={open}")
     expect(toolsRows).toContain("aria-expanded={input.contextToolsOpen}")
     expect(sendControl).toContain("aria-expanded={attachmentMenuOpen}")
-    expect(sendControl).toContain("aria-expanded={sendMenuOpen}")
+    expect(sendControl).toMatch(/<MenuButton\s+open={sendMenuOpen}/)
   })
 
   it("sets ignoreIfEditable on useChatShortcuts and useQuickChatShortcuts", () => {

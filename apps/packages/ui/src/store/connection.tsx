@@ -15,6 +15,7 @@ import {
 } from "@/services/tldw/browser-networking"
 import { getRuntimeSingleUserApiKeyOverride, isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { resolveBrowserRequestTransport } from "@/services/tldw/request-core"
 import { isPlaceholderApiKey } from "@/utils/api-key"
 import {
@@ -452,7 +453,7 @@ type ConnectionStore = {
   enableOfflineBypass: () => Promise<void>
   disableOfflineBypass: () => Promise<void>
   beginOnboarding: () => Promise<void>
-  restartOnboarding: () => Promise<void>
+  restartOnboarding: () => Promise<void | "speech-preferences-not-cleared">
   setConfigPartial: (config: Partial<TldwConfig>) => Promise<void>
   testConnectionFromOnboarding: () => Promise<void>
   setDemoMode: () => void
@@ -1096,8 +1097,22 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
 
   async restartOnboarding() {
     invalidateConnectionAuthority()
+    const revision = getAuthConnectionRevision()
     const prev = get().state
+    const { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } =
+      await import("@/services/settings/tts-backend-preferences")
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    const speechCleanupSucceeded = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(() => true, () => false)
+      : false
+    const ownerUnverified = speechCleanupSucceeded && !outgoing?.[1] &&
+      !isHostedTldwDeployment() && (await tldwConfigService.getConfig().catch(() => undefined)) !== null
+    if (revision !== getAuthConnectionRevision()) return
     await tldwConfigService.clearManualSingleUserCredentials()
+    if (typeof window !== "undefined" && revision === getAuthConnectionRevision()) {
+      window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed", { detail: { kind: "onboarding-reset" } }))
+    }
     await setFirstRunCompleteFlag(false)
     set({
       state: {
@@ -1118,6 +1133,7 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
         knowledgeError: null
       }
     })
+    if (!speechCleanupSucceeded || ownerUnverified) return "speech-preferences-not-cleared"
   },
 
   async setConfigPartial(config: Partial<TldwConfig>) {
