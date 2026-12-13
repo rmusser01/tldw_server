@@ -88,11 +88,11 @@ def saved_schedule_target(tmp_path, monkeypatch):
 
     monkeypatch.setattr(workflows, "_get_wf_db", open_db)
 
-    def save(owner="1"):
+    def save(owner="1", *, tenant="default"):
         db = open_db()
         try:
             return db.create_definition(
-                tenant_id="default", name="timing", version=1, owner_id=owner,
+                tenant_id=tenant, name=f"timing-{owner}", version=1, owner_id=owner,
                 visibility="private", description=None, tags=[],
                 definition={"name": "timing", "steps": [{"id": "marker", "type": "template_render",
                             "config": {"template": "scheduled"}}]},

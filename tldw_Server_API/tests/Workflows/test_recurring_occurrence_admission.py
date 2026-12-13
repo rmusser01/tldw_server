@@ -28,6 +28,7 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
     queue_url,
     kind,
     queue,
+    saved_schedule_target,
 ):
     monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "schedules.db"))
     monkeypatch.setattr(recurring.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
@@ -46,7 +47,7 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
         sid = services[0].create(
             tenant_id=tenant,
             user_id="47",
-            workflow_id=12,
+            workflow_id=saved_schedule_target("47", tenant=tenant) if kind == "workflow" else 12,
             name="hourly",
             cron="30 * * * *",
             timezone="America/New_York",
@@ -83,6 +84,8 @@ async def test_replica_handoff_persists_one_task_per_owner_and_utc_slot(
         # its own receipt even for the very same UTC occurrence.
         db = services[0]._get_db(47)
         for count, changes in ((5, {"tenant_id": "tenant-two"}), (6, {"user_id": "48"})):
+            if kind == "workflow":
+                changes["workflow_id"] = saved_schedule_target(changes.get("user_id", "47"), tenant="tenant-two")
             db.update_schedule(sid, changes)
             await fire(services[1], slot)
             assert await cores[0].backend.fetchval("SELECT COUNT(*) FROM tasks") == count
@@ -107,7 +110,9 @@ def freeze_timer(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["before_commit", "lost_reply"])
-async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch, queue_url, failure):
+async def test_restarted_timer_recovers_original_dispatch(
+    tmp_path, monkeypatch, queue_url, failure, saved_schedule_target,
+):
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
 
     if queue_url.startswith("postgres"):
@@ -125,7 +130,7 @@ async def test_restarted_timer_recovers_original_dispatch(tmp_path, monkeypatch,
         sid = first.create(
             tenant_id="tenant-a",
             user_id="47",
-            workflow_id=12,
+            workflow_id=saved_schedule_target("47", tenant="tenant-a"),
             name="due",
             cron="* * * * *",
             timezone="UTC",
@@ -223,7 +228,9 @@ async def test_receipt_rolls_back_when_task_insert_fails(tmp_path, queue_url):
         await core.stop()
 
 
-async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tmp_path, monkeypatch, queue_url):
+async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(
+    tmp_path, monkeypatch, queue_url, saved_schedule_target,
+):
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
 
     now = freeze_timer(monkeypatch)
@@ -242,7 +249,7 @@ async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tm
     sid = service.create(
         tenant_id="a",
         user_id="3",
-        workflow_id=1,
+        workflow_id=saved_schedule_target("3", tenant="a"),
         name="frequent",
         cron="* * * * *",
         timezone="UTC",
@@ -283,7 +290,9 @@ async def test_coalesced_handoff_skips_expired_slots_and_keeps_latest_nominal(tm
         await core.stop()
 
 
-async def test_cron_lease_handoff_after_positive_preflight_admits_once(tmp_path, monkeypatch, queue_url):
+async def test_cron_lease_handoff_after_positive_preflight_admits_once(
+    tmp_path, monkeypatch, queue_url, saved_schedule_target,
+):
     """An old dispatcher can reach enqueue after the new leader regenerated its timer."""
     if queue_url.startswith("postgres"):
         monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
@@ -299,7 +308,7 @@ async def test_cron_lease_handoff_after_positive_preflight_admits_once(tmp_path,
     sid = first.create(
         tenant_id="tenant-handoff",
         user_id="47",
-        workflow_id=7,
+        workflow_id=saved_schedule_target("47", tenant="tenant-handoff"),
         name="handoff",
         cron="* * * * *",
         timezone="UTC",
@@ -466,7 +475,9 @@ async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypa
         service._aps.shutdown(wait=False)
 
 
-async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, monkeypatch):
+async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(
+    tmp_path, monkeypatch, saved_schedule_target,
+):
     from types import SimpleNamespace
 
     from tldw_Server_API.app.services.recurring_cron import RecurringCronExecutor
@@ -486,7 +497,7 @@ async def test_live_rescan_retries_only_unfinished_slots_in_one_batch(tmp_path, 
     sid = svc.create(
         tenant_id="a",
         user_id="1",
-        workflow_id=5,
+        workflow_id=saved_schedule_target("1", tenant="a"),
         name="online",
         cron="* * * * *",
         timezone="UTC",
