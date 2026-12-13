@@ -2,6 +2,7 @@ import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import NotesManagerPage from "../NotesManagerPage"
 
 // NL-05 (#3101): bulk actions and Trash at scale.
@@ -224,7 +225,9 @@ const renderPage = () => {
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <NotesManagerPage />
+      <LiveAnnouncer>
+        <NotesManagerPage />
+      </LiveAnnouncer>
     </QueryClientProvider>
   )
 }
@@ -271,19 +274,37 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     expect(callsTo("DELETE")).toHaveLength(2)
   })
 
-  it("keeps the bar's live region on its status text, not around its buttons", async () => {
+  it("announces the first selection and clearing it through the persistent polite region", async () => {
+    serve()
+    renderPage()
+    const region = screen.getByTestId("live-announcer-polite")
+    expect(region).toBeEmptyDOMElement()
+    expect(screen.queryByTestId("notes-bulk-actions-bar")).not.toBeInTheDocument()
+
+    await selectRows("n1")
+    expect(within(region).getAllByText("1 selected")).toHaveLength(1)
+
+    fireEvent.click(screen.getByTestId("notes-bulk-clear-selection"))
+    expect(screen.queryByTestId("notes-bulk-actions-bar")).not.toBeInTheDocument()
+    expect(within(region).getByText("0 selected")).toBeInTheDocument()
+    expect(screen.getByTestId("live-announcer-polite")).toBe(region)
+  })
+
+  it("does not repeat the selection announcement when a bulk run starts", async () => {
     const pending: Record<string, ReturnType<typeof deferred>> = { n1: deferred() }
     serve((_request, path, method) => (method === "DELETE" ? pending[noteIdOf(path)].promise : undefined))
     renderPage()
     await selectRows("n1")
     const bar = screen.getByTestId("notes-bulk-actions-bar")
     expect(bar).not.toHaveAttribute("aria-live")
-    expect(screen.getByTestId("notes-bulk-selected-count").closest("[aria-live]")).not.toBeNull()
+    expect(screen.getByTestId("notes-bulk-selected-count").closest("[aria-live]")).toBeNull()
 
     fireEvent.click(screen.getByTestId("notes-bulk-delete"))
     const progress = await screen.findByTestId("notes-bulk-progress")
     expect(progress).toHaveAttribute("role", "status")
     expect(screen.getByTestId("notes-bulk-delete").closest("[aria-live]")).toBeNull()
+    const region = screen.getByTestId("live-announcer-polite")
+    expect(within(region).getAllByText("1 selected")).toHaveLength(1)
     pending.n1.resolve({})
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-progress")).not.toBeInTheDocument())
   })
@@ -543,7 +564,11 @@ describe("NotesManagerPage NL-05 select all", () => {
     fireEvent.click(selectMatching)
 
     await waitFor(() => expect(screen.getByTestId("notes-bulk-selected-count")).toHaveTextContent("5 selected"))
-    expect(screen.getByTestId("notes-bulk-matching-status")).toHaveTextContent("All 5 matching notes are selected.")
+    const matchingSummary = "All 5 matching notes are selected."
+    expect(screen.getByTestId("notes-bulk-matching-status")).toHaveTextContent(matchingSummary)
+    const region = within(screen.getByTestId("live-announcer-polite"))
+    expect(region.getAllByText(matchingSummary)).toHaveLength(1)
+    expect(region.queryByText("5 selected")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-bulk-delete"))
     await waitFor(() => expect(callsTo("DELETE")).toHaveLength(5))
@@ -635,9 +660,9 @@ describe("NotesManagerPage NL-05 select all", () => {
     fireEvent.click(selectMatching)
 
     await waitFor(() => expect(screen.getByTestId("notes-bulk-selected-count")).toHaveTextContent("1000 selected"))
-    expect(screen.getByTestId("notes-bulk-matching-status")).toHaveTextContent(
-      "The first 1000 of 1500 matching notes are selected."
-    )
+    const matchingSummary = "The first 1000 of 1500 matching notes are selected."
+    expect(screen.getByTestId("notes-bulk-matching-status")).toHaveTextContent(matchingSummary)
+    expect(within(screen.getByTestId("live-announcer-polite")).getAllByText(matchingSummary)).toHaveLength(1)
     expect(gatherRequests()).toHaveLength(10)
   })
 })
