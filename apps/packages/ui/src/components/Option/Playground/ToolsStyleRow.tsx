@@ -1,7 +1,7 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import type { ChatStyle } from "@/hooks/playground/useChatStyle"
-import { STYLE_PRESET_KEYS } from "./style-presets"
+import { STYLE_PRESET_KEYS } from "@/utils/style-presets"
 
 const PRESET_LABELS = { creative: "Creative", balanced: "Balanced", precise: "Precise" } as const
 

@@ -1,13 +1,13 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { shallow } from "zustand/shallow"
-import { getPresetByKey } from "@/components/Option/Playground/ParameterPresets"
 import {
-  matchStylePreset,
   chatStyleIsSet,
+  matchStylePreset,
+  STYLE_PRESET_SETTINGS,
   styleValueLine,
   type StylePresetKey
-} from "@/components/Option/Playground/style-presets"
+} from "@/utils/style-presets"
 import type { ChatStyleValues } from "@/db/dexie/types"
 import { getSavedModelSettings, resolveInheritedSampling } from "@/models/chat-sampling-defaults"
 import { getAllDefaultModelSettings } from "@/services/model-settings"
@@ -91,7 +91,7 @@ export function useChatStyle(input: {
 
   const choose = React.useCallback(
     (key: StylePresetKey) => {
-      const preset = getPresetByKey(key)?.settings ?? {}
+      const preset = STYLE_PRESET_SETTINGS[key]
       if (target === "override") {
         void record.updateSettings({
           chatGenerationOverride: {
