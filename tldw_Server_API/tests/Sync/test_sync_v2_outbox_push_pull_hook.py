@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Sync.v2 import factory, outbox_drainer
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError
 from tldw_Server_API.app.core.Sync.v2.models import SyncDataset
 from tldw_Server_API.app.core.Sync.v2.outbox_drainer import (
+    WAITING_ROW_BACKOFF_SEC,
     SyncOutboxRequestDrainer,
     release_owner_drain,
     try_claim_owner_drain,
@@ -269,8 +270,13 @@ def test_an_exchange_skips_its_drain_while_a_blocked_dataset_just_refused_the_ne
 
 @pytest.mark.parametrize(
     ("seconds_ago", "error_code"),
-    [(120, "sync_projection_predecessor_unresolved"), (1, "sync_projection_busy"), (1, "sync_dataset_blocked")],
-    ids=["an-older-refusal", "a-busy-fence", "another-refusal"],
+    [
+        (WAITING_ROW_BACKOFF_SEC + 1, "sync_projection_predecessor_unresolved"),
+        (WAITING_ROW_BACKOFF_SEC + 1, "sync_object_history_not_applied"),
+        (1, "sync_projection_busy"),
+        (1, "sync_dataset_blocked"),
+    ],
+    ids=["an-older-refusal", "an-older-wait-on-its-own-history", "a-busy-fence", "another-refusal"],
 )
 def test_an_exchange_drains_after_the_backoff_or_after_any_other_refusal(
     chacha_db: CharactersRAGDB, drained: SyncV2Service, seconds_ago: float, error_code: str

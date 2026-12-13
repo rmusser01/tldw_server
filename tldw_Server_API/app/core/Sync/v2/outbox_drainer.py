@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 # An exchange skips its drain while the owner's next row waited this recently on history Sync has not applied
 # (``SYNC_OUTBOX_WAITING_ON_HISTORY_CODES``): the drain would only wait again under the fence.
-BLOCKED_DATASET_BACKOFF_SEC = 60.0
+WAITING_ROW_BACKOFF_SEC = 60.0
 
 _claims_lock = threading.Lock()
 _claimed_owners: set[str] = set()
@@ -133,7 +133,7 @@ class SyncOutboxRequestDrainer:
     * An owner with nothing pending costs one indexed read, on the caller's
       thread (``peek_head``: it writes nothing and decodes no payload).
     * It is skipped while the owner's next row waited less than
-      ``BLOCKED_DATASET_BACKOFF_SEC`` ago on history Sync has not applied: an
+      ``WAITING_ROW_BACKOFF_SEC`` ago on history Sync has not applied: an
       unresolved conflict that blocks the dataset
       (``sync_projection_predecessor_unresolved``), or the unapplied history
       of the row's own object (``sync_object_history_not_applied``). A device
@@ -181,7 +181,7 @@ class SyncOutboxRequestDrainer:
                 "this exchange skips the drain.",
                 owner_id,
                 head["seq"],
-                BLOCKED_DATASET_BACKOFF_SEC,
+                WAITING_ROW_BACKOFF_SEC,
             )
             return
         future = self._submit(service, owner_id, check_pending=False)
@@ -246,12 +246,12 @@ def _waited_on_history_recently(row: Any, *, now: datetime) -> bool:
         return False
     if attempted.tzinfo is None:
         attempted = attempted.replace(tzinfo=timezone.utc)
-    return now - attempted < timedelta(seconds=BLOCKED_DATASET_BACKOFF_SEC)
+    return now - attempted < timedelta(seconds=WAITING_ROW_BACKOFF_SEC)
 
 
 __all__ = [
-    "BLOCKED_DATASET_BACKOFF_SEC",
     "REQUEST_DRAIN_POOL_NAME",
+    "WAITING_ROW_BACKOFF_SEC",
     "SyncOutboxRequestDrainer",
     "drain_owner_outbox",
     "release_owner_drain",
