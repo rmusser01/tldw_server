@@ -3817,7 +3817,9 @@ export const SpeechPlaygroundPage: React.FC<SpeechPlaygroundPageProps> = ({
                           <VoiceMixer
                             model={tldwModel || ttsSettings?.tldwTtsModel || "kokoro"}
                             voices={providerVoices}
-                            onUseVoice={setTldwVoice}
+                            onUseVoice={(voice) => updatePlaygroundSelection({
+                              ...tldwSelection, voice, voiceMode: "catalog"
+                            })}
                           />
                         ) : undefined
                       }

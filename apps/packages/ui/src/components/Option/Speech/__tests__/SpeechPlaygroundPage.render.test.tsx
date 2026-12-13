@@ -897,6 +897,27 @@ describe("SpeechPlaygroundPage", () => {
     )
   })
 
+  it("uses a Kokoro mixer choice in the active playground selection", () => {
+    ttsSettingsRef.current = {
+      ...ttsSettingsRef.current,
+      ttsProvider: "tldw",
+      tldwTtsModel: "kokoro",
+      tldwTtsVoice: "Bella",
+    }
+    inferTldwProviderFromModelMock.mockReturnValue("kokoro")
+    ttsProviderDataRef.current.providersInfo = {
+      providers: { kokoro: { formats: ["mp3"] } },
+      voices: { kokoro: [{ id: "Bella", name: "Bella" }] },
+    }
+    render(<SpeechPlaygroundPage lockedMode="listen" hideModeSwitcher />)
+
+    act(() => ttsAdvancedPropsRef.current.voiceMixerContent.props.onUseVoice("mix:starter-grace"))
+
+    expect(audioPresetControlPropsRef.current?.currentConfig).toMatchObject({
+      voice: "mix:starter-grace",
+    })
+  })
+
   it("persists explicit gateway settings through renders, presets, and buffered generation", async (): Promise<void> => {
     ttsSettingsRef.current = {
       ...ttsSettingsRef.current,
