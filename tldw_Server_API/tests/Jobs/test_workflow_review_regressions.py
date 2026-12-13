@@ -206,7 +206,9 @@ def test_legacy_correlation_respects_owner_without_bypassing_active_uniqueness(w
         conn.commit()
         before = case.execute(conn, lookup, (legacy_uuid,)).fetchone()
     result = case.admit()
-    if table == "jobs" or owner == "owner-a":
+    # Active uniqueness is owner-scoped: another owner's or a system row with
+    # the same key is independent work, so only the same owner conflicts.
+    if owner == "owner-a":
         assert result.outcome is WorkflowOutcome.CONFLICT
         assert result.root is None
         with case.connection() as conn:
