@@ -261,7 +261,8 @@ async def run_sync_outbox_drain_loop(stop_event: asyncio.Event) -> None:
     )
     list_owner_page: OwnerPage | None = None
     stale_warned: set[tuple[str, int]] = set()
-    await _wait_for_next_pass(stop_event, random.uniform(0, config.interval_sec * START_JITTER_FRACTION))  # noqa: S311 - spreading load, not security
+    start_delay = random.SystemRandom().uniform(0, config.interval_sec * START_JITTER_FRACTION)
+    await _wait_for_next_pass(stop_event, start_delay)
     while not stop_event.is_set():
         try:
             if list_owner_page is None:

@@ -41,13 +41,13 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+from tldw_Server_API.app.core.Sync.v2 import outbox as outbox_module
 from tldw_Server_API.app.core.Sync.v2.adapters import AdapterDeferred, AdapterRejected
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
     conversation_sync_payload,
     message_sync_payload,
     message_tombstone_payload,
 )
-from tldw_Server_API.app.core.Sync.v2 import outbox as outbox_module
 from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncEnvelopeCreate
 from tldw_Server_API.app.core.Sync.v2.outbox import (
@@ -900,12 +900,9 @@ def test_a_failure_that_is_not_the_rows_own_never_fails_it(
 
 def _sync_read_failing(cause: BaseException) -> Callable[[], BaseException]:
     def error() -> BaseException:
-        try:
-            raise cause
-        except BaseException as exc:
-            failure = SyncStoreError("Sync read failed")
-            failure.__cause__ = exc
-            return failure
+        failure = SyncStoreError("Sync read failed")
+        failure.__cause__ = cause
+        return failure
 
     return error
 
