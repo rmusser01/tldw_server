@@ -9,6 +9,7 @@ import {
 } from "@/services/chat-history-selection"
 import {
   prepareSavedChatFiles,
+  supportsSavedChatDownloads,
   useSavedChatFileIndex
 } from "@/services/saved-chat-files"
 import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
@@ -59,10 +60,8 @@ export function SavedChatFileComposer({
       const spec = await tldwClient.getOpenAPISpec({
         requestScope: owner.request_scope
       })
-      const downloadPath =
-        "/api/v1/chats/{chat_id}/messages/{message_id}/attachments/{position}"
       if (!current()) return
-      if (!spec?.paths?.[downloadPath]?.get)
+      if (!supportsSavedChatDownloads(spec))
         throw new Error("This server does not advertise saved Chat originals.")
       const { inputs, metadata } = await prepareSavedChatFiles(selected.files)
       const selection = finalizeHistorySelection(

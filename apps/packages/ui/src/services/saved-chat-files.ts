@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import type { ClientPath } from "@/services/tldw/openapi-guard"
 import { toChatScopeParams, type ChatScope } from "@/types/chat-scope"
 
 export type SavedChatFile = {
@@ -15,9 +16,18 @@ export type SavedChatFileInput = {
   data_base64: string
 }
 
+const downloadPath =
+  "/api/v1/chats/{chat_id}/messages/{message_id}/attachments/{position}" satisfies ClientPath
+
+export function supportsSavedChatDownloads(
+  spec: { paths?: Record<string, Record<string, unknown>> } | null | undefined
+): boolean {
+  return Boolean(spec?.paths?.[downloadPath]?.get)
+}
+
 const maxBytes = 32 * 1024 * 1024
 const imageMaxBytes = 5 * 1024 * 1024
-const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+\-]*\/[a-z0-9][a-z0-9!#$&^_.+\-]*$/
+const mimePattern = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/
 const safeName = (name: unknown): name is string =>
   typeof name === "string" &&
   !!name.trim() &&

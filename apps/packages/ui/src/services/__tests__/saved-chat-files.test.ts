@@ -1,11 +1,24 @@
 import { it, expect } from "vitest"
 import {
   readSavedChatFiles,
+  supportsSavedChatDownloads,
   verifySavedChatFile,
   verifySavedChatImages,
   fullyDescribedImages
 } from "@/services/saved-chat-files"
 import { mapServerChatMessagesToPlaygroundMessages } from "@/hooks/chat/useServerChatLoader"
+
+it("requires a GET operation for saved Chat originals on the connected server", () => {
+  const path =
+    "/api/v1/chats/{chat_id}/messages/{message_id}/attachments/{position}"
+  expect(supportsSavedChatDownloads(null)).toBe(false)
+  expect(supportsSavedChatDownloads({ paths: {} })).toBe(false)
+  const postOnly = { paths: { [path]: { post: {} } } }
+  expect(supportsSavedChatDownloads(postOnly)).toBe(false)
+  expect(supportsSavedChatDownloads({ paths: { [path]: { get: {} } } })).toBe(
+    true
+  )
+})
 
 const file = {
   position: 0,

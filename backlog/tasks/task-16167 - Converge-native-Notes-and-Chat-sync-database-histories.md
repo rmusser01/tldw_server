@@ -58,6 +58,7 @@ Fresh personal enrollment reserves an empty canonical home. Notes, Chat and Chat
 Verification included 69 SQLite/structure/receipt checks, 107 integration checks including all 27 PostgreSQL historical and serving-role cases, 179 file/Notes/retention/API cases, 78 profile/Reading/Chat file cases, 34 current-dev workspace-revision cases and 437 web UI tests. Chatbook verified the companion through mounted Settings, normal product reads, restarts and backup recovery. Bandit reported zero medium-or-higher issues at medium confidence across changed server modules and no parse errors. The complete review used targeted checks. This work is local to codex/sync-history-integration-20261210.
 
 [ADR-152](../../Docs/ADR/152-converge-native-notes-chat-sync-histories.md) · [Populated fixtures](../../tldw_Server_API/tests/DB_Management/fixtures/README.md) · [Product architecture](../../Docs/Architecture/notes-sync.md)
+Reviewed #4766 at 5a34ac8d47. Reproduced the shared UI lint failure at SavedChatFileComposer.tsx:63. Moved the download capability check into the typed service. Added a missing, POST-only and GET contract regression. All 293 saved-file and history tests, the full frontend typecheck with locked dependencies, and the 6,775-file shared UI lint passed. No ADR change. Hold as requested for migration, access-control and paired Chatbook interoperability review. The six server conflicts against 6ede96968d and ID collisions still need reconciliation.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
