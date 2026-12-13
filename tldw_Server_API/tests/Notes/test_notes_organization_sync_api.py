@@ -473,6 +473,43 @@ def test_direct_note_and_conversation_keyword_links_use_sync_authority(
     _assert_canonical_group_lineage(direct)
 
 
+def test_direct_note_keyword_link_and_unlink_leave_the_note_version_to_sync(
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """Under Sync v2 a note's version is its notes.note revision. The single-tag routes
+    record a notes.keyword_link relationship instead, so they do not bump it (W5-6)."""
+    keyword = client.post(
+        "/api/v1/notes/keywords/",
+        headers={"Idempotency-Key": "version-keyword"},
+        json={"keyword": "Versioned"},
+    ).json()
+    note_id = "6f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e"
+    created = client.post(
+        "/api/v1/notes/",
+        headers={"Idempotency-Key": "version-note"},
+        json={"id": note_id, "title": "Versioned note", "content": "Body"},
+    )
+    assert created.status_code == 201, created.text
+    version = chacha_db.get_note_by_id(note_id)["version"]
+
+    linked = client.post(
+        f"/api/v1/notes/{note_id}/keywords/{keyword['id']}",
+        headers={"Idempotency-Key": "version-link"},
+    )
+    assert linked.status_code == 200, linked.text
+    assert [row["id"] for row in chacha_db.get_keywords_for_note(note_id)] == [keyword["id"]]
+    assert chacha_db.get_note_by_id(note_id)["version"] == version
+
+    unlinked = client.delete(
+        f"/api/v1/notes/{note_id}/keywords/{keyword['id']}",
+        headers={"Idempotency-Key": "version-unlink"},
+    )
+    assert unlinked.status_code == 200, unlinked.text
+    assert chacha_db.get_keywords_for_note(note_id) == []
+    assert chacha_db.get_note_by_id(note_id)["version"] == version
+
+
 def test_direct_collection_with_inline_keywords_is_one_complete_group(
     client: TestClient,
     chacha_db: CharactersRAGDB,

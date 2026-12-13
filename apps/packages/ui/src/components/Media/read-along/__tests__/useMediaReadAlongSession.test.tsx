@@ -1,3 +1,4 @@
+import { registerInterruptibleBrowserSpeech } from '@/services/browser-speech'
 import React from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -482,6 +483,32 @@ describe('useMediaReadAlongSession', () => {
     expect(getMediaReadAlongAudioCacheEntry).not.toHaveBeenCalled()
     expect(saveMediaReadAlongAudioCacheEntry).not.toHaveBeenCalled()
     expect(buildReadAlongCacheKey).not.toHaveBeenCalled()
+  })
+
+  it('retires active guide speech before queuing a browser read-along segment', async () => {
+    providerContext = {
+      provider: 'browser',
+      utterance: 'First sentence.',
+      playbackSpeed: 1,
+      supported: true,
+      normalizeText: (text: string) => text
+    }
+    const stopGuide = vi.fn()
+    const release = registerInterruptibleBrowserSpeech(stopGuide)
+    try {
+      const { result } = setupHook()
+      await act(async () => {
+        await result.current.start('selection')
+      })
+      const speak = vi.mocked(window.speechSynthesis.speak)
+      expect(stopGuide).toHaveBeenCalledOnce()
+      expect(speak).toHaveBeenCalledOnce()
+      expect(stopGuide.mock.invocationCallOrder[0]).toBeLessThan(
+        speak.mock.invocationCallOrder[0]
+      )
+    } finally {
+      release()
+    }
   })
 
   it('cleans up browser voice listeners when browser segments are replaced', async () => {

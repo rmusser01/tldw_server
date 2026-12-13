@@ -6,6 +6,7 @@ import { getSectionArtifactErrorMessage } from "@/utils/section-artifact-status"
 import { hasUnfinishedSectionChecks } from "@/utils/claim-verification"
 import type { ResearchWorkspaceSectionSelection } from "@/services/tldw/domains/workspace-api"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import React, { Suspense, useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { SafeRouterLink as Link } from "../SafeRouterLink"
@@ -726,7 +727,7 @@ const BrowserSpeechArtifactViewer: React.FC<BrowserSpeechArtifactViewerProps> = 
     utterance.onend = () => setSpeechState("idle")
     utterance.onerror = () => setSpeechState("idle")
     utteranceRef.current = utterance
-    synthesis.speak(utterance)
+    speakBrowserUtterance(synthesis, utterance)
     setSpeechState("speaking")
   }
 

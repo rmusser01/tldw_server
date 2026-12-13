@@ -313,7 +313,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   }, [deliverPendingPick])
   React.useEffect(() => {
     setPickOutsideView(null)
-  }, [workspaceScope, workspace.tagFilter])
+  }, [workspaceScope, workspace.tagFilter, workspace.recencyFilter])
   // A note picked in the notes list while in Graph re-centres the graph on it
   // (NL-11): All notes pans to it, a focused graph refocuses on it.
   const focusWorkspaceNote = workspace.focus
@@ -522,8 +522,15 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   }
 
   const tagFilter = workspace.tagFilter ?? null
+  const recencyFilter = workspace.recencyFilter ?? null
+  const recencyUnsupported = Boolean(workspace.recencyUnsupported)
+  // The Updated filter (#3558) shows only when the hook offers it.
+  const recencyAvailable = Boolean(workspace.filterByRecency) && !recencyUnsupported
   const disabledReason =
-    workspace.graph && !workspace.allNotes.eligible && !tagFilter ? (
+    workspace.graph &&
+    !workspace.allNotes.eligible &&
+    !tagFilter &&
+    !recencyFilter ? (
       <p
         className="border-b border-border bg-surface px-3 py-2 text-xs text-text-muted"
         data-testid="notes-graph-all-disabled-reason">
@@ -533,11 +540,26 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           cap: workspace.allNotes.effectiveNoteCap,
           count: workspace.allNotes.activeNoteCount
         })}{" "}
-        {t("option:notesSearch.graphAllNotesFilterHint", {
-          defaultValue: "Pick a tag to see part of it."
-        })}
+        {recencyAvailable
+          ? t("option:notesSearch.graphAllNotesFilterHintRecency", {
+              defaultValue: "Pick a tag or an Updated range to see part of it."
+            })
+          : t("option:notesSearch.graphAllNotesFilterHint", {
+              defaultValue: "Pick a tag to see part of it."
+            })}
       </p>
     ) : null
+  const recencyUnsupportedNotice = recencyUnsupported ? (
+    <p
+      className="border-b border-border bg-surface px-3 py-2 text-xs text-text-muted"
+      data-testid="notes-graph-recency-unsupported"
+      role="status">
+      {t("option:notesSearch.graphFilterRecencyUnsupported", {
+        defaultValue:
+          "This server can't filter the graph by date, so the Updated filter is off."
+      })}
+    </p>
+  ) : null
   const canvasLayout = displayGraph
     ? resolveNotesGraphCanvasLayout(
         workspace.layout,
@@ -683,7 +705,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           maxNodes={maxNodesInput}
           maxNodeCap={maxNodeCap}
           layout={layoutChosen ? workspace.layout : canvasLayout}
-          scope={tagFilter ? "tag" : workspace.scope}
+          scope={tagFilter || recencyFilter ? "filtered" : workspace.scope}
           allNotes={workspace.allNotes}
           visibleEdgeTypes={workspace.visibleEdgeTypes}
           showProvisional={showProvisional}
@@ -705,6 +727,15 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
               onLinkedOnlyChange={setLinkedOnly}
               onOrphansOnlyChange={setOrphansOnly}
             />
+          }
+          recency={recencyFilter}
+          recencyUnsupported={recencyUnsupported}
+          onRecencyChange={
+            workspace.filterByRecency
+              ? (value) => {
+                  workspace.filterByRecency?.(value)
+                }
+              : undefined
           }
           onSearchChange={workspace.setSearch}
           onViewModeChange={setViewMode}
@@ -753,6 +784,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         </div>
       ) : null}
       {disabledReason}
+      {recencyUnsupportedNotice}
       {focusFallbackHint}
       {pickOutsideViewNotice}
       {layoutFallbackNotice}

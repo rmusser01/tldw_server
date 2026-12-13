@@ -180,7 +180,8 @@ class Scheduler:
                      idempotency_key: Optional[str] = None,
                      metadata: Optional[dict[str, Any]] = None,
                      max_retries: Optional[int] = None,
-                     auth_context: Optional[AuthContext] = None) -> str:
+                     auth_context: Optional[AuthContext] = None,
+                     recurring_occurrence: Optional[str] = None) -> str:
         """
         Submit a task to the scheduler.
 
@@ -201,6 +202,9 @@ class Scheduler:
         if not self._started:
             raise SchedulerError("Scheduler not started")
 
+        if recurring_occurrence is not None and (not recurring_occurrence or idempotency_key or depends_on):
+            raise ValueError("Recurring admission requires a separate occurrence key and no dependencies")
+
         task, existing_task_id = await self._prepare_task_for_submission(
             handler=handler,
             payload=payload,
@@ -213,6 +217,8 @@ class Scheduler:
             auth_context=auth_context
         )
 
+        if recurring_occurrence:
+            return await self.backend.enqueue_occurrence(task, recurring_occurrence)
         if existing_task_id:
             return existing_task_id
 
