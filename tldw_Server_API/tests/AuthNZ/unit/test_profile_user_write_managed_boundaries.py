@@ -43,10 +43,8 @@ from tldw_Server_API.app.core.UserProfiles.version_gateway import ProfileVersion
 
 
 def _initialized_sqlite_pool(path: Path) -> DatabasePool:
-    pool = DatabasePool.__new__(DatabasePool)
-    pool.pool = None
+    pool = DatabasePool(settings=SimpleNamespace())
     pool.db_path = str(path)
-    pool._sqlite_uri = False
     pool._initialized = True
     return pool
 

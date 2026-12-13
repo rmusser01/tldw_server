@@ -81,6 +81,10 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
 
         renew_error = LockNotAvailable if phase == "lock-timeout" else QueryCanceled
 
+    archive = Path.cwd() / "shared-test-archive.zip"
+    if phase in {"lost-lease", "ack-rejected"}:
+        archive.write_bytes(b"unacknowledged import")
+
     calls: list[str] = []
     claim_may_proceed = threading.Event()
     initial_renewal = threading.Event()
@@ -153,7 +157,7 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
                 "lease_deadline_monotonic": self.expiry,
             }
             if phase in {"lost-lease", "ack-rejected"}:
-                claim["payload"] = {"file_token": "shared-test-archive"}
+                claim["payload"] = {"file_token": archive.name}
             return claim
 
         def get_job(self, _job_id):
@@ -224,7 +228,7 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
 
         def _resolve_import_archive_path(self, _file_ref):
             calls.append("archive-cleanup")
-            return Path("unused")
+            return archive
 
     @contextlib.contextmanager
     def record_cleanup(**_kwargs):
@@ -255,6 +259,8 @@ def _exercise_standalone_worker(phase: str, signum: signal.Signals) -> None:
             patches.enter_context(patch.object(asyncio, "to_thread", signal_before_executor_entry))
         runpy.run_module("tldw_Server_API.app.services.core_jobs_worker", run_name="__main__")
     assert [signal.getsignal(sig) for sig in signals] == original_handlers
+    if phase in {"lost-lease", "ack-rejected"}:
+        assert archive.read_bytes() == b"unacknowledged import"
     assert not FakeJobs._ACQUIRE_GATE_ENABLED, "standalone worker left acquisitions gated"
     if phase.startswith("claim-unknown-"):
         return
