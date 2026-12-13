@@ -1251,6 +1251,33 @@ class MCPProtocol:
             error=error,
         )
 
+    async def _process_request_batch(
+        self, request: list[dict[str, Any]], context: Optional[RequestContext],
+    ) -> Union[MCPResponse, list[MCPResponse], None]:
+        """Process batch items separately, omitting notification responses."""
+        if not request:
+            return self._error_response(
+                ErrorCode.INVALID_REQUEST,
+                "Invalid request: empty batch",
+                None,
+            )
+        responses: list[MCPResponse] = []
+        for item in request:
+            try:
+                resp = await self.process_request(item, context)
+                # Notifications return None; do not include in batch response
+                if isinstance(resp, MCPResponse):
+                    responses.append(resp)
+            except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
+                # If parsing fails at top-level, try to include an error response for that item
+                try:
+                    req_id = _safe_jsonrpc_id(item.get("id")) if isinstance(item, dict) else None
+                except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
+                    req_id = None
+                responses.append(self._error_response(ErrorCode.INVALID_REQUEST, str(e), req_id))
+        # Per JSON-RPC, if the batch is empty or only notifications, return no response
+        return responses if responses else None
+
     async def process_request(
         self,
         request: Union[dict[str, Any], list[dict[str, Any]], MCPRequest],
@@ -1268,28 +1295,7 @@ class MCPProtocol:
         """
         # Support batch requests
         if isinstance(request, list):
-            if not request:
-                return self._error_response(
-                    ErrorCode.INVALID_REQUEST,
-                    "Invalid request: empty batch",
-                    None,
-                )
-            responses: list[MCPResponse] = []
-            for item in request:
-                try:
-                    resp = await self.process_request(item, context)
-                    # Notifications return None; do not include in batch response
-                    if isinstance(resp, MCPResponse):
-                        responses.append(resp)
-                except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS as e:
-                    # If parsing fails at top-level, try to include an error response for that item
-                    try:
-                        req_id = _safe_jsonrpc_id(item.get("id")) if isinstance(item, dict) else None
-                    except _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS:
-                        req_id = None
-                    responses.append(self._error_response(ErrorCode.INVALID_REQUEST, str(e), req_id))
-            # Per JSON-RPC, if the batch is empty or only notifications, return no response
-            return responses if responses else None
+            return await self._process_request_batch(request, context)
 
         raw_request_has_id = _mcp_request_has_id(request)
         image_sensitive = is_image_search_request(request, self.module_registry)

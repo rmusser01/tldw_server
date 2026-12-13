@@ -6017,6 +6017,29 @@ async def _invoke_response_callback(
         await result
 
 
+def _stream_request_not_sent(
+    e: httpx.HTTPError, attempt: int, resp: httpx.Response | None,
+    response_committed: bool, yielded_any: bool, ac: httpx.AsyncClient,
+) -> bool:
+    """Only classify a first connection failure with no auth or side-effecting hooks as unsent."""
+    # Auth flows and arbitrary hooks can raise a connect error after a send.
+    # Our response hook does no I/O for tldw_stream_response requests.
+    return (
+        isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+        and attempt == 1
+        and resp is None
+        and not response_committed
+        and not yielded_any
+        and isinstance(ac, httpx.AsyncClient)
+        and ac.auth is None
+        and not ac.event_hooks.get("request")
+        and all(
+            hook is _capture_error_body_hook_async
+            for hook in ac.event_hooks.get("response", [])
+        )
+    )
+
+
 async def _astream_bytes_httpx(
     *,
     method: str,
@@ -6213,22 +6236,7 @@ async def _astream_bytes_httpx(
             except httpx.HTTPError as e:
                 if e is callback_error:
                     raise
-                # Auth flows and arbitrary hooks can raise a connect error after a send.
-                # Our response hook does no I/O for tldw_stream_response requests.
-                request_not_sent = (
-                    isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-                    and attempt == 1
-                    and resp is None
-                    and not response_committed
-                    and not yielded_any
-                    and isinstance(ac, httpx.AsyncClient)
-                    and ac.auth is None
-                    and not ac.event_hooks.get("request")
-                    and all(
-                        hook is _capture_error_body_hook_async
-                        for hook in ac.event_hooks.get("response", [])
-                    )
-                )
+                request_not_sent = _stream_request_not_sent(e, attempt, resp, response_committed, yielded_any, ac)
                 network_exc = NetworkError(e.__class__.__name__, request_not_sent=request_not_sent)
                 if response_committed:
                     raise network_exc from e

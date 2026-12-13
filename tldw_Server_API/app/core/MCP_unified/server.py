@@ -955,6 +955,32 @@ class MCPServer:
             raise deferred_cancellation
         return completed
 
+    def _configure_image_search_module(self, modules_to_load: list[Any]) -> tuple[list[Any], Any]:
+        """Only register an image search module backed by this app's configured service."""
+        from functools import partial
+
+        from .modules.implementations.image_search_module import ImageSearchModule
+
+        app_state = getattr(getattr(self, "app_host", None), "state", None)
+        image_service = getattr(app_state, "image_search_service", None)
+        modules_to_load = [m for m in modules_to_load if not isinstance(m, dict) or m.get("id") != "image_search"]
+        if image_service is not None and getattr(app_state, "image_search_settings", None) is not None:
+            modules_to_load.append(
+                {
+                    "id": "image_search",
+                    "enabled": True,
+                    "name": "image_search",
+                    "department": "research",
+                    "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.image_search_module:ImageSearchModule",
+                }
+            )
+            return modules_to_load, partial(
+                ImageSearchModule,
+                service=image_service,
+                authorize_context=self.protocol._tool_execution_security.image_context_allowed,
+            )
+        return modules_to_load, None
+
     async def _register_default_modules(self):
         """Register default modules via config/env-driven loader"""
         # Autoload modules from YAML config and/or MCP_MODULES env var
@@ -1200,23 +1226,7 @@ class MCPServer:
                     })
                 logger.info("MCP_ENABLE_RPG_MODULE=true; queuing RPGModule for registration")
 
-            from functools import partial
-
-            from .modules.implementations.image_search_module import ImageSearchModule
-
-            app_state = getattr(getattr(self, "app_host", None), "state", None)
-            image_service = getattr(app_state, "image_search_service", None)
-            modules_to_load = [m for m in modules_to_load if not isinstance(m, dict) or m.get("id") != "image_search"]
-            if image_service is not None and getattr(app_state, "image_search_settings", None) is not None:
-                modules_to_load.append(
-                    {
-                        "id": "image_search",
-                        "enabled": True,
-                        "name": "image_search",
-                        "department": "research",
-                        "class": "tldw_Server_API.app.core.MCP_unified.modules.implementations.image_search_module:ImageSearchModule",
-                    }
-                )
+            modules_to_load, image_factory = self._configure_image_search_module(modules_to_load)
 
             self._remember_configured_modules_for_status(modules_to_load)
 
@@ -1240,11 +1250,7 @@ class MCPServer:
                         continue
                     cls = getattr(importlib.import_module(module_path), class_name)
                     if module_id == "image_search":
-                        cls = partial(
-                            ImageSearchModule,
-                            service=image_service,
-                            authorize_context=self.protocol._tool_execution_security.image_context_allowed,
-                        )
+                        cls = image_factory
 
                     mc = ModuleConfig(
                         name=m.get("name", module_id),

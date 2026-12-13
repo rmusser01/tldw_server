@@ -3005,6 +3005,85 @@ def _document_worker_error(
     }
 
 
+async def _save_image_uploads(
+    files: list[UploadFile], temp_dir_path: FilePath, validator: Any, allowed_exts: list[str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Any]:
+    """Bound each image before persistence and retain its declared MIME type."""
+    from tldw_Server_API.app.core.Image_Search.config import load_image_search_limits
+    from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import input_sourcing as input_sourcing_mod
+
+    saved_files_info, file_save_errors = [], []
+    image_limits = None
+    try:
+        image_limits = load_image_search_limits()
+    except ImageSearchError as exc:
+        file_save_errors = [
+            {"input_ref": upload.filename, "error": exc.message} for upload in files
+        ]
+    else:
+        for upload in files:
+            saved, errors = await input_sourcing_mod.save_uploaded_files(
+                [upload], temp_dir_path, validator=validator,
+                expected_media_type_key="image", allowed_extensions=allowed_exts,
+                max_upload_bytes=image_limits.max_bytes,
+            )
+            for saved_file in saved:
+                saved_file["declared_mime"] = upload.content_type
+            saved_files_info.extend(saved)
+            file_save_errors.extend(errors)
+    return saved_files_info, file_save_errors, image_limits
+
+
+async def _persist_saved_images(
+    saved_files_info: list[dict[str, Any]], temp_dir_path: FilePath, image_limits: Any,
+    current_user: Any, db: MediaDatabase,
+) -> list[dict[str, Any]]:
+    """Record the outcome of each original image without invoking text ingestion."""
+    from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.image_upload import persist_original_image
+    from tldw_Server_API.app.core.Storage import get_storage_backend
+
+    results = []
+    for saved_file in saved_files_info:
+        image_result = {
+            "status": "Error",
+            "input_ref": saved_file["original_filename"],
+            "media_type": "image",
+            "metadata": {},
+            "content": None,
+            "db_id": None,
+            "original_file_id": None,
+        }
+        try:
+            image_path = resolve_safe_local_path(FilePath(saved_file["path"]), temp_dir_path)
+            if image_path is None:
+                raise ImageSearchError("unsupported_image", "Invalid image upload")
+            with image_path.open("rb") as image_file:
+                image_data = image_file.read(image_limits.max_bytes + 1)
+            media_id, file_id = await persist_original_image(
+                user_id=str(current_user.id),
+                filename=saved_file["original_filename"],
+                data=image_data,
+                mime_type=saved_file["declared_mime"],
+                media_db=db,
+                storage=get_storage_backend(),
+                limits=image_limits,
+            )
+            image_result.update(
+                status="Success",
+                db_id=media_id,
+                original_file_id=file_id,
+                db_message="Original image stored.",
+            )
+        except ImageSearchError as image_error:
+            image_result["error"] = image_error.message
+        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
+            image_result["error"] = "Original image storage unavailable"
+        results.append(image_result)
+    return results
+
+
 async def add_media_orchestrate(
     background_tasks: BackgroundTasks,
     form_data: Any,
@@ -3165,27 +3244,9 @@ async def add_media_orchestrate(
             allowed_exts = allowed_ext_map.get(str(form_data.media_type).lower())
 
             if form_data.media_type == "image":
-                from tldw_Server_API.app.core.Image_Search.config import load_image_search_limits
-                from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
-
-                saved_files_info, file_save_errors = [], []
-                try:
-                    image_limits = load_image_search_limits()
-                except ImageSearchError as exc:
-                    file_save_errors = [
-                        {"input_ref": upload.filename, "error": exc.message} for upload in files or []
-                    ]
-                else:
-                    for upload in files or []:
-                        saved, errors = await input_sourcing_mod.save_uploaded_files(
-                            [upload], temp_dir_path, validator=file_validator_instance,
-                            expected_media_type_key="image", allowed_extensions=allowed_exts,
-                            max_upload_bytes=image_limits.max_bytes,
-                        )
-                        for saved_file in saved:
-                            saved_file["declared_mime"] = upload.content_type
-                        saved_files_info.extend(saved)
-                        file_save_errors.extend(errors)
+                saved_files_info, file_save_errors, image_limits = await _save_image_uploads(
+                    files or [], temp_dir_path, file_validator_instance, allowed_exts,
+                )
             else:
                 saved_files_info, file_save_errors = await input_sourcing_mod.save_uploaded_files(
                     files or [],
@@ -3317,45 +3378,7 @@ async def add_media_orchestrate(
 
             # --- 5. Prepare Inputs and Options ---
             if form_data.media_type == "image":
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.image_upload import persist_original_image
-                from tldw_Server_API.app.core.Storage import get_storage_backend
-
-                for saved_file in saved_files_info:
-                    image_result = {
-                        "status": "Error",
-                        "input_ref": saved_file["original_filename"],
-                        "media_type": "image",
-                        "metadata": {},
-                        "content": None,
-                        "db_id": None,
-                        "original_file_id": None,
-                    }
-                    try:
-                        image_path = resolve_safe_local_path(FilePath(saved_file["path"]), temp_dir_path)
-                        if image_path is None:
-                            raise ImageSearchError("unsupported_image", "Invalid image upload")
-                        with image_path.open("rb") as image_file:
-                            image_data = image_file.read(image_limits.max_bytes + 1)
-                        media_id, file_id = await persist_original_image(
-                            user_id=str(current_user.id),
-                            filename=saved_file["original_filename"],
-                            data=image_data,
-                            mime_type=saved_file["declared_mime"],
-                            media_db=db,
-                            storage=get_storage_backend(),
-                            limits=image_limits,
-                        )
-                        image_result.update(
-                            status="Success",
-                            db_id=media_id,
-                            original_file_id=file_id,
-                            db_message="Original image stored.",
-                        )
-                    except ImageSearchError as image_error:
-                        image_result["error"] = image_error.message
-                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-                        image_result["error"] = "Original image storage unavailable"
-                    results.append(image_result)
+                results.extend(await _persist_saved_images(saved_files_info, temp_dir_path, image_limits, current_user, db))
                 final_status_code = _determine_final_status(results)
                 request_outcome = _ingestion_request_outcome_from_status(final_status_code)
                 return JSONResponse(status_code=final_status_code, content={"results": results})

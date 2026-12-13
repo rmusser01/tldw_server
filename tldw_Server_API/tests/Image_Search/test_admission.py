@@ -222,7 +222,10 @@ class Loader:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("category", ["requests", "streams"])
-@pytest.mark.parametrize("failure", ["probe", "stub", "load", "eval", "malformed", "invalid_success", "ambiguous"])
+@pytest.mark.parametrize(
+    "failure",
+    ["probe", "stub", "load", "eval", "malformed", "invalid_success", "ambiguous", "bad_index", "boolean_wait"],
+)
 async def test_strict_redis_never_admits_non_atomic_or_unknown_reservation(monkeypatch, category, failure):
     from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
 
@@ -244,6 +247,10 @@ async def test_strict_redis_never_admits_non_atomic_or_unknown_reservation(monke
             if failure == "ambiguous":
                 await client.zadd(args[2], {"unknown-owned-lease": 90})
             raise ConnectionError("Redis outcome unknown")
+        if failure == "bad_index":
+            return [0, 30]
+        if failure == "boolean_wait":
+            return [1, True]
         if failure == "invalid_success":
             return [1, 0]
         return [1] if failure == "malformed" else []

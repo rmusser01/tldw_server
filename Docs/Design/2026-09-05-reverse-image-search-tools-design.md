@@ -1,11 +1,11 @@
 # Reverse-image search tools and provider contracts
 
 Date: 2026-09-05
-Backlog: TASK-16188 (dev port); original design tracked under TASK-13409 on the source branch.
+Backlog: TASK-16399 (dev port); original design tracked under TASK-13409 on the source branch.
 Recovered from: commit `836d2648b7` (original TASK-13175 now collides with unrelated records; those records are unchanged).
 Revision date: 2026-10-01
 Status: Approved design and three rounds of review corrections; implementation planning authorized.
-Scope: Approved product design and acceptance criteria. The source runtime and its verification are at `587d428bd7`. The dev port follows [ADR-152](../ADR/152-reverse-image-search-authority-and-storage.md).
+Scope: Approved product design and acceptance criteria. The source runtime and its verification are at `587d428bd7`. The dev port follows [ADR-310](../ADR/310-reverse-image-search-authority-and-storage.md).
 
 ## 1. Purpose and approved scope
 

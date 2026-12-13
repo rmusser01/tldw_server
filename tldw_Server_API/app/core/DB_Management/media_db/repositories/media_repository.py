@@ -157,6 +157,26 @@ def _update_latest_document_version_metadata(
     return True
 
 
+def _schedule_media_monitoring(
+    client_id: str | None, title: str, content: str, analysis_content: str | None,
+) -> None:
+    """Submit text fields for monitoring after the caller has ruled out metadata-only uploads."""
+    try:
+        from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
+
+        mon = get_topic_monitoring_service()
+        uid = str(client_id) if client_id is not None else None
+        for text in (title, content, analysis_content):
+            if text:
+                mon.schedule_evaluate_and_alert(
+                    user_id=uid, text=text, source="ingestion.media", scope_type="user", scope_id=uid,
+                )
+    except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
+        logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring unavailable during media ingestion")
+    except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring failed during media ingestion")
+
+
 class MediaRepository:
     """Caller-facing seam for media persistence while internals migrate out of the shim."""
 
@@ -320,41 +340,8 @@ class MediaRepository:
         final_chunk_status = "completed" if chunks is not None else "pending"
 
         logger.info("Media persistence started")
-        try:
-            from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
-                get_topic_monitoring_service,
-            )
-
-            mon = None if metadata_only_image else get_topic_monitoring_service()
-            uid = str(client_id) if client_id is not None else None
-            if title and not metadata_only_image:
-                mon.schedule_evaluate_and_alert(
-                    user_id=uid,
-                    text=title,
-                    source="ingestion.media",
-                    scope_type="user",
-                    scope_id=uid,
-                )
-            if content and not metadata_only_image:
-                mon.schedule_evaluate_and_alert(
-                    user_id=uid,
-                    text=content,
-                    source="ingestion.media",
-                    scope_type="user",
-                    scope_id=uid,
-                )
-            if analysis_content and not metadata_only_image:
-                mon.schedule_evaluate_and_alert(
-                    user_id=uid,
-                    text=analysis_content,
-                    source="ingestion.media",
-                    scope_type="user",
-                    scope_id=uid,
-                )
-        except noncritical_exceptions as exc:
-            logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring unavailable during media ingestion")
-        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
-            logger.bind(error_type=type(exc).__name__[:80]).warning("Topic monitoring failed during media ingestion")
+        if not metadata_only_image:
+            _schedule_media_monitoring(client_id, title, content, analysis_content)
 
         def _media_payload(
             uuid_: str,

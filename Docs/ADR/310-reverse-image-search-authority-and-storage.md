@@ -1,10 +1,10 @@
-# ADR-152: Reverse-image search authority and storage
+# ADR-310: Reverse-image search authority and storage
 
 **Status:** Proposed
 **Date:** 2026-12-11
 **Backfilled from:** Previously approved reverse-image search design on `codex/reverse-image-search` at `587d428bd7`
 **Decision owner:** Project maintainer and design review
-**Related task:** TASK-16188
+**Related task:** TASK-16399
 **Related spec/plan:** `Docs/Design/2026-09-05-reverse-image-search-tools-design.md`
 
 ## Decision

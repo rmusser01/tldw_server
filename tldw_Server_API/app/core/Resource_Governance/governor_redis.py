@@ -993,6 +993,30 @@ class RedisResourceGovernor(ResourceGovernor):
         # Treat as stub when not a functioning real Redis
         return not (await self._is_real_redis())
 
+    async def _check_client(self, policy_id: str, req: RGRequest, strict_atomic: bool) -> tuple[Any, bool]:
+        """Prevent strict checks from silently degrading to a local stub."""
+        try:
+            client = await self._client_get()
+            is_stub = await self._is_stub_client()
+            if self._force_stub_rate():
+                is_stub = True
+            if strict_atomic and is_stub:
+                raise _StrictAtomicUnavailable
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                logger.debug(
+                    "RG check init: policy_id={pid} entity={ent} client={cls} is_stub={is_stub}",
+                    pid=policy_id,
+                    ent=req.entity,
+                    cls=getattr(client, "__class__", type(client)).__name__,
+                    is_stub=is_stub,
+                )
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            if strict_atomic:
+                raise _StrictAtomicUnavailable from None
+            is_stub = True
+            client = None
+        return client, is_stub
+
     async def check(self, req: RGRequest) -> RGDecision:
         # Use native logic for both real Redis and in-memory stub.
         policy_id = req.tags.get("policy_id") or "default"
@@ -1006,27 +1030,7 @@ class RedisResourceGovernor(ResourceGovernor):
 
         fallback_allowed = self._fallback_allowed(pol, req.categories)
         try:
-            # Detect client type for diagnostics
-            try:
-                client = await self._client_get()
-                is_stub = await self._is_stub_client()
-                if self._force_stub_rate():
-                    is_stub = True
-                if strict_atomic and is_stub:
-                    raise _StrictAtomicUnavailable
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    logger.debug(
-                        "RG check init: policy_id={pid} entity={ent} client={cls} is_stub={is_stub}",
-                        pid=policy_id,
-                        ent=req.entity,
-                        cls=getattr(client, "__class__", type(client)).__name__,
-                        is_stub=is_stub,
-                    )
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                if strict_atomic:
-                    raise _StrictAtomicUnavailable from None
-                is_stub = True
-                client = None
+            client, is_stub = await self._check_client(policy_id, req, strict_atomic)
 
             # Use ZSET-based sliding-window checks for both real and stub clients.
             # Atomic multi-key reservations are only attempted on real Redis in reserve().

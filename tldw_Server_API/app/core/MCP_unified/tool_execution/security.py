@@ -2169,6 +2169,20 @@ class ToolExecutionSecurity:
             return str(policy_document_payload.get("path_scope_mode") or "").strip()
         return ""
 
+    async def _policy_for_tool_call(
+        self, context: RequestContext, tool_name: str,
+    ) -> dict[str, Any] | None:
+        """Resolve image tool policy against the authenticated server scope."""
+        resolve_effective_tool_policy = self._prepare_callback(
+            "resolve_effective_tool_policy",
+            self._resolve_effective_tool_policy,
+        )
+        if context.server_auth_scope is not None and is_image_search_call(
+            tool_name, self.module_registry.get_module_id_for_tool(tool_name)
+        ):
+            return await self._resolve_effective_tool_policy(context, image_scope=True)
+        return await resolve_effective_tool_policy(context)
+
     async def check_tool_call(
         self,
         params: dict[str, Any],
@@ -2200,16 +2214,7 @@ class ToolExecutionSecurity:
         if not is_tool_allowed_by_context(tool_name, tool_args, context):
             raise PermissionError(f"Tool '{tool_name}' not allowed by execution context")
 
-        resolve_effective_tool_policy = self._prepare_callback(
-            "resolve_effective_tool_policy",
-            self._resolve_effective_tool_policy,
-        )
-        if context.server_auth_scope is not None and is_image_search_call(
-            tool_name, self.module_registry.get_module_id_for_tool(tool_name)
-        ):
-            effective_policy = await self._resolve_effective_tool_policy(context, image_scope=True)
-        else:
-            effective_policy = await resolve_effective_tool_policy(context)
+        effective_policy = await self._policy_for_tool_call(context, tool_name)
 
         is_tool_allowed_by_effective_policy = self._prepare_callback(
             "is_tool_allowed_by_effective_policy",

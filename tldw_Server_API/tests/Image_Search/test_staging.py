@@ -2,12 +2,12 @@
 
 import asyncio
 import hashlib
-import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -375,12 +375,11 @@ from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorag
 Path.replace = lambda *args: os._exit(7)
 FileSystemStorage(sys.argv[1])._transient_operation(sys.argv[2], b'image', datetime.fromtimestamp(float(sys.argv[3]), timezone.utc))
 """
-    result = await asyncio.to_thread(
-        subprocess.run,
-        [sys.executable, "-c", script, str(storage.base_path), key, str(expiry.timestamp())],
-        capture_output=True,
-        timeout=10,
-    )
+    with anyio.fail_after(10):
+        result = await anyio.run_process(
+            [sys.executable, "-c", script, str(storage.base_path), key, str(expiry.timestamp())],
+            check=False,
+        )
     assert result.returncode == 7
     assert (storage.base_path / key).with_suffix(".tmp").read_bytes() == b"image"
     assert await asyncio.wait_for(service.sweep(expiry), 5) == 1
@@ -431,7 +430,7 @@ async def test_expired_delayed_write_cannot_recreate_swept_object(staging):
     [
         "alice/media/1/original.png",
         ".image-search-staging/../original",
-        "/tmp/x",
+        "/unowned/original.blob",
         ".image-search-staging/not-an-id.blob",
     ],
 )
