@@ -183,6 +183,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-153](153-prompt-studio-reviewed-case-provenance.md) | Proposed | Save reviewed Studio cases with project-scoped version lineage and idempotent capture. |
 | [ADR-154](154-prompt-studio-held-out-bootstrap-scoring.md) | Proposed | Freeze bootstrap training and evaluation cases and recommend revisions from paired held-out results. |
 | [ADR-155](155-owner-scoped-scheduler-idempotency.md) | Proposed | Scope Scheduler admission by task owner and return the committed task ID for each SQL submission with an idempotency key. |
+| [ADR-156](156-chatbook-import-result-recovery.md) | Proposed | Retain private Chatbook import results and preserve the source when interrupted destination writes have an uncertain outcome. |
 | [ADR-157](157-audio-studio-section-editing-and-ready-mixes.md) | Proposed | Keep section audio state and Ready selections in Audio Studio, with browser mixdown and project export from pinned mixes or takes. |
 | [ADR-158](158-editable-personal-collections.md) | Accepted | Editable mixed personal collections and separately enrolled exchange. |
 | [ADR-160](160-owned-workspace-sync.md) | Accepted | Exchange an owner's named workspaces and preserve existing shared access. |

@@ -330,23 +330,24 @@ async def test_stale_import_cleanup_respects_cancellation_after_selection(
     )
     service._save_import_job(job)
     before = None
-    remove_file = service._try_delete_import_file
+    save_active = service._save_active_job
 
-    def cancel_then_remove(file_path):
+    def cancel_before_guard(candidate):
+        # The leased worker now publishes a terminal status before retiring the archive.
         nonlocal before
         current = service._get_import_job(job.job_id)
         current.status = ImportStatus.CANCELLED
         service._save_import_job(current)
         before = service._get_import_job(job.job_id).to_dict()
-        return remove_file(file_path)
+        return save_active(candidate)
 
     if cancel_after_selection:
-        monkeypatch.setattr(service, "_try_delete_import_file", cancel_then_remove)
+        monkeypatch.setattr(service, "_save_active_job", cancel_before_guard)
     service.cleanup_import_orphans(age_threshold_hours=24)
     saved = service._get_import_job(job.job_id)
     if cancel_after_selection:
         assert before is not None and saved.to_dict() == before  # nosec B101 -- A selected stale row cannot overwrite a later cancellation.
     else:
         assert saved.status is ImportStatus.FAILED  # nosec B101 -- Ordinary stale cleanup still completes.
-        assert saved.error_message == "Marked failed by orphan cleanup (stale job)"  # nosec B101 -- Preserve actionable cleanup outcome.
+        assert saved.error_message == "Import ended before its worker published a result"  # nosec B101 -- Preserve actionable cleanup outcome.
         assert saved.metadata == job.metadata and saved.successful_items == 1  # nosec B101 -- Cleanup preserves existing restore receipts.

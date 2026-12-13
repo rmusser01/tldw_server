@@ -40,6 +40,7 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
         def acquire_next_job(self, **_kwargs):
             return {
                 "id": 42,
+                "uuid": "source-42",
                 "owner_user_id": "1",
                 "payload": {
                     "action": "import",
@@ -72,18 +73,24 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
+
         def renew_owned_job_lease(self, *_args, **_kwargs):
             return monotonic() + 60
 
+        def lock_live_lease(self, *_args, cancel_requested=False, cancelled_uuid=None):
+            return contextlib.nullcontext(not cancel_requested)
+
     class FakeChatbookService:
         def __init__(self, *_args, **_kwargs):
-            return None
+            self.import_dir = tmp_path
 
         def _get_import_job(self, _job_id):
             return import_job
 
-        def _save_import_job(self, job):
-            assert job is import_job
+        def _save_import_job(self, job, **kwargs):
+            vars(import_job).update(vars(job))
 
         def _import_chatbook_sync(
             self,
@@ -108,6 +115,8 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
                 "id_maps": {"media": {"42": 7}, "notes": {}},
                 "warnings": ["restore warning"],
             }
+
+        _build_import_file_token = staticmethod(str)
 
         def _resolve_import_archive_path(self, _file_ref):
             return Path(archive_path)
@@ -177,6 +186,7 @@ async def test_completed_export_persists_progress_counts_size_and_redacted_metad
         def acquire_next_job(self, **_kwargs):
             return {
                 "id": 43,
+                "uuid": "source-43",
                 "owner_user_id": "1",
                 "payload": {
                     "action": "export",
@@ -207,8 +217,14 @@ async def test_completed_export_persists_progress_counts_size_and_redacted_metad
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
+        def renew_live_lease(self, *_args, **_kwargs):
+            return True
+
         def renew_owned_job_lease(self, *_args, **_kwargs):
             return monotonic() + 60
+
+        def lock_live_lease(self, *_args, cancel_requested=False, cancelled_uuid=None):
+            return contextlib.nullcontext(not cancel_requested)
 
     class FakeChatbookService:
         def __init__(self, *_args, **_kwargs):
@@ -217,8 +233,8 @@ async def test_completed_export_persists_progress_counts_size_and_redacted_metad
         def _get_export_job(self, _job_id):
             return export_job
 
-        def _save_export_job(self, job):
-            assert job is export_job
+        def _save_export_job(self, job, **kwargs):
+            vars(export_job).update(vars(job))
 
         async def _create_chatbook_sync_wrapper(self, **_kwargs):
             return True, "ok", str(archive_path)

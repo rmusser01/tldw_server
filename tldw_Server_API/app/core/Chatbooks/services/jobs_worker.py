@@ -31,8 +31,6 @@ import asyncio
 import contextlib
 import os
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +48,12 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     queued_import_content_selections,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
+from tldw_Server_API.app.core.Chatbooks.leased_execution import (
+    CancelledChatbook,
+    LostChatbookLease,
+    execute,
+    remove_read_archive,
+)
 from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
     OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
 )
@@ -243,6 +247,21 @@ async def _handle_openwebui_attachment_hydration(
     return _openwebui_hydration_job_summary(result)
 
 
+def _count_result_items(counts: object) -> int:
+    """Return the non-negative item total from redacted result counts."""
+    if not isinstance(counts, dict):
+        return 0
+    total = 0
+    for value in counts.values():
+        if isinstance(value, bool):
+            continue
+        try:
+            total += max(0, int(value or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
+
 async def _handle_export(service: ChatbookService, payload: dict[str, Any], job_id: str) -> dict[str, Any]:
     if not service._claim_export_job(job_id):
         existing = service._get_export_job(job_id)
@@ -315,7 +334,12 @@ async def _handle_export(service: ChatbookService, payload: dict[str, Any], job_
         ej.output_path = file_path
         with contextlib.suppress(Exception):
             ej.file_size_bytes = Path(file_path).stat().st_size if file_path else None
-        ej.metadata = service.build_export_job_metadata(file_path)
+        terminal_metadata = service.build_export_job_metadata(file_path)
+        inventory = terminal_metadata.get("account_inventory_summary") or {}
+        ej.total_items = _count_result_items(inventory.get("counts"))
+        ej.processed_items = ej.total_items
+        ej.progress_percentage = 100
+        ej.metadata = {**(ej.metadata or {}), **terminal_metadata}
         now_utc = datetime.now(timezone.utc)
         ej.expires_at = service._get_export_expiry(now_utc)
         download_expires_at = service._get_download_expiry(now_utc, ej.expires_at)
@@ -354,34 +378,8 @@ def _record_openwebui_import_result(service: ChatbookService, job_id: str, ok: b
     service._save_import_job(job)
 
 
-def _remove_openwebui_upload(path: Path) -> None:
-    try:
-        if path.is_file():
-            path.unlink(missing_ok=True)
-    except OSError as exc:
-        logger.debug("Chatbooks Jobs worker: failed to remove OpenWebUI upload ({})", type(exc).__name__)
-
-
-@dataclass
-class _OpenWebUIImportFinalization:
-    """Keep result publication and upload cleanup with the acknowledging worker."""
-
-    upload: Path | None = None
-    record_result: Callable[[], None] | None = None
-
-    def finish(self, *, publish: bool) -> None:
-        try:
-            if publish and self.record_result is not None:
-                self.record_result()
-        finally:
-            if self.upload is not None:
-                _remove_openwebui_upload(self.upload)
-
-
-async def _handle_import(
-    service: ChatbookService, payload: dict[str, Any], job_id: str, *,
-    finalization: _OpenWebUIImportFinalization | None = None,
-) -> dict[str, Any]:
+async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_id: str) -> dict[str, Any]:
+    """Prepare one import result for publication by the current lease holder."""
     if not service._claim_import_job(job_id):
         existing = service._get_import_job(job_id)
         if existing and existing.status in {ImportStatus.COMPLETED, ImportStatus.FAILED, ImportStatus.CANCELLED}:
@@ -389,10 +387,7 @@ async def _handle_import(
         raise ChatbooksJobError("import job already claimed", retryable=True, backoff_seconds=5)
 
     def report_validation_failure(message: str) -> ChatbooksJobError:
-        if finalization is None:
-            _mark_import_job_failed(service, job_id, message)
-        else:
-            finalization.record_result = lambda: _mark_import_job_failed(service, job_id, message)
+        _mark_import_job_failed(service, job_id, message)
         return ChatbooksJobError(message, retryable=False)
 
     raw_content_selections = queued_import_content_selections(payload)
@@ -414,8 +409,6 @@ async def _handle_import(
         resolved_file_path = str(resolved_path or "").strip()
         if not resolved_file_path:
             raise report_validation_failure("Invalid or potentially malicious import file")
-        if finalization is not None:
-            finalization.upload = resolved_path
         try:
             if is_database:
                 ok, msg, result = await asyncio.to_thread(
@@ -432,20 +425,17 @@ async def _handle_import(
                     conflict_resolution,
                     bool(payload.get("prefix_imported", False)),
                 )
-        except Exception:
-            if finalization is not None:
-                finalization.record_result = lambda: _mark_import_job_failed(
-                    service, job_id, "Import failed before producing a result"
-                )
-            raise
         finally:
-            if finalization is None:
-                _remove_openwebui_upload(resolved_path)
+            try:
+                if resolved_path.is_file():
+                    remove_read_archive(service, resolved_path)
+            except OSError as cleanup_err:
+                logger.debug(
+                    "Chatbooks Jobs worker: failed to remove OpenWebUI upload ({})",
+                    type(cleanup_err).__name__,
+                )
 
-        if finalization is None:
-            _record_openwebui_import_result(service, job_id, ok, msg, result)
-        else:
-            finalization.record_result = lambda: _record_openwebui_import_result(service, job_id, ok, msg, result)
+        _record_openwebui_import_result(service, job_id, ok, msg, result)
         if ok:
             key = "openwebui_db_result" if is_database else "openwebui_result"
             return {key: result or {}}
@@ -453,6 +443,8 @@ async def _handle_import(
 
     if source_format != "chatbook":
         raise report_validation_failure(f"Unsupported import source format: {source_format}")
+    if conflict_resolution in {ConflictResolution.OVERWRITE, ConflictResolution.MERGE, ConflictResolution.ASK}:
+        raise report_validation_failure(f"Conflict resolution '{conflict_resolution.value}' is not supported yet. Use 'skip' or 'rename'.")
     try:
         resolved_path = service._resolve_import_archive_path(file_ref)
     except Exception as exc:
@@ -474,7 +466,7 @@ async def _handle_import(
     finally:
         try:
             if resolved_path.exists() and resolved_path.is_file():
-                resolved_path.unlink()
+                remove_read_archive(service, resolved_path)
         except Exception as cleanup_err:
             logger.debug(f"Chatbooks Jobs worker: failed to remove import archive {resolved_path}: {cleanup_err}")
 
@@ -514,7 +506,8 @@ async def _handle_import(
                 int(getattr(ij, "total_items", 0) or 0),
                 successful_count + skipped_count,
             )
-            ij.warnings = warnings
+            prior_warnings = getattr(ij, "warnings", None) or []
+            ij.warnings = prior_warnings + [w for w in warnings if w not in prior_warnings]
             ij.metadata = {
                 **(ij.metadata if isinstance(ij.metadata, dict) else {}),
                 "imported_items": imported_items,
@@ -563,10 +556,16 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
     if not chatbooks_job_id:
         raise ChatbooksJobError("Missing chatbooks_job_id", retryable=False)
 
-    if action == "export":
-        return await _handle_export(service, payload, chatbooks_job_id)
-    if action == "import":
-        return await _handle_import(service, payload, chatbooks_job_id)
+    if action in {"export", "import"}:
+        if not job.get("lease_id") or not job.get("uuid"):
+            raise ChatbooksJobError("Chatbooks delivery requires a Jobs lease and UUID")
+        manager = _jobs_manager()
+        try:
+            return await execute(manager, service, job, action, _handle_export if action == "export" else _handle_import)
+        except CancelledChatbook as exc:
+            manager.finalize_cancelled(int(job["id"]), reason=str(exc), expected_uuid=str(job["uuid"]),
+                                       worker_id=job["worker_id"], lease_id=job["lease_id"])
+            raise LostChatbookLease("Cancellation already finalized") from exc
 
     raise ChatbooksJobError(f"Unsupported chatbooks job action: {action}", retryable=False)
 
@@ -585,6 +584,7 @@ async def main() -> None:
         backoff_base_seconds=_coerce_int(os.getenv("CHATBOOKS_JOBS_BACKOFF_BASE_SECONDS"), 2),
         backoff_max_seconds=_coerce_int(os.getenv("CHATBOOKS_JOBS_BACKOFF_MAX_SECONDS"), 30),
         retry_on_exception=True,
+        bind_completion_token=True,
         retry_backoff_seconds=_coerce_int(os.getenv("CHATBOOKS_JOBS_RETRY_BACKOFF_SECONDS"), 10),
     )
 

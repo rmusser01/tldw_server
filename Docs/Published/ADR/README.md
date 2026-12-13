@@ -182,6 +182,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-152](152-research-citation-bound-claims-verification.md) | Proposed | Verify research claims against their cited owned passages through Claims, preserving coverage and portable findings separately from generation and reviewer decisions. |
 | [ADR-153](153-prompt-studio-reviewed-case-provenance.md) | Proposed | Save reviewed Studio cases with project-scoped version lineage and idempotent capture. |
 | [ADR-154](154-prompt-studio-held-out-bootstrap-scoring.md) | Proposed | Freeze bootstrap training and evaluation cases and recommend revisions from paired held-out results. |
+| [ADR-156](156-chatbook-import-result-recovery.md) | Proposed | Retain private Chatbook import results and preserve the source when interrupted destination writes have an uncertain outcome. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
 | [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |

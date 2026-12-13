@@ -87,15 +87,3 @@ def save_import_job(db: Any, values: tuple[Any, ...], *, commit: bool = True) ->
         metadata = json.loads(values[16])
         if any(isinstance(metadata.get(key), dict) for key in ("imported_items", "inventory_summary", "skipped_non_restorable", "id_maps")):
             _retain_cancelled_receipt(db, values)
-
-
-def fail_stale_import_job(
-    db: Any, *, job_id: str, user_id: str, selected_status: str, cutoff: str,
-) -> None:
-    """Fail a cleanup candidate only while its owned stale selection still holds."""
-    db.execute_query(
-        "UPDATE import_jobs SET status = ?, error_message = ? "
-        "WHERE job_id = ? AND user_id = ? AND status = ? AND created_at < ?",
-        ("failed", "Marked failed by orphan cleanup (stale job)", job_id, user_id, selected_status, cutoff),
-        commit=True,
-    )
