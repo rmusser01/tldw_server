@@ -3213,9 +3213,19 @@ async def add_media_orchestrate(
                             get_storage_quota_service,
                         )
 
-                        # Retained uploads are admitted independently once we know the
-                        # media IDs and which existing originals they replace.
-                        if not form_data.keep_original_file:
+                        # Only these handlers reach register_media_original below.
+                        # A specialized handler can retain a file and return earlier.
+                        checks_each_original = form_data.keep_original_file and form_data.media_type in {
+                            "audio",
+                            "video",
+                            "document",
+                            "pdf",
+                            "ebook",
+                            "email",
+                            "json",
+                            "code",
+                        }
+                        if not checks_each_original:
                             quota_service = get_storage_quota_service()
                             has_quota, info = await quota_service.check_quota(
                                 current_user.id,

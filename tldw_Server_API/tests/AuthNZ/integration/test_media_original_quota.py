@@ -43,7 +43,7 @@ def ingest_case(request):
 async def upload_case(ingest_case, tmp_path, monkeypatch, request):
     """Use real files, quota admission and MediaFiles with synthetic document processing."""
     media_type = getattr(request, "param", "pdf")
-    suffix = {"audio": "mp3", "video": "mp4", "pdf": "pdf"}[media_type]
+    suffix = {"audio": "mp3", "video": "mp4", "pdf": "pdf", "specialized": "dat"}[media_type]
     pool = ingest_case
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
@@ -224,3 +224,13 @@ async def test_transient_upload_still_checks_total_before_processing(upload_case
     with pytest.raises(HTTPException) as denied:
         await upload_case.submit((0, _MIB), (1, 1), keep_original_file=False)
     assert denied.value.status_code == 413
+
+
+@pytest.mark.parametrize("ingest_case", ["sqlite_pool", "test_db_pool"], indirect=True)
+@pytest.mark.parametrize("upload_case", ["specialized"], indirect=True)
+async def test_retention_alone_does_not_exempt_a_specialized_upload_from_quota(upload_case) -> None:
+    """An upload outside the per-file registration path still needs a storage check."""
+    with pytest.raises(HTTPException) as denied:
+        await upload_case.submit((0, _MIB), (1, 1))
+    assert denied.value.status_code == 413
+    assert upload_case.db.get_media_file(upload_case.ids[0]) is None
