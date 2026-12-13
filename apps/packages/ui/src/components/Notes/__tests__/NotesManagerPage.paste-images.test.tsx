@@ -615,6 +615,43 @@ describe('NotesManagerPage pasting images', () => {
     expect(noteUpdateCalls()).toHaveLength(0)
   })
 
+  describe('when moving the note to Trash fails', () => {
+    const rejectUpload = async () => {
+      throw Object.assign(new Error('Request failed'), { status: 413, details: { detail: 'Attachment exceeds maximum size' } })
+    }
+    const conflict = () => Object.assign(new Error('Version mismatch'), { status: 409 })
+
+    it('tries again, so a passing failure still leaves nothing behind', async () => {
+      let failures = 1
+      deleteImpl = async () => {
+        if (failures-- > 0) throw conflict()
+        return {}
+      }
+      uploadImpl = rejectUpload
+      renderPage()
+      pasteFiles(getTextarea(), [png()])
+
+      await waitFor(() => expect(noteDeleteCalls()).toHaveLength(2), { timeout: 4000 })
+      await waitFor(() => expect(screen.getByLabelText('Note title')).toHaveValue(''))
+      expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size')
+      expect(mockMessageError).not.toHaveBeenCalledWith(expect.stringContaining('could not be moved to Trash'))
+    })
+
+    it('says what was left behind when every try fails', async () => {
+      deleteImpl = async () => { throw conflict() }
+      uploadImpl = rejectUpload
+      renderPage()
+      pasteFiles(getTextarea(), [png()])
+
+      await waitFor(() =>
+        expect(mockMessageError).toHaveBeenCalledWith(
+          'The new note made for this image could not be moved to Trash. Delete it, or add text to keep it.'
+        ), { timeout: 4000 })
+      expect(noteDeleteCalls().length).toBeGreaterThan(1)
+      expect(mockMessageError).toHaveBeenCalledWith('Attachment exceeds maximum size')
+    })
+  })
+
   describe('edits made while a failing paste is still being handled', () => {
     const rejectUpload = () =>
       Object.assign(new Error('Request failed'), { status: 400, details: { detail: 'Unsupported attachment type' } })

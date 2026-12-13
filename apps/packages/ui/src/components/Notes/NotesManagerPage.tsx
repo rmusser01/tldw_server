@@ -2294,35 +2294,40 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
    * A paste into an empty new note created the note, then every upload failed.
    * The server will not store an empty body, so move the note to Trash (where it
    * can still be restored): a failed paste leaves nothing behind. Judged by the
-   * stored note, so one that has gained any text is never moved.
+   * stored note, so one that has gained any text is 'kept'. Tried a few times,
+   * since a save landing in between makes the delete a version conflict.
    */
   const trashNoteCreatedForUpload = React.useCallback(async (
     noteId: string,
     withoutPlaceholders: (text: string) => string
-  ): Promise<boolean> => {
-    const operation = beginNoteMutation()
-    try {
-      const ownedRequest = await operation.requestOptions()
-      const stored = await fetchNote(noteId, ownedRequest)
-      const version = toNoteVersion(stored)
-      if (version == null || withoutPlaceholders(String((stored as { content?: unknown })?.content ?? '')).trim()) return false
-      operation.requireCurrent()
-      await bgRequest<unknown>({
-        ...ownedRequest,
-        path: `${notePath(noteId)}?expected_version=${version}`,
-        method: 'DELETE',
-        headers: { ...ownedRequest.headers, 'expected-version': String(version) }
-      })
-      operation.requireCurrent()
-      latestEditorRef.current.removeRecentNotes([noteId])
-      void operation.refetch()
-      return true
-    } catch (error) {
-      console.warn('[NotesManagerPage] Could not move the note created for a failed paste to Trash:', error)
-      return false
-    } finally {
-      operation.release()
+  ): Promise<'trashed' | 'kept' | 'failed'> => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 400))
+      const operation = beginNoteMutation()
+      try {
+        const ownedRequest = await operation.requestOptions()
+        const stored = await fetchNote(noteId, ownedRequest)
+        const version = toNoteVersion(stored)
+        if (withoutPlaceholders(String((stored as { content?: unknown })?.content ?? '')).trim()) return 'kept'
+        if (version == null) continue
+        operation.requireCurrent()
+        await bgRequest<unknown>({
+          ...ownedRequest,
+          path: `${notePath(noteId)}?expected_version=${version}`,
+          method: 'DELETE',
+          headers: { ...ownedRequest.headers, 'expected-version': String(version) }
+        })
+        operation.requireCurrent()
+        latestEditorRef.current.removeRecentNotes([noteId])
+        void operation.refetch()
+        return 'trashed'
+      } catch (error) {
+        console.warn('[NotesManagerPage] Could not move the note created for a failed paste to Trash:', error)
+      } finally {
+        operation.release()
+      }
     }
+    return 'failed'
   }, [beginNoteMutation])
 
   /** Swap an upload placeholder in a note that is no longer open in the editor. */
@@ -2603,8 +2608,13 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       } else if (createdForUpload && inserted + notInserted === 0) {
         // Nothing of the user's is in the note's body: put it in Trash and carry
         // on in a fresh draft.
-        if (await trashNoteCreatedForUpload(noteId, withoutPlaceholders) && String(ed.selectedIdRef.current) === noteId) {
+        const outcome = await trashNoteCreatedForUpload(noteId, withoutPlaceholders)
+        if (outcome === 'trashed' && String(ed.selectedIdRef.current) === noteId) {
           moveEditsToFreshDraft()
+        } else if (outcome === 'failed') {
+          message.error(t('option:notesSearch.attachmentNoteNotTrashed', {
+            defaultValue: 'The new note made for this image could not be moved to Trash. Delete it, or add text to keep it.'
+          }))
         }
       }
 
