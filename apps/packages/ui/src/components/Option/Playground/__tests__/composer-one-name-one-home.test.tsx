@@ -93,10 +93,6 @@ const toolsPopoverProps = (): React.ComponentProps<
   useOCR: false,
   onUseOCRChange: vi.fn(),
   hasWebSearch: true,
-  simpleInternetSearch: false,
-  onSimpleInternetSearchChange: vi.fn(),
-  defaultInternetSearchOn: false,
-  onDefaultInternetSearchOnChange: vi.fn(),
   onNavigateWebSearchSettings: vi.fn(),
   advancedToolsExpanded: false,
   onAdvancedToolsExpandedChange: vi.fn(),
@@ -150,14 +146,14 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(screen.queryByText(/web search/i)).not.toBeInTheDocument()
   })
 
-  it("leaves web search's on/off switch to the Tools tray and keeps its settings in More tools", () => {
+  it("leaves web search's on/off switch to the Tools tray and its defaults to Settings › Web search", () => {
     render(<PlaygroundToolsPopover {...toolsPopoverProps()} />)
 
     expect(screen.queryByText(/Enable web search/i)).not.toBeInTheDocument()
     expect(screen.getByText("Web search")).toBeInTheDocument()
     expect(screen.queryByText("Web Search")).not.toBeInTheDocument()
-    expect(screen.getByText("Simple search mode")).toBeInTheDocument()
-    expect(screen.getByText("Default on for new chats")).toBeInTheDocument()
+    expect(screen.queryByText("Simple search mode")).not.toBeInTheDocument()
+    expect(screen.queryByText("Default on for new chats")).not.toBeInTheDocument()
     expect(
       screen.getByRole("button", { name: /Open web search settings/ })
     ).toBeInTheDocument()

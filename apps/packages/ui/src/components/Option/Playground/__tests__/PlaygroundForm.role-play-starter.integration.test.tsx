@@ -6368,7 +6368,8 @@ describe("PlaygroundForm role-play starter", () => {
     "preflights a fresh character before leaving a local source (%s)",
     async (blocker) => {
       const { reset, source, owner } = prepareNativeSource()
-      const blocked = blocker !== "accepted"
+      // Character chats never send the Markdown formatting guide, so it no longer blocks them.
+      const blocked = blocker === "topK"
       if (blocker === "topK") nativeSetupFixture.settings!.topK = 20
       nativeSetupFixture.formattingGuide = blocker === "formatting guide"
       const user = userEvent.setup()

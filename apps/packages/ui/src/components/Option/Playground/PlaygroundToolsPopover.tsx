@@ -32,10 +32,6 @@ export interface PlaygroundToolsPopoverProps {
 
   // Web search settings (its on/off toggle lives in the Tools tray, CC-08)
   hasWebSearch: boolean
-  simpleInternetSearch: boolean
-  onSimpleInternetSearchChange: (checked: boolean) => void
-  defaultInternetSearchOn: boolean
-  onDefaultInternetSearchOnChange: (checked: boolean) => void
   onNavigateWebSearchSettings: () => void
 
   // Advanced section
@@ -83,10 +79,6 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
       useOCR,
       onUseOCRChange,
       hasWebSearch,
-      simpleInternetSearch,
-      onSimpleInternetSearchChange,
-      defaultInternetSearchOn,
-      onDefaultInternetSearchOnChange,
       onNavigateWebSearchSettings,
       advancedToolsExpanded,
       onAdvancedToolsExpandedChange,
@@ -168,44 +160,6 @@ export const PlaygroundToolsPopover: React.FC<PlaygroundToolsPopoverProps> =
           </span>
           {hasWebSearch ? (
             <>
-              <div className="flex items-center justify-between gap-2 px-2">
-                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
-                  <span className="truncate">
-                    {t(
-                      "playground:tools.webSearchSimpleMode",
-                      "Simple search mode"
-                    )}
-                  </span>
-                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
-                    {t("playground:tools.scopeGlobal", "Global")}
-                  </span>
-                </span>
-                <Switch
-                  size="small"
-                  checked={simpleInternetSearch}
-                  onChange={(checked) => onSimpleInternetSearchChange(checked)}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 px-2">
-                <span className="flex min-w-0 items-center gap-1.5 text-sm text-text">
-                  <span className="truncate">
-                    {t(
-                      "playground:tools.webSearchDefaultOn",
-                      "Default on for new chats"
-                    )}
-                  </span>
-                  <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
-                    {t("playground:tools.scopeNewChats", "New chats")}
-                  </span>
-                </span>
-                <Switch
-                  size="small"
-                  checked={defaultInternetSearchOn}
-                  onChange={(checked) =>
-                    onDefaultInternetSearchOnChange(checked)
-                  }
-                />
-              </div>
               <button
                 type="button"
                 onClick={() => {

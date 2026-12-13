@@ -222,10 +222,6 @@ describe("Horizon 0D: +Tools scope labels & Model Playground rename", () => {
         hasWebSearch
         webSearch={false}
         onWebSearchChange={vi.fn()}
-        simpleInternetSearch={false}
-        onSimpleInternetSearchChange={vi.fn()}
-        defaultInternetSearchOn={false}
-        onDefaultInternetSearchOnChange={vi.fn()}
         onNavigateWebSearchSettings={vi.fn()}
         advancedToolsExpanded={false}
         onAdvancedToolsExpandedChange={vi.fn()}
@@ -251,8 +247,9 @@ describe("Horizon 0D: +Tools scope labels & Model Playground rename", () => {
     )
 
     expect(screen.getAllByText("This chat").length).toBeGreaterThan(0)
-    expect(screen.getByText("Global")).toBeInTheDocument()
-    expect(screen.getByText("New chats")).toBeInTheDocument()
+    // The global web search defaults moved to Settings › Web search.
+    expect(screen.queryByText("Global")).not.toBeInTheDocument()
+    expect(screen.queryByText("New chats")).not.toBeInTheDocument()
     expect(screen.getByText(/Open Model Playground/)).toBeInTheDocument()
     expect(screen.queryByText("Compare models")).not.toBeInTheDocument()
   })

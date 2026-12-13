@@ -4285,7 +4285,7 @@ export const useChatActions = ({
             message, image, historyRegenerate, existingInput: historyServerExistingInput, setServerChatId, setMessages,
             unsupportedContext: Boolean(servicePromptChatModeParams.webSearch || (!plainSavedQuestion && servicePromptChatModeParams.selectedSystemPrompt) ||
               uploadedFiles?.length || servicePromptChatModeParams.actorSettings?.isEnabled ||
-              (!plainSavedQuestion && servicePromptChatModeParams.systemPromptAppendix) || shouldConsumeSteering || replyActive ||
+              shouldConsumeSteering || replyActive ||
               servicePromptChatModeParams.researchContext || servicePromptChatModeParams.dynamicUIRequest ||
               requestOverrides?.historyForModel || requestOverrides?.messageForModel ||
               (resolvedSendMode === "overlay" && effectiveSelectedAssistant)),
@@ -4428,7 +4428,6 @@ export const useChatActions = ({
                   servicePromptChatModeParams.selectedSystemPrompt ||
                   uploadedFiles?.length ||
                   servicePromptChatModeParams.actorSettings?.isEnabled ||
-                  servicePromptChatModeParams.systemPromptAppendix ||
                   shouldConsumeSteering || replyActive ||
                   servicePromptChatModeParams.researchContext ||
                   servicePromptChatModeParams.dynamicUIRequest ||

@@ -3075,5 +3075,9 @@
     "local": {
       "title": "Sidepanel behavior"
     }
-  }
+  },
+  "formatAnswersMarkdown": "Ask models to format answers in Markdown",
+  "formatAnswersMarkdownHelp": "Adds a short formatting guide to what each chat sends. Not sent in character chats.",
+  "defaultInstructions": "Default instructions",
+  "defaultInstructionsHelp": "Sent in new chats until you give a chat its own instructions."
 }

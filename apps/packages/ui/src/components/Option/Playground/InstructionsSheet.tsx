@@ -1,6 +1,7 @@
 import { Button, Input, Modal, Tabs } from "antd"
 import type { TFunction } from "i18next"
 import React from "react"
+import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 
 import { matchesLocalPromptSearch } from "@/components/Common/prompt-select-library"
@@ -308,9 +309,14 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
             {t("playground:instructions.alsoSentDefault", "Also sent first: your default instructions")}
           </p>
         ) : null}
-        {formattingGuideOn ? (
+        {/* Character chats never send the guide, so the line would be untrue there. */}
+        {formattingGuideOn && !characterNote ? (
           <p className="text-xs text-text-muted">
-            {t("playground:instructions.alsoSentFormatting", "Also sent: Markdown formatting guide · set in Tools")}
+            {t("playground:instructions.alsoSentFormatting", "Also sent: Markdown formatting guide")}
+            {" · "}
+            <Link to="/settings/chat" className="underline underline-offset-2">
+              {t("playground:instructions.changeInSettings", "change in Settings")}
+            </Link>
           </p>
         ) : null}
         <Input

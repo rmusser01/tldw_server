@@ -61,7 +61,7 @@ import {
 } from "@/hooks/chat/model-settings-operation"
 import { resolveModelSelectorSelection } from "@/hooks/playground/modelSelectorUtils"
 import { resolveExplicitProviderForSelectedModel } from "@/utils/resolve-api-provider"
-import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, resolveOutputFormattingGuideSuffix } from "@/utils/output-formatting-guide";
+import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY } from "@/utils/output-formatting-guide";
 import { resolveMessageSteering } from "@/utils/message-steering";
 import type { AssistantSetupApplyOptions } from "./hooks/usePromptTemplates";
 import { captureSelectedModelGuard, createSelectedModelGuard } from "@/hooks/chat/useSelectedModel";
@@ -1234,14 +1234,6 @@ export const PlaygroundForm = ({
 
   // Search & Context opens closed in every chat; its open state isn't stored.
   const [contextToolsOpen, setContextToolsOpen] = React.useState(false);
-  const [simpleInternetSearch, setSimpleInternetSearch] = useStorage(
-    "isSimpleInternetSearch",
-    true,
-  );
-  const [, setDefaultInternetSearchOnSetting] = useStorage(
-    "defaultInternetSearchOn",
-    false,
-  );
   const [knowledgePanelTab, setKnowledgePanelTab] =
     React.useState<KnowledgeTab>("search");
   const [knowledgePanelTabRequestId, setKnowledgePanelTabRequestId] =
@@ -2042,10 +2034,7 @@ export const PlaygroundForm = ({
                 steering.impersonateUser ||
                 steering.forceNarrate ||
                 researchContext ||
-                openUIRequestMode ||
-                resolveOutputFormattingGuideSuffix(
-                  Boolean(appendFormattingGuidePrompt)
-                )
+                openUIRequestMode
             ),
             toolChoice: activeChat.toolChoice,
             clientToolCount: toolsState.tools.length,
@@ -4371,7 +4360,7 @@ export const PlaygroundForm = ({
         modelsLoading: composerModelsLoading, isServerConnected: isConnectionReady }).canSend)
         throw new Error("native_history_model_unavailable");
       if (chatMode !== "normal" || compareModeActive || selectedDocuments.length || importedSidepanelContext ||
-          researchContext || openUIRequestMode || resolveOutputFormattingGuideSuffix(Boolean(appendFormattingGuidePrompt)))
+          researchContext || openUIRequestMode)
         throw new Error("native_history_explicit_context_unsupported");
     },
   });
@@ -5930,10 +5919,6 @@ export const PlaygroundForm = ({
       useOCR={useOCR}
       onUseOCRChange={setUseOCR}
       hasWebSearch={!!capabilities?.hasWebSearch}
-      simpleInternetSearch={simpleInternetSearch}
-      onSimpleInternetSearchChange={setSimpleInternetSearch}
-      defaultInternetSearchOn={defaultInternetSearchOn}
-      onDefaultInternetSearchOnChange={setDefaultInternetSearchOnSetting}
       onNavigateWebSearchSettings={navigateToWebSearchSettings}
       advancedToolsExpanded={advancedToolsExpanded}
       onAdvancedToolsExpandedChange={setAdvancedToolsExpanded}
