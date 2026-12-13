@@ -2231,15 +2231,18 @@ def test_sqlite_generation_idempotency_never_returns_wrong_owner_or_legacy_null_
         idempotency_key="idem-owner",
     )
     assert first["uuid"]
-    with pytest.raises(ValueError):
-        jm.create_job(
-            domain="slides",
-            queue="default",
-            job_type="presentation.generate",
-            payload={},
-            owner_user_id="owner-2",
-            idempotency_key="idem-owner",
-        )
+    # Idempotency is owner-scoped: another owner's key is independent work,
+    # never a replay of owner-1's row.
+    second = jm.create_job(
+        domain="slides",
+        queue="default",
+        job_type="presentation.generate",
+        payload={},
+        owner_user_id="owner-2",
+        idempotency_key="idem-owner",
+    )
+    assert second["owner_user_id"] == "owner-2"
+    assert second["uuid"] and second["uuid"] != first["uuid"]
 
     with sqlite3.connect(db_path) as conn:
         conn.execute("DROP TRIGGER trg_jobs_slides_generation_uuid_required")
