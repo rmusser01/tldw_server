@@ -29,6 +29,7 @@ Use the shared menu dismissal behavior in the assistant reply's More actions men
 ADR required: no. Both menu implementations use the existing keyboard dismissal rules. Sequence: reproduce the extra Tab, use common dismissal logic, then verify native focus movement and existing action behavior.
 Based on remote dev bb6ffbec43. Both regression cases and the Chromium baseline reproduced Tab stopping on the trigger. All 45 tests passed across eight suites. Chromium verified one keypress to reach the adjacent control in both Tab directions, plus focus return on Escape and Reply at 360 px and 900 px. Scoped ESLint, the design scan, and git diff --check passed. The shared UI type check reproduced the 32 existing diagnostics on dev. Bandit is inapplicable to this TypeScript change.
 The mounted WebUI and side-panel Chat regressions also pass. They check that Tab remains available to the browser after focus returns to the trigger. Chromium covers the resulting focus movement.
+Rebased #4496 onto 8083fc1fcb. Verified Tab, Shift+Tab and Escape dismissal, trigger focus return, and checkbox navigation in the shared menu. Two older-reply tests failed after dev made the hidden Copy button keyboard focusable. Applied the same focus regression check as #4446 and verified all 98 tests across three suites plus scoped ESLint. No Python files changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
