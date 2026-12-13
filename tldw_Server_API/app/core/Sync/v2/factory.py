@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     _resolve_user_id_for_storage,
 )
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SYNC_DB_FILENAME, SyncDatabase
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
@@ -104,7 +105,7 @@ def default_sync_v2_registry() -> SyncAdapterRegistry:
                 if domain == "attachment.ref"
                 else NotesDomainAdapter()
                 if domain == "notes.note"
-                else StaticSyncAdapter(domain=domain, supported_adapter_versions={1})
+                else StaticSyncAdapter(domain=domain, supported_adapter_versions={1, 2} if domain == "chat.message" else {1})
             )
             for domain in M1_SYNC_DOMAINS
         ]
@@ -183,6 +184,7 @@ def sync_v2_service_for_user(user_id: str) -> SyncV2Service:
     outbox_config = load_sync_outbox_drain_config()
     service = SyncV2Service(
         store=store,
+        notes_deletion_home=NotesDeletionHome(store.db),
         adapters=adapters,
         materializers=materializers,
         blob_store=_sync_v2_blob_store_for_user(user_id),

@@ -1,3 +1,5 @@
+import type { ScopedRequestOptions } from "@/services/tldw/TldwApiClient"
+import { planSourceLayout, type SourceLayoutWitness } from "./source-layout"
 import type {
   WorkspaceApiResponse,
   WorkspaceSourceApiResponse,
@@ -7,18 +9,23 @@ import type {
 import type { WorkspaceSource } from "@/types/workspace"
 
 export interface ResearchWorkspaceServerClient {
+  getWorkspace?: (workspaceId: string, options?: ScopedRequestOptions) => Promise<WorkspaceApiResponse>
   upsertWorkspace: (
     workspaceId: string,
-    data: WorkspaceUpsertRequest
+    data: WorkspaceUpsertRequest, options?: ScopedRequestOptions
   ) => Promise<WorkspaceApiResponse>
-  getWorkspaceSources: (workspaceId: string) => Promise<WorkspaceSourceApiResponse[]>
+  getWorkspaceSources: (workspaceId: string, options?: ScopedRequestOptions) => Promise<WorkspaceSourceApiResponse[]>
   addWorkspaceSource: (
     workspaceId: string,
-    data: WorkspaceSourceCreateRequest
+    data: WorkspaceSourceCreateRequest, options?: ScopedRequestOptions
   ) => Promise<WorkspaceSourceApiResponse>
+  applyWorkspaceSourceLayout?: (
+    workspaceId: string, layout: { expected_revision: string; ordered_ids: string[]; remove_ids: string[] },
+    options: ScopedRequestOptions
+  ) => Promise<void>
   updateWorkspaceSourceSelection?: (
     workspaceId: string,
-    selectedSourceIds: string[]
+    selectedSourceIds: string[], options?: ScopedRequestOptions & { expectedRevision?: string }
   ) => Promise<unknown>
 }
 
@@ -37,6 +44,13 @@ export interface ResearchWorkspaceServerReconcileInput {
   workspaceName?: string | null
   sources: WorkspaceSource[]
   selectedSourceIds?: string[]
+  layout?: {
+    scopeKey: string
+    options: ScopedRequestOptions
+    previous: SourceLayoutWitness | null
+    restored: boolean
+    remember: (witness: SourceLayoutWitness) => void
+  }
   onWorkspaceReady?: () => void
 }
 
@@ -122,6 +136,7 @@ export const reconcileResearchWorkspaceServerState = async ({
   workspaceName,
   sources,
   selectedSourceIds,
+  layout,
   onWorkspaceReady
 }: ResearchWorkspaceServerReconcileInput): Promise<ResearchWorkspaceServerReconcileResult> => {
   const result: ResearchWorkspaceServerReconcileResult = {
@@ -133,11 +148,20 @@ export const reconcileResearchWorkspaceServerState = async ({
     errors: []
   }
 
+  const scopedArgs: [] | [ScopedRequestOptions] = layout ? [layout.options] : []
+  const previous = layout?.previous
+  if (previous && (previous.workspaceId !== workspaceId || previous.scopeKey !== layout?.scopeKey)) {
+    result.errors.push("The workspace account changed. Reopen the workspace.")
+    return result
+  }
+  let workspace: WorkspaceApiResponse
   try {
-    await client.upsertWorkspace(workspaceId, {
-      name: normalizeWorkspaceName(workspaceName),
-      study_materials_policy: "workspace"
-    })
+    workspace = layout?.restored && client.getWorkspace
+      ? await client.getWorkspace(workspaceId, layout.options)
+      : await client.upsertWorkspace(workspaceId, {
+          name: normalizeWorkspaceName(workspaceName),
+          study_materials_policy: "workspace"
+        }, ...scopedArgs)
     result.workspaceReady = true
     onWorkspaceReady?.()
   } catch (error) {
@@ -150,7 +174,7 @@ export const reconcileResearchWorkspaceServerState = async ({
 
   let existingSources: WorkspaceSourceApiResponse[] = []
   try {
-    existingSources = await client.getWorkspaceSources(workspaceId)
+    existingSources = await client.getWorkspaceSources(workspaceId, ...scopedArgs)
     result.sourceRowsChecked = true
   } catch (error) {
     appendReconcileError(
@@ -160,6 +184,42 @@ export const reconcileResearchWorkspaceServerState = async ({
     return result
   }
 
+  const remember = (rows: WorkspaceSourceApiResponse[]) => layout?.remember({
+    workspaceId, scopeKey: layout.scopeKey,
+    local: sources.map(({ id, mediaId }) => ({ id, mediaId })),
+    selected: [...(selectedSourceIds ?? [])],
+    native: rows.map(({ id, media_id, selected }) => ({ id, media_id, selected })),
+  })
+  if (layout?.restored && !previous) {
+    // Opening a canonical server workspace is a read, including when readiness
+    // or device-only display filters hide a source from the current browser view.
+    remember(existingSources)
+    return result
+  }
+  if (layout && previous) {
+    try {
+      const change = planSourceLayout(previous, sources, existingSources)
+      if (change) {
+        if (!workspace.source_revision || !client.applyWorkspaceSourceLayout)
+          throw new Error("This server cannot confirm source removal or order.")
+        await client.applyWorkspaceSourceLayout(
+          workspaceId, { expected_revision: workspace.source_revision, ...change }, layout.options
+        )
+        const byId = new Map(existingSources.map(row => [row.id, row]))
+        existingSources = change.ordered_ids.map(id => byId.get(id)!)
+      }
+    } catch (error) {
+      appendReconcileError(result, describeReconcileError(error))
+      return result
+    }
+  }
+  const selectionBefore = new Set(previous?.selected)
+  const oldLocal = new Set(previous?.local.map(source => source.id))
+  const selectedNow = new Set(selectedSourceIds)
+  const editedSelection = !previous || sources.some(source => oldLocal.has(source.id)
+    ? selectionBefore.has(source.id) !== selectedNow.has(source.id)
+    : selectedNow.has(source.id))
+  let observed = [...existingSources]
   const serverIdBySourceId = new Map(existingSources.map(({ id }) => [id, id]))
   const serverIdByMediaId = new Map<number, string>()
   const selectedServerIds = new Set(
@@ -191,8 +251,14 @@ export const reconcileResearchWorkspaceServerState = async ({
       continue
     }
 
+    if (oldLocal.has(source.id)) {
+      appendReconcileError(result, "A previously observed source is missing on the server. Reopen the workspace.")
+      continue
+    }
+    if (previous && !selectedNow.has(source.id)) delete sourceRequest.selected
     try {
-      const created = await client.addWorkspaceSource(workspaceId, sourceRequest)
+      const created = await client.addWorkspaceSource(workspaceId, sourceRequest, ...scopedArgs)
+      if (created) observed.push(created)
       const serverId = created?.id || source.id
       result.addedSourceIds.push(source.id)
       result.sourceSelectionChanged ||= sourceRequest.selected === true
@@ -207,7 +273,10 @@ export const reconcileResearchWorkspaceServerState = async ({
     }
   }
 
-  if (!selectedSourceIdSet || !client.updateWorkspaceSourceSelection) return result
+  if (!selectedSourceIdSet || !client.updateWorkspaceSourceSelection || !editedSelection) {
+    if (!result.errors.length) remember(observed)
+    return result
+  }
 
   // A later successful addition can resolve an earlier local alias for the same media.
   for (const source of sources) {
@@ -220,12 +289,46 @@ export const reconcileResearchWorkspaceServerState = async ({
   const selectedIds = new Set(
     Array.from(selectedSourceIdSet, (id) => serverIdBySourceId.get(id) ?? id)
   )
+  let expectedRevision = workspace.source_revision
+  if (layout && client.getWorkspace && (result.addedSourceIds.length || previous)) {
+    // Capture the revision before the list so a concurrent change is detected by the PUT.
+    const currentWorkspace = await client.getWorkspace(workspaceId, layout.options)
+    expectedRevision = currentWorkspace.source_revision
+    observed = await client.getWorkspaceSources(workspaceId, layout.options)
+    selectedServerIds.clear()
+    for (const row of observed) if (row.selected) selectedServerIds.add(row.id)
+    const liveIds = new Set(observed.map(row => row.id))
+    for (const id of selectedIds) {
+      if (!liveIds.has(id)) {
+        result.errors.push("A selected source is missing. Reopen the workspace.")
+        return result
+      }
+    }
+  }
+  if (previous) {
+    // Keep independently selected sources until the browser explicitly changes them.
+    const localById = new Map(sources.map(source => [source.id, source]))
+    const localByMedia = new Map(sources.map(source => [source.mediaId, source]))
+    for (const row of observed) {
+      const local = localById.get(row.id) ?? localByMedia.get(row.media_id)
+      if (!local || (oldLocal.has(local.id) && selectionBefore.has(local.id) === selectedNow.has(local.id))) {
+        if (row.selected) selectedIds.add(row.id)
+        else selectedIds.delete(row.id)
+      }
+    }
+  }
   const selectionChanged =
     selectedServerIds.size !== selectedIds.size ||
     Array.from(selectedServerIds).some((id) => !selectedIds.has(id))
   if (result.addedSourceIds.length > 0 || selectionChanged) {
     try {
-      await client.updateWorkspaceSourceSelection(workspaceId, Array.from(selectedIds))
+      if (layout && expectedRevision) {
+        await client.updateWorkspaceSourceSelection(workspaceId, Array.from(selectedIds), {
+          ...layout.options, expectedRevision,
+        })
+      } else {
+        await client.updateWorkspaceSourceSelection(workspaceId, Array.from(selectedIds), ...scopedArgs)
+      }
       result.sourceSelectionChanged ||= selectionChanged
     } catch (error) {
       appendReconcileError(
@@ -235,5 +338,6 @@ export const reconcileResearchWorkspaceServerState = async ({
     }
   }
 
+  if (!result.errors.length) remember(observed)
   return result
 }
