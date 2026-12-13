@@ -5,6 +5,7 @@ const mockState = vi.hoisted(() => ({
   messages: [] as Record<string, unknown>[],
   sessionFiles: [] as Record<string, unknown>[],
   compareStates: new Map<string, Record<string, unknown>>(),
+  chatToolStates: new Map<string, Record<string, unknown>>(),
   canvasDocuments: [] as Record<string, unknown>[],
   canvasRevisions: [] as Record<string, unknown>[],
   canvasAnnotations: [] as Record<string, unknown>[],
@@ -72,6 +73,14 @@ vi.mock("@/db/dexie/schema", () => ({
         }
       }
     },
+    chatToolStates: {
+      toArray: async () => Array.from(mockState.chatToolStates.values()),
+      bulkPut: async (rows: Record<string, unknown>[]) => {
+        for (const r of rows) {
+          mockState.chatToolStates.set(String(r.history_id), r)
+        }
+      }
+    },
     chatCanvasDocuments: {
       toArray: async () => mockState.canvasDocuments,
       bulkPut: async (rows: Record<string, unknown>[]) => {
@@ -117,6 +126,7 @@ describe("C13 Full Graph Backup & Declared-Fidelity Import", () => {
     mockState.messages = []
     mockState.sessionFiles = []
     mockState.compareStates.clear()
+    mockState.chatToolStates.clear()
     mockState.canvasDocuments = []
     mockState.canvasRevisions = []
     mockState.canvasAnnotations = []
@@ -253,5 +263,38 @@ describe("C13 Full Graph Backup & Declared-Fidelity Import", () => {
     expect(importedEntry.messages[0].id).not.toBe("m1")
     expect(importedEntry.messages[1].parent_message_id).toBe(importedEntry.messages[0].id)
     expect(importedEntry.messages[1].history_id).toBe(report.renamedIds.h1)
+  })
+
+  it("exports and imports chat tool states", async () => {
+    mockState.histories.set("h1", { id: "h1", title: "Local Thread" })
+    mockState.messages.push({ id: "m1", history_id: "h1", role: "user", content: "Local" })
+    const toolState = {
+      history_id: "h1",
+      webSearch: true,
+      toolChoice: "auto",
+      instructions: { systemPrompt: "Be brief", templateId: null, selectedSystemPrompt: null },
+      style: { temperature: 0.2 },
+      updatedAt: 1
+    }
+    mockState.chatToolStates.set("h1", toolState)
+    mockState.chatToolStates.set("other", { ...toolState, history_id: "other" })
+
+    const bundle = await buildFullGraphBackupBundle("alice")
+    expect(bundle.chatToolStates).toEqual([toolState])
+    expect(bundle.fidelity_manifest.included_domains).toContain("chatToolStates")
+
+    const report = await importFullGraphBackupBundle(
+      {
+        export_kind: "full_graph_backup_v1",
+        chat: [{ id: "h1", title: "Local Thread", messages: [{ id: "m1", history_id: "h1", role: "user", content: "Remote" }] }],
+        chatToolStates: [toolState]
+      },
+      { conflictPolicy: "duplicate_rename" }
+    )
+    expect(report.warnings.some((w) => w.includes("Unsupported backup domains"))).toBe(false)
+    expect(mockState.chatToolStates.get(report.renamedIds.h1)).toMatchObject({
+      ...toolState,
+      history_id: report.renamedIds.h1
+    })
   })
 })

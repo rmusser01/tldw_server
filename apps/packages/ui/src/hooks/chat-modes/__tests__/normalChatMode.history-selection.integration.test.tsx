@@ -42,7 +42,7 @@ const storage = vi.hoisted(() => {
     beforeHistoryAdd: undefined as (() => Promise<void>) | undefined,
     beforeMessageAdd: undefined as (() => Promise<void>) | undefined
   }
-  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts", "searchTokens"]) {
+  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "chatToolStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts", "searchTokens"]) {
     const rows = new Map<string, Row>()
     const key = (row: Row) => JSON.stringify(name === "historySelections"
       ? [row.profile_id, row.client_session_id, row.owner_key, row.conversation_id]
