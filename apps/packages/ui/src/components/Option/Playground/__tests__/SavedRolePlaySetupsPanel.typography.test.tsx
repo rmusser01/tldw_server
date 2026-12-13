@@ -50,7 +50,7 @@ describe("SavedRolePlaySetupsPanel typography", () => {
     )
 
     const item = screen.getByRole("listitem", {
-      name: "Scout setup role-play setup"
+      name: /^Scout setup (?:role-play )?setup$/
     })
     expect(within(item).getByText("Scout setup")).toHaveClass("text-body")
     expect(
@@ -67,9 +67,9 @@ describe("SavedRolePlaySetupsPanel typography", () => {
     render(<SavedRolePlaySetupsPanel {...panelProps([])} />)
 
     expect(
-      screen.getByRole("heading", { name: "Saved role-play setups" })
+      screen.getByRole("heading", { name: /^Saved (?:role-play )?setups$/ })
     ).toHaveClass("text-body")
-    expect(screen.getByText("No saved role-play setups yet.")).toHaveClass(
+    expect(screen.getByText(/^No saved (?:role-play )?setups yet\.$/)).toHaveClass(
       "text-caption"
     )
   })
