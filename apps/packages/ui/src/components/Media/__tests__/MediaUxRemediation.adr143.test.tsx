@@ -1,9 +1,10 @@
 import React from 'react'
+import { message } from 'antd'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
-import { resolveStatusVariant } from '../ContentViewerClaimsTab'
+import { ContentViewerClaimsTab, resolveStatusVariant } from '../ContentViewerClaimsTab'
 import {
   buildMediaFilterSearch,
   parseMediaFilterParams
@@ -109,6 +110,29 @@ describe('ADR-143 Media UX Remediation (Horizons 0-2)', () => {
     mocks.rebuildMediaClaims.mockResolvedValue({ status: 'queued' })
     mocks.updateMediaItem.mockResolvedValue({})
     mocks.patchMediaMetadata.mockResolvedValue({})
+  })
+
+  it('keeps the last verdict when verification fails and displays the final verdict on retry', async () => {
+    const failed = vi.spyOn(message, 'error')
+    const success = vi.spyOn(message, 'success')
+    try {
+      mocks.verifyClaimFva
+        .mockResolvedValueOnce({
+          results: [{ input_index: 0, claim_text: 'Range requests reduce memory overhead.', error: 'verification_failed' }]
+        })
+        .mockResolvedValueOnce({ results: [{ original_status: 'supported', final_status: 'refuted' }] })
+      render(<ContentViewerClaimsTab mediaId={42} mediaTitle="Research Paper PDF" active />)
+      const button = await screen.findByRole('button', { name: /Verify \(FVA\)/i })
+      fireEvent.click(button)
+      await waitFor(() => expect(failed).toHaveBeenCalledWith('Claim verification failed.'))
+      expect(success).not.toHaveBeenCalled()
+      expect(screen.getByText('supported')).toBeInTheDocument()
+      fireEvent.click(button)
+      expect(await screen.findByText('refuted')).toBeInTheDocument()
+    } finally {
+      failed.mockRestore()
+      success.mockRestore()
+    }
   })
 
   it('renders Document Reader CTA, clickable HTTP source, Listen button, and Right Inspector tabs', async () => {
