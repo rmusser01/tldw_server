@@ -94,23 +94,6 @@ def _parse_user_metadata(raw_metadata: Any) -> dict[str, Any]:
     return {}
 
 
-async def _lock_user_for_role_change(db, *, user_id: int, is_pg: bool) -> None:
-    """Verify and serialize the target user before replacing role membership."""
-    if is_pg:
-        row = await db.fetchrow(
-            "SELECT id FROM users WHERE id = $1 FOR UPDATE",
-            user_id,
-        )
-    else:
-        cursor = await db.execute(
-            "SELECT id FROM users WHERE id = ?",
-            (user_id,),
-        )
-        row = await cursor.fetchone()
-    if not row:
-        raise UserNotFoundError(f"User {user_id}")
-
-
 async def _sync_system_role_membership(
     db,
     *,
@@ -678,7 +661,7 @@ async def reset_user_password(
         is_pg = await is_pg_fn()
         if is_pg:
             row = await db.fetchrow(
-                "SELECT metadata FROM public.users WHERE id = $1 FOR UPDATE",
+                "SELECT metadata FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
                 user_id,
             )
             if not row:
@@ -800,7 +783,7 @@ async def set_user_mfa_requirement(
         is_pg = await is_pg_fn()
         if is_pg:
             row = await db.fetchrow(
-                "SELECT metadata FROM public.users WHERE id = $1 FOR UPDATE",
+                "SELECT metadata FROM public.users WHERE id = $1 FOR NO KEY UPDATE",
                 user_id,
             )
             if not row:
@@ -937,7 +920,7 @@ async def delete_user(
             )
             if is_pg:
                 row = await db.fetchrow(
-                    "SELECT is_active, created_at FROM users WHERE id = $1 FOR UPDATE",
+                    "SELECT is_active, created_at FROM users WHERE id = $1 FOR NO KEY UPDATE",
                     user_id,
                 )
             else:

@@ -66,3 +66,96 @@ async def _until_blocked(pool, pid: int) -> None:
             return
         await asyncio.sleep(0.05)
     raise AssertionError("the second use never waited for the first one's row")
+
+
+_TEMPORARY = "Tmp-Str0ng-Pass!2026"
+# route -> (method, path suffix under /api/v1/admin/users/{other}, body extras, stored check SQL, expected)
+_MUTUAL = {
+    "role": ("PUT", "", {"role": "user"}, "SELECT role FROM users WHERE id = $1", "user"),
+    "reset-password": (
+        "POST", "/reset-password", {"temporary_password": _TEMPORARY}, "SELECT password_hash FROM users WHERE id = $1", None
+    ),
+    "mfa-require": (
+        "POST", "/mfa/require", {"require_mfa": True}, "SELECT metadata->>'require_mfa' FROM users WHERE id = $1", "true"
+    ),
+    "deactivate": ("DELETE", "", {}, "SELECT is_active FROM users WHERE id = $1", False),
+}
+
+
+async def _until_both_wait_on_a_row_lock(watcher, blocker_pid: int) -> None:
+    """Wait until two other sessions wait on a row lock held by someone else.
+
+    ``test_account_lock_postgres._until_blocked_by`` is not reused: it matches only ``FOR NO KEY UPDATE``, so on
+    dev (``FOR UPDATE``) it never fires, and that module imports this one (circular import).
+    """
+    for _ in range(200):  # 10 s
+        if await watcher.fetchval(
+            "SELECT count(*) >= 2 FROM pg_stat_activity WHERE datname = current_database() AND pid <> $1 "
+            "AND cardinality(pg_blocking_pids(pid)) > 0 AND query ~ 'FOR (NO KEY )?UPDATE'",
+            blocker_pid,
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the two requests never both waited on their target's row")
+
+
+@pytest.mark.parametrize("route", sorted(_MUTUAL))
+async def test_admins_acting_on_each_other_at_once_both_succeed_pg(
+    two_user_client, isolated_test_environment, route
+) -> None:
+    """Two administrators act on each other's accounts at once: both succeed (TASK-16076)."""
+    import asyncpg
+
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.tests.helpers.pg_env import get_pg_env
+
+    ctx = two_user_client
+    client, db_name = isolated_test_environment
+    method, suffix, extra, check_sql, expected = _MUTUAL[route]
+    ids = {"alice": ctx.alice_id, "bob": ctx.bob_id}
+    repo = AuthnzUsersRepo(await get_db_pool())
+    for uid in ids.values():
+        await repo.assign_role_if_missing(user_id=uid, role_name="admin")
+    calls = []
+    for name, other in (("bob", "alice"), ("alice", "bob")):
+        body = {
+            "reason": "owner called support",
+            "admin_reauth_token": get_jwt_service().create_admin_reauth_token(
+                email=f"{name}@example.com", user_id=ids[name]
+            ),
+            **extra,
+        }
+        calls.append((f"/api/v1/admin/users/{ids[other]}{suffix}", body, bearer(login(client, name, PASSWORD))))
+
+    pg = get_pg_env()
+    dsn = {"host": pg.host, "port": int(pg.port), "user": pg.user, "password": pg.password, "database": db_name}
+    blocker, watcher = await asyncpg.connect(**dsn), await asyncpg.connect(**dsn)
+    tasks = []
+    try:
+        tx = blocker.transaction()
+        await tx.start()
+        await blocker.execute(
+            "SELECT 1 FROM users WHERE id = ANY($1::bigint[]) FOR NO KEY UPDATE", list(ids.values())
+        )
+        tasks = [
+            asyncio.create_task(asyncio.to_thread(client.request, method, url, json=body, headers=headers))
+            for url, body, headers in calls
+        ]
+        await _until_both_wait_on_a_row_lock(watcher, blocker.get_server_pid())
+        await tx.commit()
+    finally:
+        await blocker.close()
+        await watcher.close()
+        if tasks:
+            await asyncio.wait(tasks, timeout=30)
+    responses = [task.result() for task in tasks]
+    pool = await get_db_pool()
+    stored = [await pool.fetchval(check_sql, uid) for uid in ids.values()]
+
+    assert sorted(r.status_code for r in responses) == [200, 200], [r.text for r in responses]
+    if route == "reset-password":
+        assert all(PasswordService().verify_password(_TEMPORARY, h)[0] for h in stored)
+    else:
+        assert stored == [expected, expected]

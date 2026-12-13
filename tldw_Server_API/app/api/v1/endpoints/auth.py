@@ -913,10 +913,9 @@ async def _fetch_user_by_email_for_verification(db: Any, email: str) -> dict[str
 async def _mark_user_verified(user_id: int, now_utc: datetime) -> None:
     """Mark the user verified in its own short, committed transaction.
 
-    The versioned users gateway locks the user row ``FOR UPDATE``. Doing that
-    inside the request-scoped transaction and then creating the session / org
-    membership on other pool connections (whose FKs need ``KEY SHARE`` on the
-    same row) self-deadlocks on PostgreSQL until the pool times out.
+    The versioned users gateway locks the user row ``FOR NO KEY UPDATE`` (before TASK-16076 ``FOR UPDATE``,
+    which made the session and membership inserts on other connections self-deadlock). The short transaction
+    stays.
     """
     pool = await get_db_pool()
     async with pool.transaction() as conn:
