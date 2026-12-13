@@ -94,6 +94,12 @@ _LIST_PENDING = """
     LIMIT ?
 """
 _HAS_PENDING = "SELECT 1 AS pending FROM sync_outbox WHERE owner_id = ? AND state = 'pending' LIMIT 1"
+_PEEK_HEAD = """
+    SELECT seq, last_error_code, last_attempt_at FROM sync_outbox
+    WHERE owner_id = ? AND state = 'pending'
+    ORDER BY seq
+    LIMIT 1
+"""
 _LIST_EXPIRED_FAILED = """
     SELECT seq, last_error_code FROM sync_outbox
     WHERE owner_id = ? AND state = 'failed' AND last_attempt_at < ?
@@ -113,6 +119,14 @@ _LIST_PENDING_MESSAGE_CREATES = """
       AND kind = 'create' AND state = 'pending'
     ORDER BY seq
 """
+
+
+class SyncOutboxHead(TypedDict):
+    """The owner's next pending row as ``peek_head`` returns it: its sequence and its last attempt."""
+
+    seq: int
+    last_error_code: str | None
+    last_attempt_at: str | None
 
 
 class SyncOutboxRow(TypedDict):
@@ -291,6 +305,21 @@ class SyncOutboxStore:
                 row["seq"],
                 type(exc).__name__,
             )
+
+    def peek_head(self, owner_id: str) -> SyncOutboxHead | None:
+        """Return the owner's next pending row's sequence and last attempt, or ``None`` when nothing is pending.
+
+        A read only: the payload is not decoded, so a row whose payload cannot
+        be read is returned like any other and is not marked failed (the drain
+        does that). For a caller that only decides whether to start a drain.
+        """
+        _require_text("owner_id", owner_id)
+        row = self._ctx.execute_query(_PEEK_HEAD, (owner_id,), read_only=True).fetchone()
+        if row is None:
+            return None
+        return SyncOutboxHead(
+            seq=int(row["seq"]), last_error_code=row["last_error_code"], last_attempt_at=row["last_attempt_at"]
+        )
 
     def has_pending(self, owner_id: str) -> bool:
         """Return whether the owner has any pending row."""

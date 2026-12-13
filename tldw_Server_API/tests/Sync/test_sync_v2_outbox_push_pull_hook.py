@@ -43,6 +43,7 @@ from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import proje
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import sync_service as sync_service
 from tldw_Server_API.tests.Sync.test_sync_v2_outbox_drain import (
     TURN,
+    _enqueue_tombstone,
     _log,
     _outbox,
     _outbox_ids,
@@ -281,21 +282,42 @@ def test_an_exchange_drains_after_the_backoff_or_after_any_other_refusal(
     assert _outbox(chacha_db) == []
 
 
+def test_an_exchange_drains_past_a_next_row_whose_payload_cannot_be_read(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service
+) -> None:
+    """The exchange's check of the next row reads it without decoding it, and without writing on its thread.
+
+    It used to list the next row, which marked an unreadable one failed on
+    the exchange's thread and returned nothing, so the exchange skipped its
+    drain while the rows after it waited for the sweep.
+    """
+    _enqueue_tombstone(chacha_db, "notes.note", "unreadable-note", {"deleted_at": "2026-12-11T10:00:00+00:00"})
+    with chacha_db.transaction() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET tombstone_payload_json = '{not json' WHERE owner_id = ? AND object_id = ?",
+            (USER, "unreadable-note"),
+        )
+    _save_turn(chacha_db)
+
+    assert _received(_pull(drained)) == _turn_as_received()
+    assert [(row["object_id"], row["state"]) for row in _outbox(chacha_db)] == [("unreadable-note", "failed")]
+
+
 # ---------------------------------------------------------------------------
 # Never fails, never holds up the exchange (Q8)
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("read", ["peek_head", "list_pending"], ids=["the-exchanges-read", "the-drains-read"])
 def test_a_drain_that_cannot_read_the_outbox_never_fails_a_pull_or_a_push(
-    chacha_db: CharactersRAGDB, drained: SyncV2Service, projection_db: CharactersRAGDB
+    chacha_db: CharactersRAGDB, drained: SyncV2Service, projection_db: CharactersRAGDB, read: str
 ) -> None:
     _save_turn(chacha_db)
 
     def unreadable(*_args: Any, **_kwargs: Any) -> Any:
         raise CharactersRAGDBError("outbox unreadable")
 
-    # The exchange's own read of the next row, and the drain's.
-    with _patched(projection_db.sync_outbox, "list_pending", unreadable):
+    with _patched(projection_db.sync_outbox, read, unreadable):
         assert _received(_pull(drained)) == []
         assert _push_nothing(drained).rejected == []
 

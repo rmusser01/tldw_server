@@ -130,7 +130,8 @@ class SyncOutboxRequestDrainer:
     personal dataset only, so the device receives what the owner saved outside
     the log in that same exchange. It never fails the exchange (Q8):
 
-    * An owner with nothing pending costs one indexed read, on the caller's thread.
+    * An owner with nothing pending costs one indexed read, on the caller's
+      thread (``peek_head``: it writes nothing and decodes no payload).
     * It is skipped while the owner's next row waited less than
       ``BLOCKED_DATASET_BACKOFF_SEC`` ago on history Sync has not applied: an
       unresolved conflict that blocks the dataset
@@ -170,15 +171,16 @@ class SyncOutboxRequestDrainer:
 
     def __call__(self, service: SyncV2Service, *, user_id: str) -> None:
         owner_id = str(user_id)
-        head = self.db.sync_outbox.list_pending(owner_id, 1)
-        if not head:
+        # A read only, payload undecoded: a head the drain would mark failed must not stop this exchange's drain.
+        head = self.db.sync_outbox.peek_head(owner_id)
+        if head is None:
             return
-        if _waited_on_history_recently(head[0], now=datetime.now(timezone.utc)):
+        if _waited_on_history_recently(head, now=datetime.now(timezone.utc)):
             logger.debug(
                 "Sync outbox: owner {}'s next row {} waited on unapplied history less than {}s ago; "
                 "this exchange skips the drain.",
                 owner_id,
-                head[0]["seq"],
+                head["seq"],
                 BLOCKED_DATASET_BACKOFF_SEC,
             )
             return

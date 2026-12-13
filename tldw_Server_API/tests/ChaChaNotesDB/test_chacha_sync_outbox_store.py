@@ -481,6 +481,34 @@ def test_a_row_whose_payload_cannot_be_read_is_failed_and_does_not_hold_up_the_r
     assert _ids(db) == ["chat-1", "note-3"]
 
 
+def test_peek_head_reads_the_next_pending_row_without_its_payload_and_writes_nothing(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """The exchange's check before a drain: a head whose payload cannot be read is still the head, and stays pending."""
+    db = db_factory()
+    assert db.sync_outbox.peek_head(OWNER) is None
+    _enqueue(db, domain="notes.note", object_id="note-1", tombstone_payload={"deleted_at": "then"})
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET tombstone_payload_json = '{not json' WHERE owner_id = ? AND object_id = 'note-1'",
+            (OWNER,),
+        )
+    seq = _row(db, "note-1")["seq"]
+    db.sync_outbox.record_attempt(OWNER, seq, error_code="sync_projection_predecessor_unresolved", failed=False)
+    attempted_at = _row(db, "note-1")["last_attempt_at"]
+
+    head = db.sync_outbox.peek_head(OWNER)
+
+    assert head == {
+        "seq": seq,
+        "last_error_code": "sync_projection_predecessor_unresolved",
+        "last_attempt_at": attempted_at,
+    }
+    assert (_row(db, "note-1")["state"], _row(db, "note-1")["attempts"]) == ("pending", 1)
+    assert db.sync_outbox.peek_head(OTHER) is None
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
