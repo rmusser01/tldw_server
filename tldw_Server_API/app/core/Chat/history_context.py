@@ -34,7 +34,6 @@ import tldw_Server_API.app.core.Chat.sync_outbox_arming as _sync_outbox_arming
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
-from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import saved_roleplay_player_name
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     DEFAULT_PROMPT_PRESET,
     ST_DEFAULT_PROMPT_PRESET,
@@ -42,6 +41,7 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
     build_custom_system_prompt,
     build_saved_builtin_system_prompt,
 )
+from tldw_Server_API.app.core.Character_Chat.roleplay_player_name import saved_roleplay_player_name
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 
 
