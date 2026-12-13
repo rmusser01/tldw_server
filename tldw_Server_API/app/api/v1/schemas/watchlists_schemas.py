@@ -385,6 +385,11 @@ class Source(BaseModel):
     updated_at: str
 
 
+class SourceCreateResponse(Source):
+    was_created: bool
+    was_attached: bool
+
+
 class SourcesListResponse(BaseModel):
     items: list[Source]
     total: int
@@ -475,6 +480,8 @@ class SourcesBulkCreateItem(BaseModel):
     status: Literal["created", "error"]
     error: str | None = None
     source_type: SourceType | None = None
+    was_created: bool | None = None
+    was_attached: bool | None = None
 
 
 class SourcesBulkCreateResponse(BaseModel):
