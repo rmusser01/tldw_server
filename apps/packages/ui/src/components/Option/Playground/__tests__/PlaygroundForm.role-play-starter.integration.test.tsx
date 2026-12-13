@@ -7740,12 +7740,15 @@ it("keeps offline connection guidance with a selected model", () => {
 // Finding 9: Character & scene driven through the real form, not the sheet alone (Stage 4, Task 22).
 describe("Character & scene through the real form", () => {
   it("replaces the chat when a pick labelled Starts a new chat is applied", async () => {
+    // A saved character chat with its scene stored, so the sheet loads on its own.
+    const f = prepareQualifiedSceneSource("native")
+    const savedChatId = f.source.serverChatId
+    sceneBucket.records.set(`actorSettings:owned:${f.target.key}`, { value: createDefaultActorSettings(), updatedAt: 1730000000000 })
     nativeSetupFixture.realDrawer = true
-    selectedAssistantMock.initialSelection = { kind: "character", id: "char-original", name: "Original" }
-    Object.assign(playgroundFormMessageOptionState.value, { serverChatId: "saved-chat", serverChatMetaLoaded: true, temporaryChat: false })
+    selectedAssistantMock.initialSelection = { kind: "character", id: "char-new", name: "New" }
     const list = vi.mocked(tldwClient.listAllCharacters)
     const listed = list.getMockImplementation()
-    list.mockResolvedValue([{ id: "char-original", name: "Original" }, { id: "ada", name: "Ada" }] as never)
+    list.mockResolvedValue([{ id: "char-new", name: "New" }, { id: "ada", name: "Ada" }] as never)
     const route = vi.fn()
     window.addEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
     const user = userEvent.setup()
@@ -7757,11 +7760,53 @@ describe("Character & scene through the real form", () => {
       const ada = await screen.findByRole("button", { name: "Ada" })
       expect(ada).toHaveAccessibleDescription("Starts a new chat")
       await user.click(ada)
-      await waitFor(() => expect(within(sheet).getByRole("button", { name: "Apply" })).toBeEnabled())
-      await user.click(within(sheet).getByRole("button", { name: "Apply" }))
+      // Opened from its row, the sheet stages the pick until Apply.
+      expect(route).not.toHaveBeenCalled()
+      // Apply sits in the sheet's footer, outside its content.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled())
+      await user.click(screen.getByRole("button", { name: "Apply" }))
       await waitFor(() => expect(route).toHaveBeenCalledOnce())
       expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({
-        serverChatId: "saved-chat",
+        serverChatId: savedChatId,
+        characterId: "ada"
+      })
+    } finally {
+      window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+      list.mockImplementation(listed!)
+      view.unmount()
+    }
+  })
+
+  // The owner's call (2026-12-12): a request to start a character chat applies the pick at once;
+  // opening the sheet from its row still stages picks until Apply (the case above).
+  it("applies a pick at once when the sheet was opened to start a character chat", async () => {
+    // A saved character chat with its scene stored, so the sheet loads on its own.
+    const f = prepareQualifiedSceneSource("native")
+    const savedChatId = f.source.serverChatId
+    sceneBucket.records.set(`actorSettings:owned:${f.target.key}`, { value: createDefaultActorSettings(), updatedAt: 1730000000000 })
+    nativeSetupFixture.realDrawer = true
+    selectedAssistantMock.initialSelection = { kind: "character", id: "char-new", name: "New" }
+    const list = vi.mocked(tldwClient.listAllCharacters)
+    const listed = list.getMockImplementation()
+    list.mockResolvedValue([{ id: "char-new", name: "New" }, { id: "ada", name: "Ada" }] as never)
+    const route = vi.fn()
+    window.addEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      act(() =>
+        window.dispatchEvent(
+          new CustomEvent("tldw:open-assistant-select", {
+            detail: { tab: "character", applyAs: "tracked", source: "playground-starter" }
+          })
+        )
+      )
+      await screen.findByTestId("role-play-setup-drawer")
+      const ada = await screen.findByRole("button", { name: "Ada" })
+      await user.click(ada)
+      await waitFor(() => expect(route).toHaveBeenCalledOnce())
+      expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({
+        serverChatId: savedChatId,
         characterId: "ada"
       })
     } finally {

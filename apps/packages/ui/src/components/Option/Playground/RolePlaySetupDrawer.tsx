@@ -158,6 +158,15 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   const personaGuidanceId = React.useId()
   const savedSetupsId = React.useId()
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
+  // Opened to start a character chat (a request with applyAs): the first pick applies at once,
+  // through Apply. Opened from its row, picks stay staged until Apply.
+  const applyOnPickRef = React.useRef(Boolean(openPickerRequest?.applyAs))
+  const [applyPick, setApplyPick] = React.useState(false)
+  const applyIfRequested = React.useCallback(() => {
+    if (!applyOnPickRef.current) return
+    applyOnPickRef.current = false
+    setApplyPick(true)
+  }, [])
   React.useEffect(() => {
     if (!openPickerRequest) return
     onPickerRequestHandled?.()
@@ -887,6 +896,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     stagedIdentity
   ])
 
+  // The requested pick applies once Apply could be pressed (the same conditions as its button).
+  const applyAllowed = !personaIdentityUnavailable && !loading && !reviewingScene && !sceneLoadError
+  React.useEffect(() => {
+    if (!applyPick || !applyAllowed || !loadedSceneRef.current?.()) return
+    setApplyPick(false)
+    void handleApply()
+  }, [applyAllowed, applyPick, handleApply])
+
   const reviewSavedScene = React.useCallback(async () => {
     const accepted = acceptedSettingsRef.current
     const destination = accepted?.destination
@@ -1210,6 +1227,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   )
                   setStagedIdentity(same ? null : selection)
                   setClearIdentity(false)
+                  applyIfRequested()
                 })}
                 noneOption={{
                   label: t("playground:composer.noCharacter", "No character"),
@@ -1218,6 +1236,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   onSelect: () => stage(() => {
                     setStagedIdentity(null)
                     setClearIdentity(Boolean(beforeState.identity))
+                    applyIfRequested()
                   })
                 }}
                 entryNote={(candidate) => (startsNewChat(candidate) ? newChatNote : null)}
