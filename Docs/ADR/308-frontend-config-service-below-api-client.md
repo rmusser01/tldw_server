@@ -1,4 +1,4 @@
-# ADR-160: Connection-config lifecycle is a narrow service below the API client
+# ADR-308: Connection-config lifecycle is a narrow service below the API client
 
 **Status:** Proposed
 **Date:** 2026-12-08

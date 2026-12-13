@@ -1,7 +1,7 @@
 # Implementation Plan: Config-service extraction (TASK-13526)
 
 Branch: `codex/13526-config-service-extraction`
-ADR check: **ADR required: yes — `Docs/ADR/160-frontend-config-service-below-api-client.md` (Proposed).**
+ADR check: **ADR required: yes — `Docs/ADR/308-frontend-config-service-below-api-client.md` (Proposed).**
 Reason: it sets a durable module-boundary rule for `packages/ui` (the connection-config
 lifecycle is a narrow module below the API client; shared-bundle modules depend on it, never on
 `TldwApiClient`) and adds an enforced import boundary. ADR-069's Follow-up names the
@@ -151,7 +151,7 @@ for every comparison:
   unit tests (that file fails at module load on `wxt/browser` on both checkouts).
 - Eleven further test sites reached the client's private config through inline casts and were
   repointed at the service (cd2ca9b228).
-- The ADR is numbered 160: 152 was taken by four open PRs between reservation and opening.
+- The proposed decision is now ADR-308. Open PRs also used its earlier numbers 152 and 160.
 
 ## Out of scope (recorded on TASK-13526 as follow-ups)
 - `getCurrentBrowserSurface` / `getQuickstartWebUiServerUrl` remain duplicated in six other
