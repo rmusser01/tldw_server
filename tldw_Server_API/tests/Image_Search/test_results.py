@@ -33,10 +33,11 @@ def source(title="a", **fields):
 
 
 def test_preserves_order_score_scale_and_precision():
+    private_marker = "provider-only metadata"
     result = normalize(
         [
             source("b", score={"value": 0.78, "scale": "provider distance"}, first_seen_at="2020-01"),
-            source("a", first_seen_at="2020-01-02T10:20:30+03:00", raw_secret="ignored"),
+            source("a", first_seen_at="2020-01-02T10:20:30+03:00", raw_secret=private_marker),
         ]
     )
     assert [entry.title for entry in result.results] == ["b", "a"]
@@ -45,6 +46,7 @@ def test_preserves_order_score_scale_and_precision():
     assert result.results[0].first_seen_at is None
     assert result.results[1].first_seen_at == "2020-01-02T10:20:30+03:00"
     assert "raw_secret" not in result.model_dump_json()
+    assert private_marker not in result.model_dump_json()
 
 
 def test_empty_provider_results_are_success():

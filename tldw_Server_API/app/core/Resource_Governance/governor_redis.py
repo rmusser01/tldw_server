@@ -981,6 +981,30 @@ class RedisResourceGovernor(ResourceGovernor):
         # Treat as stub when not a functioning real Redis
         return not (await self._is_real_redis())
 
+    async def _check_client(self, policy_id: str, req: RGRequest, strict_atomic: bool) -> tuple[Any, bool]:
+        """Prevent strict checks from silently degrading to a local stub."""
+        try:
+            client = await self._client_get()
+            is_stub = await self._is_stub_client()
+            if self._force_stub_rate():
+                is_stub = True
+            if strict_atomic and is_stub:
+                raise _StrictAtomicUnavailable
+            with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
+                logger.debug(
+                    "RG check init: policy_id={pid} entity={ent} client={cls} is_stub={is_stub}",
+                    pid=policy_id,
+                    ent=req.entity,
+                    cls=getattr(client, "__class__", type(client)).__name__,
+                    is_stub=is_stub,
+                )
+        except _RG_NONCRITICAL_EXCEPTIONS:
+            if strict_atomic:
+                raise _StrictAtomicUnavailable from None
+            is_stub = True
+            client = None
+        return client, is_stub
+
     async def check(self, req: RGRequest) -> RGDecision:
         # Use native logic for both real Redis and in-memory stub.
         policy_id = req.tags.get("policy_id") or "default"
@@ -994,27 +1018,7 @@ class RedisResourceGovernor(ResourceGovernor):
 
         fallback_allowed = self._fallback_allowed(pol, req.categories)
         try:
-            # Detect client type for diagnostics
-            try:
-                client = await self._client_get()
-                is_stub = await self._is_stub_client()
-                if self._force_stub_rate():
-                    is_stub = True
-                if strict_atomic and is_stub:
-                    raise _StrictAtomicUnavailable
-                with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                    logger.debug(
-                        "RG check init: policy_id={pid} entity={ent} client={cls} is_stub={is_stub}",
-                        pid=policy_id,
-                        ent=req.entity,
-                        cls=getattr(client, "__class__", type(client)).__name__,
-                        is_stub=is_stub,
-                    )
-            except _RG_NONCRITICAL_EXCEPTIONS:
-                if strict_atomic:
-                    raise _StrictAtomicUnavailable from None
-                is_stub = True
-                client = None
+            client, is_stub = await self._check_client(policy_id, req, strict_atomic)
 
             # Use ZSET-based sliding-window checks for both real and stub clients.
             # Atomic multi-key reservations are only attempted on real Redis in reserve().
@@ -1495,17 +1499,8 @@ class RedisResourceGovernor(ResourceGovernor):
             if not published:
                 await self._discard_pending(client, req, attempt)
 
-    async def _reserve_once(self, req: RGRequest, op_id: str | None, attempt: _PendingAdmission) -> tuple[RGDecision, str | None]:
-        # Image search requires a confirmed shared reservation for each separate charge and lease.
-        strict_atomic = req.tags.get("strict_atomic") == "true"
-        unavailable = RGDecision(False, None, {"reason": "unavailable"})
-        if strict_atomic and (self._force_stub_rate() or not await self._is_real_redis()):
-            return unavailable, None
-        # Use native logic for both real Redis and in-memory stub.
-        self._maybe_evict_idle(self._time())
-        client = await self._client_get()
-        policy_id = req.tags.get("policy_id") or "default"
-
+    async def _prepare_request_windows(self, req: RGRequest, policy_id: str) -> None:
+        """Initialize acceptance counts before evaluating the local early-deny floor."""
         # Best-effort, test-only cleanup of prior window state when FakeTime≈0
         try:
             now0 = self._time()
@@ -1523,6 +1518,19 @@ class RedisResourceGovernor(ResourceGovernor):
                     await self._bootstrap_accept_window_from_zset(policy_id=policy_id_bs, entity=req.entity, limit=limit_bs, window=window_bs, now=self._time())
         except _RG_NONCRITICAL_EXCEPTIONS:
             pass
+
+    async def _reserve_once(self, req: RGRequest, op_id: str | None, attempt: _PendingAdmission) -> tuple[RGDecision, str | None]:
+        # Image search requires a confirmed shared reservation for each separate charge and lease.
+        strict_atomic = req.tags.get("strict_atomic") == "true"
+        unavailable = RGDecision(False, None, {"reason": "unavailable"})
+        if strict_atomic and (self._force_stub_rate() or not await self._is_real_redis()):
+            return unavailable, None
+        # Use native logic for both real Redis and in-memory stub.
+        self._maybe_evict_idle(self._time())
+        client = await self._client_get()
+        policy_id = req.tags.get("policy_id") or "default"
+
+        await self._prepare_request_windows(req, policy_id)
 
         # Early deny guard: if a requests-category deny-until floor is set for this
         # (policy_id, entity), short-circuit and return a denial without consulting

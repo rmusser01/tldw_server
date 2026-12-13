@@ -184,11 +184,10 @@ async def test_owned_numeric_file_lookup(tmp_path, state):
             file_size=len(png()),
         )
         row = db.execute_query("SELECT id FROM MediaFiles WHERE media_id = ?", (media_id,)).fetchone()
-        if state in {"deleted", "trash"}:
-            field = "deleted" if state == "deleted" else "is_trash"
-            db.execute_query(
-                f"UPDATE Media SET {field} = 1, version = version + 1 WHERE id = ?", (media_id,), commit=True
-            )
+        if state == "deleted":
+            assert db.soft_delete_media(media_id, cascade=False)
+        elif state == "trash":
+            assert db.mark_as_trash(media_id)
         if state == "file_deleted":
             db.soft_delete_media_file(row["id"])
         async with httpx.AsyncClient() as client:
