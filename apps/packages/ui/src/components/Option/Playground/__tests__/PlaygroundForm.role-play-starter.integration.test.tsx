@@ -1009,12 +1009,14 @@ vi.mock("@/hooks/useMcpTools", () => ({
     moduleOptions: [],
     moduleOptionsLoading: false,
     toolCatalogStrict: false,
-    setToolCatalog: vi.fn(),
-    setToolCatalogId: vi.fn(),
-    setToolModules: vi.fn(),
-    setToolCatalogStrict: vi.fn(),
-    setToolEnabled: vi.fn(),
-    resetToolFilter: vi.fn()
+    // Vitest retains each spy until the suite ends. Use plain callbacks for
+    // per-render stubs whose calls these tests never inspect.
+    setToolCatalog: () => undefined,
+    setToolCatalogId: () => undefined,
+    setToolModules: () => undefined,
+    setToolCatalogStrict: () => undefined,
+    setToolEnabled: () => undefined,
+    resetToolFilter: () => undefined
   })
 }))
 
@@ -1052,14 +1054,14 @@ vi.mock("~/hooks/useTabMentions", () => ({
     filteredTabs: [],
     availableTabs: [],
     selectedDocuments: [],
-    handleTextChange: vi.fn(),
-    insertMention: vi.fn(),
-    closeMentions: vi.fn(),
-    addDocument: vi.fn(),
-    removeDocument: vi.fn(),
-    clearSelectedDocuments: vi.fn(),
-    reloadTabs: vi.fn(),
-    handleMentionsOpen: vi.fn()
+    handleTextChange: () => undefined,
+    insertMention: () => undefined,
+    closeMentions: () => undefined,
+    addDocument: () => undefined,
+    removeDocument: () => undefined,
+    clearSelectedDocuments: () => undefined,
+    reloadTabs: () => undefined,
+    handleMentionsOpen: () => undefined
   })
 }))
 
@@ -1193,19 +1195,19 @@ vi.mock("@/hooks/useSelectedAssistant", () => ({
 vi.mock("@/hooks/useVoiceChatSettings", () => ({
   useVoiceChatSettings: () => ({
     voiceChatEnabled: false,
-    setVoiceChatEnabled: vi.fn(),
+    setVoiceChatEnabled: () => undefined,
     voiceChatModel: "chat",
-    setVoiceChatModel: vi.fn(),
+    setVoiceChatModel: () => undefined,
     voiceChatPauseMs: 800,
-    setVoiceChatPauseMs: vi.fn(),
+    setVoiceChatPauseMs: () => undefined,
     voiceChatTriggerPhrases: [],
-    setVoiceChatTriggerPhrases: vi.fn(),
+    setVoiceChatTriggerPhrases: () => undefined,
     voiceChatAutoResume: false,
-    setVoiceChatAutoResume: vi.fn(),
+    setVoiceChatAutoResume: () => undefined,
     voiceChatBargeIn: false,
-    setVoiceChatBargeIn: vi.fn(),
+    setVoiceChatBargeIn: () => undefined,
     voiceChatTtsMode: "stream",
-    setVoiceChatTtsMode: vi.fn()
+    setVoiceChatTtsMode: () => undefined
   })
 }))
 
@@ -1791,42 +1793,42 @@ vi.mock("@/hooks/playground", () => ({
   }),
   useMessageCollapse: () => ({
     isMessageCollapsed: false,
-    setIsMessageCollapsed: vi.fn(),
+    setIsMessageCollapsed: () => undefined,
     collapsedRange: null,
-    setCollapsedRange: vi.fn(),
+    setCollapsedRange: () => undefined,
     hasExpandedLargeText: false,
-    setHasExpandedLargeText: vi.fn(),
+    setHasExpandedLargeText: () => undefined,
     pendingCaretRef: { current: null },
     lastDisplaySelectionRef: { current: null },
     pendingCollapsedStateRef: { current: null },
     pointerDownRef: { current: false },
     selectionFromPointerRef: { current: null },
-    normalizeCollapsedRange: vi.fn(() => null),
-    parseCollapsedRange: vi.fn(() => null),
-    buildCollapsedMessageLabel: vi.fn(() => ""),
-    getCollapsedDisplayMeta: vi.fn((message: string) => ({ display: message })),
-    getDisplayCaretFromMessage: vi.fn((value: number) => value),
-    getMessageCaretFromDisplay: vi.fn((value: number) => value),
-    collapseLargeMessage: vi.fn(),
-    expandLargeMessage: vi.fn(),
-    restoreMessageValue: vi.fn()
+    normalizeCollapsedRange: () => null,
+    parseCollapsedRange: () => null,
+    buildCollapsedMessageLabel: () => "",
+    getCollapsedDisplayMeta: (message: string) => ({ display: message }),
+    getDisplayCaretFromMessage: (value: number) => value,
+    getMessageCaretFromDisplay: (value: number) => value,
+    collapseLargeMessage: () => undefined,
+    expandLargeMessage: () => undefined,
+    restoreMessageValue: () => undefined
   }),
   useDeferredComposerInput: (value: string) => ({ deferredInput: value }),
   useMcpToolsControl: () => ({
     mcpSettingsOpen: false,
-    setMcpSettingsOpen: vi.fn(),
+    setMcpSettingsOpen: () => undefined,
     mcpPopoverOpen: false,
-    setMcpPopoverOpen: vi.fn(),
+    setMcpPopoverOpen: () => undefined,
     mcpSummaryLabel: "MCP none",
     mcpAriaLabel: "MCP",
     mcpChoiceLabel: "None",
     mcpDisabledReason: "",
     mcpStatusLabel: "Ready",
-    handleCatalogSelect: vi.fn(),
+    handleCatalogSelect: () => undefined,
     catalogGroups: { team: [], org: [], global: [] },
     catalogDraft: "",
-    setCatalogDraft: vi.fn(),
-    commitCatalog: vi.fn()
+    setCatalogDraft: () => undefined,
+    commitCatalog: () => undefined
   })
 }))
 
