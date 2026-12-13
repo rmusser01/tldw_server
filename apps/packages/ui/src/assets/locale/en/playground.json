@@ -2032,5 +2032,15 @@
   "compare": {
     "withAnotherModel": "Compare with another model…",
     "modelCount": "{{count}} models"
+  },
+  "answerNotes": {
+    "searched_one": "Searched the web · {{count}} result",
+    "searched_other": "Searched the web · {{count}} results",
+    "searchedNone": "Searched the web · no results",
+    "showSources": "Show sources",
+    "searchFailed": "Web search failed, answered without it",
+    "retry": "Retry with search",
+    "interactiveFallback": "Asked for an interactive view; this answer is plain text.",
+    "regenerateBlocked": "Turn web search off to regenerate. Regenerating can't search the web."
   }
 }

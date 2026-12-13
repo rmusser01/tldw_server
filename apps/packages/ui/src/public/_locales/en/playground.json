@@ -5510,5 +5510,29 @@
   },
   "composer_context_compareOff": {
     "message": "Turn compare off"
+  },
+  "answerNotes_searched_one": {
+    "message": "Searched the web · {{count}} result"
+  },
+  "answerNotes_searched_other": {
+    "message": "Searched the web · {{count}} results"
+  },
+  "answerNotes_searchedNone": {
+    "message": "Searched the web · no results"
+  },
+  "answerNotes_showSources": {
+    "message": "Show sources"
+  },
+  "answerNotes_searchFailed": {
+    "message": "Web search failed, answered without it"
+  },
+  "answerNotes_retry": {
+    "message": "Retry with search"
+  },
+  "answerNotes_interactiveFallback": {
+    "message": "Asked for an interactive view; this answer is plain text."
+  },
+  "answerNotes_regenerateBlocked": {
+    "message": "Turn web search off to regenerate. Regenerating can't search the web."
   }
 }
