@@ -4008,6 +4008,30 @@
               "doc": "d6"
             }
           ],
+          "evidence": {
+            "registry": "FakeRetriever",
+            "config": {
+              "max_results": 10,
+              "min_score": 0.0,
+              "use_fts": true,
+              "use_vector": true,
+              "include_metadata": true,
+              "date_filter": null,
+              "tags_filter": null,
+              "source_filter": null,
+              "fts_level": "media",
+              "enable_text_late_chunking": false,
+              "chunk_method": null,
+              "chunk_size": null,
+              "chunk_overlap": null,
+              "chunk_language": null,
+              "require_existing_index": false,
+              "hybrid_alpha": 0.7
+            },
+            "allowed_ids": null,
+            "namespace": "user_0_media_embeddings",
+            "filter_documents": "function"
+          },
           "media_db_path": null,
           "notes_db_path": null,
           "character_db_path": null,
