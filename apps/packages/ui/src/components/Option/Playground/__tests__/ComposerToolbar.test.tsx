@@ -378,6 +378,12 @@ describe("calm composer", () => {
   // 400% zoom) the toolbar row collapses behind one "Composer options" button
   // first; the input and Send stay. The layout is measured in
   // e2e/smoke/composer-calm.spec.ts.
+  it("shows Improve just before Send", () => {
+    render(<ComposerToolbar {...createProps({ improveAction: <button type="button">Improve</button> })} />);
+    const slot = screen.getByRole("button", { name: "Improve" }).closest('[data-testid="composer-improve-action"]');
+    expect(slot?.nextElementSibling).toHaveAttribute("data-testid", "composer-inline-send-control");
+  });
+
   it("shows the token meter beside the model picker", () => {
     render(<ComposerToolbar {...createProps({ tokenMeter: <button type="button">Token meter</button> })} />);
     const meter = screen.getByRole("button", { name: "Token meter" });

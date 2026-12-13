@@ -6008,7 +6008,7 @@ export const PlaygroundForm = ({
       promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
       sending={isSending}
       surfaceOpen
-      showLabel
+      iconButton
       narrow={isMobileViewport}
       onSelectModel={() =>
         openModelSelector({
@@ -6017,6 +6017,10 @@ export const PlaygroundForm = ({
       }
       onReturnFocus={textAreaFocus}
     />
+  );
+  // Beside Send while the draft has text; hidden, not unmounted, so its recipe Undo survives.
+  const improveAction = (
+    <span hidden={!form.values.message.trim()} className="shrink-0">{promptAssistAction}</span>
   );
 
   const startupTemplatePromptResolution = startupTemplatePreview
@@ -7201,7 +7205,7 @@ export const PlaygroundForm = ({
                                 optionsLoading={composerOptionsLoading}
                                 optionsUnavailable={composerOptionsUnavailable}
                                 onToggleOptions={() => setComposerOptionsExpanded(!composerOptionsExpanded)}
-                                promptAssistAction={promptAssistAction}
+                                improveAction={improveAction}
                                 modeLauncherButton={modeLauncherButton}
                                 compareControl={compareControl}
                                 openUIRequestButton={openUIRequestButton}

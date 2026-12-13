@@ -59,6 +59,8 @@ export type ComposerToolbarProps = {
   ) => boolean | Promise<boolean>;
   onToggleOptions: () => void;
   promptAssistAction?: React.ReactNode;
+  /** Improve, just before Send in the bottom bar. */
+  improveAction?: React.ReactNode;
   sendControlPlacement?: "toolbar" | "external";
   modeLauncherButton?: React.ReactNode;
   compareControl?: React.ReactNode;
@@ -168,6 +170,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     toolsButton,
     voiceChatButton,
     promptAssistAction,
+    improveAction,
     modelUsageBadge,
     tokenMeter,
     selectedModel,
@@ -967,6 +970,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                   )}
             </span>
           )}
+          {improveAction ? (
+            <div data-testid="composer-improve-action" className="flex shrink-0 items-center">
+              {improveAction}
+            </div>
+          ) : null}
           <div
             data-testid="composer-inline-send-control"
             className="flex shrink-0 items-center gap-2"

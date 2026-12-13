@@ -34,6 +34,8 @@ export type PromptAssistMenuProps = {
   showLabel?: boolean
   /** Names the trigger in place of "Improve prompt". */
   label?: string
+  /** Compact icon sized with the composer's icon-button token (/chat, beside Send). */
+  iconButton?: boolean
   placement?: "top" | "bottom"
 }
 
@@ -71,6 +73,7 @@ export function PromptAssistMenu({
   compact = false,
   showLabel = false,
   label,
+  iconButton = false,
   placement = "bottom"
 }: PromptAssistMenuProps) {
   const { t } = useTranslation(["common"])
@@ -305,6 +308,8 @@ export function PromptAssistMenu({
         className={
           compact && showLabel
             ? `${COMPOSER_TOOLBAR_TOKENS.textControl} bg-transparent text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
+            : compact && iconButton
+            ? `${COMPOSER_TOOLBAR_TOKENS.iconButton} border border-transparent bg-transparent text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
             : compact
             ? // A ghost icon beside Send (CC-07): 44px for touch, 32px on wider screens.
               `inline-flex h-11 w-11 min-h-[44px] min-w-[44px] ${COMPOSER_TOOLBAR_TOKENS.iconControl} items-center justify-center ${COMPOSER_TOOLBAR_TOKENS.radius} border border-transparent bg-transparent p-0 text-sm font-medium text-text-muted hover:bg-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-50`

@@ -11,6 +11,7 @@ import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-too
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
 import { CompareToggle } from "../CompareToggle"
 import { TokenProgressBar } from "../TokenProgressBar"
+import { PromptAssistMenu } from "@/components/Common/PromptAssist/PromptAssistMenu"
 import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
@@ -88,6 +89,14 @@ describe("composer toolbar size tokens", () => {
       screen.getByTestId("model-selector"),
       COMPOSER_TOOLBAR_TOKENS.textControl
     )
+  })
+
+  it("sizes Improve beside Send with the icon-button token", () => {
+    render(
+      <PromptAssistMenu draft="Draft" capability="supported" modelSelection={null}
+        onImproveNow={vi.fn()} onReviewChanges={vi.fn()} compact iconButton />
+    )
+    expectTokens(screen.getByRole("button", { name: "Improve prompt" }), COMPOSER_TOOLBAR_TOKENS.iconButton)
   })
 
   it("sizes the token meter with the text-control token", () => {
