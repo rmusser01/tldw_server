@@ -1,5 +1,5 @@
 ---
-id: TASK-15996
+id: TASK-16381
 title: Use the Notes navigation menu with the Chat sidebar disabled
 status: Done
 labels:
@@ -29,6 +29,7 @@ Honor the first S6 layout slice from #3132 when the persistent Chat sidebar feat
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Use the existing responsive navigation drawer and route behavior. Plan: reproduce the legacy history drawer appearing on Notes, reuse the route-aware menu there, and verify the drawer, Chat history, and Quick Chat paths.
 Regression tests identified the legacy drawer in both shells. All 95 shared UI and 61 WebUI shell tests passed, including continued legacy Chat and Quick Chat support. Chromium verified the Notes menu, no Chat history or New Chat controls, no horizontal overflow, and drawer dismissal on navigation at 320 and 1440 pixels. A separate real-browser Chat route check timed out during the Next.js cold compile. WebUI typecheck and extension compile passed. Shared UI typecheck matched 12 dev diagnostics. Scoped lint and pre-commit passed with existing test lint warnings, and Bandit found no Python in the modified UI scope.
+Rebased #4201 onto 4fc7b4b34d. Renumbered from TASK-15996 because dev uses that ID for another task. New ID TASK-16381. Checked route normalization, drawer transitions and the Notes fallback in both shells. 94 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
