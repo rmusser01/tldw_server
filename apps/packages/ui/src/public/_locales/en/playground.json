@@ -5411,5 +5411,8 @@
   },
   "cost_costLabel": {
     "message": "Cost"
+  },
+  "composer_tools_advancedSettings": {
+    "message": "Advanced model settings"
   }
 }

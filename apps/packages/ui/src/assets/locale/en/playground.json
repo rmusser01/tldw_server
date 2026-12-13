@@ -843,7 +843,8 @@
       "styleModelDefault": "Model default · temperature {{temperature}} · top-p {{topP}}",
       "styleCustom": "Custom: temperature {{temperature}} · top-p {{topP}}",
       "styleCharacterDefault": "Character default",
-      "savedRoleplayBlocked": "A saved role-play chat can't send this. Start a new chat to use it."
+      "savedRoleplayBlocked": "A saved role-play chat can't send this. Start a new chat to use it.",
+      "advancedSettings": "Advanced model settings"
     }
   },
   "tour": {

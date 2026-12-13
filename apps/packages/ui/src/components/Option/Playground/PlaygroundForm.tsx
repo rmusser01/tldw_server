@@ -7312,7 +7312,7 @@ export const PlaygroundForm = ({
                               fieldKey: "mdl",
                               value: selectedModel || "—",
                               active: Boolean(selectedModel),
-                              onClick: handleOpenModelSettings,
+                              onClick: openModelApiSelector,
                               "aria-label": selectedModel
                                 ? `Change model (current: ${selectedModel})`
                                 : "Pick a model",
@@ -7700,6 +7700,7 @@ export const PlaygroundForm = ({
               settingsScope={modelSettingsScopeOverride}
               onOpenInstructions={openInstructionsFromChatSettings}
               isOCREnabled={useOCR}
+              title={toText(t("playground:composer.tools.advancedSettings", "Advanced model settings"))}
             />
           </React.Suspense>
         )}
