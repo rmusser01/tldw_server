@@ -301,7 +301,7 @@ export interface NotesEditorPaneProps {
   exportSelected: (format: SingleNoteExportFormat) => void
   saveNote: () => Promise<boolean>
   retrySave: () => Promise<boolean>
-  keepMyVersion: () => Promise<boolean>
+  keepMyVersion: (comparedVersion?: number) => Promise<boolean>
   takeTheirVersion: () => Promise<boolean>
   copyMyText: () => Promise<boolean>
   loadLatestVersion: () => Promise<boolean>
@@ -2437,8 +2437,8 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         localContent={content}
         busy={Boolean(saveIssue?.busy)}
         onClose={() => setConflictDiffOpen(false)}
-        onKeepMine={() => {
-          void keepMyVersion()
+        onKeepMine={(comparedVersion) => {
+          void keepMyVersion(comparedVersion)
         }}
         onTakeTheirs={() => {
           void takeTheirVersion()

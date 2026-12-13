@@ -1670,6 +1670,7 @@
     "notesPrintPopupError": "Unable to open print view. Please allow pop-ups and try again.",
     "notesPrintOpened": "Opened print view. Use Save as PDF in your browser to export PDF.",
     "graphViewMode": "Graph view",
+    "graphControls": "Graph controls",
     "graphCanvas": "Canvas",
     "graphRelationships": "Relationships",
     "graphSearchLoaded": "Search loaded nodes",

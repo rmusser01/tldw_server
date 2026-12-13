@@ -641,7 +641,7 @@ export const NotesDockPanel: React.FC = () => {
     }
   }, [message, t])
 
-  const saveNote = async (note: NotesDockNote) => {
+  const saveNote = async (note: NotesDockNote, expectedVersion = note.version) => {
     if (editorDisabled) return false
     const operation = captureDockOperation(note)
     if (!operation) return false
@@ -680,7 +680,7 @@ export const NotesDockPanel: React.FC = () => {
           headers: {
             ...ownedRequest.headers,
             "Content-Type": "application/json",
-            ...(note.version ? { "expected-version": String(note.version) } : {})
+            ...(expectedVersion ? { "expected-version": String(expectedVersion) } : {})
           },
           body: payload
         })
@@ -884,20 +884,6 @@ export const NotesDockPanel: React.FC = () => {
       const snapshot = await operation.ready
       return await fetchNoteDetailSummary(note.id, dockRequestOptions(snapshot))
     } finally { operation.release() }
-  }
-
-  // Save the dock's text over the server copy it was compared with.
-  const keepMyDockVersion = async (note: NotesDockNote) => {
-    try {
-      const server = await fetchDockServerNote(note)
-      const live = () => useNotesDockStore.getState().notes.find((row) => row.localId === note.localId)
-      if (live() !== note) return
-      updateNote(note.localId, { version: server.version ?? null })
-      const row = live()
-      if (row) await saveNote(row)
-    } catch {
-      message.error(t("option:notesDock.saveError", "Failed to save note"))
-    }
   }
 
   const takeTheirDockVersion = async (note: NotesDockNote) => {
@@ -1440,7 +1426,7 @@ export const NotesDockPanel: React.FC = () => {
                 localContent={activeNote.content}
                 busy={savingNoteId === activeNote.localId}
                 onClose={() => setCompareOpen(false)}
-                onKeepMine={() => void keepMyDockVersion(activeNote)}
+                onKeepMine={(comparedVersion) => void saveNote(activeNote, comparedVersion)}
                 onTakeTheirs={() => void takeTheirDockVersion(activeNote)}
                 loadServerNote={() => fetchDockServerNote(activeNote)}
               />

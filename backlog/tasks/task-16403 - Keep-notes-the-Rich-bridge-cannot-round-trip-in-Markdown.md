@@ -41,6 +41,7 @@ ADR check: enforces ADR-031 and ADR-142 consequence 4; no ADR change. Fixing the
   - New unit cases: text under a heading, each NOTE_TEMPLATES entry, and a fence with a trailing space. They were red before the fix.
   - Live: a `## Evidence\n- first point` note opens in Rich with no toast (`ux-audit/notes-round2/out/p08c.json`). The table note still stays in Markdown (e2e R2-WRI-01).
 Renumbered from TASK-16185 on 2026-12-13: a task on dev took that id first. Commits made before then cite TASK-16185.
+Review on df9a6eda59 reproduced five losses with tab or four-space indentation. Preserve meaningful leading whitespace and refuse Rich conversion for indented code. All 502 changed UI cases passed, including the added round-trip checks.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

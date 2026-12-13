@@ -1799,11 +1799,12 @@ export const wysiwygHtmlToMarkdown = (html: string): string => {
 /**
  * A Rich edit re-serializes the whole note through wysiwygHtmlToMarkdown, so it is
  * only lossless (ADR-031) when that round trip reproduces the Markdown. Tables, code
- * fences and hard line breaks don't survive it yet. Outer whitespace and harmless
+ * fences and hard line breaks don't survive it yet. Outer blank lines and harmless
  * spacing (see withoutHarmlessRichSpacing) are ignored.
  */
 export const richEditKeepsMarkdown = (markdown: string): boolean => {
-  const source = String(markdown || '').replace(/\r\n/g, '\n').trim()
+  // Indentation on the first content line can mark a code block.
+  const source = String(markdown || '').replace(/\r\n/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd()
   const roundTrip = wysiwygHtmlToMarkdown(markdownToWysiwygHtml(source))
   return withoutHarmlessRichSpacing(roundTrip) === withoutHarmlessRichSpacing(source)
 }

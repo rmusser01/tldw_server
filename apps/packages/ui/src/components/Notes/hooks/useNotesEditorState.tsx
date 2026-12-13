@@ -2016,7 +2016,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           const replayingUpdate = pendingUpdate?.authority === requestEpoch && pendingUpdate.selection === requestNoteEpoch &&
             pendingUpdate.request.path === noteResourcePath(noteId) && pendingUpdate.request.method === 'PUT'
           let expectedVersion = baseVersion
-          if (expectedVersion == null || (trigger === 'keep-mine' && !replayingUpdate)) {
+          if (expectedVersion == null || (trigger === 'keep-mine' && expectedVersionOverride == null && !replayingUpdate)) {
             const latest = await request({
               path: noteResourcePath(noteId),
               method: 'GET'
@@ -3260,11 +3260,11 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     return copied
   }, [message, t])
 
-  /** Explicit overwrite: save over the server's latest version, never a stale one. */
-  const keepMyVersion = React.useCallback(async (): Promise<boolean> => {
+  /** The comparison authorizes only the version shown. The direct banner action has no comparison. */
+  const keepMyVersion = React.useCallback(async (expectedVersion?: number): Promise<boolean> => {
     if (selectedIdRef.current == null || !saveNoteRef.current) return false
     clearAutosaveTimeout()
-    return saveNoteRef.current({ showSuccessMessage: true, trigger: 'keep-mine' })
+    return saveNoteRef.current({ showSuccessMessage: true, trigger: 'keep-mine', expectedVersion })
   }, [clearAutosaveTimeout])
 
 

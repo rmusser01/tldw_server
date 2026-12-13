@@ -6170,6 +6170,9 @@
   "notesSearch_graphViewMode": {
     "message": "Graph view"
   },
+  "notesSearch_graphControls": {
+    "message": "Graph controls"
+  },
   "notesSearch_graphCanvas": {
     "message": "Canvas"
   },

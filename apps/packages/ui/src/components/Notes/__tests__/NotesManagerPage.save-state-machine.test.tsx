@@ -476,6 +476,25 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     expect(screen.queryByTestId("notes-save-issue")).not.toBeInTheDocument()
   })
 
+  it("does not overwrite a server edit newer than the compared version", async () => {
+    renderPage()
+    await openSavedNote()
+    server.note = { ...server.note, content: "Compared draft", version: 2 }
+    type("Local draft")
+    fireEvent.click(screen.getByTestId("notes-save-button"))
+    fireEvent.click(await screen.findByTestId("notes-conflict-compare"))
+    const dialog = await screen.findByTestId("notes-conflict-diff-modal")
+    expect(await within(dialog).findByText("Compared draft")).toBeInTheDocument()
+    server.note = { ...server.note, content: "Unseen edit", version: 3 }
+
+    fireEvent.click(screen.getByTestId("notes-conflict-diff-keep-mine"))
+    await waitFor(() => expect(requestsTo("PUT", "/api/v1/notes/11")).toHaveLength(2))
+    expect(server.note.content).toBe("Unseen edit")
+    expect(requestsTo("PUT", "/api/v1/notes/11")[1].headers?.["expected-version"]).toBe("2")
+    await waitFor(() => expect(screen.getByTestId("notes-save-status")).toHaveAttribute("data-state", "conflict"))
+    expect(screen.getByPlaceholderText(EDITOR_PLACEHOLDER)).toHaveValue("Local draft")
+  })
+
   it("lets the user take their version after a conflict, copying the local text first", async () => {
     renderPage()
     await openSavedNote()

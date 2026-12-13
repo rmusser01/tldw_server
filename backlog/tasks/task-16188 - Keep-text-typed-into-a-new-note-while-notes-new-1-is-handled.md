@@ -44,6 +44,7 @@ ADR check: none affected (ADR-142 consequence 2 zero-click capture is restored r
 - Live: `out/p09c.json` after the change keeps "Trace typing one two three four five six" in the editor. The e2e passed 3 of 3 with `--repeat-each=3`.
 - Found while verifying: a note with a title and an empty body is rejected by the server, and the UI shows the raw "String should have at least 1 character" message (R2-WRI-11, backlog).
 - Neighbouring tests: CommandPalette.xp06 and option-notes-route-identity each have one failure that exists on origin/dev unchanged by this branch (stale command order; a source-string assertion that predates ADR-142's view props).
+Verified the delayed draft focus and dirty-editor handling in the changed UI suite. Added the editor and title refs to the effect dependencies.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

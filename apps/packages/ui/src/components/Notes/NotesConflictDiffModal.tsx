@@ -11,7 +11,7 @@ export interface NotesConflictDiffModalProps {
   localContent: string
   busy?: boolean
   onClose: () => void
-  onKeepMine: () => void
+  onKeepMine: (comparedVersion: number) => void
   onTakeTheirs: () => void
   /** The Notes Dock reads the server copy under its own account scope. */
   loadServerNote?: (noteId: string | number) => Promise<NoteDetailSummary>
@@ -78,7 +78,8 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
   loadServerNoteRef.current = loadServerNote
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [remoteNote, setRemoteNote] = React.useState<{
+  const [comparison, setRemoteNote] = React.useState<{
+    noteId: string | number
     title: string
     content: string
     version?: number | null
@@ -95,6 +96,7 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
       .then((res) => {
         if (!active) return
         setRemoteNote({
+          noteId,
           title: String(res?.title || ''),
           content: String(res?.content || ''),
           version: typeof res?.version === 'number' ? res.version : null,
@@ -118,6 +120,9 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
     }
   }, [open, noteId])
 
+  const remoteNote = open && comparison?.noteId === noteId ? comparison : null
+  const version = remoteNote?.version
+  const comparedVersion = typeof version === 'number' && Number.isSafeInteger(version) && version > 0 ? version : null
   const diffLines = React.useMemo(
     () => buildSideBySideLines(localContent, remoteNote?.content ?? ''),
     [localContent, remoteNote?.content]
@@ -158,11 +163,12 @@ export const NotesConflictDiffModal: React.FC<NotesConflictDiffModalProps> = ({
           danger
           type="primary"
           onClick={() => {
+            if (comparedVersion == null) return
             onClose()
-            onKeepMine()
+            onKeepMine(comparedVersion)
           }}
           loading={busy}
-          disabled={remoteNote == null}
+          disabled={comparedVersion == null}
           data-testid="notes-conflict-diff-keep-mine"
         >
           {t('option:notesSearch.keepMyVersion', { defaultValue: 'Keep my version' })}

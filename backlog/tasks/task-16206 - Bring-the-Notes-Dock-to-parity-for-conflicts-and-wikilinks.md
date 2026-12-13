@@ -47,6 +47,7 @@ ADR check: none expected.
 | Field placeholders | "Note title...", "Keywords (comma-separated)" | "Title", "Tags, separated by commas" |
 | `[[Design note 56` | 0 suggestions | 1 suggestion, inserted as `[[Design note 561: summary memory signal]]` |
 | Real 409 on Update | toast "Note was modified elsewhere. Reload and try again." | in-place alert with Compare versions; Keep my version saved the dock text |
+PR #4728 comparison dialogs now authorize only the displayed server version, including in the Dock. Three regressions proved that later edits could be overwritten or a missing revision accepted. All passed in the 502-case UI run.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

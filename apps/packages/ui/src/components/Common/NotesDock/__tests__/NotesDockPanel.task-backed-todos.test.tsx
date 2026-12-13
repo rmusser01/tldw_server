@@ -379,6 +379,29 @@ describe("NotesDockPanel task-backed todos", () => {
     await waitFor(() => expect(screen.queryByRole("alert", { name: "Note save status" })).not.toBeInTheDocument())
   })
 
+  it("does not overwrite a dock edit newer than the compared version", async () => {
+    const dialog = await openDockConflictComparison()
+    // The comparison showed v3. Another device saves v4 before the click.
+    const previous = mockBgRequest.getMockImplementation()!
+    let server = { id: 101, title: "Dock task note", content: "Unseen edit", version: 4 }
+    mockBgRequest.mockImplementation(async (request: BgRequestInit) => {
+      if (request.path !== "/api/v1/notes/101") return previous(request)
+      if (request.method === "PUT") {
+        if (request.headers?.["expected-version"] !== String(server.version)) {
+          throw Object.assign(new Error("version mismatch"), { status: 409 })
+        }
+        server = { ...server, content: String((request.body as { content: string }).content), version: 5 }
+      }
+      return server
+    })
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep my version" }))
+    await waitFor(() => expect(mockBgRequest.mock.calls.filter(([req]) => req.method === "PUT")).toHaveLength(2))
+    expect(server.content).toBe("Unseen edit")
+    expect(dockContentEditor()).toHaveValue("- [ ] Draft PRD\nlocal note")
+    expect(screen.getByRole("alert", { name: "Note save status" })).toBeInTheDocument()
+  })
+
   it("takes the server's version from the dock conflict comparison (R2-XS-02)", async () => {
     const dialog = await openDockConflictComparison()
 

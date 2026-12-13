@@ -3361,7 +3361,16 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     void startNewNote()
       .catch(() => false)
       .then((started) => onNewNoteRequestHandled?.(started))
-  }, [ed.isDirty, ed.selectedId, newNoteRequestKey, notesGraphAuthorityScope, onNewNoteRequestHandled, startNewNote])
+  }, [
+    ed.contentTextareaRef,
+    ed.isDirty,
+    ed.selectedId,
+    ed.titleInputRef,
+    newNoteRequestKey,
+    notesGraphAuthorityScope,
+    onNewNoteRequestHandled,
+    startNewNote
+  ])
 
   React.useEffect(() => {
     if (!isMobileViewport && !wasMobileViewportRef.current) {

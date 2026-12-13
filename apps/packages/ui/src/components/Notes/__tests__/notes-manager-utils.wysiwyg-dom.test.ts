@@ -507,6 +507,17 @@ describe("richEditKeepsMarkdown (ADR-031 lossless guard)", () => {
     }
   )
 
+  it.each(["    print(1)", "\tprint(1)", "\n    print(1)\n", " \tprint(1)", " \r\n    print(1)\r\n"])(
+    "keeps indented code in Markdown when Rich drops the indent for %j",
+    (source) => {
+      expect(richEditKeepsMarkdown(source)).toBe(false)
+    }
+  )
+
+  it("allows blank lines before ordinary Markdown", () => {
+    expect(richEditKeepsMarkdown(" \r\n\nHello\n")).toBe(true)
+  })
+
   it("rejects a table, whose rows a Rich edit would split apart", () => {
     expect(richEditKeepsMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |")).toBe(false)
   })

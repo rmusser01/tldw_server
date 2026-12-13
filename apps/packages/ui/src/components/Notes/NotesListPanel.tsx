@@ -595,6 +595,16 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             ))}
           </div>
         </div>
+      ) : !isOnline && !demoEnabled && typeof navigator !== 'undefined' && navigator.onLine === false ? (
+        // Loading the connection banner's chunk offline would unmount the cached graph.
+        <div role="status" className="space-y-2 px-4 py-3 text-sm text-text">
+          <p>{t('option:notesEmpty.connectTitle', 'Connect to use Notes')}</p>
+          {onRetry && (
+            <button type="button" className="min-h-11 underline" onClick={onRetry}>
+              {t('option:buttonRetry', 'Retry')}
+            </button>
+          )}
+        </div>
       ) : !isOnline ? (
         demoEnabled ? (
           renderEmptyStateSurface('demo')

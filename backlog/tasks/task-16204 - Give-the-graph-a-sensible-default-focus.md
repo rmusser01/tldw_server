@@ -22,7 +22,7 @@ ADR check: none expected.
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Graph opens on the most-linked neighbourhood, not a single node
-- [ ] #2 The graph toolbar fits one row at 1024 px (not met: 4 → 3 rows at 1024 and 3 → 2 at 1440; see notes)
+- [x] #2 The graph toolbar fits one row at 1024 px
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -40,12 +40,14 @@ ADR check: none expected.
 - Bandit on the 3 touched Python files: 0 issues.
 - Live (`p25-before` → `p25-after`; `p25b` in the dark theme): Graph with no note open went from 1 node / 0 links to 28 nodes / 39 links.
 - Seen, not changed: the Tag select clips "All tags" at its bottom edge (already present before this change).
+PR #4728 review supersedes the earlier toolbar limitation. The 1024px regression measured 232px before the change and now passes the single-row maximum of 64px, with controls accessible by keyboard and Escape returning focus. Chrome passed all four graph journeys including 320px and 720px layouts, 200% zoom, exact error codes, offline canvas and three-tab navigation. Offline list fallback avoids fetching an unavailable chunk. Seven NotesListPanel cases passed in isolation. Graph hub ownership and worker checkout cases passed on PostgreSQL. Regenerated and checked the OpenAPI artifacts. No new ADR needed under ADR-142.
+Verified all 46 semantic endpoint, hub checkout, graph status and graph edge tests together. The semantic test client now supplies its existing owner to the request-user dependency so the router admission check runs. Ruff clean. Bandit added only test assertions.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The Graph opens on the most-linked note instead of an isolated recent one, and its filters sit behind one counted button, so the toolbar loses a row at both measured widths. One row at 1024 px was not reached; the notes give the arithmetic.
+Graph opens around the most-linked note. At 1024px the toolbar keeps navigation, search and views in a single row. Graph controls reveals the remaining actions. Cached graph access survives a lost connection.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

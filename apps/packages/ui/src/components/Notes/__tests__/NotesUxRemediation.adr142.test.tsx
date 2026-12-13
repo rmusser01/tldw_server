@@ -130,6 +130,23 @@ describe("ADR-142 Notes UX Remediation", () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it("cannot overwrite without a compared version number", async () => {
+    mockBgRequest.mockResolvedValue({ id: "n-409", title: "Remote", content: "Unversioned" })
+    render(
+      <NotesConflictDiffModal
+        open
+        noteId="n-409"
+        localTitle="Local"
+        localContent="Unsaved"
+        onClose={vi.fn()}
+        onKeepMine={vi.fn()}
+        onTakeTheirs={vi.fn()}
+      />
+    )
+    expect(await screen.findByText("Unversioned")).toBeInTheDocument()
+    expect(screen.getByTestId("notes-conflict-diff-keep-mine")).toBeDisabled()
+  })
+
   it("lines up the versions after an inserted line instead of flagging every later line (R2-SAF-03)", async () => {
     mockBgRequest.mockResolvedValue({ id: "n-409", title: "Same", content: "New first line\nA\nB\nC", version: 5 })
     render(

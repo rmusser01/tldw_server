@@ -2,7 +2,7 @@ import asyncio
 import uuid as _uuid_mod
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -216,6 +216,24 @@ _enforce_graph_request_rate_limit._tldw_rate_limit_resources = (
 )
 
 
+_GraphRead = TypeVar("_GraphRead")
+
+
+async def _read_graph_off_loop(read: Callable[[], _GraphRead], db: CharactersRAGDB) -> _GraphRead:
+    """Run a blocking graph read while preserving request-owned connection state."""
+
+    def run() -> _GraphRead:
+        try:
+            return read()
+        finally:
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a completed read
+                logger.warning("Notes graph worker database release failed")
+
+    return await run_in_threadpool(run)
+
+
 async def _generate_graph_off_loop(
     service: NoteGraphService,
     req: NoteGraphRequest,
@@ -223,16 +241,7 @@ async def _generate_graph_off_loop(
 ) -> NoteGraphResponse:
     """Build the graph on a worker thread so its database reads do not block the event loop (W7-2)."""
 
-    def build() -> NoteGraphResponse:
-        try:
-            return service.generate_graph(req)
-        finally:
-            try:
-                _release_worker_checkout(db)
-            except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
-                logger.warning("Notes graph worker database release failed")
-
-    return await run_in_threadpool(build)
+    return await _read_graph_off_loop(lambda: service.generate_graph(req), db)
 
 
 def _release_worker_checkout(db: CharactersRAGDB) -> None:
@@ -710,7 +719,7 @@ async def get_graph_hub_note(
             db=db,
             cache=_GRAPH_CACHE,
         )
-        return {"note_id": service.most_linked_note_id()}
+        return {"note_id": await _read_graph_off_loop(service.most_linked_note_id, db)}
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.
