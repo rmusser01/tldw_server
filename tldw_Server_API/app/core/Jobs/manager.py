@@ -8327,8 +8327,8 @@ class JobManager:
         completion_token: str | None = None,
         expected_uuid: str | None = None,
         enforce: bool | None = None,
-        require_live_lease: bool = False,
         successor: AudioStageSuccessor | None = None,
+        require_live_lease: bool = False,
     ) -> bool:
         # Strong exactly-once finalize (optional): require a completion_token when enabled
         if (
