@@ -6,12 +6,10 @@ import math
 import os
 import signal
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from time import monotonic
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chatbooks.chatbook_models import ImportStatus
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -71,79 +69,52 @@ def _build_chacha_db_for_user(user_id: str) -> CharactersRAGDB:
         raise
 
 
-async def _run_foreign_import(
+async def _run_hydration(
     svc: ChatbookService, payload: dict, job: dict, jm: JobManager,
-    worker_id: str, lease_id: str, chatbooks_job_id: str | None,
-    action: str, start_renewal, lease_budget: _LeaseBudget,
+    worker_id: str, lease_id: str, start_renewal, lease_budget: _LeaseBudget,
 ) -> None:
     from tldw_Server_API.app.core.Chatbooks.services.jobs_worker import (
-        _handle_import,
         _handle_openwebui_attachment_hydration,
-        _OpenWebUIImportFinalization,
     )
 
     _renew_task = None
     result, failure = None, None
-    finalization = _OpenWebUIImportFinalization() if action == "import" else None
-    terminal_ack = False
-    publish_import_result = True
     try:
         current = jm.get_job(int(job["id"])) or {}
         if str(current.get("status") or "").lower() != "processing":
             return
-        ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
-        if not current.get("cancel_requested_at") and not (ij and ij.status == ImportStatus.CANCELLED):
+        if not current.get("cancel_requested_at"):
             _renew_task = await start_renewal(int(job["id"]))
             try:
-                if action == "import":
-                    result = await _handle_import(svc, payload, chatbooks_job_id, finalization=finalization)
-                else:
-                    result = await _handle_openwebui_attachment_hydration(svc, payload, job)
+                result = await _handle_openwebui_attachment_hydration(svc, payload, job)
             except Exception as exc:  # noqa: BLE001 -- Finalize one leased job; never swallow worker cancellation.
                 failure = exc
         if lease_budget.remaining() <= 0:
             return
         current = jm.get_job(int(job["id"])) or {}
-        # Public cancellation persists the linked import before its core cancel request.
-        ij = svc._get_import_job(chatbooks_job_id) if action == "import" else None
-        if current.get("cancel_requested_at") or (ij and ij.status == ImportStatus.CANCELLED):
-            publish_import_result = False
-            terminal_ack = jm.finalize_cancelled(
+        if current.get("cancel_requested_at"):
+            jm.finalize_cancelled(
                 int(job["id"]),
                 reason="cancel requested during processing",
                 expected_uuid=str(job["uuid"]),
                 worker_id=worker_id,
                 lease_id=str(lease_id),
             )
-            if terminal_ack and ij:
-                ij.status = ImportStatus.CANCELLED
-                ij.completed_at = datetime.now(timezone.utc)
-                svc._save_import_job(ij)
         elif str(current.get("status") or "").lower() != "processing":
             return
         elif failure is not None:
-            retryable = bool(getattr(failure, "retryable", True))
-            accepted = jm.fail_job(
+            jm.fail_job(
                 int(job["id"]),
                 error=str(failure),
-                retryable=retryable,
+                retryable=bool(getattr(failure, "retryable", True)),
                 backoff_seconds=getattr(failure, "backoff_seconds", 1) or 1,
                 worker_id=worker_id,
                 lease_id=str(lease_id),
                 completion_token=str(lease_id),
                 enforce=True,
             )
-            terminal_ack = accepted and not retryable
-            if accepted and retryable and finalization is not None:
-                # Jobs can exhaust retries or quarantine even on a retryable failure.
-                committed = jm.get_job(int(job["id"])) or {}
-                terminal_ack = (
-                    committed.get("status") in {"failed", "quarantined"}
-                    and committed.get("uuid") == job.get("uuid")
-                    and committed.get("completion_token") == str(lease_id)
-                )
         else:
-            terminal_ack = jm.complete_job(
+            jm.complete_job(
                 int(job["id"]),
                 result=result,
                 worker_id=worker_id,
@@ -152,14 +123,10 @@ async def _run_foreign_import(
                 enforce=True,
             )
     finally:
-        try:
-            if _renew_task is not None:
-                _renew_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await _renew_task
-        finally:
-            if terminal_ack and finalization is not None:
-                finalization.finish(publish=publish_import_result)
+        if _renew_task is not None:
+            _renew_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await _renew_task
 
 
 async def _acquire_chatbooks_job(jm: JobManager, *, lease_seconds: int, worker_id: str) -> dict[str, object] | None:
@@ -276,7 +243,6 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
 
             payload: dict = job.get("payload") or {}
             action = payload.get("action") or job.get("job_type")
-            chatbooks_job_id = payload.get("chatbooks_job_id")
 
             async def _start_renewal(
                 job_id: int, _lease_seconds=lease_seconds, _lease_id=lease_id,
@@ -318,11 +284,10 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                         await asyncio.sleep(min(delay, remaining / 2))
                 return asyncio.create_task(_loop())
 
-
-            source_format = str(payload.get("source_format") or "chatbook").strip().lower()
-            if action == "openwebui_attachment_hydration" or (action == "import" and source_format != "chatbook"):
-                await _run_foreign_import(
-                    svc, payload, job, jm, worker_id, lease_id, chatbooks_job_id, action, _start_renewal, lease_budget,
+            # Every import format needs the same durable result before Jobs acknowledgment.
+            if action == "openwebui_attachment_hydration":
+                await _run_hydration(
+                    svc, payload, job, jm, worker_id, lease_id, _start_renewal, lease_budget,
                 )
                 continue
             if action not in {"export", "import"}:

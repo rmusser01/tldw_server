@@ -31,8 +31,6 @@ import asyncio
 import contextlib
 import os
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -380,34 +378,8 @@ def _record_openwebui_import_result(service: ChatbookService, job_id: str, ok: b
     service._save_import_job(job)
 
 
-def _remove_openwebui_upload(path: Path) -> None:
-    try:
-        if path.is_file():
-            path.unlink(missing_ok=True)
-    except OSError as exc:
-        logger.debug("Chatbooks Jobs worker: failed to remove OpenWebUI upload ({})", type(exc).__name__)
-
-
-@dataclass
-class _OpenWebUIImportFinalization:
-    """Keep result publication and upload cleanup with the acknowledging worker."""
-
-    upload: Path | None = None
-    record_result: Callable[[], None] | None = None
-
-    def finish(self, *, publish: bool) -> None:
-        try:
-            if publish and self.record_result is not None:
-                self.record_result()
-        finally:
-            if self.upload is not None:
-                _remove_openwebui_upload(self.upload)
-
-
-async def _handle_import(
-    service: ChatbookService, payload: dict[str, Any], job_id: str, *,
-    finalization: _OpenWebUIImportFinalization | None = None,
-) -> dict[str, Any]:
+async def _handle_import(service: ChatbookService, payload: dict[str, Any], job_id: str) -> dict[str, Any]:
+    """Prepare one import result for publication by the current lease holder."""
     if not service._claim_import_job(job_id):
         existing = service._get_import_job(job_id)
         if existing and existing.status in {ImportStatus.COMPLETED, ImportStatus.FAILED, ImportStatus.CANCELLED}:
@@ -415,10 +387,7 @@ async def _handle_import(
         raise ChatbooksJobError("import job already claimed", retryable=True, backoff_seconds=5)
 
     def report_validation_failure(message: str) -> ChatbooksJobError:
-        if finalization is None:
-            _mark_import_job_failed(service, job_id, message)
-        else:
-            finalization.record_result = lambda: _mark_import_job_failed(service, job_id, message)
+        _mark_import_job_failed(service, job_id, message)
         return ChatbooksJobError(message, retryable=False)
 
     raw_content_selections = queued_import_content_selections(payload)
@@ -440,8 +409,6 @@ async def _handle_import(
         resolved_file_path = str(resolved_path or "").strip()
         if not resolved_file_path:
             raise report_validation_failure("Invalid or potentially malicious import file")
-        if finalization is not None:
-            finalization.upload = resolved_path
         try:
             if is_database:
                 ok, msg, result = await asyncio.to_thread(
@@ -458,27 +425,17 @@ async def _handle_import(
                     conflict_resolution,
                     bool(payload.get("prefix_imported", False)),
                 )
-        except Exception:
-            if finalization is not None:
-                finalization.record_result = lambda: _mark_import_job_failed(
-                    service, job_id, "Import failed before producing a result"
-                )
-            raise
         finally:
-            if finalization is None:
-                try:
-                    if resolved_path.is_file():
-                        remove_read_archive(service, resolved_path)
-                except OSError as cleanup_err:
-                    logger.debug(
-                        "Chatbooks Jobs worker: failed to remove OpenWebUI upload ({})",
-                        type(cleanup_err).__name__,
-                    )
+            try:
+                if resolved_path.is_file():
+                    remove_read_archive(service, resolved_path)
+            except OSError as cleanup_err:
+                logger.debug(
+                    "Chatbooks Jobs worker: failed to remove OpenWebUI upload ({})",
+                    type(cleanup_err).__name__,
+                )
 
-        if finalization is None:
-            _record_openwebui_import_result(service, job_id, ok, msg, result)
-        else:
-            finalization.record_result = lambda: _record_openwebui_import_result(service, job_id, ok, msg, result)
+        _record_openwebui_import_result(service, job_id, ok, msg, result)
         if ok:
             key = "openwebui_db_result" if is_database else "openwebui_result"
             return {key: result or {}}
