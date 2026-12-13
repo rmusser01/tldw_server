@@ -95,6 +95,21 @@ def upload(client, data=None, *, payload=None, mime="image/png"):
     return client.post("/api/v1/media/add", data=form, files={"files": ("picture.png", payload or image_bytes(), mime)})
 
 
+def test_storage_quota_refusal_prevents_image_publication(upload_client, upload_db, storage, monkeypatch):
+    """A retained image must pass storage admission before it becomes readable."""
+    from tldw_Server_API.app.services import storage_quota_service
+
+    async def refuse(user_id: int, size: int, *, raise_on_exceed: bool):
+        assert (user_id, size, raise_on_exceed) == (321, len(image_bytes()), False)
+        return False, {"current_usage_mb": 1, "new_size_mb": 1, "quota_mb": 1, "available_mb": 0}
+
+    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=refuse))
+    response = upload(upload_client)
+    assert response.status_code == 413, response.text
+    assert not storage.objects
+    assert upload_db.execute_query("SELECT count(*) AS n FROM Media WHERE deleted = 0").fetchone()["n"] == 0
+
+
 def test_original_file_reference_is_an_explicit_integer_field():
     field = MediaItemProcessResult.model_fields["original_file_id"]
     assert field.annotation == int | None
