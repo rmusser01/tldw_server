@@ -30,6 +30,7 @@ ADR required: no. Use the existing shared typography tokens in composer primitiv
 The Chromium typography regression failed before the migration because desktop Send stayed at 13 px while the test changed the body token to 16 px.
 Verification on dev at 4d4f8ecc0b passed all 559 composer unit tests, five preview and mobile Chromium tests, a 312 px palette overflow check, WebUI typecheck, and scoped ESLint. Bandit found no Python in the changed scope. The shared UI typecheck reproduced the six baseline test diagnostics.
 Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
+Rechecked the typography token changes and desktop/compact browser assertions on the #3994 rebase. The earlier Chromium results are recorded above. Reran all 569 composer unit tests and 283 changed-suite tests with a single React instance. Scoped UI ESLint passed. No Python changes or new design rules. The initial Vitest run loaded a second React in the virtualizer and failed 11 cases before dependency deduplication.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -40,10 +41,10 @@ Shared composer controls use the existing body, caption and uppercase label toke
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
