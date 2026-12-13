@@ -183,12 +183,16 @@ const notePath = (noteId: string): NotePath => `/api/v1/notes/${encodeURICompone
 const fetchNote = (noteId: string, ownedRequest: NotesOwnedRequestOptions) =>
   bgRequest<unknown>({ ...ownedRequest, path: notePath(noteId), method: 'GET' })
 
-/** Replace a note's tags, guarded by its version (the server returns 409 on mismatch). */
-const patchNoteTags = (noteId: string, expectedVersion: number, tags: string[], ownedRequest: NotesOwnedRequestOptions) =>
+/**
+ * Replace a note's tags, guarded by its version (the server returns 409 on mismatch).
+ * PUT, not PATCH: owner-checked requests may only PUT a note, and only the PUT
+ * route checks the expected user.
+ */
+const putNoteTags = (noteId: string, expectedVersion: number, tags: string[], ownedRequest: NotesOwnedRequestOptions) =>
   bgRequest<unknown>({
     ...ownedRequest,
-    path: `${notePath(noteId)}?expected_version=${expectedVersion}`,
-    method: 'PATCH',
+    path: notePath(noteId),
+    method: 'PUT',
     headers: {
       ...ownedRequest.headers,
       'Content-Type': 'application/json',
@@ -1928,7 +1932,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
               skipped.push(snapshot.label)
               continue
             }
-            await patchNoteTags(snapshot.noteId, snapshot.appliedVersion, snapshot.previousTags, ownedRequest)
+            await putNoteTags(snapshot.noteId, snapshot.appliedVersion, snapshot.previousTags, ownedRequest)
             operation.requireCurrent()
             restoredIds.push(snapshot.noteId)
           } catch (error) {
@@ -2013,7 +2017,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
             alreadyTagged.push(label)
             continue
           }
-          const updated = await patchNoteTags(noteId, version, nextTags, ownedRequest)
+          const updated = await putNoteTags(noteId, version, nextTags, ownedRequest)
           operation.requireCurrent()
           snapshots.push({
             noteId,

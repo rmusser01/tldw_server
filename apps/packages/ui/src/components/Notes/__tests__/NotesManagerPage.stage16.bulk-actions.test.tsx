@@ -258,7 +258,7 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
       if (path.includes("/api/v1/notes/") && method === "DELETE") {
         return {}
       }
-      if (path.includes("/api/v1/notes/") && method === "PATCH") {
+      if (path.includes("/api/v1/notes/") && method === "PUT") {
         return {}
       }
       if (path.startsWith("/api/v1/notes/") && method === "GET") {
@@ -328,14 +328,14 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
     await waitFor(() => {
       const patchCalls = mockBgRequest.mock.calls.filter(
         ([request]) =>
-          String(request?.method || "").toUpperCase() === "PATCH" &&
+          String(request?.method || "").toUpperCase() === "PUT" &&
           String(request?.path || "").includes("/api/v1/notes/")
       )
       expect(patchCalls.length).toBe(1)
     })
 
     const patchCall = mockBgRequest.mock.calls.find(
-      ([request]) => String(request?.method || "").toUpperCase() === "PATCH"
+      ([request]) => String(request?.method || "").toUpperCase() === "PUT"
     )
     expect(patchCall?.[0]?.body?.keywords).toEqual(["research", "summary"])
     await waitFor(() => {
