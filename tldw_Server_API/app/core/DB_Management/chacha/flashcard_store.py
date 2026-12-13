@@ -18,7 +18,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError a
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
     FTSQueryTranslator,
     note_search_phrases,
+    postgres_note_search_tsquery,
     postgres_search_tsquery,
+    sqlite_fts_rejected,
     sqlite_note_search_match,
     uses_search_operators,
 )
@@ -1562,16 +1564,34 @@ class FlashcardStore:
             return f"{deck_alias}.workspace_id IS NULL", (), True
         return "", (), False
 
-    @staticmethod
-    def _flashcard_sqlite_match(q: str) -> str:
-        """Plain text by the search box rules; text with FTS operators (``front:word``, ``-word``) as FTS syntax."""
+    def _flashcard_search_query(self, q: str) -> str:
+        """The tsquery (PostgreSQL) or MATCH expression (SQLite) for search box text; "" when it has no words.
+
+        Plain text follows the search box rules. Text with FTS operators (``front:word``, ``-word``) is FTS
+        syntax; operator text the index rejects (``OR`` alone, an unclosed parenthesis) searches as plain text.
+        """
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            tsquery = postgres_search_tsquery(q)
+            if not (tsquery and uses_search_operators(q)):
+                return tsquery
+            try:
+                self._ctx.execute_query("SELECT to_tsquery('english', ?)", (tsquery,), read_only=True)
+            except CharactersRAGDBError:
+                return postgres_note_search_tsquery(q)
+            return tsquery
+        plain = sqlite_note_search_match(q) if note_search_phrases(q)[0] else ""  # no words: no query
         if not uses_search_operators(q):
-            return sqlite_note_search_match(q) if note_search_phrases(q)[0] else ""  # no words: no query
-        return FTSQueryTranslator.normalize_query(
-            q,
-            'sqlite',
-            sqlite_column_aliases=_FLASHCARD_SQLITE_FTS_COLUMN_ALIASES,
-        )
+            return plain
+        match = FTSQueryTranslator.normalize_query(q, 'sqlite', sqlite_column_aliases=_FLASHCARD_SQLITE_FTS_COLUMN_ALIASES)
+        try:
+            self._ctx.get_connection().execute(
+                "SELECT 1 FROM flashcards_fts WHERE flashcards_fts MATCH ? LIMIT 1", (match,)
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if not sqlite_fts_rejected(match, exc):
+                raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc  # noqa: TRY003
+            return plain
+        return match
 
     def _flashcard_select(
         self, deck_id: int | None, workspace_id: str | None, include_workspace_items: bool,
@@ -1637,7 +1657,7 @@ class FlashcardStore:
         fts_filter = ""
         if q:
             if self._ctx.backend_type == BackendType.POSTGRESQL:
-                tsquery = postgres_search_tsquery(q)
+                tsquery = self._flashcard_search_query(q)
                 if not tsquery:
                     logger.debug("Flashcard query normalized to empty tsquery for input '{}'", q)
                     return None
@@ -1645,7 +1665,7 @@ class FlashcardStore:
                 params.append(tsquery)
             else:
                 # Normalize query for SQLite FTS5 (quotes/operators)
-                norm_q = self._flashcard_sqlite_match(q)
+                norm_q = self._flashcard_search_query(q)
                 if not norm_q:
                     logger.debug("Flashcard query normalized to empty sqlite tsquery for input '{}'", q)
                     return None
@@ -1799,13 +1819,13 @@ class FlashcardStore:
         fts_filter = ""
         if q:
             if self._ctx.backend_type == BackendType.POSTGRESQL:
-                tsquery = postgres_search_tsquery(q)
+                tsquery = self._flashcard_search_query(q)
                 if not tsquery:
                     return 0
                 fts_filter = "AND f.flashcards_fts_tsv @@ to_tsquery('english', ?)"
                 params.append(tsquery)
             else:
-                norm_q = self._flashcard_sqlite_match(q)
+                norm_q = self._flashcard_search_query(q)
                 if not norm_q:
                     return 0
                 fts_filter = "AND f.rowid IN (SELECT rowid FROM flashcards_fts WHERE flashcards_fts MATCH ?)"

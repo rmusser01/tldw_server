@@ -15,7 +15,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import uses_search_operators
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 
 pytestmark = pytest.mark.integration
 
@@ -137,6 +137,37 @@ def test_operator_queries_keep_their_meaning(db: CharactersRAGDB) -> None:
     assert db.search_conversations_page("videogam*", client_id="alice")[1] == 1
 
 
+REJECTED_SYNTAX = ("OR", "a AND", "NOT videogame", "*", "-", "(", ")", "^", '"', "title:", "front:", "AND OR NOT", "NEAR(")
+
+
+def _search_everywhere(db: CharactersRAGDB, query: str) -> None:
+    """Run ``query`` through every flashcard and chat search path."""
+    db.flashcard_store.list_flashcards(q=query)
+    db.flashcard_store.count_flashcards(q=query)
+    for search_in in (("title",), ("title", "content")):
+        db.search_conversations_page(query, client_id="alice", search_in=search_in)
+    db.search_conversations(query, client_id="alice")
+    db.search_conversations_by_title(query)
+
+
+def _assert_rejected_syntax_is_searched_as_text(db: CharactersRAGDB) -> None:
+    """Operator text the index cannot parse ('OR', 'a AND', '*') searches as text instead of failing."""
+    failed = []
+    for query in REJECTED_SYNTAX:
+        try:
+            _search_everywhere(db, query)
+        except Exception as exc:  # noqa: BLE001 - report every failing query, not just the first
+            failed.append((query, str(exc)[:120]))
+    assert failed == []
+    assert db.flashcard_store.count_flashcards(q="videogame (") == 1
+    assert db.search_conversations_page("videogame (", client_id="alice")[1] == 1
+
+
+def test_syntax_fts_rejects_is_searched_as_text_not_an_error(db: CharactersRAGDB) -> None:
+    _seed(db)
+    _assert_rejected_syntax_is_searched_as_text(db)
+
+
 def _fts_sql(db: CharactersRAGDB, table: str) -> str:
     row = db.execute_query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
     return str(row["sql"])
@@ -228,5 +259,32 @@ def test_postgres_flashcard_and_chat_search_match_plain_text_as_typed(pg_databas
             assert database.flashcard_store.count_flashcards(q=query) == 1, query
             assert database.search_conversations_page(query, client_id="alice")[1] == 1, query
         assert database.search_conversations_page("shopping OR videogame", client_id="alice")[1] == 2
+        _assert_rejected_syntax_is_searched_as_text(database)
+    finally:
+        database.close_all_connections()
+
+
+@pytest.mark.postgres
+def test_postgres_failed_chat_search_leaves_the_connection_usable(
+    pg_database_config: DatabaseConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat search PostgreSQL rejects must not leave the shared connection in an aborted transaction."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    database = CharactersRAGDB(db_path=":memory:", client_id="alice", backend=backend)
+    try:
+        card, chat = _seed(database)
+        store = database.conversation_store
+        monkeypatch.setattr(store, "_postgres_tsquery", lambda _query: "(")  # syntax PostgreSQL rejects
+        for search in (
+            lambda: database.search_conversations_page("x", client_id="alice", search_in=("title", "content")),
+            lambda: database.search_conversations_page("x", client_id="alice"),
+            lambda: database.search_conversations("x", client_id="alice"),
+            lambda: database.search_conversations_by_title("x"),
+        ):
+            with pytest.raises(CharactersRAGDBError):
+                search()
+            assert database.get_conversation_by_id(chat)["id"] == chat
+        monkeypatch.undo()
+        assert database.flashcard_store.count_flashcards(q="videogame") == 1
     finally:
         database.close_all_connections()

@@ -592,6 +592,17 @@ def uses_search_operators(term: str) -> bool:
     return _SEARCH_OPERATOR_RE.search(str(term or "")) is not None
 
 
+def sqlite_fts_rejected(query: str, error: Exception) -> bool:
+    """Whether ``error`` is SQLite FTS5 rejecting the syntax of ``query``, not a locked or broken database."""
+    message = str(error)
+    unknown_column = message.removeprefix("no such column: ")
+    return (
+        message.startswith(("fts5: syntax error near ", "unknown special query"))
+        or message == "unterminated string"
+        or (message.startswith("no such column: ") and bool(unknown_column) and unknown_column in query)
+    )
+
+
 def postgres_search_tsquery(term: str) -> str:
     """Return ``to_tsquery`` text for a search box that also takes FTS operators.
 
