@@ -102,6 +102,7 @@ const createDeps = (
   setSelectedDetail: vi.fn(),
   setLastFetchedId: vi.fn(),
   refetch: vi.fn().mockResolvedValue({ data: [] }),
+  openCompareView: vi.fn(),
   ...overrides
 })
 

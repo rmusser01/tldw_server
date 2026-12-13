@@ -272,7 +272,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
 USING fts5(
   title,
   content='conversations',
-  content_rowid='rowid'
+  content_rowid='rowid',
+  tokenize='porter unicode61'
 );
 
 DROP TRIGGER IF EXISTS conversations_ai;
@@ -331,7 +332,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts
 USING fts5(
   content,
   content='messages',
-  content_rowid='rowid'
+  content_rowid='rowid',
+  tokenize='porter unicode61'
 );
 
 DROP TRIGGER IF EXISTS messages_ai;

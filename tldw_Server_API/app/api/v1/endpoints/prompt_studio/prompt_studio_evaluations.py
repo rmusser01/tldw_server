@@ -942,7 +942,7 @@ async def run_evaluation_async(
                 "PS evaluation.async.done evaluation_id={} total_tests={} pass_rate={}",
                 evaluation_id,
                 (result.get("metrics") or {}).get("total_tests", 0),
-                round(float((result.get("metrics") or {}).get("pass_rate", 0.0)), 3),
+                (result.get("metrics") or {}).get("pass_rate"),
             )
 
     except asyncio.CancelledError:

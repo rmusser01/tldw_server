@@ -320,6 +320,14 @@ The first time the worker runs, the server records the date in `Databases/notes_
 - `NOTES_TRASH_PURGE_INTERVAL_SEC`: Seconds between passes (default `86400`, minimum `60`).
 - `NOTES_TRASH_PURGE_BATCH`: Notes purged per owner per query (default `200`, clamped to `1..1000`).
 
+## Sync v2 Outbox
+A chat a completion saves without a Sync selection is published to the owner's Sync v2 devices through an outbox (#3182): the save records what it wrote, and a drain publishes it. A direct message or chat delete, and a Notes Trash purge, whose id-only tombstone Sync could not take at once wait there too. The outbox is drained right after a completion's last save, at the start of the owner's next device push or pull, and by a background sweep that catches what neither published (a blocked dataset, a busy projection fence, a Sync outage). Within one process an owner is drained by one drain at a time; a drain that finds the owner taken leaves the rows to it. None of these drains ever fails a save, a reply, a push or a pull. A completion's reply never waits for its drain, which runs in the background. A push or pull waits for its drain first, at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`, so the device receives the rows in that exchange. Settings are read by `core/config_sections/sync_outbox.py`.
+- `SYNC_V2_OUTBOX_DRAIN_ENABLED`: Run the background sweep (`true|false`). Unset means on, except in test mode, where it is off like the Notes Trash worker. The drains after a save and at a push or pull run either way.
+- `SYNC_V2_OUTBOX_DRAIN_INTERVAL_SEC`: Seconds between sweeps (default `300`, minimum `30`). Each process's first sweep waits a random part of it, up to a quarter, so processes started together do not sweep together.
+- `SYNC_V2_OUTBOX_DRAIN_BATCH`: Outbox rows drained per owner per sweep, and the most rows a drain after a save or at a push or pull looks at (default `200`, clamped to `1..1000`).
+- `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`: Seconds a device's push or pull waits for its drain before it goes on (default `2`, clamped to `0..30`, fractions allowed). A drain still running then finishes in the background, and the devices get the rows on their next pull. `0` starts the drain without waiting. This bounds the wait, not the drain: a drain still running keeps the owner's Sync projection fence, so a push's own envelopes can queue behind it, on PostgreSQL for up to the fence's 10-second lock timeout, after which the push answers a retryable `sync_projection_busy` for them. A completion's reply does not use this wait.
+- `SYNC_V2_OUTBOX_STALE_WARN_SEC`: A row still waiting to be published this many seconds after it was saved is logged once as a warning by the sweep (default `86400`, minimum `60`, maximum `31536000`, a year; a larger value is clamped to it).
+
 ## Flashcards
 - `FLASHCARDS_IMPORT_MAX_BODY_BYTES`: Maximum HTTP request body size in bytes (including JSON framing or multipart headers/boundaries) for flashcard text imports (`/api/v1/flashcards/import` and `/api/v1/flashcards/import/json`, default `67108864` / 64 MiB; values below `1` clamp to `1`).
 
@@ -638,6 +646,13 @@ Quick start (local dev):
 - `MODELSTUDIO_IMAGE_BASE_URL`: Env override for Model Studio image base URL.
 - `MODELSTUDIO_IMAGE_REGION`: Region preset for Model Studio image backend when no explicit base URL override is set (`sg|cn|us`).
 - `MODELSTUDIO_IMAGE_MODEL`: Env override for Model Studio default image model.
+
+## Web Search - DeepSeek
+- `DEEPSEEK_SEARCH_API_KEY`: API key for DeepSeek's standalone Search API (`POST https://api.deepseek.com/v1/tools/search`). Precedence: explicit argument > `DEEPSEEK_SEARCH_API_KEY` > `SEARCH_ENGINE_API_KEY_DEEPSEEK` > `[Search-Engines] search_engine_api_key_deepseek` > `DEEPSEEK_API_KEY` > `[API] deepseek_api_key`.
+- `SEARCH_ENGINE_API_KEY_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_KEY`.
+- `DEEPSEEK_SEARCH_API_URL`: Override URL for DeepSeek Search API (default `https://api.deepseek.com/v1/tools/search`). Overrides `SEARCH_ENGINE_API_URL_DEEPSEEK` and `[Search-Engines] search_engine_api_url_deepseek`.
+- `SEARCH_ENGINE_API_URL_DEEPSEEK`: Alias for `DEEPSEEK_SEARCH_API_URL`.
+- `DEEPSEEK_SEARCH_NEED_CONTENT`: Default `need_content` boolean for DeepSeek search requests (`true|false`, default `false`). Overrides `[Search-Engines] search_engine_deepseek_need_content`; per-request `deepseek_need_content` takes precedence when provided.
 
 ## MCP Unified
 - `MCP_JWT_SECRET`: Secret used by the MCP server for issuing/verifying tokens.

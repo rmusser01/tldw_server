@@ -1,4 +1,5 @@
 import React from "react"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import { Button, Input, Modal, Tag, Tooltip, Typography, Collapse, Empty, Spin } from "antd"
 import { Play, Search, Volume2 } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
@@ -246,7 +247,7 @@ export const VoicePickerModal: React.FC<VoicePickerModalProps> = ({
       if (provider === "browser") {
         // Use browser speech synthesis
         const utterance = new SpeechSynthesisUtterance("Hello, this is a voice preview.")
-        speechSynthesis.speak(utterance)
+        speakBrowserUtterance(speechSynthesis, utterance)
         utterance.onend = () => setPreviewingVoice(null)
         return
       }

@@ -2516,6 +2516,49 @@ def _migrate_from_v97_to_v98_postgres(ctx, conn: Any) -> None:
         raise SchemaError("Pins PostgreSQL migration failed version verification.")  # noqa: TRY003
 
 
+def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
+    """Add the Sync v2 outbox with forced owner RLS (#3182, decision 20; sync doc section 4.2).
+
+    A row records, in the transaction that saved an object, that the object
+    still has to be published to Sync v2. It has no foreign keys, so it outlives
+    a hard delete of its object. The table starts empty: rows saved before this
+    upgrade are enrollment (sync doc section 4.3), not backfilled here.
+    """
+    for statement in (
+        """CREATE TABLE sync_outbox (
+            seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            owner_id TEXT NOT NULL CHECK (length(owner_id) > 0),
+            object_domain TEXT NOT NULL
+                CHECK (object_domain IN ('chat.conversation', 'chat.message', 'notes.note')),
+            object_id TEXT NOT NULL CHECK (length(object_id) > 0),
+            conversation_id TEXT,
+            kind TEXT NOT NULL CHECK (kind IN ('create', 'tombstone')),
+            tombstone_payload_json TEXT,
+            state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'failed')),
+            attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            last_attempt_at TEXT,
+            last_error_code TEXT,
+            error_since TEXT,
+            created_at TEXT NOT NULL,
+            UNIQUE (owner_id, object_domain, object_id),
+            CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
+        )""",
+        "CREATE INDEX idx_sync_outbox_owner_state_seq ON sync_outbox (owner_id, state, seq)",
+        "ALTER TABLE sync_outbox ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE sync_outbox FORCE ROW LEVEL SECURITY",
+        """CREATE POLICY sync_outbox_owner ON sync_outbox
+           USING (owner_id = current_setting('app.current_user_id', true))
+           WITH CHECK (owner_id = current_setting('app.current_user_id', true))""",
+    ):
+        ctx.backend.execute(statement, connection=conn)
+    ctx.backend.execute(
+        "UPDATE db_schema_version SET version = 99 WHERE schema_name = %s AND version = 98",
+        (ctx.schema_name,), connection=conn,
+    )
+    if postgres_schema._get_schema_version_postgres(ctx, conn) != 99:
+        raise SchemaError("Sync outbox PostgreSQL migration failed version verification.")  # noqa: TRY003
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2547,4 +2590,5 @@ POSTGRES_STEPS: dict[int, str] = {
     95: "_migrate_from_v95_to_v96_postgres",
     96: "_migrate_from_v96_to_v97_postgres",
     97: "_migrate_from_v97_to_v98_postgres",
+    98: "_migrate_from_v98_to_v99_postgres",
 }

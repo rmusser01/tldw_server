@@ -1701,6 +1701,16 @@
     "graphFilterAnyTag": "All tags",
     "graphFilterLinkedOnly": "Linked notes only",
     "graphAllNotesFilterHint": "Pick a tag to see part of it.",
+    "graphAllNotesFilterHintRecency": "Pick a tag or an Updated range to see part of it.",
+    "graphFilterRecency": "Updated",
+    "graphFilterRecencyAny": "Any time",
+    "graphFilterRecencyOption": {
+      "week": "Past week",
+      "month": "Past month",
+      "quarter": "Past 3 months",
+      "year": "Past year"
+    },
+    "graphFilterRecencyUnsupported": "This server can't filter the graph by date, so the Updated filter is off.",
     "graphLayoutFallback": "Tree is slow for a graph this large, so it uses the Rings layout. Tree works up to {{nodes}} items and {{links}} links.",
     "graphPreviewHeading": "Note preview",
     "graphPreviewUntitled": "Untitled note",

@@ -368,6 +368,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
     web_search_results_dict = initialize_web_search_results_dict(search_params)
     web_search_results_dict["search_query"] = question
     observed_provider_errors: list[str] = []
+    observed_validation_error_count = 0
     deferred_provider_error_warnings: list[dict[str, str]] = []
 
     # 3. Perform searches and accumulate all raw results
@@ -377,6 +378,15 @@ def generate_and_search(question: str, search_params: dict) -> dict:
         if idx > 0:
             sleep_time = random.uniform(1, 1.5)
             time.sleep(sleep_time)
+        call_search_params = search_params
+        if (
+            idx > 0
+            and str(search_params.get("engine") or "").strip().lower() == "deepseek"
+            and search_params.get("deepseek_ori_question") is None
+        ):
+            root_question = re.sub(r"[\r\n\t]+", " ", str(question or "")).strip()
+            if 1 <= len(root_question) <= 128:
+                call_search_params = {**search_params, "deepseek_ori_question": root_question}
         logging.info(f"Performing web search for query: {q}")
         raw_results = perform_websearch(
             search_engine=search_params.get('engine'),
@@ -396,7 +406,7 @@ def generate_and_search(question: str, search_params: dict) -> dict:
             search_result_language=search_params.get('search_result_language'),
             sort_results_by=search_params.get('sort_results_by'),
             google_domain=search_params.get('google_domain'),
-            search_params=search_params,
+            search_params=call_search_params,
         )
 
         # Debug: Inspect raw results
@@ -412,6 +422,8 @@ def generate_and_search(question: str, search_params: dict) -> dict:
             processing_error = str(raw_results.get("processing_error")).strip()
             if processing_error:
                 observed_provider_errors.append(processing_error)
+                if raw_results.get("error_type") == "validation_error":
+                    observed_validation_error_count += 1
                 deferred_provider_error_warnings.append(
                     {
                         "query": q,
@@ -460,6 +472,8 @@ def generate_and_search(question: str, search_params: dict) -> dict:
         web_search_results_dict["error"] = None
     elif observed_provider_errors:
         web_search_results_dict["error"] = observed_provider_errors[0]
+        if observed_validation_error_count == len(observed_provider_errors):
+            web_search_results_dict["error_type"] = "validation_error"
 
     if not web_search_results_dict["warnings"]:
         web_search_results_dict.pop("warnings", None)
