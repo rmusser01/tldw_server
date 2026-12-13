@@ -222,7 +222,7 @@ async def test_reset_password_weak_and_success(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_forgot_password_rate_limited_returns_generic_message(monkeypatch):
+async def test_forgot_password_rate_limited_returns_generic_message():
     reset_settings()
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
@@ -813,7 +813,7 @@ async def test_reserve_auth_rg_requests_ignores_untrusted_forwarded_ip(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_reset_password_rate_limited_returns_429(monkeypatch):
+async def test_reset_password_rate_limited_returns_429():
     reset_settings()
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 

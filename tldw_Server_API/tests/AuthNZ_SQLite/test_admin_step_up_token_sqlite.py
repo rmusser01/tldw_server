@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.AuthNZ.account_lock import set_lock
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+from tldw_Server_API.app.core.AuthNZ.password_service import verify_password
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist, reset_token_blacklist
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
@@ -173,3 +174,7 @@ async def test_wrong_step_up_passwords_are_counted_on_every_route_and_shared(adm
     assert [(r.status_code, r.json()) for r in limited] == [LIMITED] * 3
     assert all(1 <= int(r.headers["Retry-After"]) <= 900 for r in limited)
     assert token.status_code == 200, token.text
+    # A refusal commits on these routes, so a write made before the step-up would survive it (TASK-16022).
+    row = await (await get_db_pool()).fetchone("SELECT is_active, password_hash FROM users WHERE id = ?", ctx.alice_id)
+    assert row["is_active"], "the refused DELETE deactivated alice"
+    assert verify_password(ctx.password, row["password_hash"])[0], "the refused reset-password changed her password"

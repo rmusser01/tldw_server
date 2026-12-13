@@ -1,4 +1,5 @@
-"""TASK-15682 on PostgreSQL: the admin step-up token is used up, and only once.
+"""TASK-15682 on PostgreSQL: the admin step-up token is used up, and only once. TASK-16076: two
+administrators acting on each other at the same moment do not deadlock.
 
 The first four tests are the SQLite module's, imported below and run here through this module's
 ``two_user_client`` (the insert's statement and its answer differ per backend).
@@ -155,8 +156,10 @@ async def test_admins_acting_on_each_other_at_once_both_succeed_pg(
     finally:
         await blocker.close()
         await watcher.close()
+        pending: set = set()
         if tasks:
-            await asyncio.wait(tasks, timeout=30)
+            _, pending = await asyncio.wait(tasks, timeout=30)
+    assert not pending, f"{method} {suffix or '/'} (route {route}) still hanging after 30 s: the two administrators deadlocked"
     responses = [task.result() for task in tasks]
     pool = await get_db_pool()
     stored = [await pool.fetchval(check_sql, uid) for uid in ids.values()]
