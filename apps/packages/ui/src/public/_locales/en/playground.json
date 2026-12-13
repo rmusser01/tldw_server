@@ -5310,6 +5310,12 @@
   "instructions_serverLoadFailed": {
     "message": "Couldn't load this prompt from the server."
   },
+  "instructions_readFailed": {
+    "message": "Couldn't load the selected prompt. Reopen Instructions to try again."
+  },
+  "instructions_serverChanged": {
+    "message": "The server prompt changed. Select it again to review the latest text before saving."
+  },
   "instructions_saveFailed": {
     "message": "Couldn't save the instructions. Try again."
   },
