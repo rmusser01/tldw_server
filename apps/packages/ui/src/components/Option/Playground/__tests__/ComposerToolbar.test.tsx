@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import { OPEN_PROMPT_SELECT_EVENT } from "../playground-cockpit-actions";
 import { ComposerToolbar } from "../ComposerToolbar";
+import { useOpenToolsRow } from "../ComposerToolsPanel";
 import { RowsPanel } from "./harness/tools-rows-panel";
 const assistantSelectMock = vi.hoisted(() => vi.fn());
 const promptSelectMock = vi.hoisted(() => vi.fn());
@@ -97,7 +98,6 @@ const createProps = (
   privateChatLocked: false,
   isFireFoxPrivateMode: false,
   persistenceTooltip: "Persist",
-  onOpenKnowledgePanel: vi.fn(),
   hasDictation: false,
   speechAvailable: false,
   speechUsesServer: false,
@@ -496,92 +496,43 @@ describe("composer keyboard disclosure", () => {
   });
 });
 
-describe("composer context review actions", () => {
-  it.each([
-    {
-      id: "rolePlayIdentity",
-      label: "Character",
-      value: "Mira",
-      opensSetup: true,
-    },
-    { id: "character", label: "Character", value: "Mira", opensSetup: true },
-    {
-      id: "rolePlayBehavior",
-      label: "System prompt",
-      value: "Story instructions",
-      opensSetup: false,
-    },
-    {
-      id: "rolePlayScene",
-      label: "Scene draft",
-      value: "A quiet library",
-      opensSetup: false,
-    },
-  ])(
-    "keeps neutral selected $id visible and actionable with Tools closed",
-    (selection) => {
-      const action = vi.fn();
-      const setup = vi.fn();
-      render(
-        <ToolbarHarness
-          rolePlayActions={{ onOpenRolePlaySetup: setup }}
-          contextItems={[
-            {
-              id: selection.id,
-              label: selection.label,
-              value: selection.value,
-              tone: "neutral",
-              onClick: action,
-            },
-          ]}
-        />,
-      );
-      const chip = screen.getByTitle(`${selection.label}: ${selection.value}`);
-      expect(chip).toBeVisible();
-      fireEvent.click(chip);
-      expect(selection.opensSetup ? setup : action).toHaveBeenCalledOnce();
-      fireEvent.click(screen.getByTestId("composer-options-toggle"));
-      expect(screen.getAllByText(selection.value)).toHaveLength(1);
-      if (selection.opensSetup) expect(action).not.toHaveBeenCalled();
-    },
+// PlaygroundForm wires every chip body through useOpenToolsRow (Stage 4, Task 19, finding 7).
+const ChipToRowHarness = () => {
+  const [expanded, setExpanded] = React.useState(false);
+  const openRow = useOpenToolsRow(expanded, setExpanded);
+  return (
+    <ComposerToolbar
+      {...createProps({})}
+      optionsExpanded={expanded}
+      onToggleOptions={() => setExpanded(!expanded)}
+      toolsPanel={<RowsPanel webSearch />}
+      contextItems={[
+        { id: "webSearch", label: "Web search", value: "On", tone: "active", onClick: () => openRow("webSearch") },
+      ]}
+    />
   );
+};
 
-  it("opens the generation chip's own action", () => {
-    const action = vi.fn();
-    const setup = vi.fn();
+describe("composer context review actions", () => {
+  it("opens Tools and focuses the row when a chip is clicked", async () => {
+    render(<ChipToRowHarness />);
+    expect(screen.queryByRole("region", { name: "Composer tools" })).toBeNull();
+    fireEvent.click(screen.getByTitle("Web search: On"));
+    await waitFor(() => expect(screen.getByTestId("web-search-toggle")).toHaveFocus());
+    expect(document.getElementById("composer-options-panel")).toBeVisible();
+  });
+
+  it("drops neutral chips from the strip now that every selection chip is active", () => {
     render(
       <ToolbarHarness
-        rolePlayActions={{ onOpenRolePlaySetup: setup }}
         contextItems={[
-          {
-            id: "rolePlayGenerationStyle",
-            label: "Generation style",
-            value: "Precise",
-            tone: "active",
-            onClick: action,
-          },
+          { id: "character", label: "Character", value: "Mira", tone: "neutral", onClick: vi.fn() },
+          { id: "instructions", label: "Instructions", value: "Typed", tone: "active", onClick: vi.fn() },
         ]}
       />,
     );
-    fireEvent.click(screen.getByTitle("Generation style: Precise"));
-    expect(action).toHaveBeenCalledOnce();
-    expect(setup).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("toolbar-modal")).toBeNull();
-  });
-
-  it("opens attached context instead of closing an already open search panel", () => {
-    const onOpenKnowledgePanel = vi.fn();
-    const onToggleKnowledgePanel = vi.fn();
-    render(
-      <ToolbarHarness
-        uploadedFilesCount={2}
-        onOpenKnowledgePanel={onOpenKnowledgePanel}
-        toolsPanel={<RowsPanel contextToolsOpen onOpenSources={onToggleKnowledgePanel} />}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /files/ }));
-    expect(onOpenKnowledgePanel).toHaveBeenCalledExactlyOnceWith("context");
-    expect(onToggleKnowledgePanel).not.toHaveBeenCalled();
+    expect(screen.queryByTitle("Character: Mira")).toBeNull();
+    expect(screen.getByTitle("Instructions: Typed")).toBeVisible();
   });
 
   it("keeps at-rest budget readouts out of Tools and surfaces them only as warnings", () => {

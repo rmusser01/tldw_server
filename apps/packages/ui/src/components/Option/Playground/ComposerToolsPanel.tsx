@@ -20,6 +20,17 @@ export function focusToolsRow(id: ToolsRowId): void {
   ;(control ?? row).focus()
 }
 
+/** A chip's body: opens Tools if it is closed, then focuses the row once the panel has rendered. */
+export function useOpenToolsRow(open: boolean, setOpen: (open: boolean) => void): (id: ToolsRowId) => void {
+  return React.useCallback(
+    (id: ToolsRowId) => {
+      if (!open) setOpen(true)
+      requestAnimationFrame(() => focusToolsRow(id))
+    },
+    [open, setOpen]
+  )
+}
+
 /** Tools: rows grouped by how long they last, and two footer links. */
 export const ComposerToolsPanel: React.FC<Props> = ({
   thisChat,

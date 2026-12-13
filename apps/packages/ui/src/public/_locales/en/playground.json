@@ -5477,5 +5477,38 @@
   },
   "composer_tools_advancedSettingsHint": {
     "message": "Context window, sampling, request overrides"
+  },
+  "composer_context_webSearch": {
+    "message": "Web search"
+  },
+  "composer_context_sources": {
+    "message": "Sources"
+  },
+  "composer_context_instructions": {
+    "message": "Instructions"
+  },
+  "composer_context_style": {
+    "message": "Style"
+  },
+  "composer_context_styleReset": {
+    "message": "Use the model default"
+  },
+  "composer_context_modelTools": {
+    "message": "Model tools"
+  },
+  "composer_context_modelToolsOff": {
+    "message": "Turn model tools off"
+  },
+  "composer_context_interactive": {
+    "message": "Interactive"
+  },
+  "composer_context_interactiveOff": {
+    "message": "Turn interactive response off"
+  },
+  "composer_context_nextMessage": {
+    "message": "Next message"
+  },
+  "composer_context_compareOff": {
+    "message": "Turn compare off"
   }
 }

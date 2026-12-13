@@ -90,7 +90,6 @@ import {
   toggleWebSearchFromCockpit,
 } from "./playground-cockpit-actions";
 import {
-  formatCockpitMessageCount,
   getCockpitMessageCount,
 } from "./playground-cockpit-state";
 import { buildPlaygroundCompositionPreviewSummary } from "./playground-composition-preview";
@@ -4033,15 +4032,6 @@ const PlaygroundContent = () => {
       setupRecoveryMode={setupRecoveryMode}
     />
   );
-  const composerMessageCount = cockpitMessageCount;
-  const composerMessageCountLabel = formatCockpitMessageCount(
-    t("playground:status.messageCount", {
-      defaultValue:
-        composerMessageCount === 1 ? "{{count}} message" : "{{count}} messages",
-      count: composerMessageCount,
-    } as any),
-    composerMessageCount,
-  );
   const nonLatestBranchState = React.useMemo(() => {
     if (historySelection?.capture?.status !== "captured") {
       return { isNonLatest: false, latestTipId: null as string | null };
@@ -4813,8 +4803,6 @@ const PlaygroundContent = () => {
                     handleSelectAttachedResearchContextHistory
                   }
                   onDraftPresenceChange={handleComposerDraftPresenceChange}
-                  composerMessageCount={composerMessageCount}
-                  composerMessageCountLabel={composerMessageCountLabel}
                   characterWorkflowActive={characterWorkflowActive}
                   characterChatSendBlocker={characterChatSendBlocker}
                   characterChatModelUsability={activeChatModelUsability}

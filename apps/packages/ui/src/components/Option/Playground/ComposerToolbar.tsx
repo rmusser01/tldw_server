@@ -3,7 +3,6 @@ import { Tooltip } from "antd";
 import {
   ChevronDown,
   Ellipsis,
-  FileText,
   MicIcon,
   SlidersHorizontal,
   X,
@@ -55,7 +54,6 @@ export type ComposerToolbarProps = {
   privateChatLocked: boolean;
   isFireFoxPrivateMode: boolean;
   persistenceTooltip: React.ReactNode;
-  onOpenKnowledgePanel: (tab: string) => void;
   // Dictation
   hasDictation: boolean;
   speechAvailable: boolean;
@@ -73,10 +71,6 @@ export type ComposerToolbarProps = {
   onDismissServerPersistenceHint: () => void;
   onFocusConnectionCard: () => void;
   contextItems?: ComposerContextItem[];
-  rolePlayActions?: {
-    onOpenGenerationStyle?: () => void;
-    onOpenRolePlaySetup?: () => void;
-  };
 };
 
 export type ComposerContextItem = {
@@ -126,7 +120,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     privateChatLocked,
     isFireFoxPrivateMode,
     persistenceTooltip,
-    onOpenKnowledgePanel,
     hasDictation,
     speechAvailable,
     speechUsesServer,
@@ -142,7 +135,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     onDismissServerPersistenceHint,
     onFocusConnectionCard,
     contextItems = [],
-    rolePlayActions,
   } = props;
   const toggleRef = React.useRef<HTMLButtonElement>(null);
   const toolbarRef = React.useRef<HTMLDivElement>(null);
@@ -248,18 +240,12 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
   // An "on" toggle must drop the muted colour: it wins over text-primaryStrong in the stylesheet.
   const toggleClass = (on: boolean) =>
     `${controlBase} ${on ? "bg-primary/10 text-primaryStrong" : "text-text-muted"}`;
+  // The model picker and the persistence pill show these two already.
   const activeContextItems = contextItems.filter(
     (item) =>
       item.id !== "model" &&
       item.id !== "temporary" &&
-      (item.tone === "active" ||
-        item.tone === "warning" ||
-        [
-          "character",
-          "rolePlayIdentity",
-          "rolePlayBehavior",
-          "rolePlayScene",
-        ].includes(item.id)),
+      (item.tone === "active" || item.tone === "warning"),
   );
   // What "Composer options" hides in short viewports, so its button can say
   // when that includes a warning or something in use (AX-04 review).
@@ -334,9 +320,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
       className={`w-full ${shortRowOpen ? "" : SHORT_VIEWPORT_INLINE}`}
     >
 
-      {(activeContextItems.length > 0 ||
-        selectedDocumentsCount > 0 ||
-        uploadedFilesCount > 0) && (
+      {activeContextItems.length > 0 && (
         <div
           data-testid="composer-context-strip"
           data-short-collapsed={shortRowOpen ? undefined : "true"}
@@ -363,13 +347,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               item.id === "sessionStatus"
                 ? "composer-session-status-chip"
                 : undefined;
-            const resolvedClick =
-              item.id === "rolePlayGenerationStyle"
-                ? (rolePlayActions?.onOpenGenerationStyle ?? item.onClick)
-                : (item.id === "rolePlayIdentity" || item.id === "character") &&
-                    rolePlayActions?.onOpenRolePlaySetup
-                  ? rolePlayActions.onOpenRolePlaySetup
-                  : item.onClick;
+            const resolvedClick = item.onClick;
             const titleText = item.value
               ? `${item.label}: ${item.value}`
               : item.label;
@@ -439,32 +417,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               </span>
             );
           })}
-          {selectedDocumentsCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onOpenKnowledgePanel("context")}
-              className={controlClass}
-            >
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              {t("playground:composer.contextTabs", {
-                defaultValue: "{{count}} tabs",
-                count: selectedDocumentsCount,
-              })}
-            </button>
-          )}
-          {uploadedFilesCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onOpenKnowledgePanel("context")}
-              className={controlClass}
-            >
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              {t("playground:composer.contextFiles", {
-                defaultValue: "{{count}} files",
-                count: uploadedFilesCount,
-              })}
-            </button>
-          )}
         </div>
       )}
 

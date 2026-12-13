@@ -122,7 +122,6 @@ const createToolbarProps = (
   privateChatLocked: false,
   isFireFoxPrivateMode: false,
   persistenceTooltip: "Persist",
-  onOpenKnowledgePanel: vi.fn(),
   hasDictation: false,
   speechAvailable: false,
   speechUsesServer: false,
@@ -153,54 +152,30 @@ describe("ComposerToolbar mobile role-play tools", () => {
   })
 
   it("keeps active role-play chips reachable and actionable on mobile", () => {
-    const onClearIdentity = vi.fn()
-    const onClearBehavior = vi.fn()
-    const onResetGeneration = vi.fn()
+    const openCharacter = vi.fn()
+    const openInstructions = vi.fn()
+    const openStyle = vi.fn()
     render(
       <ComposerToolbar
         {...createToolbarProps({
           contextItems: [
-            {
-              id: "rolePlayIdentity",
-              label: "Character",
-              value: "Mira",
-              tone: "active",
-              onClick: onClearIdentity
-            },
-            {
-              id: "rolePlayBehavior",
-              label: "Behavior",
-              value: "Character Actor",
-              tone: "active",
-              onClick: onClearBehavior
-            },
-            {
-              id: "rolePlayGenerationStyle",
-              label: "Generation style",
-              value: "Creative",
-              tone: "active",
-              onClick: onResetGeneration
-            },
-            {
-              id: "rolePlayContext",
-              label: "Context",
-              value: "2 pinned",
-              tone: "active"
-            }
+            { id: "character", label: "Character", value: "Mira", tone: "active", onClick: openCharacter },
+            { id: "instructions", label: "Instructions", value: "Template · Character Actor", tone: "active", onClick: openInstructions },
+            { id: "style", label: "Style", value: "Creative", tone: "active", onClick: openStyle },
+            { id: "sources", label: "Sources", value: "2 pinned", tone: "active" }
           ]
         })}
       />
     )
 
     fireEvent.click(screen.getByTitle("Character: Mira"))
-    fireEvent.click(screen.getByTitle("Behavior: Character Actor"))
-    fireEvent.click(screen.getByTitle("Generation style: Creative"))
+    fireEvent.click(screen.getByTitle("Instructions: Template · Character Actor"))
+    fireEvent.click(screen.getByTitle("Style: Creative"))
 
-    expect(onClearIdentity).toHaveBeenCalledTimes(1)
-    expect(onClearBehavior).toHaveBeenCalledTimes(1)
-    // The Generation style window is gone; the chip runs its own action.
-    expect(onResetGeneration).toHaveBeenCalledTimes(1)
-    expect(screen.getByTitle("Context: 2 pinned").tagName).toBe("SPAN")
+    expect(openCharacter).toHaveBeenCalledTimes(1)
+    expect(openInstructions).toHaveBeenCalledTimes(1)
+    expect(openStyle).toHaveBeenCalledTimes(1)
+    expect(screen.getByTitle("Sources: 2 pinned").tagName).toBe("SPAN")
   })
 
   it("routes mobile role-play setup through the existing callback", () => {

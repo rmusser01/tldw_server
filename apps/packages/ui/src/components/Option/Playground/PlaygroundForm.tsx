@@ -263,7 +263,7 @@ import {
 import { PlaygroundKnowledgeSection } from "./PlaygroundKnowledgeSection";
 import { SHORT_VIEWPORT_COMPOSER_ROW, SHORT_VIEWPORT_INPUT, SHORT_VIEWPORT_TOOLBAR_SLOT } from "./composer-short-viewport";
 import { PlaygroundModelCatalogControls } from "./PlaygroundModelCatalogControls";
-import { ComposerToolsPanel } from "./ComposerToolsPanel";
+import { ComposerToolsPanel, useOpenToolsRow } from "./ComposerToolsPanel";
 import { useComposerToolsRows } from "./hooks/useComposerToolsRows";
 import {
   PlaygroundAttachmentButton,
@@ -364,8 +364,6 @@ type Props = {
   onComposerLayoutChange?: (metrics: ComposerDockLayoutMetrics) => void;
   onDraftPresenceChange?: (hasDraft: boolean) => void;
   connectionSetupInTimeline?: boolean;
-  composerMessageCount?: number;
-  composerMessageCountLabel?: string | null;
   characterWorkflowActive?: boolean;
   characterChatSendBlocker?: PlaygroundSendBlocker | null;
   characterChatModelUsability?: ChatModelUsability | null;
@@ -564,8 +562,6 @@ export const PlaygroundForm = ({
   onComposerLayoutChange,
   onDraftPresenceChange,
   connectionSetupInTimeline = false,
-  composerMessageCount = 0,
-  composerMessageCountLabel = null,
   characterWorkflowActive = false,
   characterChatSendBlocker = null,
   characterChatModelUsability = null,
@@ -2849,8 +2845,6 @@ export const PlaygroundForm = ({
     setContextWindowDraftValue,
     sessionInsightsOpen,
     setSessionInsightsOpen,
-    sessionUsageSummary,
-    sessionUsageLabel,
     sessionInsights,
     projectedBudget,
     tokenBudgetRisk,
@@ -2988,10 +2982,6 @@ export const PlaygroundForm = ({
   const clearRolePlayIdentity = React.useCallback(() => {
     void applyAssistantSelection(null);
   }, [applyAssistantSelection]);
-  const resetRolePlayGenerationStyle = React.useCallback(() => {
-    const preset = getPresetByKey("balanced")
-    if (preset) updateChatModelSettings(preset.settings)
-  }, [updateChatModelSettings])
   const handleApplyRolePlaySetup = React.useCallback(
     async (
       original: RolePlaySetupApplyPayload,
@@ -5406,55 +5396,6 @@ export const PlaygroundForm = ({
     ],
   );
 
-  const contextItems = usePlaygroundContextItems({
-    selectedModel,
-    modelSummaryLabel,
-    isConnectionReady,
-    isSessionDegraded,
-    connectionStatusLabel,
-    compareModeActive,
-    compareSelectedModels,
-    currentPreset,
-    selectedCharacterName: selectedCharacter?.name || null,
-    characterPendingApply,
-    contextToolsOpen,
-    ragPinnedResultsLength: ragPinnedResults.length,
-    webSearch,
-    sessionUsageTotalTokens: sessionUsageSummary.totalTokens,
-    sessionUsageLabel,
-    composerMessageCount,
-    composerMessageCountLabel,
-    selectedSystemPrompt,
-    selectedQuickPrompt,
-    systemPrompt,
-    promptSummaryLabel,
-    jsonMode: Boolean(currentChatModelSettings.jsonMode),
-    showTokenBudgetWarning,
-    tokenBudgetRiskLevel: tokenBudgetRisk.level,
-    tokenBudgetRiskLabel,
-    projectedBudgetUtilizationPercent: projectedBudget.utilizationPercent,
-    nonMessageContextPercent,
-    showNonMessageContextWarning,
-    temporaryChat,
-    openModelApiSelector,
-    focusConnectionCard,
-    setOpenModelSettings,
-    setOpenActorSettings,
-    setContextToolsOpen,
-    handleToggleWebSearch,
-    openKnowledgePanel,
-    openContextWindowModal,
-    openSessionInsightsModal,
-    updateChatModelSetting,
-    rolePlayState,
-    rolePlayCompatibility: rawPreview.rolePlayCompatibility,
-    onClearRolePlayIdentity: clearRolePlayIdentity,
-    onClearRolePlayBehavior: () => { clearPromptContext(); },
-    onResetRolePlayGenerationStyle: () => { resetRolePlayGenerationStyle(); },
-    onDisableCompareMode: compareModeActive ? toggleCompareMode : undefined,
-    onOpenRolePlaySetup: openRolePlaySetup,
-    t,
-  });
 
   const handleDocumentProcessingFilesChange = React.useCallback(
     (files: UploadedFile[]) => {
@@ -5785,11 +5726,13 @@ export const PlaygroundForm = ({
     record: { settings: chatSettings, updateSettings: updateChatSettings, isReady: chatSettingsReady },
   });
   const toolsInstructionsSummary = useInstructionsSummary();
+  const toolsSources = { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" };
+  const toggleInteractiveResponse = () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); };
   const toolsRows = useComposerToolsRows({
     hasWebSearch: !!capabilities?.hasWebSearch,
     webSearch,
     onToggleWebSearch: handleToggleWebSearch,
-    sources: { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" },
+    sources: toolsSources,
     contextToolsOpen,
     onOpenSources: () => toggleKnowledgePanel("search"),
     savedRoleplay: savedRoleplayChat,
@@ -5813,11 +5756,50 @@ export const PlaygroundForm = ({
         setMcpSettingsOpen(true);
       },
     },
-    interactive: {
-      on: openUIRequestMode,
-      sending: isSending,
-      onToggle: () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); },
-    },
+    interactive: { on: openUIRequestMode, sending: isSending, onToggle: toggleInteractiveResponse },
+  });
+  // Every chip's body opens Tools with its row focused (finding 7).
+  const focusToolsRowFromChip = useOpenToolsRow(composerOptionsExpanded, setComposerOptionsExpanded);
+  const contextItems = usePlaygroundContextItems({
+    selectedModel,
+    modelSummaryLabel,
+    isConnectionReady,
+    isSessionDegraded,
+    connectionStatusLabel,
+    compareModeActive,
+    compareSelectedModels,
+    selectedCharacterName: selectedCharacter?.name || null,
+    characterPendingApply,
+    sources: toolsSources,
+    webSearch,
+    instructions: { summary: toolsInstructionsSummary, character: instructionsCharacter },
+    style: chatStyle,
+    toolChoice,
+    onToolChoiceChange: setToolChoice,
+    interactive: { on: openUIRequestMode, onToggle: toggleInteractiveResponse },
+    jsonMode: Boolean(currentChatModelSettings.jsonMode),
+    showTokenBudgetWarning,
+    tokenBudgetRiskLevel: tokenBudgetRisk.level,
+    tokenBudgetRiskLabel,
+    projectedBudgetUtilizationPercent: projectedBudget.utilizationPercent,
+    nonMessageContextPercent,
+    showNonMessageContextWarning,
+    temporaryChat,
+    openModelApiSelector,
+    focusConnectionCard,
+    setOpenModelSettings,
+    handleToggleWebSearch,
+    openKnowledgePanel,
+    openContextWindowModal,
+    updateChatModelSetting,
+    onFocusToolsRow: focusToolsRowFromChip,
+    rolePlayState,
+    rolePlayCompatibility: rawPreview.rolePlayCompatibility,
+    onClearRolePlayIdentity: clearRolePlayIdentity,
+    onClearRolePlayBehavior: () => { clearPromptContext(); },
+    onDisableCompareMode: compareModeActive ? toggleCompareMode : undefined,
+    onOpenRolePlaySetup: openRolePlaySetup,
+    t,
   });
   const toolsPanel = (
     <ComposerToolsPanel
@@ -7179,7 +7161,6 @@ export const PlaygroundForm = ({
                                 privateChatLocked={privateChatLocked}
                                 isFireFoxPrivateMode={isFireFoxPrivateMode}
                                 persistenceTooltip={persistenceTooltip}
-                                onOpenKnowledgePanel={openKnowledgePanel}
                                 hasDictation={
                                   !!(
                                     browserSupportsSpeechRecognition ||
@@ -7206,9 +7187,6 @@ export const PlaygroundForm = ({
                                 }
                                 onFocusConnectionCard={focusConnectionCard}
                                 contextItems={contextItems}
-                                rolePlayActions={{
-                                  onOpenRolePlaySetup: openRolePlaySetup,
-                                }}
                               />,
                             )}
                           </div>

@@ -94,7 +94,6 @@ await translations.init({
 type Props = React.ComponentProps<typeof ComposerToolbar>
 const props = (overrides: Partial<Props> = {}): Props => ({
   onToggleOptions: vi.fn(),
-  onOpenKnowledgePanel: vi.fn(),
   isProMode: false,
   isMobile: false,
   isConnectionReady: true,
@@ -123,7 +122,6 @@ const props = (overrides: Partial<Props> = {}): Props => ({
   showServerPersistenceHint: false,
   onDismissServerPersistenceHint: vi.fn(),
   onFocusConnectionCard: vi.fn(),
-  rolePlayActions: { onOpenRolePlaySetup: vi.fn() },
   contextItems: [],
   ...overrides
 })
@@ -510,19 +508,19 @@ describe("Casual task-based customization", () => {
     expect(writes).not.toHaveBeenCalled()
   })
 
-  it("active identity opens setup without clearing it while the customization controls stay closed", async () => {
+  it("a character chip runs its own action without clearing it while the customization controls stay closed", async () => {
     const clear = vi.fn(),
       setup = vi.fn()
     mount(
       props({
-        rolePlayActions: { onOpenRolePlaySetup: setup },
         contextItems: [
           {
-            id: "rolePlayIdentity",
+            id: "character",
             label: "Character",
             value: "Mira",
-            tone: "neutral",
-            onClick: clear
+            tone: "active",
+            onClick: setup,
+            onDismiss: clear
           },
           {
             id: "rolePlayCompatibility",
@@ -531,8 +529,8 @@ describe("Casual task-based customization", () => {
             tone: "warning"
           },
           {
-            id: "rolePlayContext",
-            label: "Context",
+            id: "sources",
+            label: "Sources",
             value: "2 pinned",
             tone: "active"
           }

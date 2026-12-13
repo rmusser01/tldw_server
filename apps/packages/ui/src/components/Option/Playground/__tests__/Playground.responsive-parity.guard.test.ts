@@ -116,11 +116,11 @@ describe("Playground responsive parity guard", () => {
     expect(cockpitShellSource).not.toContain("statusStrip")
     expect(cockpitShellSource).not.toContain("playground-cockpit-status-strip")
 
-    expect(playgroundSource).toContain("composerMessageCount")
-    expect(formSource).toContain("composerMessageCount")
+    // The at-rest message count left the composer with the readout chips (Stage 4, Task 19).
+    expect(formSource).not.toContain("composerMessageCount")
     expect(formSource).toContain("optionsLoading={composerOptionsLoading}")
     expect(toolbarSource).toContain('data-testid="composer-bottom-bar"')
-    expect(contextItemsSource).toContain('id: "messageCount"')
+    expect(contextItemsSource).not.toContain('id: "messageCount"')
     expect(contextItemsSource).toContain('id: "sessionStatus"')
     // The at-rest readouts left Tools (Stage 4); the session status chip keeps cockpit status in the composer.
     expect(toolbarSource).not.toContain("neutralContextItems")

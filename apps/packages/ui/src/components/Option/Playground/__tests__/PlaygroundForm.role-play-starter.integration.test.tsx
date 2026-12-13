@@ -1251,7 +1251,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     researchLaunchButton,
     toolsButton,
     sendControl,
-    rolePlayActions,
     contextItems,
     toolsPanel
   }: {
@@ -1261,7 +1260,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     toolsButton?: React.ReactNode
     sendControl?: React.ReactNode
     contextItems?: { label?: React.ReactNode; value?: React.ReactNode }[]
-    rolePlayActions?: { onOpenRolePlaySetup?: () => void }
   }) => (
     <div data-testid="composer-toolbar">
       <span data-testid="composer-context-items">{JSON.stringify(contextItems?.map(item => ({label: item.label, value: item.value})))}</span>
@@ -1270,7 +1268,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
       {researchLaunchButton}
       {toolsButton}
       <div data-testid="composer-inline-send-control">{sendControl}</div>
-      <button type="button" onClick={rolePlayActions?.onOpenRolePlaySetup}>Open role-play setup</button>
     </div>
   )
 
@@ -2170,7 +2167,7 @@ const ownedStartupBundle = (
 const openOwnedStartupPreview = async () => {
   const user = userEvent.setup()
   const view = render(<PlaygroundForm droppedFiles={[]} />)
-  await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+  await user.click(screen.getByTestId("composer-role-play-setup"))
   await user.click(
     await screen.findByRole("button", { name: "Preview saved setup" })
   )
@@ -2237,7 +2234,7 @@ const openActualSceneDrawer = async (
   sceneBucket.records.set(key, original)
   const user = userEvent.setup()
   const view = render(<PlaygroundForm droppedFiles={[]} />)
-  await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+  await user.click(screen.getByTestId("composer-role-play-setup"))
   const notes = await screen.findByRole("textbox", { name: "Scene notes" })
   await waitFor(() => expect(notes).toHaveValue(original.value.notes))
   await waitFor(() =>
@@ -2362,7 +2359,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Exact replacement source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2398,7 +2395,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.type(screen.getByTestId("composer-textarea"), "half a thought")
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
       )
@@ -2443,7 +2440,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Keep retained source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2491,7 +2488,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2539,7 +2536,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Keep refused source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2584,7 +2581,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", {
@@ -2644,7 +2641,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Held original source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2762,7 +2759,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Keep source after publication  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2805,7 +2802,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       await waitFor(() => expect(sceneBucket.get).toHaveBeenCalledOnce())
       const mirror = await import("@/db/dexie/server-chat-mirror")
       const alias = await mirror.linkServerChatMirror({ chatId: f.source.serverChatId!, title: "Held Scene mirror", ownerKey: mirror.serverChatMirrorOwnerKey({ requestScope: f.requestScope }), scope: { type: "global" } })
@@ -3203,7 +3200,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -3498,7 +3495,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", {
@@ -3562,7 +3559,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Persona overlay setup" })
@@ -3967,7 +3964,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Exact publication source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -4094,7 +4091,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Persona overlay setup" })
@@ -5219,7 +5216,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Source draft for scene"
       )
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5292,7 +5289,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5358,7 +5355,7 @@ describe("PlaygroundForm role-play starter", () => {
     saveActorSettingsMock.mockResolvedValueOnce(false)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Preview saved setup" })
     )
@@ -5407,7 +5404,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Preview saved setup" })
     )
@@ -5456,7 +5453,7 @@ describe("PlaygroundForm role-play starter", () => {
     saveActorSettingsMock.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Preview saved setup" })
     )
@@ -5524,7 +5521,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Source to retain"
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5600,7 +5597,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5656,7 +5653,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5722,7 +5719,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5777,7 +5774,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5834,7 +5831,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5878,7 +5875,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5920,7 +5917,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
@@ -5955,7 +5952,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       await user.click(await screen.findByRole("button", { name: "Apply Character setup" }))
       await screen.findByText("Applied")
       expect(events).toEqual([{ detail: expect.objectContaining({ href: window.location.href,
@@ -6375,7 +6372,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Source unsent draft"
       )
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
@@ -6431,7 +6428,7 @@ describe("PlaygroundForm role-play starter", () => {
     } else selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Apply Character setup" })
     )
@@ -6482,7 +6479,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Keep source draft"
       )
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
@@ -6536,7 +6533,7 @@ describe("PlaygroundForm role-play starter", () => {
     savedSetupFixture.raw = JSON.stringify([createStartupTemplateBundle({ name: "Target model", selectedModel: targetScope, systemPrompt: "Target instructions", presetKey: "custom", character: { id: "new", name: "New" } as Character })])
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Preview saved setup" }))
     await user.click(await screen.findByRole("button", { name: "Apply saved template" }))
     if (blocked) await waitFor(() => expect(nativeSetupFixture.error).toHaveBeenCalledOnce())
@@ -6600,7 +6597,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -6670,7 +6667,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         expect(store.getState().activeSettingsScope).toBe("openai:deepseek-chat")
         expect(source.selectedModel).toBe("openai:deepseek-chat")
@@ -6741,7 +6738,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       expect(store.getState().activeSettingsScope).toBe("openai:deepseek-chat")
       expect(source.selectedModelRevision).toBe(0)
@@ -6804,7 +6801,7 @@ describe("PlaygroundForm role-play starter", () => {
   it("restores the opening control after the conditionally mounted setup drawer closes", async () => {
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    const trigger = screen.getByRole("button", { name: "Open role-play setup" })
+    const trigger = screen.getByTestId("composer-role-play-setup")
     await user.click(trigger)
     await user.click(await screen.findByRole("button", { name: "Cancel setup" }))
     expect(trigger).toHaveFocus()
@@ -6816,7 +6813,7 @@ describe("PlaygroundForm role-play starter", () => {
     let finishCommit: () => void = () => undefined
     selectedAssistantMock.setSelectedAssistant.mockImplementationOnce(() => new Promise<void>((resolve) => { finishCommit = resolve }))
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply Persona setup" }))
     expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledWith(expect.objectContaining({ kind: "persona", id: "persona-guide" }))
     expect(playgroundFormMessageOptionState.value.setHistoryId).toHaveBeenCalledWith(null, { preserveServerChatId: false })
@@ -6836,7 +6833,7 @@ describe("PlaygroundForm role-play starter", () => {
     playgroundFormMessageOptionState.value.serverChatId = "chat-original"
     selectedAssistantMock.setSelectedAssistant.mockRejectedValueOnce(new Error("storage unavailable"))
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply Persona setup" }))
     await screen.findByText("Apply failed")
     expect(playgroundFormMessageOptionState.value.setServerChatId).toHaveBeenCalledWith(null)
@@ -6849,7 +6846,7 @@ describe("PlaygroundForm role-play starter", () => {
     playgroundFormMessageOptionState.value.serverChatAssistantId = "persona-guide"
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply Persona setup" }))
     await screen.findByText("Applied")
     expect(playgroundFormMessageOptionState.value.setServerChatId).not.toHaveBeenCalled()
@@ -6970,7 +6967,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     if (origin === "template") {
       await user.click(await screen.findByRole("button", { name: "Preview saved setup" }))
       await user.click(await screen.findByRole("button", { name: "Apply saved template" }))
@@ -6993,7 +6990,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     if (origin === "template") {
       await user.click(await screen.findByRole("button", { name: "Preview saved setup" }))
       await user.click(await screen.findByRole("button", { name: "Apply saved template" }))
@@ -7010,7 +7007,7 @@ describe("PlaygroundForm role-play starter", () => {
     Object.assign(playgroundFormMessageOptionState.value, { serverChatId: "neutral", serverChatMetaLoaded: ready, serverChatAssistantKind: canonical.assistantKind, serverChatAssistantId: canonical.assistantId, serverChatCharacterId: canonical.characterId })
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply clear identity" }))
     await screen.findByText("Applied")
     expect(playgroundFormMessageOptionState.value.setServerChatId).toHaveBeenCalledTimes(ready ? 0 : 1)
@@ -7106,7 +7103,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(screen.getByRole("button", { name: "Apply Persona setup" }))
     const isCurrent = ownerGuardFixture.capture!()
     expect(isCurrent()).toBe(true)
@@ -7129,7 +7126,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       const drawer = await screen.findByRole("dialog", { name: "Character & scene" })
       await waitFor(() => expect(within(drawer).getByRole("textbox", { name: "Scene notes" })).toHaveValue("Prior account scene"))
       await user.clear(within(drawer).getByRole("textbox", { name: "Scene notes" }))
@@ -7161,7 +7158,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     selectedAssistantMock.initialSelection = { kind: "character", id: "ada", name: "Ada Lovelace" }
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     expect(screen.getByTestId("setup-character")).toHaveTextContent("ada")
     await user.click(await screen.findByRole("button", { name: "Apply clear identity" }))
     await screen.findByText("Applied")
