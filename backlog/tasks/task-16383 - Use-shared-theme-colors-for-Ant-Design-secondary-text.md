@@ -1,5 +1,5 @@
 ---
-id: TASK-16004
+id: TASK-16383
 title: Use shared theme colors for Ant Design secondary text
 status: Done
 labels:
@@ -29,6 +29,7 @@ Close the #3132 N25 gap where Ant Design derives secondary text separately even 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This fills a missing alias in the existing shared Ant Design theme builder. Plan: verify which token Ant Design resolves, bind it to the existing readable secondary value, and run the theme tests.
 The regression test first reproduced Ant Design’s derived secondary color in 12 built-in palette cases and a custom muted-color fallback case. All 230 shared theme and app-shell tests and 16 WebUI provider tests passed with the fix. Scoped ESLint reported zero warnings or errors and Bandit found no Python files in the touched scope.
+Rebased #4208 onto 4fc7b4b34d. Renumbered from TASK-16004 because dev uses that ID for another task. New ID TASK-16383. Verified that the secondary text role is passed through to Ant Design. 143 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
