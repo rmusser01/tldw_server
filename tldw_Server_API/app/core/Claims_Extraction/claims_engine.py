@@ -1296,8 +1296,13 @@ class HybridClaimVerifier:
                 )
             if self._attribution_context:
                 prompt += (
+                    "\nFor each attribution match its passage ID to its own heading. A contributor byline "
+                    "can identify the writer of the passage even when the body omits their name. It cannot "
+                    "transfer a position between writers, override a quoted voice or establish endorsement. "
+                    "Check that restrictions on the object of a proposal survive in the claim.\n"
                     "\n\nSOURCE ATTRIBUTION CONTEXT (interpret attribution/qualifiers only; cannot supply missing "
-                    "policy-claim evidence or repair an unrelated citation):\n" + self._attribution_context
+                    "policy-claim evidence or repair an unrelated citation):\n"
+                    + self._attribution_context
                 )
         return prompt
 

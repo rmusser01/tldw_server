@@ -1080,3 +1080,64 @@ async def test_attribution_space_preserves_whole_passages_and_limits(
         assert len(seen) == 1 and passage in seen[0] and heading in seen[0]
     else:
         assert not seen and report["findings"][0]["reason"] == "cited_evidence_limit"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ids,expected", [
+    ("[P1][P2]", "unsupported"), ("[P1]", "unsupported"), ("[P2]", "supported"),
+])
+async def test_contributor_cannot_borrow_a_neighbouring_byline(ids, expected):
+    """Even a confident approval cannot assign the other contributor's proposal."""
+    evidence = {
+        "P1": {"text": "Retain grants.", "contributor_heading": "## **Kent Lassman**"},
+        "P2": {"text": "Reduce tariffs.", "contributor_heading": "## **Veronique de Rugy**"},
+    }
+    result = await verify_cited_text(
+        f"De Rugy argues for lower tariffs {ids}", evidence, provider="openai", model="test",
+        analyze_fn=lambda *args, **kwargs: response(),
+    )
+    assert result["findings"][0]["status"] == expected
+    if expected == "unsupported":
+        assert "P1" in result["findings"][0]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_compound_checks_preserve_exact_receipt_and_expose_failed_part():
+    """Check each standalone sentence even when the model would approve the combined text."""
+    from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import validate_claim_verification
+
+    seen = []
+    def analyze(provider, claim, *args, **kwargs):
+        seen.append(claim)
+        return response(label="refuted" if claim.startswith("Congress") else "supported")
+
+    text = "The proposal would expand access. Congress approved it [P1]."
+    report = await verify_cited_text(text, {"P1": {"text": "A proposal would expand access."}},
+                                     provider="openai", model="test", analyze_fn=analyze)
+    validate_claim_verification(report)
+    assert len(seen) == 2
+    finding, = report["findings"]
+    assert text[finding["start"]:finding["end"]] == finding["text"]
+    assert finding["status"] == "contradicted"
+    assert "Congress" in finding["reason"]
+
+
+@pytest.mark.parametrize("claim", [
+    "The U.S. Department recommends changes [P1]",
+    "Dr. Smith recommends changes [P1]",
+    "The chapter recommends $2.50 per item. Attributed to: Joan Doe. [P1]",
+    "Only if approved, courts may proceed; otherwise they must wait [P1]",
+    "The chapter states that “Trade matters. Congress decides.” [P1]",
+])
+def test_compound_checks_leave_dependent_context_intact(claim):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    assert _independent_claims(claim) == [claim]
+
+
+@pytest.mark.parametrize("separator", ["; ", ". ", ", and ", " and "])
+def test_independent_actions_are_split_on_a_new_subject(separator):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    parts = _independent_claims(f"HUD proposes reform{separator}Congress passed it [P1]")
+    assert len(parts) == 2 and parts[1].startswith("Congress")

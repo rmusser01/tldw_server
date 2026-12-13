@@ -149,6 +149,8 @@ Each key in `summary.resume_artifact_ids` names a configured model and maps to a
 
 For the eight Job 61 overview regression controls, use the same PDF, owned workspace and verifier. This command derives the fixture fingerprint from the checked-out bytes. Each negative has a paired correction for passage boundaries, a citation swap, policy modality or an omitted opposing rationale. [Overview control fixture](../../Helper_Scripts/Evals/configs/political_pdf_overview_regressions.v1.json)
 
+To check contributor attribution and compound claims, substitute [political_pdf_contributor_recovery.v1.json](../../Helper_Scripts/Evals/configs/political_pdf_contributor_recovery.v1.json) for the fixture below and use a fresh run directory. The four pairs keep the evidence fixed while varying the byline, pooled attribution, a second statement or the object of a recommendation. These are agent-reviewed development cases pending human review. To exercise chapter recovery deterministically, run `python -m pytest tldw_Server_API/tests/Research_Workspace/test_section_summary_jobs.py -k unknown_chapter_id`. The test injects an invented ID and checks successful repair, a second invented ID and a retry without citations. A live run may never trigger that branch.
+
 ```bash
 fixture=Helper_Scripts/Evals/configs/political_pdf_overview_regressions.v1.json
 jq --arg fixture "$fixture" --arg sha "$(shasum -a 256 "$fixture" | cut -d' ' -f1)" \

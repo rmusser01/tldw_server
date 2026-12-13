@@ -9,7 +9,10 @@ from typing import Any
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
 )
-from tldw_Server_API.app.core.Research_Workspace.section_attribution import render_attribution_context
+from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
+    contributor_heading,
+    render_attribution_context,
+)
 from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import validate_claim_verification
 
 
@@ -29,6 +32,7 @@ def section_evidence_map(section: dict[str, Any], snapshot: dict[str, Any]) -> d
                 "text": source[start:end], "source_id": section["source_id"], "media_id": section["media_id"],
                 "start_char": start, "end_char": end, "navigation_version": section["navigation_version"],
                 "page_spans": item.get("page_spans", []),
+                "contributor_heading": contributor_heading(section.get("attribution_contexts", []), start, end),
                 "attribution_context": render_attribution_context(section.get("attribution_contexts", []), start, end),
             }
     return evidence
@@ -72,7 +76,7 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v11"
+_SUPPORT_PROTOCOL = "propositions-v12"
 
 
 def verification_is_current(

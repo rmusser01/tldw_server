@@ -409,6 +409,17 @@ def render_overview_author_notes(sections: list[dict[str, Any]], *, section_inde
     return rendered
 
 
+def contributor_heading(contexts: list[dict[str, Any]], start: int, end: int) -> str:
+    """Return a heading only for a passage wholly inside one contribution."""
+    overlapping = [row for row in contexts if row["start_char"] < end and start < row["end_char"]]
+    if len(overlapping) != 1:
+        return ""
+    row = overlapping[0]
+    if row["type"] != "heading" or not row["start_char"] <= start < end <= row["end_char"]:
+        return ""
+    return row.get("heading_quote", "")
+
+
 def contextual_author(author: object, quote_start: int, quote_end: int, source_text: str, contexts: list[dict[str, Any]]) -> str:
     """Accept only literal attribution inside this passage or its verified context.
 

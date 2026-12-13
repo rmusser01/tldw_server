@@ -407,6 +407,53 @@ def _bounded_report(report: dict[str, Any], text: str) -> dict[str, Any]:
     raise ValueError("verification_report_size_limit")
 
 
+# A single trailing citation run can cover several independent sentences. Keep
+# its exact offsets and IDs as the portable finding while testing each part.
+_BOUNDARY = re.compile(
+    r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bNo\.)(?<!\bSt\.)"
+    r"(?:(?<=[.!?;])\s+|,?\s+and\s+(?=[A-Z][\w-]+\s+(?:approved|passed|adopted|proposes|proposed|recommends|argues|says|states|would|should|must|will)\b))(?=[A-Z])"
+)
+_DEPENDENT = re.compile(
+    r"^(?:it|they|he|she|these|that|this|those|such|also|however|otherwise|then|"
+    r"its|his|her|their|in that case|if so|but|which|and|or|yet)\b", re.IGNORECASE,
+)
+_ATTRIBUTION = re.compile(
+    r"(?:^|[\n.!?]\s*|Attributed to:\s+)(?P<name>(?:[A-Z][a-zÀ-ÿ’'-]+|de|van|von)"
+    r"(?:\s+(?:[A-Z][a-zÀ-ÿ’'-]+|[A-Z]\.|de|van|von)){0,4})"
+    r"(?=\s+(?:argues|recommends|proposes|writes|says|advocates|supports|opposes)\b|[.,]?\s*(?:\[|$))"
+)
+
+
+def _independent_claims(text: str) -> list[str]:
+    """Split only self-contained assertions. Preserve shared conditions and speaker context."""
+    if any(marker in text for marker in ('"', "“", "”", "Attributed to:", "Interpretation:", "Limitations:", "\n")):
+        return [text]
+    parts = _BOUNDARY.split(text)
+    if len(parts) == 1 or any(
+        len(_CITATIONS.sub("", part).split()) < 3 or _DEPENDENT.match(part) for part in parts
+    ):
+        return [text]
+    return parts
+
+
+def _contributor_conflict(unit: dict[str, Any], evidence: Mapping[str, Any]) -> str | None:
+    """Reject a named writer borrowing another byline, without inferring support from a name."""
+    for match in _ATTRIBUTION.finditer(unit["text"]):
+        name = match["name"]
+        if name.split()[0] in {"The", "A", "An", "Chapter", "Section", "Congress", "President"}:
+            continue
+        # Only enforce bare surnames when the source actually identifies one.
+        cited = [(key, evidence[key]) for key in unit["evidence_ids"]]
+        person = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)", re.IGNORECASE)
+        if " " not in name and not any(person.search(item.get("contributor_heading", "")) for _, item in cited):
+            continue
+        for key, item in cited:
+            heading = item.get("contributor_heading")
+            if heading and not person.search(heading) and not person.search(item["text"]):
+                return f"{key} does not identify {name} as the speaker. Cite each contributor separately."
+    return None
+
+
 async def verify_cited_text(
     text: str, evidence_by_id: Mapping[str, Any], *, provider: str, model: str,
     analyze_fn: ClaimsAnalyzeCallable | None = None, context: Mapping[str, Any] | None = None,
@@ -430,9 +477,23 @@ async def verify_cited_text(
             return {**unit, "status": "not_checked", "reason": error}
         if analyze_fn is None:
             return {**unit, "status": "not_checked", "reason": "judge_unavailable"}
+        if conflict := _contributor_conflict(unit, evidence_by_id):
+            return {**unit, "status": "unsupported", "reason": conflict}
+        parts = _independent_claims(unit["text"])
+        if len(parts) > 4:
+            return {**unit, "status": "not_checked", "reason": "Split this passage into separately cited sentences."}
         async with semaphore:
-            return await _verify_unit(unit, documents, attribution_context,
-                provider=provider, model=model, analyze_fn=analyze_fn)
+            for part in parts:
+                checked = await _verify_unit({**unit, "text": part}, documents, attribution_context,
+                    provider=provider, model=model, analyze_fn=analyze_fn)
+                if len(parts) == 1:
+                    return checked
+                if checked["status"] != "supported":
+                    reason = checked["reason"]
+                    if checked["status"] in {"unsupported", "contradicted"}:
+                        reason = f"Review “{part[:200]}”. {reason}"
+                    return {**unit, "status": checked["status"], "reason": reason[:2048]}
+            return {**unit, "status": "supported", "reason": f"All {len(parts)} statements passed separate checks."}
 
     tasks = [asyncio.create_task(check(index, unit)) for index, unit in enumerate(units)]
     try:

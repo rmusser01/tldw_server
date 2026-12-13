@@ -76,6 +76,10 @@ _GENERATION_ERRORS = (
 
 
 _FAITHFULNESS_INSTRUCTION = (
+    "Write one independently verifiable assertion per sentence or evidence item. Keep its conditions, "
+    "scope, speaker and qualifications with it. Put its own citation immediately after it in prose. "
+    "Separate contributors and distinct actions instead of pooling their citations at paragraph end. "
+
     "Distinguish the contribution author from a quoted speaker or cited institution; quoting a position does not mean endorsing it. "
     "Describe agreement or disagreement only when evidence supports both positions on the same proposition; do not infer consensus from a shared topic. "
     "Keep agency names and abbreviations attached to their own proposals. "
@@ -918,6 +922,8 @@ async def process_section_summary(
             checkpoint("failed", cancelled=True)
             raise SectionSummaryCancelled("Section generation cancelled; completed portions are retained")
 
+    retried_chapters: set[int] = set()
+
     async def complete(prompt, *, structured=False, reduction=False, supplied_parts=(), source_passage_ids=(), call_context=None):
         nonlocal last_completion
         last_completion = None
@@ -971,7 +977,27 @@ async def process_section_summary(
         text = text.strip()
         if not structured:
             if unknown:
-                raise SectionGenerationError("unknown_evidence_reference")
+                # Retry only the offending call, never a completed reduction or extraction.
+                # The rejected text and its invented IDs are never fed back to the writer.
+                stage = (call_context or {}).get("stage")
+                chapter = (call_context or {}).get("section_index")
+                if (stage != "section_synthesis" or not known or not isinstance(chapter, int)
+                        or chapter in retried_chapters):
+                    raise SectionGenerationError("unknown_evidence_reference")
+                retried_chapters.add(chapter)
+                retain_failure_diagnostic("unknown_evidence_reference")
+                report_progress(85 * (chapter - 1) / len(sections),
+                                f"Retrying chapter {chapter} once after an invalid citation. Saved evidence retained.")
+                # complete() appends the same authoritative vocabulary and checks cancellation again.
+                original = prompt.removesuffix(_evidence_id_instruction(known))
+                corrected = await complete(
+                    original + "\nCitation retry: the previous draft used an ID outside the allowed list. "
+                    "Rewrite from the supplied evidence alone. Copy each supporting ID exactly in brackets.",
+                    reduction=reduction, supplied_parts=supplied_parts, call_context=call_context,
+                )
+                if not known.intersection(extract_citation_ids(corrected)):
+                    raise SectionGenerationError("unknown_evidence_reference")
+                return corrected
         return text
 
     async def synthesize(parts, instruction, **kwargs):

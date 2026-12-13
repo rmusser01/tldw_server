@@ -2421,3 +2421,46 @@ async def test_overview_does_not_join_distinct_authors_or_qualifications_on_shar
     await mod._synthesize_sections([section["content"]], "Overview", complete=complete, report_progress=lambda *args: None,
         overview_sections=[section], overview_evidence={e["id"]: {"text": e[field]} for e in entries})
     assert seen == ["E1.1.1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["Claim [E1.1.1].", "UNTRUSTED [E99.1.1].", "No citation."])
+async def test_unknown_chapter_id_retries_once_against_original_vocabulary(monkeypatch, replacement):
+    """Only the invalid chapter call is retried, with the same allowed evidence."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Research_Workspace import section_summaries as mod
+
+    monkeypatch.setattr(mod, "load_navigation_sections", AsyncMock(return_value={
+        "content": "Exact source.", "navigation_version": "v1", "nodes": [], "page_map": [],
+    }))
+    chapters, extractions = [], []
+
+    async def chat(**kwargs):
+        prompt = kwargs["messages_payload"][0]["content"]
+        if "SOURCE:" in prompt:
+            extractions.append(prompt)
+            content = json.dumps({"summary": "Source", "evidence": [
+                {"claim": "A source claim", "source_span_ids": ["P1"]}]})
+        elif "Summarize all portions" in prompt:
+            chapters.append(prompt)
+            content = replacement if len(chapters) == 2 else "UNTRUSTED [E99.1.1]."
+        else:
+            content = "Claim [E1.1.1]."
+        return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", chat)
+    options = args(request().settings.model_copy(update={"sections": []}))
+    await mod.process_section_summary(**options)
+    analysis = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+    chapter = analysis["sections"][0]
+    assert len(extractions) == 1 and len(chapters) == 2
+    assert "E1.1.1" in chapters[1] and "E99.1.1" not in chapters[1] and "UNTRUSTED" not in chapters[1]
+    assert "retry" in chapters[1].lower()
+    recover = "E1.1.1" in replacement
+    assert chapter["status"] == ("completed" if recover else "failed")
+    assert analysis["generation_failures"][0]["unknown_ids"] == ["E99.1.1"]
+    if recover:
+        assert "E99" not in chapter["content"]
+    else:
+        assert chapter["error_code"] == "unknown_evidence_reference"
