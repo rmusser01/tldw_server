@@ -1239,6 +1239,26 @@ def test_a_chat_found_already_published_reopens_its_messages_failed_for_want_of_
     assert _outbox(chacha_db) == []
 
 
+def test_a_chat_sync_holds_as_object_state_without_a_head_takes_its_messages(
+    chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """A chat has history when Sync holds its head or its object state: the rule publishing the chat itself uses."""
+    _save_chat(chacha_db)
+    assert _drain(chacha_db, sync_service) == _result(published=1)
+    _save_message(chacha_db, QUESTION)
+    head = SyncV2Store.get_current_head
+
+    def no_chat_head(self: SyncV2Store, dataset_id: str, domain: str, object_id: str, *args: Any, **kwargs: Any):
+        if (domain, object_id) == ("chat.conversation", CHAT):
+            return None
+        return head(self, dataset_id, domain, object_id, *args, **kwargs)
+
+    with _patched(SyncV2Store, "get_current_head", no_chat_head):
+        assert _state(sync_service, "chat.conversation", CHAT) is not None
+        assert _drain(chacha_db, sync_service) == _result(published=1)
+    assert [entry[2] for entry in _log(sync_service)] == [CHAT, QUESTION]
+
+
 def test_a_tombstone_row_whose_history_is_not_applied_waits_and_stops_the_pass(
     chacha_db: CharactersRAGDB, sync_service: SyncV2Service
 ) -> None:

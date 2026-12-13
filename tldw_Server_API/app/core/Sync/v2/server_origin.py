@@ -988,16 +988,23 @@ def _publish_one_unpublished_object(
 def _chat_not_published(guarded: SyncV2Store, dataset: SyncDataset, described: AppliedServerOriginObject) -> bool:
     """Whether ``described`` is a message create whose chat the dataset holds no history of.
 
-    The chat was refused or failed, earlier in this pass or before, or never
-    recorded. A tombstone needs no chat (a device holding a copy outside Sync
-    applies it), and a dataset that does not enrol chats has none to wait for.
+    History is a head or an object state, as for the object being published
+    (:func:`_publish_one_unpublished_object`). The chat was refused or failed,
+    earlier in this pass or before, or never recorded. A tombstone needs no
+    chat (a device holding a copy outside Sync applies it), and a dataset that
+    does not enrol chats has none to wait for.
     """
+    if (
+        described.domain != "chat.message"
+        or described.operation == "tombstone"
+        or described.parent_id is None
+        or "chat.conversation" not in dataset.domains
+    ):
+        return False
+    chat = ("chat.conversation", described.parent_id)
     return (
-        described.domain == "chat.message"
-        and described.operation != "tombstone"
-        and described.parent_id is not None
-        and "chat.conversation" in dataset.domains
-        and guarded.get_current_head(dataset.dataset_id, "chat.conversation", described.parent_id) is None
+        guarded.get_current_head(dataset.dataset_id, *chat) is None
+        and guarded.get_object_state(dataset.dataset_id, *chat) is None
     )
 
 
