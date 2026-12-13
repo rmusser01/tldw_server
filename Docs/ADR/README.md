@@ -184,6 +184,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-155](155-owner-scoped-scheduler-idempotency.md) | Proposed | Scope Scheduler admission by task owner and return the committed task ID for each SQL submission with an idempotency key. |
 | [ADR-157](157-audio-studio-section-editing-and-ready-mixes.md) | Proposed | Keep section audio state and Ready selections in Audio Studio, with browser mixdown and project export from pinned mixes or takes. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
+| [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
 | [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |
 | [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
 
