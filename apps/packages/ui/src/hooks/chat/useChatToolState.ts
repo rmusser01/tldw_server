@@ -14,15 +14,18 @@ import {
 const isSavedChat = (historyId: string | null): historyId is string =>
   Boolean(historyId) && historyId !== "temp"
 
+const reportSaveFailure = (error: unknown) =>
+  console.warn("Chat tool state could not be saved", error)
+
 const saveLiveValues = (historyId: string) =>
   saveChatToolState({ history_id: historyId, ...captureChatToolValues(), updatedAt: Date.now() })
 
 const readLegacyValues = async (historyId: string) => {
-  const info = await pageAssistDatabase.getHistoryInfo(historyId).catch(() => undefined)
+  const info = await pageAssistDatabase.getHistoryInfo(historyId)
   const lastUsed = info?.last_used_prompt ?? null
   let libraryContent: string | null = null
   if (lastUsed?.prompt_id && !lastUsed.prompt_content) {
-    libraryContent = (await getPromptById(lastUsed.prompt_id).catch(() => null))?.content ?? null
+    libraryContent = (await getPromptById(lastUsed.prompt_id))?.content ?? null
   }
   return legacyChatToolValues(lastUsed, libraryContent)
 }
@@ -51,15 +54,19 @@ export function useChatToolState(): void {
           applyChatToolValues(saved)
         } else if (arrival === "created") {
           // A chat just made from the draft keeps the draft's values.
-          await saveLiveValues(historyId)
+          await saveLiveValues(historyId).catch(reportSaveFailure)
         } else {
           const legacy = await readLegacyValues(historyId)
           if (!stillHere()) return
           applyChatToolValues(legacy)
+          // A failed cache write must not discard the values we just read.
           await saveChatToolState({ history_id: historyId, ...legacy, updatedAt: Date.now() })
+            .catch(reportSaveFailure)
         }
         if (stillHere()) loadedRef.current = historyId
       } catch (error) {
+        // Do not persist a fabricated migration or show another chat's instructions.
+        if (stillHere() && arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
         console.warn("Chat tool state could not be loaded", error)
       }
     })()
@@ -72,7 +79,7 @@ export function useChatToolState(): void {
     const save = () => {
       const id = loadedRef.current
       if (!id || useStoreMessageOption.getState().historyId !== id) return
-      void saveLiveValues(id).catch((error) => console.warn("Chat tool state could not be saved", error))
+      void saveLiveValues(id).catch(reportSaveFailure)
     }
     const stopOption = useStoreMessageOption.subscribe((state, previous) => {
       if (
