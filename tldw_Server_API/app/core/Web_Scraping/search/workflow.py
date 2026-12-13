@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Utils.Utils import logging
 from tldw_Server_API.app.core.Web_Scraping.orchestration import scrape_article
 from tldw_Server_API.app.core.Web_Scraping.search.dispatch import perform_websearch, process_web_search_results
+from tldw_Server_API.app.core.Web_Scraping.search.registry import SEARCH_ENGINE_REGISTRY, normalize_search_engine_name
 from tldw_Server_API.app.core.Web_Scraping.search_support import (
     _WEBSEARCH_NONCRITICAL_EXCEPTIONS,
     _truncate_text,
@@ -308,19 +309,12 @@ def initialize_web_search_results_dict(search_params: dict) -> dict:
     }
 
 
-# Direct callers can bypass API engine validation. Never echo an arbitrary
-# engine name (or any other request parameter) into diagnostics.
-_LOGGABLE_SEARCH_ENGINES = frozenset({
-    "4chan", "baidu", "bing", "brave", "duckduckgo", "exa", "firecrawl", "google",
-    "kagi", "searx", "serper", "sogou", "startpage", "stract", "tavily", "yandex",
-})
-
-
 def _perform_logged_search(*, search_id: str, query_index: int, **params: Any) -> Any:
     """Log one bounded outcome per query, preserving provider return and raise behavior."""
     engine = params["search_engine"]
-    provider = engine.lower() if isinstance(engine, str) else "unknown"
-    if provider not in _LOGGABLE_SEARCH_ENGINES:
+    # Direct callers can supply arbitrary engine names. Log only canonical names.
+    provider = normalize_search_engine_name(engine) if isinstance(engine, str) else "unknown"
+    if provider not in SEARCH_ENGINE_REGISTRY:
         provider = "unknown"
 
     started = time.monotonic()

@@ -1166,6 +1166,18 @@ async def test_web_search_logs_only_metadata(monkeypatch, search_messages, fallb
     assert len(ids) == 2 and ids[0] == ids[1]
 
 
+@pytest.mark.parametrize(("engine", "provider"), [("deepseek", "deepseek"), ("searxng", "searx")])
+def test_web_search_logs_canonical_provider_names(monkeypatch, search_messages, engine, provider):
+    """Identify registered providers without copying caller input into diagnostics."""
+    monkeypatch.setattr(workflow, "perform_websearch", lambda **kwargs: {"results": []})
+    monkeypatch.setattr(workflow, "get_loaded_config", lambda: {})
+
+    web_search.generate_and_search("private-question", _search_params(engine, False))
+
+    assert "private-" not in "\n".join(search_messages)
+    assert any(f"provider={provider} " in msg and "status=success" in msg for msg in search_messages)
+
+
 def test_web_search_logs_omit_adapter_exceptions_and_unknown_engine(monkeypatch, search_messages):
     """Errors raised while generating subqueries or by a provider may echo the question."""
     def fail(*args, **kwargs):
