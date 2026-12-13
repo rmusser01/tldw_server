@@ -1,5 +1,5 @@
 ---
-id: TASK-15997
+id: TASK-16382
 title: Show clear side-panel Chat history opening errors
 status: Done
 labels:
@@ -29,6 +29,7 @@ Use the existing localized recovery copy when a saved device or server chat cann
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The existing localized messages and tab-opening flow cover this copy fix. Plan: reproduce raw notifications for both sources, use the translations already present, and verify error visibility and ownership.
 Both regression cases reproduced the raw exception in the history notification. All 319 tests passed across side-panel tabs, ownership, and freshness, including late success and failure from a retired open. Scoped ESLint passed with existing warnings. Shared UI typecheck matched the 12 dev diagnostics. Bandit found no Python files in the modified route scope.
+Rebased #4202 onto 4fc7b4b34d. Renumbered from TASK-15997 because dev uses that ID for another task. New ID TASK-16382. Checked retry instructions and verified that raw exceptions are not exposed by the local or server Chat error paths. 20 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
