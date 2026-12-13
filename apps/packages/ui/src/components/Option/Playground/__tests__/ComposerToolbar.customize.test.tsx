@@ -484,7 +484,7 @@ describe("Casual task-based customization", () => {
       // inside the open popup.
       const child =
         kind === "MCP"
-          ? await screen.findByRole("radio", { name: "Required" })
+          ? await screen.findByRole("radio", { name: "Always" })
           : (
               await screen.findAllByRole("button", {
                 name: kind === "Modes" ? /Compare models/ : "Generate image"
@@ -678,7 +678,7 @@ describe("Casual task-based customization", () => {
     })
     mount(value)
     expect(
-      await screen.findByText("MCP tools selected: Required")
+      await screen.findByText("MCP tools selected: Always")
     ).toBeVisible()
     expect(screen.getByText("Formatting guide on")).toBeVisible()
     expect(screen.getByText("Interactive response on")).toBeVisible()

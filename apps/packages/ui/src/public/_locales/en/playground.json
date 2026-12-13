@@ -1899,10 +1899,10 @@
     "message": "Auto"
   },
   "composer_toolChoiceRequired": {
-    "message": "Required"
+    "message": "Always"
   },
   "composer_toolChoiceNone": {
-    "message": "None"
+    "message": "Off"
   },
   "composer_slashVisionDesc": {
     "message": "Attach an image for vision"
@@ -5414,5 +5414,20 @@
   },
   "composer_tools_advancedSettings": {
     "message": "Advanced model settings"
+  },
+  "composer_tools_modelTools": {
+    "message": "Model tools"
+  },
+  "composer_tools_modelToolsCount": {
+    "message": "{{count}} MCP tools available"
+  },
+  "composer_tools_modelToolsUnchecked": {
+    "message": "Open the menu to check for MCP tools"
+  },
+  "composer_tools_modelToolsCharacter": {
+    "message": "Character chats can't use model tools"
+  },
+  "composer_tools_configureTools": {
+    "message": "Configure tools"
   }
 }

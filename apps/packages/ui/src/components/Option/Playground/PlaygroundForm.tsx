@@ -960,7 +960,7 @@ export const PlaygroundForm = ({
     toolChoice,
   });
   const setMcpPopoverOpen = mcpCtrl.setMcpPopoverOpen;
-  const { mcpSettingsOpen, setMcpSettingsOpen } = mcpCtrl;
+  const { mcpSettingsOpen, setMcpSettingsOpen, mcpPopoverOpen } = mcpCtrl;
   const restoreMcpSettingsFocus = React.useCallback(() => {
     const returnFocusSelector = mcpSettingsReturnFocusSelectorRef.current;
     if (!returnFocusSelector) return;
@@ -4891,9 +4891,11 @@ export const PlaygroundForm = ({
     normalizeImageGenerationEventSyncMode: normalizeImageGenSyncMode,
     normalizeImageGenerationEventSyncPolicy: normalizeImageGenSyncPolicy,
   } = imageGen;
+  // MCP tools load while their menu or settings are open, or a choice other than Off is saved.
+  const mcpToolsWanted = mcpSettingsOpen || mcpPopoverOpen || toolChoice !== "none";
   React.useEffect(() => {
-    setOptionalPanelVisible("mcp-tools", mcpSettingsOpen);
-    if (mcpSettingsOpen || toolChoice !== "none") {
+    setOptionalPanelVisible("mcp-tools", mcpToolsWanted);
+    if (mcpToolsWanted) {
       markOptionalPanelEngaged("mcp-tools");
     }
 
@@ -4902,9 +4904,8 @@ export const PlaygroundForm = ({
     };
   }, [
     markOptionalPanelEngaged,
-    mcpSettingsOpen,
+    mcpToolsWanted,
     setOptionalPanelVisible,
-    toolChoice,
   ]);
 
   // Image generation logic is now in usePlaygroundImageGen hook above.

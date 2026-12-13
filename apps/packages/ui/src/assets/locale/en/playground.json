@@ -531,8 +531,8 @@
     "coreTools": "Conversation options",
     "toolChoiceLabel": "Tool choice",
     "toolChoiceAuto": "Auto",
-    "toolChoiceRequired": "Required",
-    "toolChoiceNone": "None",
+    "toolChoiceRequired": "Always",
+    "toolChoiceNone": "Off",
     "mcpToolsLabel": "MCP tools",
     "mcpToolsLoading": "Loading tools...",
     "mcpToolsUnavailable": "MCP tools unavailable",
@@ -844,7 +844,12 @@
       "styleCustom": "Custom: temperature {{temperature}} · top-p {{topP}}",
       "styleCharacterDefault": "Character default",
       "savedRoleplayBlocked": "A saved role-play chat can't send this. Start a new chat to use it.",
-      "advancedSettings": "Advanced model settings"
+      "advancedSettings": "Advanced model settings",
+      "modelTools": "Model tools",
+      "modelToolsCount": "{{count}} MCP tools available",
+      "modelToolsUnchecked": "Open the menu to check for MCP tools",
+      "modelToolsCharacter": "Character chats can't use model tools",
+      "configureTools": "Configure tools"
     }
   },
   "tour": {

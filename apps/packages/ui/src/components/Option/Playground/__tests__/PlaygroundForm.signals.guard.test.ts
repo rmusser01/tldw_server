@@ -170,4 +170,10 @@ describe("PlaygroundForm signal surface guard", () => {
     scan(srcRoot)
     expect(offenders).toEqual([])
   })
+
+  it("loads MCP tools while the menu is open or a choice other than Off is saved", () => {
+    const form = fs.readFileSync(path.resolve(__dirname, "../PlaygroundForm.tsx"), "utf8")
+    expect(form).toMatch(/const mcpToolsWanted = mcpSettingsOpen \|\| mcpPopoverOpen \|\| toolChoice !== "none";/)
+    expect(form).toContain('setOptionalPanelVisible("mcp-tools", mcpToolsWanted);')
+  })
 })
