@@ -1,5 +1,5 @@
 ---
-id: TASK-16364
+id: TASK-16374
 title: Prevent accidental Persona Guide resubmission and clarify Knowledge input instructions
 status: Done
 labels:
@@ -26,7 +26,8 @@ Live Chrome reuses Cancel as Submit during a click. Qwen also described the Know
 Plan under Docs/Design/2026-12-12-persona-guide-assistance.md. Reproduce on the private guide, test the click and Knowledge prompt, then verify against local Qwen and Kokoro. No ADR required. This preserves the existing guide, authored context and provider contracts.
 Before the fix Chrome sent two POSTs. The original click submitted the same button after it changed from Cancel to Ask. jsdom lacked that timing, so the regression test checks canceled activation, signal, retained draft and explicit retry. Both new cases failed before the patch. All 108 tests across eight tutorial and avatar suites passed afterward. Focused tsc, ESLint, locale consistency and diff checks passed. Bandit scanned the touched directories with no Python lines.
 Chrome with local llama.cpp Qwen3.8-27B returned the text field instruction and spotlighted the exact Knowledge input. Cancel yielded one aborted POST, retained the editable draft and no guide. An explicit retry returned HTTP 200 with the correct target. Local Kokoro af_heart checks include advancing during speech, stopping, skipping, and preserving silence after stop. No remote services exercised. English tutorial copy updated in both locale forms and fallback. Private profile refreshed from the four changed runtime files.
-Draft PR #5035 against dev at https://github.com/rmusser01/tldw_server/pull/5035 covers TASK-16350, TASK-16351, TASK-16361 and TASK-16364. Integration preserved dev’s avatar video callbacks. All 260 tests in 17 suites, focused TypeScript and ESLint passed. No new ADR required. ADR-009, ADR-046 and ADR-137 retain the existing Chat, Persona Live and Buddy boundaries.
+PR #5035 against dev at https://github.com/rmusser01/tldw_server/pull/5035 covers TASK-16371, TASK-16372, TASK-16373 and TASK-16374. Integration preserved dev’s avatar video callbacks. All 260 tests in 17 suites, focused TypeScript and ESLint passed. No new ADR required. ADR-009, ADR-046 and ADR-137 retain the existing Chat, Persona Live and Buddy boundaries.
+Renumbered the Persona Guide tasks for #5035 to avoid collisions with #4943, #4948, #4466 and #3491. No Python code changed. Bandit has no applicable files. The full all-pages smoke suite, extension parity and hosted models remain unverified.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -1,5 +1,5 @@
 ---
-id: TASK-16350
+id: TASK-16371
 title: Guide existing WebUI tutorials with the active avatar
 status: Done
 labels:
@@ -28,7 +28,8 @@ ADR required: no. This is local presentation of the existing Joyride flow. ADR-0
 Plan: IMPLEMENTATION_PLAN_persona_tutorial_16350.md. Tests first for Joyride, host handoff, geometry and preference.
 Implemented guide movement, localized Home dialogue, inline fallback and shared host artwork handoff. Page Help persists an opt-out. Checked Next, Finish, Replay, Skip, standard mode and reduced motion in a Chromium harness at 360, 980 and 1140 px. Shared UI typecheck reports unrelated diagnostics. Focused tsc and lint pass. In the mixed checkout the expanded test suite reports one Prompts anchor assertion from existing unstaged Prompt/index.tsx changes. Verifying against HEAD plus only the scoped files.
 Verified identical guide files on a clean HEAD snapshot: all 440 tests passed across 37 suites including the Prompts contract. ESLint, focused TypeScript, locale parity and diff check passed. Bandit had no Python to scan. Browser smoke also passed with a fixture-backed attached avatar. All three stages of IMPLEMENTATION_PLAN_persona_tutorial_16350.md complete, temporary plan removed per AGENTS.md.
-Draft PR #5035 against dev at https://github.com/rmusser01/tldw_server/pull/5035 covers TASK-16350, TASK-16351, TASK-16361 and TASK-16364. Integration preserved dev’s avatar video callbacks. All 260 tests in 17 suites, focused TypeScript and ESLint passed. No new ADR required. ADR-009, ADR-046 and ADR-137 retain the existing Chat, Persona Live and Buddy boundaries.
+PR #5035 against dev at https://github.com/rmusser01/tldw_server/pull/5035 covers TASK-16371, TASK-16372, TASK-16373 and TASK-16374. Integration preserved dev’s avatar video callbacks. All 260 tests in 17 suites, focused TypeScript and ESLint passed. No new ADR required. ADR-009, ADR-046 and ADR-137 retain the existing Chat, Persona Live and Buddy boundaries.
+Renumbered the Persona Guide tasks for #5035 to avoid collisions with #4943, #4948, #4466 and #3491. No Python code changed. Bandit has no applicable files. The full all-pages smoke suite, extension parity and hosted models remain unverified.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -39,10 +40,10 @@ Existing Joyride tours now display the active avatar or a temporary Pixel Migu g
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
