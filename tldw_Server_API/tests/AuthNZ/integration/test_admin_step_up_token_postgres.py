@@ -1,6 +1,6 @@
 """TASK-15682 on PostgreSQL: the admin step-up token is used up, and only once.
 
-The first three tests are the SQLite module's, imported below and run here through this module's
+The first four tests are the SQLite module's, imported below and run here through this module's
 ``two_user_client`` (the insert's statement and its answer differ per backend).
 """
 
@@ -16,9 +16,10 @@ from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import SessionsCtx, bearer, login
 from tldw_Server_API.tests.AuthNZ_SQLite.test_admin_step_up_token_sqlite import (  # noqa: F401 - collected here
     admin_client,
+    test_step_up_token_is_used_up_in_the_unlock_step_up_transaction,
     test_step_up_token_is_used_up_under_a_request_transaction,
     test_step_up_token_is_used_up_under_a_service_transaction,
-    test_step_up_token_is_used_up_without_a_transaction,
+    test_wrong_step_up_passwords_are_counted_on_every_route_and_shared,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]

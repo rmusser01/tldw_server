@@ -60,7 +60,7 @@ from tldw_Server_API.app.services.admin_data_ops_service import (
 from tldw_Server_API.app.services.admin_data_ops_service import (
     build_users_json as svc_build_users_json,
 )
-from tldw_Server_API.app.services.admin_guardrails_service import verify_privileged_action
+from tldw_Server_API.app.services.admin_guardrails_service import step_up_transaction, verify_privileged_action
 from tldw_Server_API.app.services.storage_quota_service import (
     STORAGE_QUOTA_KEY,
     with_resolved_storage_quota,
@@ -600,10 +600,10 @@ async def security_unlock(
     """Unlock an account its owner locked; ``unlocked`` is False when it was not locked.
 
     No write transaction may be open while ``clear_lock`` runs (SQLite would wait out its busy timeout), so the
-    step-up check reads on a short-lived connection that is released first.
+    step-up check runs in its own short transaction, committed before ``clear_lock``.
     """
     await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
-    async with (await get_db_pool()).acquire() as conn:
+    async with step_up_transaction(await get_db_pool()) as conn:
         reason = await verify_privileged_action(
             principal,
             conn,
@@ -905,7 +905,7 @@ async def delete_user(
         )
         gateway = VersionedUserWriteGateway("postgres" if is_pg else "sqlite")
         reason: str | None = None
-        async with pool.transaction() as db:
+        async with step_up_transaction(pool) as db:
             reason = await verify_privileged_action(
                 principal,
                 db,

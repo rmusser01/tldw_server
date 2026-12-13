@@ -17,6 +17,9 @@ pytestmark = pytest.mark.asyncio
 
 REASON = "owner called support"
 REFUSED = (403, {"detail": "Admin reauthentication failed"})
+WRONG = "Wrong-Pass-2026!"
+LIMITED = (429, {"detail": "Too many wrong passwords. Try again later."})
+TEMPORARY = "Tmp-Str0ng-Pass!2026"
 
 
 @pytest.fixture
@@ -78,8 +81,9 @@ async def test_step_up_token_is_used_up_under_a_service_transaction(admin_client
     assert replay == REFUSED
 
 
-async def test_step_up_token_is_used_up_without_a_transaction(admin_client) -> None:
-    """``security-unlock`` hands the step-up a plain connection: the record must still be stored."""
+async def test_step_up_token_is_used_up_in_the_unlock_step_up_transaction(admin_client) -> None:
+    """``security-unlock`` runs the step-up in its own short transaction, committed before ``clear_lock``: the record
+    must still be stored."""
     ctx = admin_client
     admin = bearer(login(ctx.client, "bob", ctx.password))
     await set_lock(ctx.alice_id)
@@ -125,3 +129,47 @@ async def test_step_up_token_works_as_the_first_blacklist_use_of_the_process(adm
     )
     assert first.status_code == 200, first.text
     assert await _used_tokens() == [("admin_reauth_used", ctx.bob_id)]
+
+
+async def test_wrong_step_up_passwords_are_counted_on_every_route_and_shared(admin_client) -> None:
+    """Five wrong step-up passwords, on each kind of connection the step-up runs on, stop the password check for
+    15 minutes on every privileged route and on change-password, also for the right password; a right one counts
+    nothing, and the mailed step-up token still works (TASK-16022)."""
+    ctx = admin_client
+    admin = bearer(login(ctx.client, "bob", ctx.password))
+    alice = f"/api/v1/admin/users/{ctx.alice_id}"
+
+    def step_up(method: str, path: str, password: str, **body):
+        payload = {"reason": REASON, "admin_password": password, **body}
+        return ctx.client.request(method, path, json=payload, headers=admin)
+
+    wrong_before = [
+        step_up("PUT", alice, WRONG, role="user"),  # request transaction
+        step_up("POST", f"{alice}/reset-password", WRONG, temporary_password=TEMPORARY),  # request transaction
+    ]
+    right_between = step_up("POST", f"{alice}/mfa/require", ctx.password, require_mfa=True)
+    wrong_after = [
+        step_up("POST", f"{alice}/mfa/require", WRONG, require_mfa=True),  # request transaction
+        step_up("DELETE", alice, WRONG),  # the deactivation's transaction
+        step_up("POST", f"{alice}/security-unlock", WRONG),  # step_up_transaction
+    ]
+    limited = [
+        step_up("POST", f"{alice}/sessions/revoke-all", WRONG),
+        ctx.client.post(
+            "/api/v1/users/change-password",
+            json={"current_password": ctx.password, "new_password": "N3w-Harbor-Quartz!"},
+            headers=admin,
+        ),
+        step_up("POST", f"{alice}/mfa/require", ctx.password, require_mfa=True),
+    ]
+    token = ctx.client.post(
+        f"{alice}/mfa/require",
+        json={"reason": REASON, "admin_reauth_token": _token(ctx), "require_mfa": True},
+        headers=admin,
+    )
+
+    assert right_between.status_code == 200, right_between.text
+    assert [(r.status_code, r.json()) for r in wrong_before + wrong_after] == [REFUSED] * 5
+    assert [(r.status_code, r.json()) for r in limited] == [LIMITED] * 3
+    assert all(1 <= int(r.headers["Retry-After"]) <= 900 for r in limited)
+    assert token.status_code == 200, token.text
