@@ -45,8 +45,16 @@ describe("Horizon 2.2: CompactionPreviewModal & CompactionBoundaryRule (C09)", (
       />
     )
 
-    expect(screen.getByTestId("compaction-preview-modal")).toBeInTheDocument()
+    expect(
+      screen.getByRole("dialog", { name: "Compact conversation context" })
+    ).toHaveClass("text-caption")
+    expect(
+      screen.getByRole("heading", { name: "Compact conversation context" })
+    ).toHaveClass("text-body")
     expect(screen.getByText(/Original turns remain visible/i)).toBeInTheDocument()
+    fireEvent.change(screen.getByRole("combobox", { name: "Compaction model" }), {
+      target: { value: "gpt-4o" }
+    })
     const summaryInput = screen.getByTestId("compaction-summary-input") as HTMLTextAreaElement
     fireEvent.change(summaryInput, {
       target: { value: "Summary of RAG hybrid retrieval discussion." }
@@ -58,7 +66,7 @@ describe("Horizon 2.2: CompactionPreviewModal & CompactionBoundaryRule (C09)", (
         boundaryMessageId: "m2",
         archivedCount: 2,
         summaryText: "Summary of RAG hybrid retrieval discussion.",
-        auxiliaryModel: "gpt-4o-mini"
+        auxiliaryModel: "gpt-4o"
       })
     )
   })
