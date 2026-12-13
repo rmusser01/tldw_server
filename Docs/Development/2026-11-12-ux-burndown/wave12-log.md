@@ -2,7 +2,7 @@
 
 Wave 12 of the /notes and /chat burn-down (#3101). Scope and agreed interfaces: `wave12-outbox-scope.md`. Owner decisions 20 and 33–37 are in the plan.
 
-- Branch: `ux/burndown-wave12`, from `44a07ccc53`.
+- Branch: `ux/burndown-wave12`, built from `44a07ccc53`. It now sits on Wave 14 (`ux/burndown-wave14`, #4812), rebased onto dev `58038056d5` (§9). The SHAs in this log are the restacked ones.
 - All five lanes are on the branch with the integration commits below. Lane 12D was built separately and cherry-picked after the first integration pass (§5); the second pass fitted it in (§2, items 7–10).
 - "Sync doc" is `Docs/Design/2026-10-04-d7-sync-v2-native-history.md`. Paths are under `tldw_Server_API/app/` unless they start with `tldw_Server_API/tests/` or `Docs/`.
 
@@ -19,20 +19,20 @@ The plan's Status table and decisions are left as they are. This section is the 
 
 | Lane | Commits | What it built |
 |---|---|---|
-| 12A, schema and store | `712a5d0ab2`, `2f168e2630`, `a932a9a8a3` | The `sync_outbox` table in ChaChaNotes (SQLite v93, PostgreSQL v99, with forced row-level security by owner). The store is `db.sync_outbox`: `enqueue`, `list_pending`, `has_pending`, `delete` and `record_attempt`. `delete` and `record_attempt` take an optional `kind`, so a tombstone that upgraded a create between two commits is not lost. |
-| 12B, the drain | `140a17c140`, `a0f0526e4c`, `af9b51c3af`, `cee72d7ecc` | `drain_sync_outbox` (`core/Sync/v2/outbox.py`) publishes an owner's pending rows in order as applied server-origin envelopes. It drops what must never be published (workspace chats, Q9 objects, stale tombstones), leaves rows pending for a blocked dataset or a Sync failure, and marks permanent refusals `failed`. The chat payload builders moved to `core/Sync/v2/chat_payloads.py`. `server_origin.py` gained `publish_unpublished_server_origin_objects`. |
-| 12C, the completion save | `39c56c035a`, `5413c293cb` | `core/Chat/sync_outbox_arming.py` decides once per `/chat/completions` request, before the first write, whether its saves go to the outbox. That is a persisted, global, non-media, unversioned save by an owner with an active profile. Each write then enqueues its row in its own transaction: the chat it creates, and the system, user, retry-instruction, assistant, tool and tool-loop rows. |
-| 12E, durable tombstones (decision 35) | `fa96757ade`, `02b508ef6f`, `2d797cae3a` | A direct message delete, a direct chat delete and a Notes Trash purge record their id-only tombstone in the outbox, in the delete's own transaction. The drain publishes it once Sync can take it, or drops it when the route already published it. |
-| 12D, the sweep, its settings and the push/pull drain | `79da95f740`, `ca84c7a49c`, `a302ecb573`, `705fda9a38` | §5. |
+| 12A, schema and store | `aa7eef195b`, `5b4fe78cb5`, `108071f1cc` | The `sync_outbox` table in ChaChaNotes (SQLite v93, PostgreSQL v99, with forced row-level security by owner). The store is `db.sync_outbox`: `enqueue`, `list_pending`, `has_pending`, `delete` and `record_attempt`. `delete` and `record_attempt` take an optional `kind`, so a tombstone that upgraded a create between two commits is not lost. |
+| 12B, the drain | `6a7dafe4b4`, `dfae8d98fa`, `65b74652a4`, `c31e4258de` | `drain_sync_outbox` (`core/Sync/v2/outbox.py`) publishes an owner's pending rows in order as applied server-origin envelopes. It drops what must never be published (workspace chats, Q9 objects, stale tombstones), leaves rows pending for a blocked dataset or a Sync failure, and marks permanent refusals `failed`. The chat payload builders moved to `core/Sync/v2/chat_payloads.py`. `server_origin.py` gained `publish_unpublished_server_origin_objects`. |
+| 12C, the completion save | `8765d6f0f3`, `48ac8efb60` | `core/Chat/sync_outbox_arming.py` decides once per `/chat/completions` request, before the first write, whether its saves go to the outbox. That is a persisted, global, non-media, unversioned save by an owner with an active profile. Each write then enqueues its row in its own transaction: the chat it creates, and the system, user, retry-instruction, assistant, tool and tool-loop rows. |
+| 12E, durable tombstones (decision 35) | `5048b316bf`, `505d0ffcdb`, `b3a552934d` | A direct message delete, a direct chat delete and a Notes Trash purge record their id-only tombstone in the outbox, in the delete's own transaction. The drain publishes it once Sync can take it, or drops it when the route already published it. |
+| 12D, the sweep, its settings and the push/pull drain | `31a31ec7d6`, `c1df0c826e`, `5ba0402a48`, `8111129967` | §5. |
 
 ## 2. Integration
 
-1. **`6ff0d2c475` The drain's settle writes are committed on PostgreSQL.** Lane 12D found this.
+1. **`84b9aee76c` The drain's settle writes are committed on PostgreSQL.** Lane 12D found this.
    - **The bug.** The drain reads the owner's rows, and psycopg leaves that read's implicit transaction open. The store's `delete` and `record_attempt` used `preserve_existing=True`, so they joined that transaction and never committed it.
    - **The effect.** Under an operation-scoped checkout, the published, dropped and failed rows came back when the connection was released. On a thread-local connection, the row locks stayed held.
    - **The fix is in the store.** Both methods commit their own write unless the caller has an explicit transaction open, which they still join. A caller that commits again afterwards is unaffected.
    - **Tests, red first, on PostgreSQL.** For a thread-local connection and an operation checkout, a separate handle sees the published and dropped rows gone, the failed row's attempt recorded, and no row lock held. A caller's explicit transaction that commits or rolls back still decides.
-2. **`38ad4a41cc` An inline drain after a completion's last save.** This is §4.2's "published by the next request".
+2. **`8b25c51ed3` An inline drain after a completion's last save.** This is §4.2's "published by the next request".
    - **Where it runs.**
      - In `completion_execution._run_chat_non_stream_branch`, after the provider loop. That covers the reply and the tool loop.
      - At the end of `streaming_pipeline.save_callback`, after the tool rows.
@@ -43,31 +43,31 @@ The plan's Status table and decisions are left as they are. This section is the 
    - **When it doesn't run.** A provider failure or a cancelled stream never reaches the drain; their saved rows wait for the next drain.
    - **One seam.** `drain_after_completion_save` calls `_drain_owner_outbox`, the single helper item 7 switched to 12D's claimed drainer.
    - **A tenant guard on the arming.** It refuses a database bound to another tenant than the owner (§3).
-3. **`e63050bd13` End to end.** The real chat route, outbox, drain and Sync service; only the provider and the profile lookup are faked. A second device pulls from its cursor and applies each page. Each case runs streamed and not, on SQLite and on PostgreSQL under forced RLS. The device ends with the whole turn, in order and once:
+3. **`ff412b0f4f` End to end.** The real chat route, outbox, drain and Sync service; only the provider and the profile lookup are faked. A second device pulls from its cursor and applies each page. Each case runs streamed and not, on SQLite and on PostgreSQL under forced RLS. The device ends with the whole turn, in order and once:
    - after the inline drain;
    - when the inline drain was lost (the next completion publishes both turns);
    - when Sync failed during it;
    - when its outbox delete was lost;
    - after a provider failure.
-4. **`0982a4a4cc` A refused message delete no longer claims Sync failed** (§3).
-5. **`cea6dcefab` The wave stays inside two lint ratchets.**
+4. **`8fc764444b` A refused message delete no longer claims Sync failed** (§3).
+5. **`0049ac16e0` The wave stays inside two lint ratchets.**
    - The drain and the payload builder read through the stores (`conversation_store`, `message_store`, `note_store`), not CharactersRAGDB's delegated methods.
    - Three tests no longer patch the `character_messages` endpoint module. 12C's profile fixture fakes the Sync factory the real lookup calls, and the end-to-end test reuses it. The Q8 test patches the chat facade in its home module.
-6. **`5934429609` The docs and the purge messages** (§4).
+6. **`5caa43e9f5` The docs and the purge messages** (§4).
 
-After 12D was cherry-picked (head `705fda9a38`):
+After 12D was cherry-picked (head `8111129967`):
 
-7. **`4e66b5883a` The inline drain runs through 12D's drainer.** `_drain_owner_outbox` runs `SyncOutboxRequestDrainer`, the drainer a device's push or pull runs, configured from `core/config_sections/sync_outbox.py`.
+7. **`6e92da9107` The inline drain runs through 12D's drainer.** `_drain_owner_outbox` runs `SyncOutboxRequestDrainer`, the drainer a device's push or pull runs, configured from `core/config_sections/sync_outbox.py`.
    - **Rows.** At most `SYNC_V2_OUTBOX_DRAIN_BATCH` (default 200), the batch setting itself: the env docs already named "a drain after a save" as one it bounds.
    - **The wait.** The reply waits at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC` (default 2 seconds), the same concept as for a push or pull, plus one indexed pending-row read.
    - **The claim.** The drainer claims the owner in this process. An owner another drain holds is neither drained nor waited for. The claim is released when the drain ends, also when it outlives the wait and finishes in the background on the drainer's pool.
    - **Operations.** The pending-row read runs in an independent ChaCha operation, so a PostgreSQL read never stays open on the request's shared connection. The drain runs in another independent operation, on the drainer's pool.
    - **Docs.** The env docs (both copies) and the config docstrings now name the completion reply next to the push and pull. They also say the outbox holds the delete and purge tombstones, and that one drain at a time handles an owner per process.
-8. **`a092c8751c` Why the drain still commits after it returns.** 12D's `drain_owner_outbox` ends with an empty transaction on PostgreSQL. Since `6ff0d2c475` the store commits its own settle writes, so that commit no longer carries them.
+8. **`be1bc0fc76` Why the drain still commits after it returns.** 12D's `drain_owner_outbox` ends with an empty transaction on PostgreSQL. Since `84b9aee76c` the store commits its own settle writes, so that commit no longer carries them.
    - **Kept.** A drain whose last step is a read (nothing pending, or a failed read) still leaves the driver's implicit transaction open. On a thread's own connection that sits idle in transaction, keeping its snapshot and table locks. Inside a caller's explicit transaction the empty transaction joins and commits nothing.
    - **Only the docstring changed.** 12D's sweep and hook tests pass on both backends with both fixes in place (§7).
-9. **`fb715add5f` The Q9 purge message.** `delete_unenrolled_server_origin_objects` already decided that another dataset holds a deleted note and skipped its tombstone. It now reports those objects through `held_elsewhere_out`. A purge of such a note is not reported as queued, and its message is "Note permanently deleted." Other callers are unchanged.
-10. **`eac099bc72` 12D stays inside two lint ratchets.** After the cherry-pick, `tests/lint` failed one test the branch passed before it, `test_service_singleton_ratchet[globals]`.
+9. **`f670cb83b8` The Q9 purge message.** `delete_unenrolled_server_origin_objects` already decided that another dataset holds a deleted note and skipped its tombstone. It now reports those objects through `held_elsewhere_out`. A purge of such a note is not reported as queued, and its message is "Note permanently deleted." Other callers are unchanged.
+10. **`d61bd467a0` 12D stays inside two lint ratchets.** After the cherry-pick, `tests/lint` failed one test the branch passed before it, `test_service_singleton_ratchet[globals]`.
     - **The pool.** The request drainer built its thread pool lazily behind a `global` statement. The pool is per process by design, like the claims, so it is now built at import, as `async_db_wrapper.py`'s `DB_THREAD_POOL` is. A `ThreadPoolExecutor` starts no thread before its first drain.
     - **`SyncV2Service.push`.** The hook took it to 539 lines, one past its ceiling. Its two early returns that refuse every envelope with one error now share `_reject_every_envelope`, instead of the ceiling rising.
 11. **This commit.** The sync doc's §4.2 "When it runs" and Status line for 12D and the shared drainer, and this log.
@@ -105,21 +105,21 @@ After 12D was cherry-picked (head `705fda9a38`):
 
 Built separately and cherry-picked as four commits.
 
-- **`79da95f740` Shared owner iteration.**
+- **`31a31ec7d6` Shared owner iteration.**
   - The Notes Trash job's owner walk moved to `services/chacha_owner_sweep.py`: page owners from AuthNZ, open each owner's ChaChaNotes with that owner as `client_id` (RLS), pass over a SQLite owner with no ChaChaNotes file without creating one, and wait for the stop event between passes.
   - The Trash job keeps its behaviour and names.
-- **`ca84c7a49c` The sweep** (`services/sync_outbox_drain_service.py`, `run_sync_outbox_drain_pass`). The backstop for rows no request published: a blocked dataset, a busy fence, a Sync outage.
+- **`c1df0c826e` The sweep** (`services/sync_outbox_drain_service.py`, `run_sync_outbox_drain_pass`). The backstop for rows no request published: a blocked dataset, a busy fence, a Sync outage.
   - **Who it drains.** An owner without Sync storage or an active profile is passed over before ChaChaNotes is opened; in multi-user mode that costs a file check. An owner whose lookup raises is skipped without calling the drain, which would drop the rows as having no profile.
   - **Per-owner isolation.** Each owner drains at most `SYNC_V2_OUTBOX_DRAIN_BATCH` rows per pass, on a worker thread in its own ChaCha operation. One owner's failure never stops the others, and the stop event is checked before every owner.
   - **The claim.** `core/Sync/v2/outbox_drainer.py` holds a per-process owner claim (`try_claim_owner_drain`, `release_owner_drain`), so the sweep, a device's exchange and the inline drain don't queue on one owner's projection fence. An owner another drain holds counts as busy.
   - **`drain_owner_outbox`** runs the drain, then an empty transaction on PostgreSQL (item 8).
   - **The stale warning.** The oldest row still pending after `SYNC_V2_OUTBOX_STALE_WARN_SEC` is warned about once.
   - **Settings** are env only, in `core/config_sections/sync_outbox.py`, clamped; an unparsable value falls back to its default.
-- **`a302ecb573` The worker** (`sync_outbox_drain_task`). A cleanup stop-event worker next to `notes_trash_purge_task`, stopped in the background-worker shutdown phase.
+- **`5ba0402a48` The worker** (`sync_outbox_drain_task`). A cleanup stop-event worker next to `notes_trash_purge_task`, stopped in the background-worker shutdown phase.
   - It is on by default and off in test mode; `SYNC_V2_OUTBOX_DRAIN_ENABLED` overrides both.
   - The `startup_cleanup_workers.py` test-mode ceiling rose from 5 to 6, with a reason.
   - Both `Env_Vars.md` copies document the settings.
-- **`705fda9a38` The push/pull drain.** `SyncV2Service.push` and `pull` call an injected `outbox_drainer` first, after the dataset and device checks, so the device receives the owner's outbox rows in the same exchange.
+- **`8111129967` The push/pull drain.** `SyncV2Service.push` and `pull` call an injected `outbox_drainer` first, after the dataset and device checks, so the device receives the owner's outbox rows in the same exchange.
   - **Scope.** Only for the owner's default personal dataset, the one the outbox publishes into.
   - **Who gets it.** The factory gives every service a `SyncOutboxRequestDrainer` bound to the owner's ChaChaNotes handle. A service built without one skips the drain.
   - **Bounded wait.** Nothing pending costs one indexed read. Otherwise the drainer claims the owner, drains on a four-thread pool in its own ChaCha operation, and waits at most `SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC`. A drain still running then finishes in the background.
@@ -156,6 +156,15 @@ Built separately and cherry-picked as four commits.
 - **Updates are not published.** In-place updates (the legacy regenerate re-parent, `PATCH /chat/conversations/{id}`) need routing, not an applied capture. Wave 12c.
 - **Server-settled turns** (`/chat/completions` with a selection) are still refused for Sync owners. Wave 12b (decision 37).
 - **No backfill.** Rows written before the migration are not enrolled (sync doc §4.3).
+- **After the review rounds (§8):**
+  - **The sweep's profile check.** For an owner with Sync storage, the sweep builds the full Sync service every pass. With more than 256 such owners this cycles the factory's `lru_cache(256)`.
+  - **The stale warning** is given once per process, so every worker warns about the same row.
+  - **The stale check** reads the head row with `list_pending`, which marks an unreadable row `failed`. The exchange uses `peek_head`, which doesn't write.
+  - **A 60-second lag.** After a row is refused because its predecessor isn't resolved, or its history never applied, an exchange skips its drain for `WAITING_ROW_BACKOFF_SEC` (60 seconds). Once the cause is fixed, a device can wait up to that long. The sweep isn't held back.
+  - **A deterministic database error** holds the owner's queue for at least 7 days and 100 attempts before the row is failed (§8, round 2). The drain can't tell it from an outage.
+  - **Saturated lookups.** If all four profile-lookup threads hang, completions fall back to the sweep until the server restarts.
+  - **Lock errors.** `Sync_DB._is_materialization_lock_error` matches "database is locked" anywhere in the error chain, so a ChaChaNotes lock inside the fence gives a retryable 503 `sync_server_origin_append_failed`. This was already so before the wave.
+- **`error_since` was added in place** to the unreleased v93 and v99 (§8). A local database migrated by an earlier Wave 12 build lacks the column, and its drains fail until it is rebuilt. No released build has v93 or v99.
 - **Lint ratchets that still fail.** `tldw_Server_API/tests/lint` has 16 failures on this branch, the same 16 names as before 12D (item 10):
   - layering and core→api imports;
   - function size and env reads (including the env-var docs ratchet);
@@ -171,7 +180,7 @@ Built separately and cherry-picked as four commits.
 
 ## 7. Test runs
 
-The second pass's runs, at `fb715add5f`, with a local PostgreSQL for the PostgreSQL variants. The PostgreSQL column counts the tests whose name says PostgreSQL; a test that runs on both backends in one body counts under SQLite.
+The second pass's runs, at `f670cb83b8`, with a local PostgreSQL for the PostgreSQL variants. The PostgreSQL column counts the tests whose name says PostgreSQL; a test that runs on both backends in one body counts under SQLite.
 
 | Set | SQLite and other | PostgreSQL | Failures |
 |---|---|---|---|
@@ -181,7 +190,7 @@ The second pass's runs, at `fb715add5f`, with a local PostgreSQL for the Postgre
 | Notes: `ChaChaNotesDB`, Trash purge API, MCP permanent delete, four `Notes_NEW` files | 1,254 | 349, 1 skipped | 1, on base |
 | `tests/lint` | 614 passed | | the 16 known (above) |
 
-`eac099bc72` changed only the drainer's pool and `SyncV2Service.push`. After it these ran again:
+`d61bd467a0` changed only the drainer's pool and `SyncV2Service.push`. After it these ran again:
 - the singleton and function-size ratchets, which now hold only base entries;
 - 143 tests (26 PostgreSQL), covering the push rejections, the hook, the drain, the inline drain, the sweep and the end-to-end file. All passed.
 
@@ -190,3 +199,130 @@ Each failure also fails alone, and fails the same way at `44a07ccc53`:
 - `Chat_NEW/integration/test_chat_completions_api.py::test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits`, the two 1,405,967-token cases: 503 `moderation_unavailable`.
 - `Chat/integration/test_persona_backed_chat_conversations.py::test_failed_retry_handles_legacy_metadata_reads[invalid-json]`: 500.
 - `ChaChaNotesDB/test_notes_moodboard_studio_sync_postgres_tenancy.py::test_current_postgres_ordinary_runtime_still_rejects_writable_migration_version`: "Ingestion sink receipts table is missing" where it expects "runtime migration-version authority is unsafe".
+
+## 8. The review and its fixes
+
+The wave was reviewed in four slices against `44a07ccc53`:
+
+- **A:** the schema, store and drain;
+- **B:** the completion wiring and the inline drain;
+- **C:** the delete and purge tombstones;
+- **D:** the sweep and the push/pull hook.
+
+Every slice said "with fixes", and none found anything Critical. Three lanes then fixed the findings in parallel from the same head: F1 the store and drain, F2 the wiring and worker, F3 the deletes. They were joined one commit at a time.
+
+### Store and drain (F1)
+
+- **Rows that could never publish piled up** (A, Important). For an owner whose default dataset is client-private, or whose chat domains aren't enrolled, every row was refused and marked `failed`, and nothing ever removed it.
+  - The drain now deletes rows the dataset refuses for policy or enrollment, and logs it at info.
+  - Adapter refusals and `unsupported_adapter_version` stay `failed`, so they can be diagnosed.
+  - A `failed` row older than 30 days is deleted with a warning (`SYNC_OUTBOX_FAILED_RETENTION`). This backstops the other permanent failures.
+  - Commit: `1dfe5d9a93`.
+- **A tombstone over a pending create kept the create's place** (A, C). So a chat's tombstone could be published before its own messages' tombstones, and a device holding the chat then failed to apply them.
+  - A tombstone now deletes the create and is inserted under a new seq, in the caller's transaction. It therefore follows everything enqueued before it.
+  - The `kind=` guard stays as a second check.
+  - Commit: `7e915033f2`.
+- **Driver errors escaped the save path** (B). A raw `sqlite3` or backend error from the outbox insert gave a 500 after the provider had run, and in a stream it skipped the finalizer.
+  - The store now wraps them in `CharactersRAGDBError`, and the existing handlers roll back that row alone.
+  - A row whose payload can't be read is marked `failed` (`sync_outbox_payload_unreadable`). It isn't skipped, because a skipped row would stay pending forever.
+  - Commit: `5bb01c4b4c`.
+- **A deterministic error held the queue forever** (A).
+  - A row is marked `failed`, with a warning naming the code, after 10 failures in a row with the same error code, and only once it has been queued for at least an hour. Drains run on every save, push, pull and sweep, so without the age floor a busy device could reach 10 in minutes.
+  - The attempt is counted on the row whose publication raised (`SyncUnpublishedObjectError`), not on the head. Counting on the head would fail an innocent row.
+  - An outage, a busy fence or an unresolved predecessor never fails a row.
+  - `sync_object_history_not_applied` now leaves the row pending ("blocked") instead of failing it, and the same cap applies.
+  - Commit: `194d7d4979`.
+- **`delete` and `record_attempt` filter on the owner** (A). Commit: `797761f023`.
+- **Docs.**
+  - The store and drain docstrings now say exactly which transaction a write joins: on SQLite, any transaction open on the connection; on PostgreSQL, only a `db.transaction()` block. Commit: `ba65a371ff`.
+  - The sync doc's §4.2 drain rules match the new behaviour. Commit: `b18f923228`.
+
+### Wiring and worker (F2)
+
+- **The inline drain no longer holds the reply** (B, D).
+  - It used to wait up to 2 seconds on a default-executor thread, and the message saves share that executor. The stream's `tool_results`, `stream_end` and `[DONE]` waited behind it.
+  - It now starts on the drainer's own pool and the reply returns at once. The claim is released when the drain ends.
+  - A device's push or pull keeps its bounded wait. The env docs (both copies) and the sync doc now say that this bound limits only the wait, not the fence's 10-second lock timeout behind it.
+  - Commit: `9d9ff92553`.
+- **A completion arms only when its rows can publish** (A, B).
+  - It isn't armed when the dataset refuses applied captures for the domain, or when there is no dataset.
+  - The profile lookup is bounded at 2 seconds, and a timeout counts as a failed lookup.
+  - A transient failure still arms. A permanent one doesn't, including the shared-store refusal in multi-user mode, which `Sync_DB` now raises as `SyncStoreConfigurationError`.
+  - The log names the owner.
+  - Commit: `448ae2be5b`.
+- **A chat that was never published** (B). A save into an existing chat now enqueues the chat once per request, before its first message, so a device never receives messages for a chat it doesn't have.
+  - The drain treats a chat with history as already published, so this is idempotent.
+  - The chat's older messages are still not published. That is enrollment (sync doc §4.3).
+  - Commit: `d69729b13b`.
+- **A workspace chat forked into a new global chat is enqueued** (B). The fork carries an arming, and the profile is looked up only if the fork happens. Commit: `0ef5b0ed4a`.
+- **The sweep and the hook** (D):
+  - `SYNC_V2_OUTBOX_STALE_WARN_SEC` is capped at one year (`2a74b3e452`). A larger value used to stop every sweep pass with an `OverflowError`.
+  - A push settles a stranded tombstone before it starts its drain (`7959bb8337`).
+  - After a `sync_projection_predecessor_unresolved` refusal of the next row, an exchange skips its drain for 60 seconds (`2504437908`). The sweep isn't held back. After the conflict is resolved, an exchange's drain can therefore lag up to 60 seconds.
+  - The request drain pool is shut down with the app without waiting (`f112dff0d6`). Queued drains are cancelled and release their claims.
+  - The sweep's skip warnings name the owner (`9d1252a8a4`). A configuration the store refuses ends the pass with one warning, and no longer creates an empty user directory.
+  - The first sweep waits a random 0–25% of the interval, so processes don't sweep in lockstep (`35d4b81c97`).
+  - A failing stale-row check no longer discards the drain's counts (`608ac8f7ae`).
+  - `is_default_personal_dataset` is the one test of the owner's default dataset. `server_origin` now uses it too (`3beb39ffa2`).
+
+### Deletes (F3)
+
+- **A blocked purge behind history that never applied said "queued"** (C, Important). The tombstone was never published: the drain refuses that history.
+  - The blocked path now reads the note's Sync head first, as the unblocked path does. When no tombstone can build on it, it queues nothing and says "Note permanently deleted."
+  - Commit: `6342d8f7d3`.
+- **An outbox `InputError` in a direct message or chat delete** is now the database's 500 ("Failed to delete message" or "Failed to delete chat session"), not `sync_server_origin_failed`. Commit: `acf2c88b2f`.
+- **The two-transaction chat delete is pinned by tests** (`4519d77d44`). It stays two transactions: messages with Sync history get their tombstones appended after the first fence call, so one transaction would publish the chat's tombstone before theirs.
+- **Coverage** (`d0623c3e38`). An outbox write failure now has tests for the chat step, for Empty Trash's per-note isolation, and for the message delete under PostgreSQL RLS.
+
+### Integration
+
+- `e2832b54d5` and `151d208ebf`: the driver-error tests wait for the background drain before counting it.
+- `97126a09ac`: the OpenAPI fingerprint. The purge and delete descriptions changed, but no path or schema did.
+
+The branch was then stacked on Wave 14 (#4812), so that one OpenAPI fingerprint covers both waves (§9).
+
+### Review of the fixes, round 1: "with fixes"
+
+- **Important: escalation failed a row because of where an error happened, not what it was.** A Sync store timeout or a dropped connection inside the fence counted as the row's own failure. A chat create failed that way was never retried, and its messages then published without it.
+  - **Fix** (`1cdbd6a8f5`): database and network errors inside the fence leave the row pending as `sync_outbox_transient_error`.
+  - When a chat create fails, the store fails that chat's pending message creates too. A message whose chat Sync doesn't hold is refused as `sync_parent_not_published`, so a message is never published ahead of its chat.
+- **Minor items:**
+  - The exchange also backs off while a row waits on its own unapplied history (`9234d8ae91`). The two codes are one shared set, and the Notes purge comment now matches.
+  - The exchange's pre-drain check is `peek_head`, which never decodes or writes (`8bb3076de7`). An unreadable head no longer stops an exchange from draining.
+  - PostgreSQL fences now set `lock_timeout` before their first lock, so every lock wait, including retention's device lock, is bounded at 10 seconds (`8138367bdd`).
+    - A lock timeout is now `SyncMaterializationBusyError`. That mapping was already broken for the projection lock before this wave.
+    - A drain can no longer hang on a lock and keep the process from exiting.
+  - The executor registry unregisters before shutdown, and only the executor it is shutting down, so a pool rebuilt during shutdown stays registered (`273426cc34`).
+  - The test fixtures wait for the inline drain before they close their databases (`a9a9c6913b`).
+  - Profile lookups run on their own four-thread pool, so a hung Sync store can't take the threads message saves use (`0eea7f5ab0`).
+  - A found chat is recorded inside each message transaction into it, under a savepoint, instead of in a transaction of its own (`e6ddd9c579`). A repeat keeps the earlier seq.
+
+### Review of the fixes, round 2: "ready with fixes"
+
+Minor items only. Each was fixed with a test that failed first.
+
+- **A deterministic database error stalled an owner's queue for good.** Both backends raise most statement errors as a bare `DatabaseError`, so the drain can't tell a data or syntax error from an outage. Such a row stayed pending, and nothing behind it was published.
+  - **Fix** (`4878cd418c`): a row is failed, logged at ERROR with the owner and the error class, once the same transient error has held it for 100 attempts in a row over at least 7 days.
+  - The streak start is stored in a new `error_since` column. It is added to the outbox table in place in v93 and v99, which no released build has.
+  - Only an error met while publishing that row can fail it. An error that stops the whole pass never does.
+  - The SQLSTATE classes that could never match on that path were removed, and the docstring says what the drain can and can't tell apart.
+- **A message failed as `sync_parent_not_published` was never retried**, which left a permanent hole on devices.
+  - **Fix** (`2519fe2156`): a pass that lists a chat's create reopens that chat's message creates failed for that reason. They are published right after the chat, in their original order.
+  - Within a pass, a chat create always goes ahead of its listed messages.
+- **On SQLite, a savepoint error could be swallowed** after SQLite had rolled back the whole transaction itself (a full disk or an I/O error). The message's outbox row would then commit on its own. The error is now re-raised (`f0d1b9da16`).
+- **The publish check:** a chat with Sync object state but no head now counts as published, as it does when publishing (`d1b33692a6`).
+- **A rename:** `BLOCKED_DATASET_BACKOFF_SEC` is now `WAITING_ROW_BACKOFF_SEC`, since it also covers unapplied history (`94954a5d13`).
+- **A known limit, documented** (`3915edca6e`): if all four lookup threads hang, completions fall back to the sweep until the server restarts.
+
+## 9. The restack onto Wave 14 and dev
+
+On 2026-12-12 the merge queue took Wave 14 (#4812) out of the line, because its OpenAPI fingerprint conflicted with dev. Wave 14 was rebased onto dev `58038056d5`, regenerating the fingerprint at each conflict. Wave 12 was then restacked onto it.
+
+Dev had moved the completion code in the meantime (`737bd05266`, `daf2a4ef97`). `_save_message_turn_to_db` is now in `core/Chat/persistence_service.py`. The completion's `deps` carries only the names tests patch, and `_build_chat_history_context` takes `active_message_sync_service` as an argument. Six Wave 12 commits were changed in the restack:
+
+- **The save path** (`48ac8efb60`): its outbox enqueue moved to `persistence_service._save_message_turn_to_db`, unchanged.
+- **The arming** (`48ac8efb60`, `8b25c51ed3`, `0ef5b0ed4a`): `_arm_sync_outbox` takes the profile lookup as an argument. It reads `_resolve_conversation_scope` from `core/Chat/conversation_scope.py`, and the default from `completion_settings.DEFAULT_SAVE_TO_DB`. The workspace-fork lookup (`0ef5b0ed4a`) merged without a conflict but still used the old `deps` names, so it was corrected in that commit.
+- **Imports** (`194d7d4979`, `448ae2be5b`): the error imports and exports now carry both dev's `SyncNoteAlreadyExistsError` and this wave's names.
+- **The fingerprint** (`97126a09ac`) was regenerated. Wave 12 still changes no path.
+
+**For 12c:** dev's `85357a118a` raises `SyncNoteAlreadyExistsError` when a server note create conflicts with a note Sync already holds. The outbox publishes no note creates yet. When 12c adds them, the drain must settle such a row, not retry it.
