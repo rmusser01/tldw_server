@@ -432,6 +432,8 @@ class PipelineState:
             "index_namespace": str(self.retrieval_index_namespace or ""),
             "collection_names": collection_scope,
         }
+        if normalized_search_mode == "hybrid":
+            retrieval_scope["hybrid_alpha"] = self.hybrid_alpha
         namespace_parts = [
             f"owner:{up._cache_identity_digest(owner_scope)}",
             f"workspace:{up._cache_identity_digest({'id': 'global' if self.workspace_id is None else str(self.workspace_id)})}",
