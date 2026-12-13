@@ -1,3 +1,4 @@
+import { toBase64 } from "@/libs/to-base64"
 import { bgRequest } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 
@@ -78,12 +79,17 @@ export async function acquireNoteAttachmentObjectUrl(path: string): Promise<stri
     responseType: "arrayBuffer",
     returnResponse: true
   })
-    .then((response) => {
+    .then(async (response) => {
       if (!response?.ok) {
         throw new Error(response?.error || `Attachment fetch failed: ${response?.status ?? "unknown"}`)
       }
       const type = new Headers(response.headers || {}).get("content-type") || "application/octet-stream"
-      const objectUrl = URL.createObjectURL(new Blob([response.data ?? new Uint8Array()], { type }))
+      const bytes = response.data ?? new Uint8Array()
+      // An SVG opened from a blob: URL ("Open image in new tab") runs as a page
+      // of this app's origin; a data: URL gets an opaque origin instead.
+      const objectUrl = type.split(";")[0].trim().toLowerCase() === "image/svg+xml"
+        ? await toBase64(new File([bytes], "attachment.svg", { type: "image/svg+xml" }))
+        : URL.createObjectURL(new Blob([bytes], { type }))
       if (cache.get(path) !== entry) {
         // Cache was cleared while loading; don't leak the URL into a dead entry.
         URL.revokeObjectURL(objectUrl)

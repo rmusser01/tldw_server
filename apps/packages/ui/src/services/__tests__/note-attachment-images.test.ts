@@ -119,6 +119,19 @@ describe("note attachment object URL cache", () => {
     expect(mockBgRequest).toHaveBeenCalledTimes(2)
   })
 
+  it("gives an SVG a data: URL, so opening it in a tab does not run it as this app's page", async () => {
+    vi.useRealTimers()
+    mockBgRequest.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>').buffer,
+      headers: { "content-type": "image/svg+xml; charset=utf-8" }
+    })
+    const url = await acquire("/api/v1/notes/22/attachments/d.svg")
+    expect(url).toMatch(/^data:image\/svg\+xml/)
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
   it("refuses paths the matcher rejects without calling bgRequest", async () => {
     await expect(acquire("/api/v1/users/me")).rejects.toThrow()
     expect(mockBgRequest).not.toHaveBeenCalled()
