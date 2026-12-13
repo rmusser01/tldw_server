@@ -21,12 +21,13 @@ import os
 import sys
 import time
 import uuid
-from typing import Any, Optional, Tuple
+from http.client import HTTPException
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-def _env_first(*names: str) -> Optional[str]:
+def _env_first(*names: str) -> str | None:
     for name in names:
         value = os.getenv(name)
         if value and str(value).strip():
@@ -34,7 +35,7 @@ def _env_first(*names: str) -> Optional[str]:
     return None
 
 
-def _build_headers(api_key: Optional[str], bearer: Optional[str]) -> dict[str, str]:
+def _build_headers(api_key: str | None, bearer: str | None) -> dict[str, str]:
     headers: dict[str, str] = {"Accept": "application/json"}
     if api_key:
         headers["X-API-KEY"] = api_key
@@ -44,10 +45,7 @@ def _build_headers(api_key: Optional[str], bearer: Optional[str]) -> dict[str, s
 
 
 def _decode(raw: bytes) -> str:
-    try:
-        return raw.decode("utf-8", errors="replace")
-    except Exception:
-        return str(raw)
+    return raw.decode("utf-8", errors="replace")
 
 
 def _trim(text: str, limit: int = 320) -> str:
@@ -64,7 +62,7 @@ def _request_json(
     headers: dict[str, str],
     timeout: float,
     body: dict[str, Any] | None = None,
-) -> Tuple[int, Any | None, str]:
+) -> tuple[int, Any | None, str]:
     url = base_url.rstrip("/") + path
     req_headers = dict(headers)
     payload = None
@@ -84,14 +82,14 @@ def _request_json(
         raw = _decode(exc.read() or b"")
     except URLError as exc:
         return 0, None, f"URL error: {exc}"
-    except Exception as exc:
+    except (HTTPException, OSError, OverflowError, ValueError) as exc:
         return 0, None, f"Request error: {exc}"
 
     parsed: Any | None = None
     if raw:
         try:
             parsed = json.loads(raw)
-        except Exception:
+        except (ValueError, RecursionError):
             parsed = None
     return status, parsed, raw
 
@@ -324,9 +322,7 @@ def main(argv: list[str]) -> int:
         final_status = final_audio_payload.get("status")
         final_download = final_audio_payload.get("download_url")
         if args.require_download and not final_download:
-            print(
-                f"[FAIL] require-download set but no download_url (final status={final_status})"
-            )
+            print(f"[FAIL] require-download set but no download_url (final status={final_status})")
             return 1
 
         print(
@@ -337,21 +333,21 @@ def main(argv: list[str]) -> int:
         if args.keep_resources:
             if source_id or job_id:
                 print(f"[INFO] keep-resources enabled (source_id={source_id}, job_id={job_id})")
-            return
-        if job_id is not None:
-            _best_effort_delete(
-                base_url=args.base_url,
-                headers=headers,
-                timeout=args.timeout,
-                path=f"/api/v1/watchlists/jobs/{job_id}",
-            )
-        if source_id is not None:
-            _best_effort_delete(
-                base_url=args.base_url,
-                headers=headers,
-                timeout=args.timeout,
-                path=f"/api/v1/watchlists/sources/{source_id}",
-            )
+        else:
+            if job_id is not None:
+                _best_effort_delete(
+                    base_url=args.base_url,
+                    headers=headers,
+                    timeout=args.timeout,
+                    path=f"/api/v1/watchlists/jobs/{job_id}",
+                )
+            if source_id is not None:
+                _best_effort_delete(
+                    base_url=args.base_url,
+                    headers=headers,
+                    timeout=args.timeout,
+                    path=f"/api/v1/watchlists/sources/{source_id}",
+                )
 
 
 if __name__ == "__main__":
