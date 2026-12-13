@@ -6251,6 +6251,30 @@
   "notesSearch_graphAllNotesFilterHint": {
     "message": "Pick a tag to see part of it."
   },
+  "notesSearch_graphAllNotesFilterHintRecency": {
+    "message": "Pick a tag or an Updated range to see part of it."
+  },
+  "notesSearch_graphFilterRecency": {
+    "message": "Updated"
+  },
+  "notesSearch_graphFilterRecencyAny": {
+    "message": "Any time"
+  },
+  "notesSearch_graphFilterRecencyOption_week": {
+    "message": "Past week"
+  },
+  "notesSearch_graphFilterRecencyOption_month": {
+    "message": "Past month"
+  },
+  "notesSearch_graphFilterRecencyOption_quarter": {
+    "message": "Past 3 months"
+  },
+  "notesSearch_graphFilterRecencyOption_year": {
+    "message": "Past year"
+  },
+  "notesSearch_graphFilterRecencyUnsupported": {
+    "message": "This server can't filter the graph by date, so the Updated filter is off."
+  },
   "notesSearch_graphLayoutFallback": {
     "message": "Tree is slow for a graph this large, so it uses the Rings layout. Tree works up to {{nodes}} items and {{links}} links."
   },
