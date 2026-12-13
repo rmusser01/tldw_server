@@ -1,5 +1,5 @@
 ---
-id: TASK-16028
+id: TASK-16398
 title: Connect Research Workspace capture, outputs, and follow-up work
 status: To Do
 labels:
@@ -8,15 +8,15 @@ labels:
 - extension
 - roadmap
 references:
-- TASK-16028.1
-- TASK-16028.2
-- TASK-16028.3
-- TASK-16028.4
-- TASK-16028.5
-- TASK-16028.6
-- TASK-16028.7
-- TASK-16028.8
-- TASK-16028.9
+- TASK-16398.1
+- TASK-16398.2
+- TASK-16398.3
+- TASK-16398.4
+- TASK-16398.5
+- TASK-16398.6
+- TASK-16398.7
+- TASK-16398.8
+- TASK-16398.9
 ---
 
 ## Description
