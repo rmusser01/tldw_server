@@ -1,5 +1,5 @@
 ---
-id: TASK-16010
+id: TASK-16387
 title: Format highlighted Notes search excerpts
 status: Done
 labels:
@@ -29,6 +29,7 @@ Use the shared plain-text Markdown formatter in Notes search rows while preservi
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The Notes row uses the existing Markdown formatter and the existing server search response. Plan: verify real highlight rendering with Markdown and repeated terms, project source positions, then validate fallbacks and compatibility with the in-flight preview PRs.
 Verification: 116 focused tests passed. An exhaustive projection check covered 116,025 short input pairs. Chromium confirmed the repeated-word highlight and link-destination fallback. Scoped lint and typecheck matched dev. Bandit found no Python in the touched scope.
+Rebased #4224 onto fefbdfe348. Renumbered from TASK-16010 because dev uses that ID for another task. New ID TASK-16387. Reviewed plain-text snippets and match boundaries when Markdown markers cross segments. 9 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
