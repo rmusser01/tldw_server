@@ -1,12 +1,15 @@
 """Characterize the legacy content-page predicate and its public binding."""
 
 from inspect import signature
+from types import SimpleNamespace
 from typing import get_type_hints
+from unittest.mock import Mock
 
 import pytest
 
 from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_Lib as legacy
 from tldw_Server_API.app.core.Web_Scraping import filters
+from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlOutcome, CrawlReport
 
 
 @pytest.mark.parametrize(
@@ -70,3 +73,73 @@ def test_owner_export_and_bound_default() -> None:
     assert params["url"].kind is params["url"].POSITIONAL_OR_KEYWORD
     assert params["url"].default is params["url"].empty
     assert get_type_hints(predicate) == {"url": str, "return": bool}
+
+
+@pytest.mark.asyncio
+async def test_watchlist_sitemap_and_frontpage_fallback(monkeypatch, tmp_path) -> None:
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.Watchlists import fetchers
+    from tldw_Server_API.app.core.Web_Scraping import enhanced_web_scraping as enhanced
+
+    base = "https://example.org"
+
+    async def fetch(*, url, **kwargs):
+        html = '<a href="/tag/story">Tag</a><a href="/story">Story</a>'
+        return SimpleNamespace(status_code=200 if url == base else 404, text=html)
+
+    async def execute(request, *, hooks, **kwargs):
+        links = [base + "/tag/story", base + "/news/story"]
+        articles = tuple({"url": url, "content": "News"} for url in links if hooks.url_filter(url))
+        return CrawlReport(articles, CrawlOutcome("completed", "frontier_exhausted", False))
+
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(fetchers, "is_url_allowed_for_tenant", lambda url, tenant_id: True)
+    monkeypatch.setattr(http_client, "afetch", fetch)
+    monkeypatch.setattr(enhanced, "execute_crawl", execute)
+    monkeypatch.setattr(enhanced, "get_database_dir", lambda: str(tmp_path))
+    scraper = enhanced.EnhancedWebScraper({})
+    monkeypatch.setattr(enhanced, "EnhancedWebScraper", lambda: scraper)
+    try:
+        assert await fetchers.fetch_site_top_links(base + "/sitemap.xml", method="sitemap") == [base + "/news/story"]
+        assert await fetchers.fetch_site_top_links(base, method="auto") == [base + "/story"]
+    finally:
+        await scraper.stop()
+
+
+@pytest.mark.asyncio
+async def test_service_content_filters_and_url_level_depth() -> None:
+    from tldw_Server_API.app.services.enhanced_web_scraping_service import (
+        EnhancedWebScraper,
+        JobPriority,
+        WebScrapingService,
+    )
+
+    service = WebScrapingService()
+    service.scraper = Mock(spec=EnhancedWebScraper)
+    crawl = service.scraper._crawl_report
+    crawl.return_value = CrawlReport((), CrawlOutcome("completed", "frontier_exhausted", False))
+    base = "https://example.org"
+    options = {
+        "max_pages": 5,
+        "summarize": False,
+        "custom_prompt": None,
+        "api_name": None,
+        "api_key": None,
+        "keywords": "",
+        "system_prompt": None,
+        "temperature": 0,
+        "priority": JobPriority.NORMAL,
+        "custom_cookies": None,
+        "user_agent": None,
+        "custom_headers": None,
+    }
+    await service._scrape_sitemap(base + "/sitemap.xml", **options)
+    await service._scrape_recursive(base, max_depth=1, **options)
+    await service._scrape_by_url_level(base, url_level=1, **options)
+    sitemap, recursive, level = crawl.await_args_list
+    for call in (sitemap, recursive, level):
+        predicate = call.kwargs["url_filter"]
+        assert predicate(base + "/story")
+        assert not predicate(base + "/login")
+        assert predicate(base + "/news/story") is (call is not level)
+    assert recursive.kwargs["options"]["max_depth"] == level.kwargs["options"]["max_depth"] == 1
