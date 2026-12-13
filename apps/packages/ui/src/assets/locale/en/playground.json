@@ -839,6 +839,7 @@
     "instructions": "Instructions",
     "tools": {
       "styleValues": "Temperature {{temperature}} · top-p {{topP}}",
+      "style": "Style",
       "styleModelDefault": "Model default · temperature {{temperature}} · top-p {{topP}}",
       "styleCustom": "Custom: temperature {{temperature}} · top-p {{topP}}",
       "styleCharacterDefault": "Character default"
