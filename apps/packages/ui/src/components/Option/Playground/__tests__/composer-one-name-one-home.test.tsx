@@ -287,6 +287,48 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(playground.attachments.imageDisabledBody).toContain("/search")
   })
 
+  it("keeps the system prompt in one Instructions home", () => {
+    const files = [
+      "components/Option/Playground/ComposerToolbar.tsx",
+      "components/Option/Playground/ComposerToolbarOverflow.tsx"
+    ]
+    for (const file of files) {
+      const source = readFileSync(path.resolve(srcRoot, file), "utf8")
+      expect(source, file).not.toMatch(/SystemPromptTemplatesModal/)
+      expect(source, file).not.toMatch(/"System prompts"/)
+    }
+    const playground = readLocale("playground.json")
+    expect(playground.composer.instructions).toBe("Instructions")
+    expect(playground.cockpit.prompt).toBe("Instructions")
+  })
+
+  it("inserts saved prompts from the attach menu, not from Tools", () => {
+    const onInsertSavedPrompt = vi.fn()
+    render(
+      <PlaygroundAttachmentButton
+        isProMode={false}
+        chatMode="normal"
+        onImageUpload={vi.fn()}
+        onDocumentUpload={vi.fn()}
+        onOpenKnowledgePanel={vi.fn()}
+        onInsertSavedPrompt={onInsertSavedPrompt}
+        attachmentMenuOpen
+        onAttachmentMenuChange={vi.fn()}
+        t={t}
+      />
+    )
+
+    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
+    expect(insert).toHaveTextContent("/prompt")
+    fireEvent.click(insert)
+    expect(onInsertSavedPrompt).toHaveBeenCalledOnce()
+    const toolbar = readFileSync(
+      path.resolve(srcRoot, "components/Option/Playground/ComposerToolbar.tsx"),
+      "utf8"
+    )
+    expect(toolbar).not.toMatch(/<PromptSelect\b/)
+  })
+
   it("keeps Character / Scene in Modes and announces it", () => {
     const props = modeLauncherProps(false)
     render(<PlaygroundModeLauncher {...props} />)
