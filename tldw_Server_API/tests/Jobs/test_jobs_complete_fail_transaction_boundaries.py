@@ -314,3 +314,24 @@ def test_finalize_postgres_observers_see_committed_state_and_cleared_lease(
         monkeypatch,
         operation=operation,
     )
+
+
+@pytest.mark.parametrize("require_live", [True, False])
+def test_complete_forwards_live_lease_policy(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, require_live: bool) -> None:
+    """A lease lost during processing blocks strict completion only."""
+    jm = _manager(tmp_path, None)
+    job = _processing_job(jm)
+    checked = []
+
+    def expired(cursor: Any, job_id: int, lease_id: str | None) -> bool:
+        checked.append((job_id, lease_id))
+        return False
+
+    monkeypatch.setattr(jm, "_locked_worker_lease_is_live", expired)
+    result = jm.complete_job(
+        job["id"], result={"media_id": 1}, worker_id=job["worker_id"],
+        lease_id=job["lease_id"], require_live_lease=require_live,
+    )
+    assert result is not require_live
+    assert checked == ([(job["id"], job["lease_id"])] if require_live else [])
+    assert jm.get_job(job["id"])["status"] == ("processing" if require_live else "completed")
