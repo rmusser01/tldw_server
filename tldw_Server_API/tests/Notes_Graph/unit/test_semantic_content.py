@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Notes_Graph.semantic_content import (
     SEMANTIC_NORMALIZATION_VERSION,
     SemanticContentError,
     build_semantic_chunks,
+    rebind_semantic_chunk,
     reconstruct_semantic_chunk,
     semantic_content_fingerprint,
 )
@@ -137,6 +138,58 @@ def test_chunk_ids_and_fingerprints_bind_versions_and_source_coordinates() -> No
     assert baseline[0].normalization_version == SEMANTIC_NORMALIZATION_VERSION
     assert baseline[0].chunker_version == SEMANTIC_CHUNKER_VERSION
 
+
+
+def test_rebinding_a_chunk_to_a_later_version_matches_a_fresh_build() -> None:
+    """A version-only change keeps the text, so the re-bound chunk is the one a rebuild makes."""
+    common = {
+        "generation_id": "generation-1",
+        "note_id": "note-1",
+        "title": "Title",
+        "content": "abcdefgh",
+        "settings": _settings(),
+    }
+    current = build_semantic_chunks(**common, content_version=2)
+    rebuilt = build_semantic_chunks(**common, content_version=5)
+
+    assert [
+        rebind_semantic_chunk(
+            chunk,
+            content_fingerprint=chunk.content_fingerprint,
+            title="Title",
+            content="abcdefgh",
+            content_version=5,
+        )
+        for chunk in current
+    ] == [chunk.chunk_fingerprint for chunk in rebuilt]
+
+
+def test_rebinding_refuses_a_chunk_that_is_not_current() -> None:
+    chunk = build_semantic_chunks(
+        generation_id="generation-1",
+        note_id="note-1",
+        title="Title",
+        content="abcdefgh",
+        content_version=2,
+        settings=_settings(),
+    )[0]
+
+    # The text changed, so the vector no longer embeds it.
+    assert rebind_semantic_chunk(
+        chunk,
+        content_fingerprint=chunk.content_fingerprint,
+        title="Title",
+        content="Xbcdefgh",
+        content_version=3,
+    ) is None
+    # The record's fingerprint is not this chunk's.
+    assert rebind_semantic_chunk(
+        chunk,
+        content_fingerprint=semantic_content_fingerprint("Title", "abcdefgh", 1),
+        title="Title",
+        content="abcdefgh",
+        content_version=3,
+    ) is None
 
 @given(
     title=st.text(max_size=40),

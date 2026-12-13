@@ -319,7 +319,7 @@ async def _override_error_before_the_key(
     return error
 
 
-async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens: int) -> LimitEnforcer | None:
+async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens: int, request_id: str) -> LimitEnforcer | None:
     """Enter the hosted plan's LLM-token enforcer for this request; None when its lookup fails (fail-open).
 
     Raises the plan's 402 or 429 when the org is over its plan.
@@ -327,6 +327,7 @@ async def _enter_the_hosted_plans_enforcer(billing_org_id: Any, estimated_tokens
     try:
         enforcer = _billing_deps.LimitEnforcer(
             billing_org_id, LimitCategory.LLM_TOKENS_MONTH, estimated_units=max(1, estimated_tokens),
+            op_id=f"chat:{request_id}:tokens",
         )
         await enforcer.__aenter__()
         return enforcer
@@ -1355,7 +1356,9 @@ async def create_chat_completion(
             # and fails over to another key only while its org is within the plan (TASK-15481).
             own_key = await _own_key_before_the_hosted_plan(state.current_user, state.selected_provider, state.billing_org_id)
             if own_key is False and not state._billing_enforcer_entered:
-                state._billing_enforcer = await _enter_the_hosted_plans_enforcer(state.billing_org_id, _estimated_request_tokens)
+                state._billing_enforcer = await _enter_the_hosted_plans_enforcer(
+                    state.billing_org_id, _estimated_request_tokens, state.request_id,
+                )
                 state._billing_enforcer_entered = state._billing_enforcer is not None
             elif own_key and state.allow_provider_fallback_for_request:
                 state.allow_provider_fallback_for_request = not await _the_hosted_plan_refuses(
