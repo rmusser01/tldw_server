@@ -994,7 +994,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     expect(dialog).toHaveTextContent("research-workspace-workspace-1-abcd")
     expect(dialog).toHaveTextContent("Server receipt saved")
     expect(dialog).toHaveTextContent("Client deletion eligible")
-    expect(within(dialog).getByText("Client deletion eligible").nextElementSibling).toHaveTextContent("No")
+    expect(within(dialog).getByText("Client deletion eligible").nextElementSibling).toHaveTextContent("Yes")
     expect(screen.queryByText(/workspace-playground/i)).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-trust-panel")).not.toBeInTheDocument()
   })
@@ -1224,10 +1224,10 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
   it("routes pane focus shortcuts and workspace creation shortcuts", () => {
     render(<ResearchWorkspace />)
 
-    fireEvent.keyDown(window, { key: "1", altKey: true })
+    fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true, shiftKey: true })
     expect(testState.setLeftPaneCollapsed).toHaveBeenCalledWith(false)
 
-    fireEvent.keyDown(window, { key: "3", altKey: true })
+    fireEvent.keyDown(window, { key: "3", code: "Digit3", altKey: true, shiftKey: true })
     expect(testState.setRightPaneCollapsed).toHaveBeenCalledWith(false)
 
     fireEvent.keyDown(window, { key: "N", altKey: true, shiftKey: true })
@@ -1289,10 +1289,9 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       screen.getByRole("link", { name: "Skip to studio panel" })
     ).toHaveAttribute("href", "#workspace-studio-panel")
 
-    expect(screen.getByRole("main")).toHaveAttribute(
-      "id",
-      "workspace-main-content"
-    )
+    expect(
+      screen.getByRole("region", { name: "Research chat" })
+    ).toHaveAttribute("id", "workspace-main-content")
     expect(
       screen.getByRole("complementary", { name: "Sources panel" })
     ).toBeInTheDocument()
@@ -1340,7 +1339,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
     fireEvent.change(searchInput, { target: { value: "climate" } })
 
-    fireEvent.click(await screen.findByRole("button", { name: /Climate Action Report/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Climate Action Report/ }))
 
     await waitFor(() => {
       expect(testState.focusSourceById).toHaveBeenCalledWith("source-climate")
@@ -1377,7 +1376,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
 
     fireEvent.change(searchInput, { target: { value: "moderate" } })
-    fireEvent.click(await screen.findByRole("button", { name: /Assistant message/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Assistant message/ }))
 
     await waitFor(() => {
       expect(testState.focusChatMessageById).toHaveBeenCalledWith(
@@ -1391,7 +1390,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
     )
 
     fireEvent.change(noteSearchInput, { target: { value: "confidence tracker" } })
-    fireEvent.click(await screen.findByRole("button", { name: /Confidence tracker/ }))
+    fireEvent.click(await screen.findByRole("option", { name: /Confidence tracker/ }))
 
     await waitFor(() => {
       expect(testState.focusWorkspaceNote).toHaveBeenCalledWith("title")
@@ -1441,7 +1440,7 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       target: { value: "workspace confidence note" }
     })
     fireEvent.click(
-      await screen.findByRole("button", { name: /Workspace confidence note/ })
+      await screen.findByRole("option", { name: /Workspace confidence note/ })
     )
 
     await waitFor(() => {
