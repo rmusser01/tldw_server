@@ -303,9 +303,7 @@ from tldw_Server_API.app.core.Research.service import ResearchService
 
 # Completion schemas centralized in schemas/chat_session_schemas.py
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
-from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
-    conversation_sync_payload as _conversation_sync_payload,  # the old name, kept for its importers
-)
+from tldw_Server_API.app.core.Sync.v2.chat_first_link import conversation_payload as _conversation_sync_payload
 from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
     conversation_tombstone_payload,
 )
@@ -321,9 +319,11 @@ from tldw_Server_API.app.core.Sync.v2.server_origin import (
     capture_applied_server_origin_write,
     capture_server_origin_mutation,
     delete_unenrolled_server_origin_objects,
-    get_active_server_origin_sync_service_for_user,
     server_origin_object_id,
     server_origin_stable_key,
+)
+from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    get_active_chat_server_origin_sync_service_for_user as get_active_server_origin_sync_service_for_user,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
 from tldw_Server_API.app.core.testing import is_test_context, is_truthy

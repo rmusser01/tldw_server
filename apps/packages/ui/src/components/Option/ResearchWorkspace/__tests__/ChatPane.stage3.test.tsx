@@ -148,6 +148,7 @@ const optionStoreState = {
 const messageOptionState = {
   messages: [] as Array<{
     id: string
+    serverMessageId?: string
     isBot: boolean
     name: string
     message: string
@@ -1837,6 +1838,19 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save to Notes" }));
     expect(mockCaptureToCurrentNote).not.toHaveBeenCalled();
   });
+
+  it("links only the server identity when saving a workspace Chat message", () => {
+    messageOptionState.serverChatId = "saved-chat"
+    messageOptionState.messages = [{
+      id: "local-render-id", serverMessageId: "native-server-message",
+      isBot: true, name: "Assistant", message: "Extract", sources: []
+    }]
+    renderChatPane()
+    fireEvent.click(screen.getByRole("button", { name: "Save to Notes" }))
+    expect(mockCaptureToCurrentNote).toHaveBeenCalledWith(expect.objectContaining({
+      messageRef: { workspaceId: "workspace-a", messageId: "native-server-message" }
+    }))
+  })
 
   it("saves chat message content into workspace note draft", () => {
     messageOptionState.messages = [
