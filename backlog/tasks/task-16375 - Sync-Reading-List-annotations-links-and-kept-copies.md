@@ -1,5 +1,5 @@
 ---
-id: TASK-16166
+id: TASK-16375
 title: Sync Reading List annotations, links, searches and kept copies
 status: Done
 assignee:
@@ -39,4 +39,5 @@ Implemented the authenticated per-device content selection and conditional recor
 The final server run passed all 124 targeted Reading, storage and service checks across SQLite and real PostgreSQL. Six cross-product scenarios passed against the authenticated home and the legacy client export fixture passed separately. The paired checks exercised mounted Settings, two file-backed clients, concurrent changes, offline restart and ordinary download of the original archive bytes. A home retirement preserves a returning device's own annotation and file. This change adds no shared permanent-erasure operation or backup erasure promise for Reading List.
 
 [ADR-167](../../Docs/ADR/167-reading-list-content-sync.md) · [Reading List API](../../Docs/API-related/Reading_List_API.md) · [Native exchange tests](../../tldw_Server_API/tests/Sync/test_reading_content_exchange.py)
+Renumbered from TASK-16166 to preserve the existing documentation task on dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
