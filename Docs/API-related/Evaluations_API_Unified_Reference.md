@@ -309,6 +309,8 @@ For vector and hybrid retrieval, an arm can specify a positive integer `dimensio
 
 With `reuse_existing` enabled, each arm can reuse a collection from the same owner when the selected media content, available source revisions, chunking and embedding settings match. Selection order does not matter. Unverified legacy collections rebuild. If inputs change during a partial run or its saved scores lack input evidence, start a fresh execution with a new idempotency key. A retry cannot combine measurements from different snapshots.
 
+The SQLite-to-PostgreSQL evaluations migration copies each score run with its input identity. Using `--skip-table` for `embedding_abtests`, `embedding_abtest_score_runs` or `embedding_abtest_score_inputs` keeps the entire destination A/B test family intact. Replacing a parent would otherwise delete its dependent scores or receipts. Other evaluation tables still migrate.
+
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
 

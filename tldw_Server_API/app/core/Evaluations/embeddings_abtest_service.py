@@ -34,6 +34,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import M
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
     collection_hash as _compute_collection_hash,
+)
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
     load_snapshot,
     matches_evidence,
 )
