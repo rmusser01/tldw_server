@@ -231,10 +231,10 @@ describe("NotesManagerPage stage 16 bulk actions", () => {
     mockSetSetting.mockResolvedValue(undefined)
     mockClearSetting.mockResolvedValue(undefined)
     if (!URL.createObjectURL) {
-      ;(URL as any).createObjectURL = vi.fn(() => "blob:notes")
+      URL.createObjectURL = vi.fn(() => "blob:notes")
     }
     if (!URL.revokeObjectURL) {
-      ;(URL as any).revokeObjectURL = vi.fn(() => undefined)
+      URL.revokeObjectURL = vi.fn(() => undefined)
     }
 
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
