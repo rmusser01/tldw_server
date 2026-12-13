@@ -17,7 +17,7 @@ type AttachmentTarget = {
   noteId: string
   title: string
   selection: ReturnType<AttachmentEditor['captureNoteMutation']>
-  cursor: { element: HTMLTextAreaElement; content: string; start: number; end: number } | null
+  cursor: { element: HTMLTextAreaElement; content: string; end: number } | null
 }
 
 type AttachmentMutation = {
@@ -30,6 +30,8 @@ type AttachmentDependencies = {
   editor: AttachmentEditor
   authorityScope: string | null
   editorDisabled: boolean
+  refuseNewNoteAttachment: () => boolean
+  insertDraftAttachments: (files: File[], source: 'picker') => Promise<void>
   beginNoteMutation: () => AttachmentMutation
   message: MessageInstance
   t: (key: string, options: Record<string, unknown>) => string
@@ -38,12 +40,13 @@ type AttachmentDependencies = {
 type AttachmentPage = Awaited<ReturnType<typeof listNoteAttachmentLinks>>
 
 export function useNotesAttachments({
-  editor, authorityScope, editorDisabled, beginNoteMutation, message, t
+  editor, authorityScope, editorDisabled, beginNoteMutation, message, t,
+  refuseNewNoteAttachment, insertDraftAttachments
 }: AttachmentDependencies) {
   const instanceId = React.useId()
   const currentRef = React.useRef({ editor, editorDisabled })
   currentRef.current = { editor, editorDisabled }
-  const pickerTarget = React.useRef<AttachmentTarget | null>(null)
+  const pickerTarget = React.useRef<AttachmentTarget | { draft: AttachmentTarget['selection'] } | null>(null)
   const browserId = React.useRef(0)
   const [browser, setBrowser] = React.useState<{ id: number; target: AttachmentTarget } | null>(null)
   const activeBrowser = browser && !editorDisabled && browser.target.selection.scope === authorityScope &&
@@ -65,7 +68,6 @@ export function useNotesAttachments({
       cursor: textarea ? {
         element: textarea,
         content: current.readContent(),
-        start: textarea.selectionStart,
         end: textarea.selectionEnd
       } : null
     }
@@ -85,14 +87,14 @@ export function useNotesAttachments({
     const cursor = current.editorInputMode === 'markdown' && target.cursor && target.cursor.element === textarea &&
       target.cursor.content === content && target.selection.isEditorCurrent() ? target.cursor : null
     const next = cursor
-      ? `${content.slice(0, cursor.start)}${markdown}${content.slice(cursor.end)}`
+      ? `${content.slice(0, cursor.end)}${markdown}${content.slice(cursor.end)}`
       : `${content}${content.length && !content.endsWith('\n') ? '\n' : ''}${markdown}`
     current.setContentDirty(next)
     if (current.editorInputMode === 'wysiwyg') {
       current.replaceWysiwygHtml(markdownToWysiwygHtml(next))
       current.setWysiwygSessionDirty(true)
     } else if (cursor && document.activeElement === cursor.element) {
-      const caret = cursor.start + markdown.length
+      const caret = cursor.end + markdown.length
       window.requestAnimationFrame(() => {
         const latest = currentRef.current.editor
         if (!isTargetCurrent(target) || latest.readContent() !== next ||
@@ -110,13 +112,11 @@ export function useNotesAttachments({
     if (disabled) return
     pickerTarget.current = captureTarget()
     if (!pickerTarget.current) {
-      message.warning(t('option:notesSearch.attachmentSaveFirstWarning', {
-        defaultValue: 'Save this note once before adding attachments.'
-      }))
-      return
+      if (refuseNewNoteAttachment()) return
+      pickerTarget.current = { draft: current.captureNoteMutation() }
     }
     current.attachmentInputRef.current?.click()
-  }, [captureTarget, message, t])
+  }, [captureTarget, refuseNewNoteAttachment])
 
   const uploadFiles = React.useCallback(async (target: AttachmentTarget, files: readonly File[]) => {
     const operation = beginNoteMutation()
@@ -179,8 +179,16 @@ export function useNotesAttachments({
     const target = pickerTarget.current
     pickerTarget.current = null
     input.value = ''
-    if (target && files.length && isTargetCurrent(target)) void uploadFiles(target, files)
-  }, [isTargetCurrent, uploadFiles])
+    if (!target || !files.length) return
+    if ('draft' in target) {
+      const { editor, editorDisabled } = currentRef.current
+      if (!editorDisabled && editor.selectedId == null && target.draft.isSelectionCurrent()) {
+        void insertDraftAttachments(files, 'picker')
+      }
+    } else if (isTargetCurrent(target)) {
+      void uploadFiles(target, files)
+    }
+  }, [insertDraftAttachments, isTargetCurrent, uploadFiles])
 
   const openUploadedAttachments = React.useCallback(() => {
     const target = captureTarget()

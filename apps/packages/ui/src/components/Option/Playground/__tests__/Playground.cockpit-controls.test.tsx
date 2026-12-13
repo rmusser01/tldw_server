@@ -869,7 +869,7 @@ describe("Playground cockpit controls", () => {
         within(contextRail).queryByText("Draft a concise summary"),
       ).not.toBeInTheDocument();
       fireEvent.click(
-        within(contextRail).getByRole("button", { name: "Clear prompt" }),
+        within(contextRail).getByRole("button", { name: "Clear instructions" }),
       );
       expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(
         null,
@@ -1141,7 +1141,7 @@ describe("Playground cockpit controls", () => {
 
     fireEvent.click(
       within(promptSource as HTMLElement).getByRole("button", {
-        name: "Clear prompt",
+        name: "Clear instructions",
       }),
     );
     expect(messageOptionState.value.setSelectedQuickPrompt).toHaveBeenCalledWith(

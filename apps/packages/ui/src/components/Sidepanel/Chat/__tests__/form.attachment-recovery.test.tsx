@@ -4,8 +4,8 @@ import { expect, it, vi } from "vitest"
 import { mountReady } from "./form.test-harness"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 
-it("explains a rejected attachment check beside the side-panel composer", async () => {
-  const fixture = await mountReady()
+it.each(["casual", "pro"] as const)("explains a rejected attachment check beside the %s side-panel composer", async (mode) => {
+  const fixture = await mountReady({ mode })
   try {
     vi.spyOn(tldwClient, "preflightDocumentUpload").mockRejectedValueOnce({
       status: 403,

@@ -29,7 +29,7 @@ import os
 import threading
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any
+from typing import Any, NoReturn
 
 from loguru import logger
 
@@ -53,6 +53,10 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     get_content_backend_instance,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories.bootstrap import (
+    BootstrapLease,
+    summary_metrics,
+)
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -69,6 +73,7 @@ from tldw_Server_API.app.core.Prompt_Management.optimization_model_config import
     strip_sensitive_durable_mapping,
     strip_sensitive_optimization_config,
 )
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import matches_checkpointed_report
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.job_processor import JobProcessor
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.quota_config import (
     apply_prompt_studio_quota_defaults,
@@ -165,7 +170,7 @@ def _auth_mode() -> str:
     return mode
 
 
-async def _ensure_job_owner_active(user_id: str, *, auth_mode: str) -> None:
+async def _ensure_job_owner_active(user_id: str, *, auth_mode: str) -> dict | None:
     """Revalidate a queued owner before any membership or credential lookup."""
 
     if auth_mode == "single_user":
@@ -207,6 +212,7 @@ async def _ensure_job_owner_active(user_id: str, *, auth_mode: str) -> None:
             retryable=False,
             failure_code="credential_scope_revoked",
         )
+    return user
 
 
 def _close_db(db: Any, *, user_id: str | None = None) -> None:
@@ -855,6 +861,22 @@ def _read_live_job_state(job: dict[str, Any], job_manager: JobManager) -> dict[s
     return live_job
 
 
+def _require_holdout_lease(job: dict[str, Any], manager: JobManager) -> bool:
+    """Accept only an unexpired lease held by this worker, including between heartbeats."""
+    if manager.owns_live_lease(int(job["id"]), str(job.get("lease_id") or "")):
+        return True
+    _raise_holdout_lease_lost(job, manager)
+
+
+def _raise_holdout_lease_lost(job: dict[str, Any], manager: JobManager) -> NoReturn:
+    live = _read_exact_job_state(job, manager)
+    if live.get("cancel_requested_at") is not None or live.get("status") == "cancelled":
+        raise _cancelled_job_error()
+    raise PromptStudioJobError(
+        "Prompt Studio job lease is no longer authoritative", retryable=True, failure_code="job_lease_lost"
+    )
+
+
 def _required_optimization_uuid(job: dict[str, Any]) -> str:
     """Return durable Prompt row identity or fail closed."""
 
@@ -1444,6 +1466,10 @@ async def _cancelled_job_reconciliation_loop(
 
 def _strip_internal_provider_result_keys(result: dict[str, Any]) -> None:
     """Remove worker-internal provider dispatch markers before returning a job result."""
+    metrics = result.get("final_metrics")
+    if isinstance(metrics, dict) and isinstance(metrics.get("held_out"), dict):
+        # Detailed case evidence belongs to the project-authorized optimization result.
+        result["final_metrics"] = summary_metrics(metrics)
     for key in (
         "_provider_dispatches",
         "provider_dispatches",
@@ -1517,6 +1543,41 @@ async def _handle_job(
                 if job_manager is not None
                 else str(payload.get("optimization_uuid") or "").strip() or None
             )
+            metrics = identity_row.get("final_metrics")
+            measured = (
+                job_manager is not None
+                and isinstance(metrics, dict)
+                and isinstance(metrics.get("held_out"), dict)
+                and metrics["held_out"].get("protocol") == "bootstrap_holdout_v1"
+            )
+
+            @contextlib.contextmanager
+            def lock_holdout_lease():
+                with job_manager.lock_live_lease(int(job["id"]), str(job.get("lease_id") or "")) as owned:
+                    if not owned:
+                        _raise_holdout_lease_lost(job, job_manager)
+                    yield
+
+            validate_holdout_lease = BootstrapLease(lambda: _require_holdout_lease(job, job_manager), lock_holdout_lease)
+
+            async def validate_holdout_access(actor: str) -> None:
+                await _ensure_job_owner_active(user_id, auth_mode=auth_mode)
+                project = processor.db.get_project(identity_row["project_id"])
+                allowed = bool(project and str(project["user_id"]) == user_id)
+                if allowed and auth_mode != "single_user" and actor != user_id:
+                    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import _enrich_user_with_rbac
+
+                    user = await _ensure_job_owner_active(actor, auth_mode=auth_mode)
+                    _, _, allowed = await asyncio.to_thread(
+                        _enrich_user_with_rbac, int(actor), user, pii_redact_logs=True
+                    )
+                if not allowed:
+                    raise PromptStudioJobError(
+                        "Prompt Studio project access is unavailable",
+                        retryable=False,
+                        failure_code="credential_scope_revoked",
+                    )
+
             try:
                 payload, durable_config = _secure_optimization_durable_state(
                     processor=processor,
@@ -1553,10 +1614,9 @@ async def _handle_job(
                         entity_id,
                     )
                 if current_status == "completed":
-                    return processor._completed_optimization_result(
-                        entity_id,
-                        current,
-                    )
+                    completed = processor._completed_optimization_result(entity_id, current)
+                    _strip_internal_provider_result_keys(completed)
+                    return completed
                 model_selection = durable_config["model_config"]
                 owner_id = int(user_id)
                 try:
@@ -1733,7 +1793,14 @@ async def _handle_job(
                             if type(scorer_count) is int and scorer_count >= 0
                             else None
                         )
-                    if not marked or (
+                    # A replay can complete from durable case checkpoints with no fresh inference.
+                    verified_holdout = False
+                    if not marked and isinstance(result.get("final_metrics"), dict):
+                        report = result["final_metrics"].get("held_out")
+                        if isinstance(report, dict) and job_manager is not None:
+                            saved = processor.db.get_bootstrap_state(entity_id)
+                            verified_holdout = matches_checkpointed_report(saved, report)
+                    if (not marked and not verified_holdout) or (
                         distinct_scorer_success_required
                         and scorer_dispatched is not False
                         and not scorer_marked
@@ -1769,6 +1836,11 @@ async def _handle_job(
                     def _record_prompt_completion() -> None:
                         job["_prompt_completion_applied"] = True
 
+                    if measured:
+                        validate_holdout_lease()
+                        processor_kwargs["holdout_attempt"] = (int(job.get("retry_count") or 0) + 1, str(job["lease_id"]))
+                        processor_kwargs["validate_holdout_lease"] = validate_holdout_lease
+                        processor_kwargs["validate_holdout_access"] = validate_holdout_access
                     processor_kwargs["on_completion_applied"] = _record_prompt_completion
                     processor_kwargs["before_finalize"] = _before_finalize
                     if _sync_live_job_cancellation(
@@ -1832,7 +1904,11 @@ async def _handle_job(
                 raise
             except Exception as exc:  # noqa: BLE001 - mapped to bounded Jobs metadata
                 bounded = _bounded_optimization_error(exc)
-                if bounded.failure_code in {"job_cancelled", "job_identity_invalid"}:
+                if measured and bounded.failure_code == "job_cancelled":
+                    _sync_live_job_cancellation(
+                        processor=processor, optimization_id=entity_id, job=job, job_manager=job_manager
+                    )
+                if bounded.failure_code in {"job_cancelled", "job_identity_invalid", "job_lease_lost"}:
                     raise_detached_error(bounded)
                 if job_manager is not None:
                     try:
@@ -1843,6 +1919,8 @@ async def _handle_job(
                             job_manager=job_manager,
                         )
                     except PromptStudioJobError as state_error:
+                        if measured:
+                            raise_detached_error(state_error)
                         if state_error.retryable:
                             _mark_retry_pending_safely(
                                 processor,
@@ -1860,20 +1938,13 @@ async def _handle_job(
                         raise_detached_error(state_error)
                     if cancelled:
                         raise_detached_error(_cancelled_job_error())
-                if _retry_attempt_remains(job, bounded):
-                    _mark_retry_pending_safely(
-                        processor,
-                        entity_id,
-                        bounded,
-                        expected_uuid=expected_optimization_uuid,
-                    )
-                else:
-                    _mark_failed_safely(
-                        processor,
-                        entity_id,
-                        bounded,
-                        expected_uuid=expected_optimization_uuid,
-                    )
+                guard = (
+                    processor.db.bootstrap.worker_transition(entity_id, validate_holdout_lease)
+                    if measured else contextlib.nullcontext()
+                )
+                with guard:
+                    mark = _mark_retry_pending_safely if _retry_attempt_remains(job, bounded) else _mark_failed_safely
+                    mark(processor, entity_id, bounded, expected_uuid=expected_optimization_uuid)
                 raise_detached_error(bounded)
             finally:
                 if runtime is not None:

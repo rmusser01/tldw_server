@@ -32,6 +32,8 @@ export type PromptAssistMenuProps = {
   compact?: boolean
   /** Compact only: name the action beside its icon, as a labelled Tools control. */
   showLabel?: boolean
+  /** Names the trigger in place of "Improve prompt". */
+  label?: string
   placement?: "top" | "bottom"
 }
 
@@ -68,9 +70,11 @@ export function PromptAssistMenu({
   disabled = false,
   compact = false,
   showLabel = false,
+  label,
   placement = "bottom"
 }: PromptAssistMenuProps) {
   const { t } = useTranslation(["common"])
+  const triggerLabel = label ?? t("common:promptAssist.trigger", "Improve prompt")
   const [open, setOpen] = useState(false)
   const internalTriggerRef = useRef<HTMLButtonElement>(null)
   const triggerRef = providedTriggerRef ?? internalTriggerRef
@@ -296,8 +300,8 @@ export function PromptAssistMenu({
         type="button"
         aria-expanded={open}
         aria-controls={open ? popupId : undefined}
-        aria-label={t("common:promptAssist.trigger", "Improve prompt")}
-        title={t("common:promptAssist.trigger", "Improve prompt")}
+        aria-label={triggerLabel}
+        title={triggerLabel}
         className={
           compact && showLabel
             ? `${COMPOSER_TOOLBAR_TOKENS.textControl} bg-transparent text-text-muted transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50`
@@ -311,9 +315,9 @@ export function PromptAssistMenu({
         <Sparkles aria-hidden="true" className="h-4 w-4" />
         {compact
           ? showLabel
-            ? t("common:promptAssist.trigger", "Improve prompt")
+            ? triggerLabel
             : null
-          : t("common:promptAssist.label", "Improve my prompt")}
+          : label ?? t("common:promptAssist.label", "Improve my prompt")}
       </button>
       {open ? (
         <PromptAssistBodyPortal

@@ -693,6 +693,9 @@ class JobProcessor:
         runtime_scorer_model_config: dict[str, Any] | None = None,
         scorer_provider_credentials: ProviderCallCredentials | None = None,
         on_scorer_provider_success: Callable[[], Awaitable[None]] | None = None,
+        holdout_attempt: tuple[int, str] | None = None,
+        validate_holdout_lease: Callable[[], bool] | None = None,
+        validate_holdout_access: Callable[[str], Awaitable[None]] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_completion_applied: Callable[[], None] | None = None,
@@ -881,6 +884,10 @@ class JobProcessor:
                     "manage_failure_status": manage_failure_status,
                     "emit_completion_event": False,
                 }
+                if holdout_attempt is not None:
+                    engine_kwargs["holdout_attempt"] = holdout_attempt
+                    engine_kwargs["validate_holdout_lease"] = validate_holdout_lease
+                    engine_kwargs["validate_holdout_access"] = validate_holdout_access
                 if before_finalize is not None:
                     engine_kwargs["before_finalize"] = before_finalize
                 if before_completion is not None:
@@ -940,7 +947,9 @@ class JobProcessor:
                 type(e).__name__,
             )
 
-            if manage_failure_status:
+            metrics = (locals().get("optimization") or {}).get("final_metrics")
+            measured = isinstance(metrics, dict) and isinstance(metrics.get("held_out"), dict)
+            if manage_failure_status and not measured:
                 try:
                     self.db.set_optimization_status(
                         optimization_id,

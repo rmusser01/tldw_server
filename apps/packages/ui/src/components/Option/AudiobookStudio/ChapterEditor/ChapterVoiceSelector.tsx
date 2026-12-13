@@ -14,6 +14,7 @@ import {
   type TtsProviderOverrides
 } from "@/services/tts-provider"
 import { getTTSSettings } from "@/services/tts"
+import { readTtsCatalog, useTtsCatalogScope } from "@/hooks/useTtsCatalogScope"
 
 const { Text } = Typography
 
@@ -30,15 +31,18 @@ export const ChapterVoiceSelector: React.FC<ChapterVoiceSelectorProps> = ({
 }) => {
   const { t } = useTranslation(["audiobook", "playground"])
   const [elevenLabsApiKey] = useStorage<string | null>("elevenLabsApiKey", null)
+  const scope = useTtsCatalogScope(true)
   const { data: ttsSettings } = useQuery({
-    queryKey: ["fetchTTSSettings"],
-    queryFn: getTTSSettings
+    queryKey: ["fetchTTSSettings", "audiobook", ...scope.key],
+    queryFn: () => readTtsCatalog(scope.revision, getTTSSettings),
+    enabled: scope.ready,
+    placeholderData: undefined
   })
 
   const provider = voiceConfig.provider || ttsSettings?.ttsProvider || "browser"
-  const hasLocalBackendChoice = voiceConfig.tldwBackend !== undefined
+  const hasLocalBackendChoice = voiceConfig.tldwBackend !== undefined || !!(voiceConfig.tldwModel || voiceConfig.tldwVoice)
   const configuredBackend =
-    voiceConfig.tldwBackend ?? ttsSettings?.tldwTtsBackend ?? ""
+    voiceConfig.tldwBackend ?? (hasLocalBackendChoice ? "" : ttsSettings?.tldwTtsBackend ?? "")
   const configuredTldwModel =
     voiceConfig.tldwModel ||
     (hasLocalBackendChoice ? undefined : ttsSettings?.tldwTtsModel)
@@ -57,7 +61,8 @@ export const ChapterVoiceSelector: React.FC<ChapterVoiceSelectorProps> = ({
     backend: configuredBackend || undefined,
     model: configuredTldwModel,
     elevenLabsApiKey,
-    inferredProviderKey
+    inferredProviderKey,
+    scope
   })
 
   // Provider options

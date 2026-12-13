@@ -319,7 +319,7 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
     mockPromptBulkAddTags.mockResolvedValue(["research"])
     let failAlpha = true
     serve((_request, path, method) => {
-      if (method !== "PATCH") return undefined
+      if (method !== "PUT") return undefined
       if (noteIdOf(path) === "n1" && failAlpha) {
         failAlpha = false
         throw new Error("server unavailable")
@@ -336,10 +336,10 @@ describe("NotesManagerPage NL-05 bulk runs", () => {
 
     fireEvent.click(within(failures).getByTestId("notes-bulk-retry"))
 
-    await waitFor(() => expect(callsTo("PATCH", "n1")).toHaveLength(2))
+    await waitFor(() => expect(callsTo("PUT", "n1")).toHaveLength(2))
     await waitFor(() => expect(screen.queryByTestId("notes-bulk-failures")).not.toBeInTheDocument())
     expect(mockPromptBulkAddTags).toHaveBeenCalledTimes(1)
-    const retried = callsTo("PATCH", "n1")[1][0] as Request
+    const retried = callsTo("PUT", "n1")[1][0] as Request
     expect(retried.body?.keywords).toEqual(["research"])
   })
 

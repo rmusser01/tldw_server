@@ -59,6 +59,11 @@ type Props = {
   isOCREnabled?: boolean
   afterClose?: () => void
   settingsScope?: string | null
+  /**
+   * Set where this chat's instructions have their own home (/chat): the
+   * prompt box becomes a link there, and Save leaves systemPrompt alone.
+   */
+  onOpenInstructions?: () => void
 }
 
 type ModelConfigData = {
@@ -146,7 +151,8 @@ export const CurrentChatModelSettings = ({
   useDrawer,
   isOCREnabled,
   settingsScope,
-  afterClose
+  afterClose,
+  onOpenInstructions
 }: Props) => {
   const { t } = useTranslation("common")
   const [modal, modalContextHolder] = Modal.useModal()
@@ -342,18 +348,28 @@ export const CurrentChatModelSettings = ({
       stagedOcrLanguage !== baseline.ocrLanguage
     ))
   }, [actorSettings, form, stagedOcrLanguage])
+  // Leaving for Instructions: set by the link, consumed by the next close
+  // attempt, and acted on only once the dialog has finished closing.
+  const leaveForInstructionsRef = React.useRef(false)
+  const closingForInstructionsRef = React.useRef(false)
   const requestClose = useCallback(() => {
+    const forInstructions = leaveForInstructionsRef.current
+    leaveForInstructionsRef.current = false
     if (saveAttemptRef.current || saving || conversationDraftRef.current.pending || viewRef.current !== renderedView) return
     const revision = editRevisionRef.current
     const source = loadedSourceRef.current
+    const closeNow = () => {
+      closingForInstructionsRef.current = forInstructions
+      setOpen(false)
+    }
     const close = () => {
       if (!saveAttemptRef.current && !conversationDraftRef.current.pending && mountedRef.current && viewRef.current === renderedView &&
         useStoreMessageOption.getState().selectedModelRevision === renderedModelRevision &&
         editRevisionRef.current === revision && (!source || source()))
-        setOpen(false)
+        closeNow()
     }
     if (!isDirty()) {
-      if (viewRef.current === renderedView) setOpen(false)
+      if (viewRef.current === renderedView) closeNow()
       return
     }
     if (!source?.()) return
@@ -957,6 +973,10 @@ export const CurrentChatModelSettings = ({
               selectedSystemPrompt={selectedSystemPrompt}
               onSystemPromptChange={savePrompt}
               onResetSystemPrompt={resetSystemPrompt}
+              onOpenInstructions={onOpenInstructions && (() => {
+                leaveForInstructionsRef.current = true
+                requestClose()
+              })}
               uploadedFiles={uploadedFiles}
               onRemoveFile={removeUploadedFile}
               serverChatId={serverChatId}
@@ -1223,10 +1243,9 @@ export const CurrentChatModelSettings = ({
               setSaving(true)
               setSaveError(false)
               try {
-                await saveSettings({
-                  ...form.getFieldsValue(true),
-                  ...values
-                })
+                const all = { ...form.getFieldsValue(true), ...values }
+                if (onOpenInstructions) delete all.systemPrompt
+                await saveSettings(all)
               } catch {
                 if (
                   viewRef.current === renderedView &&
@@ -1304,13 +1323,20 @@ export const CurrentChatModelSettings = ({
     )
   }
 
+  const finishClose = () => {
+    afterClose?.()
+    if (!closingForInstructionsRef.current) return
+    closingForInstructionsRef.current = false
+    onOpenInstructions?.()
+  }
+
   if (useDrawer) {
     return (
       <Drawer
         placement="right"
         open={open}
         onClose={requestClose}
-        afterOpenChange={visible => { if (!visible) afterClose?.() }}
+        afterOpenChange={visible => { if (!visible) finishClose() }}
         size={500}
         title={t("currentChatModelSettings")}>
         {renderBody()}
@@ -1324,7 +1350,7 @@ export const CurrentChatModelSettings = ({
       open={open}
       onOk={requestClose}
       onCancel={requestClose}
-      afterClose={afterClose}
+      afterClose={finishClose}
       style={{ top: "1rem", paddingBottom: 0 }}
       styles={{
         container: { maxHeight: "calc(100dvh - 2rem)", display: "flex", flexDirection: "column" },

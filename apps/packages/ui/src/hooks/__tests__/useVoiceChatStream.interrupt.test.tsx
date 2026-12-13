@@ -326,10 +326,10 @@ describe("useVoiceChatStream interrupt handling", () => {
     )
   })
 
-  it("fails fast when browser TTS has no server-backed fallback model", async () => {
+  it("uses safe server defaults for browser voice chat instead of unowned values", async () => {
     storageValues.set("ttsProvider", "browser")
-    storageValues.set("tldwTtsModel", "")
-    storageValues.set("tldwTtsVoice", "")
+    storageValues.set("tldwTtsModel", "RetiredProfile/Model")
+    storageValues.set("tldwTtsVoice", "Retired Voice")
 
     const onError = vi.fn()
     const { result } = renderHook(() =>
@@ -343,11 +343,13 @@ describe("useVoiceChatStream interrupt handling", () => {
       await result.current.start()
     })
 
-    expect(MockWebSocket.instances).toHaveLength(0)
-    expect(onError).toHaveBeenCalledWith(
-      "Voice conversation needs a server TTS model and voice.",
-      expect.any(Error)
-    )
+    expect(MockWebSocket.instances).toHaveLength(1)
+    act(() => MockWebSocket.instances[0].triggerOpen())
+    const frames = MockWebSocket.instances[0].sent.map((frame) => JSON.parse(frame))
+    expect(frames.find((frame) => frame.type === "config").tts).toMatchObject({
+      model: "KittenML/kitten-tts-nano-0.8", voice: "Bella"
+    })
+    expect(onError).not.toHaveBeenCalled()
   })
 
   it("preserves the browser error type when microphone setup fails", async () => {

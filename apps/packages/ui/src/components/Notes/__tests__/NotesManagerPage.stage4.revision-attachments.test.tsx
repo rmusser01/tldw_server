@@ -86,7 +86,12 @@ vi.mock('react-router-dom', () => ({
 }))
 
 vi.mock('@/services/background-proxy', () => ({
-  bgRequest: mockBgRequest,
+  // The extension hands requests to its background worker as messages, which
+  // cannot carry FormData: the server gets no file. Fail the same way here.
+  bgRequest: async (request: any, ...rest: unknown[]) => {
+    if (request?.body instanceof FormData) throw new Error('FormData cannot reach the background worker')
+    return mockBgRequest(request, ...rest)
+  },
   bgUpload: mockBgUpload
 }))
 
@@ -342,6 +347,15 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
       servicePromptConfig: expect.objectContaining({ serverUrl: 'https://notes.example.test', expectedUserId: 1 }),
       abortSignal: expect.any(AbortSignal)
     }))
+    expect(await mockBgUpload.mock.calls[0][0].directFile.text()).toBe('image-bytes')
+  })
+
+  it('inserts a confirmed attachment after selected text without replacing it', async () => {
+    renderPage('22')
+    await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
+    noteBody().setSelectionRange(0, 8)
+    chooseFiles(new File(['image'], 'diagram.png', { type: 'image/png' }))
+    await waitFor(() => expect(noteBody()).toHaveValue(`Existing${diagramLink} body`))
   })
 
   it('keeps edits made while a confirmed attachment is uploading', async () => {
