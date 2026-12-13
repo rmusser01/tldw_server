@@ -1,5 +1,5 @@
 ---
-id: TASK-16009
+id: TASK-16386
 title: Clarify the avatar attachment empty state
 status: Done
 labels:
@@ -29,6 +29,7 @@ Apply the #3132 glossary to the avatar setup message shown when the conversation
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This updates one message within the existing avatar attachment flow. Plan: test the empty dialog state, update its fallback and locale text, and verify the avatar attachment tests.
 Verification: 109 focused avatar, side-panel and glossary tests passed. The two English locale files match. Scoped ESLint produced no new findings and shared UI typecheck matches the 12 existing dev diagnostics. Bandit found no Python in the touched scope.
+Rebased #4219 onto fefbdfe348. Renumbered from TASK-16009 because dev uses that ID for another task. New ID TASK-16386. Reviewed the pre-chat workspace attachment instructions and locale consistency. 18 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
