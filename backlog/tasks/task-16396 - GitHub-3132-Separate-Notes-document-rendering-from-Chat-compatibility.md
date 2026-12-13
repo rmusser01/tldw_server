@@ -1,5 +1,5 @@
 ---
-id: TASK-16156
+id: TASK-16396
 title: 'GitHub #3132: Separate Notes document rendering from Chat compatibility'
 status: Done
 labels:
@@ -33,6 +33,7 @@ ADR assessment: the existing shared renderer and N26 design govern this view con
 119 focused tests passed across 16 suites. The two large-preview tests first timed out and passed in isolation with the standard timeout. The mixed fixture reproduced the compatibility-mode table gap and compact-layout gap before the fix.
 Chromium exercised production Markdown and MarkdownPreview with both Chat preferences at 360 and 900 pixels. Verified narrow table reflow, column headers, keyboard access to table controls, fenced code, inline code, ordered lists, checklists and math.
 Scoped ESLint and git diff --check passed. TypeScript reproduced the 32 dev diagnostics. The changed Markdown files added no conflict to drafts #4038, #3994 or #4446. Bandit was inapplicable to the TypeScript and Markdown scope.
+Rebased #4448 onto c2debac59f. Renumbered from TASK-16156 because dev uses that ID for another task. New ID TASK-16396. Reviewed document Markdown preview rendering and its callers. 26 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
