@@ -183,6 +183,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-157](157-audio-studio-section-editing-and-ready-mixes.md) | Proposed | Keep section audio state and Ready selections in Audio Studio, with browser mixdown and project export from pinned mixes or takes. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |
+| [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

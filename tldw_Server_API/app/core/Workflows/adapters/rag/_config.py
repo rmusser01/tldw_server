@@ -4,9 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
+from tldw_Server_API.app.core.Web_Scraping.search.registry import (
+    get_engines_for_surface,
+    get_workflow_schema_engine_values,
+    normalize_search_engine_name,
+)
 from tldw_Server_API.app.core.Workflows.adapters._base import BaseAdapterConfig
+
+_WORKFLOW_WEBSEARCH_ENGINES = frozenset(get_engines_for_surface("workflow"))
 
 
 class RAGSearchConfig(BaseAdapterConfig):
@@ -28,26 +35,20 @@ class WebSearchConfig(BaseAdapterConfig):
     """Config for web search adapter."""
 
     query: str = Field(..., description="Search query (templated)")
-    engine: Literal[
+    engine: str = Field(
         "google",
-        "duckduckgo",
-        "brave",
-        "kagi",
-        "tavily",
-        "searx",
-        "searxng",
-        "exa",
-        "firecrawl",
-        "baidu",
-        "bing",
-        "yandex",
-        "sogou",
-        "startpage",
-        "stract",
-        "serper",
-    ] = Field(
-        "google", description="Search engine/provider"
+        description="Search engine/provider",
+        json_schema_extra={"enum": list(get_workflow_schema_engine_values())},
     )
+
+    @field_validator("engine")
+    @classmethod
+    def _validate_engine(cls, value: str) -> str:
+        normalized = normalize_search_engine_name(value)
+        if normalized not in _WORKFLOW_WEBSEARCH_ENGINES:
+            allowed = ", ".join(sorted(_WORKFLOW_WEBSEARCH_ENGINES))
+            raise ValueError(f"Unsupported engine '{value}'. Supported engines: {allowed}")
+        return normalized
     provider: str | None = Field(None, description="Deprecated alias for engine")
     auto_query_rewrite: bool = Field(False, description="Rewrite query before search using query_rewrite adapter")
     query_rewrite_strategy: Literal["expand", "clarify", "simplify", "all"] = Field(
@@ -79,6 +80,13 @@ class WebSearchConfig(BaseAdapterConfig):
     safe_search: bool = Field(True, description="Deprecated alias for safesearch")
     searx_url: str | None = Field(None, description="Optional custom Searx endpoint URL")
     searx_json_mode: bool = Field(False, description="Request JSON mode from Searx if available")
+    deepseek_need_content: bool | None = Field(
+        None,
+        description=(
+            "When engine=deepseek, request full webpage content via DeepSeek Search API "
+            "(independent of local fetch_content scraping)."
+        ),
+    )
     summarize: bool = Field(False, description="Summarize results with LLM")
     api_name: str | None = Field(None, description="LLM provider for summarization")
     api_provider: str | None = Field(None, description="Deprecated alias for api_name")
