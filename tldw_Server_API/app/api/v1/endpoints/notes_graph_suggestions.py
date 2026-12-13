@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, 
 from loguru import logger
 from starlette.concurrency import run_in_threadpool
 
+import tldw_Server_API.app.core.Notes_Graph.suggestion_api as _suggestion_api
+import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -18,6 +20,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.endpoints.notes_graph import _normalize_note_id, _release_worker_checkout
 from tldw_Server_API.app.api.v1.schemas.notes_graph_suggestions import (
     SuggestionCapabilitiesResponse,
@@ -41,11 +44,11 @@ from tldw_Server_API.app.core.Sync.v2.notes_link_coordinator import (
     NotesLinkDatasetConflictError,
     NotesLinkSyncInactiveDatasetError,
 )
-import tldw_Server_API.app.core.Notes_Graph.suggestion_api as _suggestion_api
-import tldw_Server_API.app.core.Sync.v2.notes_link_coordinator as _notes_link_coordinator
 
 _SUGGESTION_ERROR_RESPONSES = {code: {"model": SuggestionHTTPErrorResponse} for code in (404, 409, 412, 422, 429, 503)}
 router = APIRouter(
+    route_class=NotesRecoveryRoute,
+    dependencies=[Depends(require_product_notes_admission)],
     tags=["notes", "notes-graph-suggestions"],
     responses=_SUGGESTION_ERROR_RESPONSES,
 )

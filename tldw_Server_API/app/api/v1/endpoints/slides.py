@@ -19,7 +19,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import ValidationError
 from starlette.responses import JSONResponse
@@ -153,7 +152,10 @@ _VALIDATION_POOL_LOCK_ATTR = VALIDATION_POOL_LOCK_ATTR
 _VALIDATION_POOL_WORKER_OWNED_ATTR = VALIDATION_POOL_WORKER_OWNED_ATTR
 
 
-class _SlidesRoute(APIRoute):
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+
+class _SlidesRoute(NotesPublicationRoute):
     """Preserve content-kind cache variation through downstream HTTP errors."""
 
     def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
@@ -2702,6 +2704,9 @@ async def generate_from_notes(
     if not request.note_ids:
         raise HTTPException(status_code=422, detail="note_ids_required")
     notes_db = await _resolve_notes_db_for_request(http_request, current_user)
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+    require_existing_product_owner(notes_db)
     notes: list[dict[str, Any]] = []
     missing: list[str] = []
     for note_id in request.note_ids:

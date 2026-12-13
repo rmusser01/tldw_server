@@ -268,7 +268,12 @@ class PreflightRuntimeControls:
         loop = asyncio.get_running_loop()
         remaining_s = max(0.0, deadline - loop.time())
         if remaining_s > 0:
-            await asyncio.wait(tasks, timeout=remaining_s)
+            _, pending = await asyncio.wait(tasks, timeout=remaining_s)
+            while pending and loop.time() < deadline:
+                _, pending = await asyncio.wait(
+                    pending,
+                    timeout=max(0.0, deadline - loop.time()),
+                )
         else:
             # Give newly-created force tasks and released graceful work a turn.
             await asyncio.sleep(0)
@@ -306,6 +311,12 @@ class PreflightRuntimeControls:
             timeout=max(0.0, graceful_deadline - loop.time()),
             return_when=asyncio.FIRST_COMPLETED,
         )
+        while graceful_task not in done and loop.time() < graceful_deadline:
+            done, _ = await asyncio.wait(
+                {graceful_task},
+                timeout=max(0.0, graceful_deadline - loop.time()),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
         if graceful_task in done:
             self._consume_cleanup_task(graceful_task)
         else:
