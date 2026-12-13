@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, HTTPException
 
 from tldw_Server_API.app.core import Storage
 from tldw_Server_API.app.core.AuthNZ import database
@@ -40,8 +40,10 @@ def ingest_case(request):
 
 
 @pytest.fixture
-async def upload_case(ingest_case, tmp_path, monkeypatch):
+async def upload_case(ingest_case, tmp_path, monkeypatch, request):
     """Use real files, quota admission and MediaFiles with synthetic document processing."""
+    media_type = getattr(request, "param", "pdf")
+    suffix = {"audio": "mp3", "video": "mp4", "pdf": "pdf"}[media_type]
     pool = ingest_case
     monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "1")
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
@@ -59,7 +61,7 @@ async def upload_case(ingest_case, tmp_path, monkeypatch):
     db = create_media_database(db_path=str(tmp_path / "media.db"), client_id=str(uid))
     ids = [
         db.add_media_with_keywords(
-            title=f"Test {i}", content=f"Contents {i}", media_type="pdf", url=f"file:///{i}.pdf",
+            title=f"Test {i}", content=f"Contents {i}", media_type=media_type, url=f"file:///{i}.{suffix}",
         )[0]
         for i in range(3)
     ]
@@ -67,7 +69,7 @@ async def upload_case(ingest_case, tmp_path, monkeypatch):
     async def save(files, temp_dir, **kwargs):
         saved = []
         for index, size in files:
-            source = Path(temp_dir) / f"{index}.pdf"
+            source = Path(temp_dir) / f"{index}.{suffix}"
             source.write_bytes(b"x" * size)
             saved.append({"path": source, "original_filename": source.name})
         return saved, []
@@ -78,11 +80,21 @@ async def upload_case(ingest_case, tmp_path, monkeypatch):
             "input_ref": item_input_ref, "processing_source": processing_source,
         }
 
-    async def submit(*items):
+    async def process_batch(*, uploaded_file_paths: list[str], **kwargs) -> list[dict]:
+        """Return the processed rows in upload order without invoking a transcoder."""
+        return [
+            {
+                "status": "Success", "db_id": ids[index], "media_type": media_type,
+                "input_ref": Path(source).name, "processing_source": source,
+            }
+            for index, source in enumerate(uploaded_file_paths)
+        ]
+
+    async def submit(*items, keep_original_file=True):
         response = await persistence.add_media_orchestrate(
             background_tasks=BackgroundTasks(),
             form_data=SimpleNamespace(
-                media_type="pdf", urls=[], keep_original_file=True, perform_chunking=False,
+                media_type=media_type, urls=[], keep_original_file=keep_original_file, perform_chunking=False,
                 perform_analysis=False, generate_embeddings=False,
             ),
             files=list(items), db=db, current_user=SimpleNamespace(id=uid),
@@ -96,11 +108,12 @@ async def upload_case(ingest_case, tmp_path, monkeypatch):
 
     monkeypatch.setattr(input_sourcing, "save_uploaded_files", save)
     monkeypatch.setattr(persistence, "process_document_like_item", process)
+    monkeypatch.setattr(persistence, "process_batch_media", process_batch)
     monkeypatch.setattr(persistence, "sync_media_add_results_to_collections", lambda *a, **kw: None)
     monkeypatch.setattr(storage_quota_service, "_quota_service", quota)
     try:
         yield SimpleNamespace(
-            submit=submit, db=db, ids=ids, charged=charged, quota=quota, uid=uid, storage=Storage.get_storage_backend(),
+            submit=submit, suffix=suffix, db=db, ids=ids, charged=charged, quota=quota, uid=uid, storage=Storage.get_storage_backend(),
         )
     finally:
         db.close_connection()
@@ -108,6 +121,7 @@ async def upload_case(ingest_case, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("ingest_case", ["sqlite_pool", "test_db_pool"], indirect=True)
+@pytest.mark.parametrize("upload_case", ["pdf", "audio", "video"], indirect=True)
 async def test_retained_batch_charges_active_originals_and_continues_after_denial(upload_case):
     case = upload_case
     first, rejected, last = await case.submit((0, 3 * _MIB // 4), (1, _MIB // 2), (2, _MIB // 4))
@@ -115,7 +129,7 @@ async def test_retained_batch_charges_active_originals_and_continues_after_denia
     assert rejected["status"] == "Success" and _DENIED in rejected["warnings"]
     assert case.db.get_media_file(case.ids[1]) is None
     assert await case.charged() == _MIB
-    assert sum(p.stat().st_size for p in case.storage.base_path.rglob("*.pdf")) == _MIB
+    assert sum(p.stat().st_size for p in case.storage.base_path.rglob(f"*.{case.suffix}")) == _MIB
 
 
 @pytest.mark.parametrize("ingest_case", ["sqlite_pool", "test_db_pool"], indirect=True)
@@ -202,3 +216,11 @@ async def test_unaccounted_original_reconciles_even_when_next_admission_is_denie
     smaller, = await case.submit((0, 50))
     assert smaller["original_file_stored"]
     assert await case.charged() == 50
+
+
+@pytest.mark.parametrize("ingest_case", ["sqlite_pool", "test_db_pool"], indirect=True)
+async def test_transient_upload_still_checks_total_before_processing(upload_case) -> None:
+    """Without retention there is no later per-item storage admission."""
+    with pytest.raises(HTTPException) as denied:
+        await upload_case.submit((0, _MIB), (1, 1), keep_original_file=False)
+    assert denied.value.status_code == 413

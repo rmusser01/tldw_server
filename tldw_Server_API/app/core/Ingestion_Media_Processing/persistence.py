@@ -3215,7 +3215,7 @@ async def add_media_orchestrate(
 
                         # Retained uploads are admitted independently once we know the
                         # media IDs and which existing originals they replace.
-                        if not (form_data.keep_original_file and form_data.media_type in ("pdf", "document", "ebook")):
+                        if not form_data.keep_original_file:
                             quota_service = get_storage_quota_service()
                             has_quota, info = await quota_service.check_quota(
                                 current_user.id,

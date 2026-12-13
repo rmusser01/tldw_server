@@ -68,7 +68,7 @@ Storage defines shared storage abstractions and local filesystem helpers used by
 
 ### Retained upload quotas
 
-For PDF, document and ebook uploads with `keep_original_file`, ingestion
+For all supported uploads with `keep_original_file`, ingestion
 checks storage per saved item. A quota refusal keeps the processed media,
 sets `original_file_stored` to false and adds the warning
 `Original file not stored: storage quota exceeded`. Other items continue.
