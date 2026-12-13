@@ -49,7 +49,7 @@ The gateway catalog, config, and API baseline passed 174 tests on Python 3.12.13
   shared UI package for both WebUI and extension behavior. Run Python via the
   project virtual environment and UI tests with the Bun workspace and Node 20.
 
-**ADR check** ADR required: yes. [ADR-152](../../ADR/152-browser-tts-selection-ownership.md)
+**ADR check** ADR required: yes. [ADR-309](../../ADR/309-browser-tts-selection-ownership.md)
 records the durable account/server ownership and atomic save boundary. [ADR-011](../../ADR/011-audio-api-semantics.md) governs
 Audio API auth and routing, [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md)
 governs provider egress, and [ADR-047](../../ADR/047-per-user-audio-preset-ownership.md)
@@ -564,7 +564,7 @@ attest which internal OpenRouter endpoint generated the audio.
 **Rebase verification (2026-12-10).** Replayed all 12 V2 commits onto
 `dev` at `abf356d739`. Resolved conflicts in the ADR index, PlaygroundChat,
 TldwAuth, and Watchlists without dropping upstream timeline support, logout
-cache invalidation, or typed routes. The TTS decision is now ADR-152; its
+cache invalidation, or typed routes. The TTS decision moved to ADR-152 and later to ADR-309. Its
 rationale is unchanged. Fixed a cookie logout fixture that could release
 its mock before the request began.
 
@@ -588,7 +588,7 @@ initializing from an older query-cache entry. Speech Playground offers a
 retry after a failed initial catalog load without dropping the narration.
 Browsers without Web Locks keep choices for the current session only;
 durable writes still require the same conditional update. Sign-out and reset
-warn when they could not verify durable cleanup. [ADR-152](../../ADR/152-browser-tts-selection-ownership.md)
+warn when they could not verify durable cleanup. [ADR-309](../../ADR/309-browser-tts-selection-ownership.md)
 still governs ownership and durable storage. No new ADR is needed for these
 recovery fixes.
 

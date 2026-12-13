@@ -28,6 +28,8 @@ from tldw_Server_API.app.core.TTS.gateway_catalog import (
 from tldw_Server_API.app.core.TTS.gateway_config import normalize_gateway_specs
 from tldw_Server_API.app.core.TTS.gateway_preflight import preflight_gateway_speech
 
+_CATALOG_SCOPE = "scope"
+
 
 class FakeClock:
     """Small controllable wall clock for TTL tests."""
@@ -121,7 +123,7 @@ async def test_openrouter_catalog_classifies_speech_pricing(
 
     monkeypatch.setattr(catalog_module, "afetch_json", fetch)
     result = await GatewayCatalog().get(
-        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+        _openrouter_spec(), credential_scope_token=_CATALOG_SCOPE, api_key="key",
     )
 
     quote = result.model_metadata[_VOXTRAL].pricing
@@ -145,7 +147,7 @@ async def test_openrouter_billing_units_require_confirmed_exact_id_and_speech_ro
 
     monkeypatch.setattr(catalog_module, "afetch_json", fetch)
     result = await GatewayCatalog().get(
-        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+        _openrouter_spec(), credential_scope_token=_CATALOG_SCOPE, api_key="key",
     )
 
     assert _VOXTRAL in result.models
@@ -168,7 +170,7 @@ async def test_unconfirmed_model_exposes_mixed_charges_without_assigning_a_unit(
 
     monkeypatch.setattr(catalog_module, "afetch_json", fetch)
     result = await GatewayCatalog().get(
-        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+        _openrouter_spec(), credential_scope_token=_CATALOG_SCOPE, api_key="key",
     )
 
     quote = result.model_metadata["vendor/speech"].pricing
@@ -194,7 +196,7 @@ async def test_price_entries_are_not_model_admission(
         allowed_models=allowed_models, allow_discovered_models=allow_discovered_models,
         model_prices={"Vendor/Denied": price},
     )
-    result = await GatewayCatalog().get(spec, credential_scope_token="scope", api_key="key")
+    result = await GatewayCatalog().get(spec, credential_scope_token=_CATALOG_SCOPE, api_key="key")
 
     assert not spec.allows_model("Vendor/Denied", frozenset(row["id"] for row in upstream))
     assert "Vendor/Denied" not in spec.model_overrides
@@ -217,7 +219,7 @@ async def test_openrouter_catalog_keeps_exact_suggestions_for_authorized_models_
     monkeypatch.setattr(catalog_module, "afetch_json", fetch)
     result = await GatewayCatalog().get(
         _openrouter_spec(allowed_models=["vendor/tts", "configured/default"]),
-        credential_scope_token="scope",
+        credential_scope_token=_CATALOG_SCOPE,
         api_key="key",
     )
 
@@ -234,7 +236,7 @@ async def test_unusable_voice_metadata_does_not_discard_an_admitted_model(monkey
 
     monkeypatch.setattr(catalog_module, "afetch_json", fetch)
     result = await GatewayCatalog().get(
-        _openrouter_spec(), credential_scope_token="scope", api_key="key",
+        _openrouter_spec(), credential_scope_token=_CATALOG_SCOPE, api_key="key",
     )
 
     assert result.models == ("vendor/tts", "configured/default")
@@ -256,13 +258,14 @@ async def test_nonofficial_model_catalogs_keep_ids_without_openrouter_voice_meta
         "alternate_path": _openrouter_spec(discovery={"models_path": "providers/models"}),
         "alternate_query": _openrouter_spec(discovery={"query": {"output_modalities": "audio"}}),
     }[source]
-    result = await GatewayCatalog().get(spec, credential_scope_token="scope", api_key="key")
+    result = await GatewayCatalog().get(spec, credential_scope_token=_CATALOG_SCOPE, api_key="key")
 
     assert _VOXTRAL in result.models
     assert not result.model_metadata
 
 
 async def test_openrouter_suggestions_follow_stale_deadline_and_scope(monkeypatch):
+    original_scope, rotated_scope = "old", "rotated"
     failing = False
 
     async def fetch(**kwargs):
@@ -275,19 +278,19 @@ async def test_openrouter_suggestions_follow_stale_deadline_and_scope(monkeypatc
     clock = FakeClock()
     catalog = GatewayCatalog(clock=clock)
     spec = _openrouter_spec()
-    first = await catalog.get(spec, credential_scope_token="old", api_key="first")
-    rotated = await catalog.get(spec, credential_scope_token="rotated", api_key="second")
+    first = await catalog.get(spec, credential_scope_token=original_scope, api_key="first")
+    rotated = await catalog.get(spec, credential_scope_token=rotated_scope, api_key="second")
 
     failing = True
     clock.advance(11)
-    stale = await catalog.get(spec, credential_scope_token="old", api_key="first")
+    stale = await catalog.get(spec, credential_scope_token=original_scope, api_key="first")
     changed_config = await catalog.get(
         _openrouter_spec(display_name="Other configuration"),
-        credential_scope_token="old",
+        credential_scope_token=original_scope,
         api_key="first",
     )
     clock.advance(20)
-    expired = await catalog.get(spec, credential_scope_token="old", api_key="first")
+    expired = await catalog.get(spec, credential_scope_token=original_scope, api_key="first")
 
     assert first.model_metadata["vendor/tts"].voices == ("OldVoice",)
     assert rotated.model_metadata["vendor/tts"].voices == ("NewVoice",)

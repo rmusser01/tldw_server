@@ -198,8 +198,8 @@ const savedSelection = async () => (await loadTtsBackendPreferences(await captur
 
 const renderSettings = async ({ seed = true } = {}) => {
   const scope = await captureTtsPreferenceScope()
-  const values = await getTTSSettingsMock()
-  if (seed && values?.ttsProvider === "tldw" && values.tldwTtsModel) {
+  const values = seed ? await getTTSSettingsMock() : undefined
+  if (values?.ttsProvider === "tldw" && values.tldwTtsModel) {
     const snapshot = await loadTtsBackendPreferences(scope, "settings")
     await saveTtsBackendPreferences(snapshot, rememberTtsBackendSelection(snapshot.record, {
       backend: values.tldwTtsBackend || "legacy",
@@ -280,7 +280,7 @@ describe("TTSModeSettings", () => {
 
   it("uses the shared settings load alert and retries the settings query", async () => {
     getTTSSettingsMock.mockRejectedValueOnce(new Error("Settings unavailable"))
-    renderSettings()
+    await renderSettings({ seed: false })
 
     const notice = await screen.findByRole("alert")
     expect(notice).toHaveAttribute("data-ds-component", "Alert")
@@ -294,7 +294,7 @@ describe("TTSModeSettings", () => {
 
   it("uses the shared alert when ElevenLabs voices cannot be loaded", async () => {
     getVoicesMock.mockRejectedValueOnce(new Error("Voice catalog unavailable"))
-    renderSettings()
+    await renderSettings()
 
     const notice = await screen.findByRole("alert")
     expect(notice).toHaveAttribute("data-ds-component", "Alert")
@@ -305,7 +305,7 @@ describe("TTSModeSettings", () => {
   it("uses the shared voice catalog alert and retries tldw provider discovery", async () => {
     getTTSSettingsMock.mockResolvedValue(buildTtsSettings({ ttsProvider: "tldw" }))
     fetchTtsProvidersMock.mockRejectedValueOnce(new Error("Provider discovery unavailable"))
-    renderSettings()
+    await renderSettings()
 
     const notice = await screen.findByRole("alert")
     expect(notice).toHaveAttribute("data-ds-component", "Alert")

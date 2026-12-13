@@ -30,6 +30,9 @@ from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
+_CATALOG_SCOPE = "scope"
+
+
 class _ClosingStream:
     def __init__(self, chunks: tuple[bytes, ...]) -> None:
         self._chunks = iter(chunks)
@@ -554,7 +557,7 @@ async def test_openrouter_voice_suggestions_leave_legacy_voice_endpoints_and_fie
         gateway_config_manager=SimpleNamespace(get_gateway_specs=lambda: specs),
         gateway_catalog=gateway_catalog.GatewayCatalog(clock=lambda: 42.0),
         gateway_credential_resolver=AsyncMock(return_value=SimpleNamespace(
-            api_key="admin-key", credential_scope_token="scope",
+            api_key="admin-key", credential_scope_token=_CATALOG_SCOPE,
         )),
     )
     test_client.app.dependency_overrides[audio_endpoints.get_tts_service] = lambda: service
@@ -621,7 +624,7 @@ async def test_pricing_in_model_info_and_providers_uses_authorized_catalog_cache
         gateway_config_manager=SimpleNamespace(get_gateway_specs=lambda: specs),
         gateway_catalog=gateway_catalog.GatewayCatalog(clock=lambda: now),
         gateway_credential_resolver=AsyncMock(return_value=SimpleNamespace(
-            api_key="admin-key", credential_scope_token="scope",
+            api_key="admin-key", credential_scope_token=_CATALOG_SCOPE,
         )),
     )
     test_client.app.dependency_overrides[audio_endpoints.get_tts_service] = lambda: service

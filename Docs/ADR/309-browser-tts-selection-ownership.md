@@ -1,4 +1,4 @@
-# ADR-152: Scope browser TTS defaults and history to the account and server
+# ADR-309: Scope browser TTS defaults and history to the account and server
 
 **Status:** Accepted
 **Date:** 2026-12-04
