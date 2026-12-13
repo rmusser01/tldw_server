@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from tldw_Server_API.app.core.config_paths import resolve_config_file
 from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError
@@ -366,6 +367,13 @@ class ConfigProfileStore:
             except (ValueError, configparser.Error):
                 raise ConfigProfileInputError("Invalid INI section or value") from None
 
+            # Keep the public latest-snapshot name and retain its predecessor in
+            # the same private store. The profile lock covers both changes.
+            if name in profiles:
+                archived = f"rollback_{uuid4().hex}"
+                while archived in profiles:
+                    archived = f"rollback_{uuid4().hex}"
+                profiles[archived] = {**profiles[name], "name": archived}
             profiles[name] = _new_profile(name, before, description, raw=True)
             _save_profiles(path, profiles)
             setup_manager.commit_config(ini_path, output, publisher=_publish_ini, remote_access=remote_access)

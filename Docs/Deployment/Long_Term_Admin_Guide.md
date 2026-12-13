@@ -82,7 +82,9 @@ The admin configuration API keeps named rollback snapshots in `Databases/config_
 
 The service publishes snapshots with owner-only permissions on POSIX and a protected owner and Local System ACL on Windows. On first access it tightens existing store permissions. Unreadable, malformed or unprotectable stores block administrative changes until repaired. Profile listings contain metadata. Explicit privileged profile detail and configuration export can include secret values.
 
-Restoring a named profile replaces the INI sections and options with the captured settings. It also creates `pre_restore_<name>` from the configuration being replaced. Section updates and JSON imports merge settings after publishing the previous state in `pre_edit_<section>` and `pre_import`, respectively. The names always refer to the latest operation of that kind. External environment overrides remain in effect. The serving worker clears its configuration cache after publication. Restart other long-running workers when their loaded settings must take effect immediately.
+Restoring a named profile replaces the INI sections and options with the captured settings. It also creates `pre_restore_<name>` from the configuration being replaced. Section updates and JSON imports merge settings after publishing the previous state in `pre_edit_<section>` and `pre_import`, respectively. These names always refer to the latest operation of that kind. Before reusing a name, the service keeps the previous profile under `rollback_<unique ID>` with its original timestamp and description. These profiles retain the original options in the same protected store. Use the admin profile list to restore or delete older snapshots. Review them periodically since each one occupies space and can contain previous credentials.
+
+External environment overrides remain in effect. The serving worker clears its configuration cache after publication. Restart other long-running workers when their loaded settings must take effect immediately.
 
 PostgreSQL (example)
 ```bash

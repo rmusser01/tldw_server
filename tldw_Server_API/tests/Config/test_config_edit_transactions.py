@@ -266,3 +266,31 @@ def test_writes_via_symlink_preserve_target_and_mode(ini, monkeypatch):
     assert alias.is_symlink()
     assert stat.S_IMODE(ini.stat().st_mode) == 0o640
     assert ini.read_bytes() == ORIGINAL.replace(b"old", b"setup").replace(b"before", b"admin")
+
+
+@pytest.mark.parametrize("operation", ["edit", "import", "restore"])
+def test_successive_admin_commits_keep_each_previous_configuration(ini, operation):
+    store = admin.ConfigProfileStore()
+    if operation == "edit":
+        alias = "pre_edit_Main"
+        asyncio.run(store.update_config_section("Main", {"name": "middle"}))
+        asyncio.run(store.update_config_section("Main", {"name": "end"}))
+    elif operation == "import":
+        alias = "pre_import"
+        asyncio.run(store.import_config({"Main": {"name": "middle"}}))
+        asyncio.run(store.import_config({"Main": {"name": "end"}}))
+    else:
+        alias = "pre_restore_saved"
+        asyncio.run(store.save_profile("saved", {"Main": {"name": "end"}}))
+        asyncio.run(store.restore_profile("saved"))
+        setup_manager.update_config({"Main": {"name": "middle"}})
+        asyncio.run(store.restore_profile("saved"))
+
+    assert config.get_config_value("Main", "name") == "end"
+    latest = asyncio.run(store.get_profile(alias))
+    assert latest["sections"]["Main"]["name"] == "middle"
+    profiles = asyncio.run(store.list_profiles())
+    (earlier,) = [p["name"] for p in profiles if p["name"] not in (alias, "saved")]
+    assert asyncio.run(store.get_profile(earlier))["name"] == earlier
+    asyncio.run(store.restore_profile(earlier))
+    assert config.get_config_value("Main", "name") == "before"
