@@ -118,22 +118,22 @@ const AskUserCard: React.FC<{
     <div
       data-testid="agent-ask-user-card"
       data-request-id={ask.request_id}
-      className="rounded-lg border border-warn/50 bg-surface p-3 text-xs text-text shadow-sm"
+      className="min-w-0 rounded-lg border border-warn/50 bg-surface p-3 text-caption text-text shadow-sm"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-text">
-          <HelpCircle className="size-4 shrink-0 text-warn" aria-hidden="true" />
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-1.5 text-body font-semibold">
+          <HelpCircle className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden="true" />
           <span>Agent needs your input</span>
         </div>
         {remainingSec !== null ? (
-          <span className="inline-flex items-center gap-1 text-[11px] text-text-muted tabular-nums">
-            <Clock className="size-3" aria-hidden="true" />
+          <span className="inline-flex shrink-0 items-center gap-1 tabular-nums text-text-muted">
+            <Clock className="size-3 shrink-0" aria-hidden="true" />
             {expired ? "Expired" : `${remainingSec}s`}
           </span>
         ) : null}
       </div>
 
-      <p className="mt-1.5 text-xs text-text">{ask.question}</p>
+      <p className="mt-1.5 break-words text-body">{ask.question}</p>
 
       {ask.options.length > 0 ? (
         <div className="mt-2 space-y-1.5" role={ask.multi_select ? "group" : "radiogroup"}>
@@ -143,7 +143,7 @@ const AskUserCard: React.FC<{
               <label
                 key={opt.id}
                 className={cn(
-                  "flex cursor-pointer items-start gap-2 rounded-md border border-border px-2.5 py-1.5 transition hover:bg-surface2",
+                  "flex min-h-8 cursor-pointer items-start gap-2 rounded-md border border-border px-2.5 py-1.5 transition-colors hover:bg-surface2",
                   checked && "border-primary bg-surface2",
                   blocked && "cursor-not-allowed opacity-60"
                 )}
@@ -155,12 +155,12 @@ const AskUserCard: React.FC<{
                   checked={checked}
                   disabled={blocked}
                   onChange={() => toggleOption(opt.id)}
-                  className="mt-0.5"
+                  className="mt-0.5 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                 />
-                <span className="min-w-0 flex-1">
+                <span className="min-w-0 flex-1 break-words">
                   <span className="block font-medium text-text">{opt.label}</span>
                   {opt.description ? (
-                    <span className="block text-[11px] text-text-muted">
+                    <span className="block text-text-muted">
                       {opt.description}
                     </span>
                   ) : null}
@@ -179,12 +179,12 @@ const AskUserCard: React.FC<{
           onChange={(e) => setFreeText(e.target.value)}
           placeholder="Or type a custom response..."
           aria-label="Custom response"
-          className="mt-2 w-full rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-xs text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="mt-2 min-h-8 w-full rounded-md border border-border bg-surface2 px-2.5 py-1.5 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         />
       ) : null}
 
       {blocked ? (
-        <p className="mt-2 text-[11px] text-danger">
+        <p className="mt-2 text-danger">
           {expired
             ? "This question expired and can no longer be answered."
             : "This question belongs to a stale attempt and is disabled."}
@@ -204,7 +204,7 @@ const AskUserCard: React.FC<{
               generation: ask.generation,
             })
           }
-          className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="min-h-8 rounded-md bg-primary px-3 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
         >
           Submit response
         </button>
