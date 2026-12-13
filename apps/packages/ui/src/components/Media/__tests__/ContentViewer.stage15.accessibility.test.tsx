@@ -2,7 +2,7 @@ import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useViewportWidth } from '@/test-utils/viewportWidth'
+import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 
 const registryLabels = vi.hoisted(() => ({
@@ -426,7 +426,7 @@ describe('ContentViewer stage 15 content announcements', () => {
 
 describe('Info inspector default width (2026-12-11 review F14)', () => {
   describe('at 1440 px, where four columns leave the text ~390 px', () => {
-    useViewportWidth(1440)
+    setTestViewportWidth(1440)
 
     it('starts closed and opens from its toggle', () => {
       render(<ContentViewer selectedMedia={mediaOne} content="Complete source" />)
@@ -440,7 +440,7 @@ describe('Info inspector default width (2026-12-11 review F14)', () => {
   })
 
   describe('at 1600 px', () => {
-    useViewportWidth(1600)
+    setTestViewportWidth(1600)
 
     it('starts open', () => {
       render(<ContentViewer selectedMedia={mediaOne} content="Complete source" />)

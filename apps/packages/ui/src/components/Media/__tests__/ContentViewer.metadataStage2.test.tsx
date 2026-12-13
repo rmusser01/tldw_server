@@ -1,7 +1,7 @@
 import React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { useViewportWidth } from '@/test-utils/viewportWidth'
+import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 
 vi.mock('react-i18next', () => ({
@@ -64,7 +64,7 @@ const baseSelectedMedia = {
 }
 
 // These tests use the Info inspector, which starts open at desktop widths (>= 1600 px).
-useViewportWidth(1600)
+setTestViewportWidth(1600)
 
 describe('ContentViewer metadata stage 2 details', () => {
   it.each([

@@ -5,7 +5,7 @@ import { afterEach, beforeEach } from "vitest"
  * (vitest.setup.ts) answers width queries from window.innerWidth, which jsdom
  * leaves at 1024 px. Call at the top level of a file or inside a describe.
  */
-export function useViewportWidth(width: number): void {
+export function setTestViewportWidth(width: number): void {
   let original = 1024
   beforeEach(() => {
     original = window.innerWidth

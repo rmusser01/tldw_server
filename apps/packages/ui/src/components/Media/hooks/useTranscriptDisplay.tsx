@@ -10,43 +10,30 @@ export const LARGE_PLAIN_CONTENT_THRESHOLD_CHARS = 120_000
 export const LARGE_PLAIN_CONTENT_CHUNK_CHARS = 32_000
 const LARGE_PLAIN_CONTENT_PREFETCH_MARGIN_PX = 640
 
-const normalizeFindQuery = (value: string): string => value.trim().toLowerCase()
+const normalizeFindQuery = (value: string): string => value.trim()
 
 export const findInContentOffsets = (text: string, query: string): number[] => {
-  if (!text) return []
-  const normalizedQuery = normalizeFindQuery(query)
-  if (!normalizedQuery) return []
-
-  const haystack = text.toLowerCase()
-  const offsets: number[] = []
-  let fromIndex = 0
-
-  while (fromIndex < haystack.length) {
-    const index = haystack.indexOf(normalizedQuery, fromIndex)
-    if (index === -1) break
-    offsets.push(index)
-    fromIndex = index + Math.max(1, normalizedQuery.length)
-  }
-
-  return offsets
+  const needle = normalizeFindQuery(query)
+  if (!text || !needle) return []
+  // Match the original string. Lowercasing can expand a single code point (e.g. İ)
+  // and move every subsequent offset away from the DOM's UTF-16 positions.
+  const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(literal, 'giu')
+  return Array.from(text.matchAll(pattern), match => match.index)
 }
 
-/** Case-insensitive matches of an already-normalized query within the text nodes under `root`. */
-export const findTextRanges = (root: Node, normalizedQuery: string): Range[] => {
+/** Case-insensitive literal matches within each text node under the root. */
+export const findTextRanges = (root: Node, query: string): Range[] => {
   const ranges: Range[] = []
-  if (!normalizedQuery) return ranges
+  const needle = normalizeFindQuery(query)
+  if (!needle) return ranges
   const doc = root.ownerDocument ?? document
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = (node.nodeValue ?? '').toLowerCase()
-    for (
-      let index = text.indexOf(normalizedQuery);
-      index !== -1;
-      index = text.indexOf(normalizedQuery, index + normalizedQuery.length)
-    ) {
+    for (const index of findInContentOffsets(node.nodeValue ?? '', needle)) {
       const range = doc.createRange()
       range.setStart(node, index)
-      range.setEnd(node, index + normalizedQuery.length)
+      range.setEnd(node, index + needle.length)
       ranges.push(range)
     }
   }

@@ -1,4 +1,5 @@
 import React from 'react'
+import { findTextRanges } from '../hooks/useTranscriptDisplay'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -69,6 +70,20 @@ const baseSelectedMedia = {
 }
 
 describe('ContentViewer stage 10 find helpers', () => {
+  it('keeps literal matches in the original UTF-16 positions', () => {
+    expect(findInContentOffsets('İa.A🧭A', 'a')).toEqual([1, 3, 6])
+    expect(findInContentOffsets('İa.A🧭A', '.')).toEqual([2])
+    expect(findInContentOffsets('Aa[]aaa', '[]')).toEqual([2])
+    expect(findInContentOffsets('İİ', 'İ')).toEqual([0, 1])
+  })
+
+  it('creates DOM ranges without lowercasing the source text', () => {
+    const root = document.createElement('div')
+    root.textContent = 'İa.A'
+    const ranges = findTextRanges(root, 'a')
+    expect(ranges.map(range => range.toString())).toEqual(['a', 'A'])
+  })
+
   it('finds all case-insensitive match offsets', () => {
     expect(findInContentOffsets('Alpha beta alpha ALPHA', 'alpha')).toEqual([0, 11, 17])
     expect(findInContentOffsets('Alpha beta alpha ALPHA', '  ALPHA  ')).toEqual([

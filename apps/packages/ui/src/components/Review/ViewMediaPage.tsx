@@ -1618,11 +1618,11 @@ const MediaPageContent: React.FC = () => {
           {t('review:mediaPage.contentView', { defaultValue: 'Content' })}
         </button>
       </div>
-      {/* Left Sidebar */}
+      {/* Only the inner rail should scroll. A scrollable outer clip can move the sticky bulk toolbar out of view. */}
       <div
         data-testid="inspector-results-view"
         hidden={isMobile && mobileTab !== 1}
-        className={`relative bg-surface border-r border-border flex flex-1 md:flex-none h-full min-h-0 min-w-0 flex-col transition-[width] duration-300 ease-in-out overflow-hidden ${
+        className={`relative bg-surface border-r border-border flex flex-1 md:flex-none h-full min-h-0 min-w-0 flex-col transition-[width] duration-300 ease-in-out overflow-clip ${
           !isMobile && viewPrefs.sidebarCollapsedValue ? 'w-0' : 'w-full md:w-[22rem] lg:w-[25rem]'
         }`}
         style={{

@@ -19,6 +19,7 @@ vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: async (
 vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () => false }))
 vi.mock("@/utils/browser-runtime", () => ({ isExtensionRuntime: () => mocks.extension }))
 vi.mock("wxt/browser", () => ({ browser: {
+  storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } },
   runtime: { getURL: (path: string) => `chrome-extension://test/${path}` },
   tabs: { create: mocks.createTab, remove: mocks.removeTab }
 } }))

@@ -1,7 +1,7 @@
 import React from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useViewportWidth } from '@/test-utils/viewportWidth'
+import { setTestViewportWidth } from '@/test-utils/viewportWidth'
 import { ContentViewer } from '../ContentViewer'
 import { resolveStatusVariant } from '../ContentViewerClaimsTab'
 import {
@@ -87,7 +87,7 @@ vi.mock('@/components/Common/MarkdownPreview', () => ({
 }))
 
 // These tests use the Info inspector, which starts open at desktop widths (>= 1600 px).
-useViewportWidth(1600)
+setTestViewportWidth(1600)
 
 describe('ADR-143 Media UX Remediation (Horizons 0-2)', () => {
   beforeEach(() => {

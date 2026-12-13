@@ -828,7 +828,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     failed: false,
     lifetime: null
   })
-  lastSearchRequestRef.current.failed = isError
+  // Transport failures resolve to a page with mediaFailed instead of rejecting.
+  lastSearchRequestRef.current.failed = !isFetching && (isError || Boolean(queryResults?.mediaFailed))
   const claimSearchRequest = useCallback((): boolean => {
     const last = lastSearchRequestRef.current
     const current = lifetime.current
