@@ -1,6 +1,6 @@
 # Shared visual states for character emotes and Persona Buddy
 
-Status: First slice implemented in TASK-16414
+Status: First slice implemented in TASK-16415
 Date: 2026-12-12
 Backlog: TASK-15084
 
@@ -53,7 +53,7 @@ Keep one presentation transport per turn. A turn that advertises the tool uses a
 
 ## Implementation notes
 
-TASK-16414 implements the text directive path. Native Chat streams the original deltas for local parsing. The server cleans complete and interrupted replies and stores UTF-16 offsets with the selected message. The client checks the terminal success signal, saved message, owner, input parent and event sequence before releasing a cue.
+TASK-16415 implements the text directive path. Native Chat streams the original deltas for local parsing. The server cleans complete and interrupted replies and stores UTF-16 offsets with the selected message. The client checks the terminal success signal, saved message, owner, input parent and event sequence before releasing a cue.
 
 Saved Roleplay writes the emote metadata in the same transaction as the answer. A fresh saved response carries an explicit false value in the Idempotency-Replayed header. Replayed receipts carry true. An absent header leaves live playback disabled. The response body and recovery journal carry no reusable playback permission.
 

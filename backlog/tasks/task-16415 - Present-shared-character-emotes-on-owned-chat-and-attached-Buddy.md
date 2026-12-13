@@ -1,5 +1,5 @@
 ---
-id: TASK-16414
+id: TASK-16415
 title: Present shared character emotes on owned chat and attached Buddy
 status: Done
 labels:
@@ -34,6 +34,7 @@ Renumbered after the dev refresh to leave the upstream PR 4264 record intact.
 Refreshed to dev d496037d24. Native Chat and saved Roleplay clean character replies and persist the final mood and UTF-16 emote events with the selected answer. Fresh receipt evidence stays on the transport. The independent Buddy requires an exact current conversation, actor, host and artwork revision. Review fixes cover late artwork on account changes, snapshot fork addresses, animated PNGs with reduced motion and detached Regenerate/Continue recovery. No new provider tool or Persona shell adapter.
 Verification passed for 41 focused Python tests including native SSE and saved Roleplay persistence, 802 shared UI tests, and 266 tests each under WebUI and extension Options. Client tests used mounted components with fixture I/O, not a live browser/provider session. Frontend full and strict typechecks passed, as did the import cycle and boundary checks. ESLint reported 607 warnings and no errors across 24 files. Bandit on 12 Python files found only 372 B101 test assertions, zero production findings and no scan errors. Strict MkDocs passed. Both repository publication parity tests failed on 28 untouched upstream files. A clean export matched both copies of the Buddy guide byte for byte. Left unrelated docs out of this change.
 The standalone packages/ui typecheck still reports 34 errors in 17 unrelated test files. Its diagnostics match the pre-feature baseline byte for byte. Backlog ID check and staged diff check passed. The final dev fast-forward only changed two unrelated UX planning documents.
+Renumbered for PR #5056 because the earlier queued Chat repair #5055 already uses TASK-16414. Applies ADR-084 without changing the implementation. All nine changed UI suites passed with 411 tests. Shared UI ESLint passed and the Python review found no new Ruff or non-assertion Bandit findings.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
