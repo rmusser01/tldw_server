@@ -13,16 +13,40 @@ const isProtectedAsset = (url: string) =>
 const MAX_CACHED_FRAMES = 8;
 const MAX_CACHED_BYTES = 16 * 1024 * 1024;
 
+// APNG has the same MIME type as PNG and animates independently of our
+// sprite timer. Its animation control chunk must precede the first IDAT.
+function isStillPng(bytes: Uint8Array): boolean {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (
+    bytes.length < 33 ||
+    view.getUint32(0) !== 0x89504e47 ||
+    view.getUint32(4) !== 0x0d0a1a0a ||
+    view.getUint32(8) !== 13 ||
+    view.getUint32(12) !== 0x49484452 // IHDR
+  ) return false;
+  for (let offset = 33; offset + 12 <= bytes.length;) {
+    const size = view.getUint32(offset) + 12;
+    if (offset + size > bytes.length) return false;
+    const type = view.getUint32(offset + 4);
+    if (type === 0x6163544c) return false; // acTL
+    if (type === 0x49444154) return true; // IDAT
+    offset += size;
+  }
+  return false;
+}
+
 export const usePersonaVisualAssetUrls = (
   assets: Record<string, AssetUrlInput>,
   activeAsset: AssetUrlInput | null,
+  stillPngOnly = false,
 ) => {
-  const key = JSON.stringify(
+  const key = JSON.stringify([
+    stillPngOnly,
     Object.values(assets)
       .filter((asset) => isProtectedAsset(asset.url))
       .map((asset) => [asset.url, asset.mime_type] as const)
       .sort(([left], [right]) => left.localeCompare(right)),
-  );
+  ]);
   const cache = React.useRef(
     new Map<string, { url: string | null; size: number }>(),
   );
@@ -87,6 +111,8 @@ export const usePersonaVisualAssetUrls = (
                 ? Uint8Array.from(data)
                 : null;
         if (!bytes) throw new Error("Asset response is not binary");
+        if (stillPngOnly && (mimeType !== "image/png" || !isStillPng(bytes)))
+          throw new Error("A still PNG is required");
         size = bytes.byteLength;
         url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
       } catch {
@@ -113,7 +139,7 @@ export const usePersonaVisualAssetUrls = (
       publish();
     })();
     return () => controller.abort();
-  }, [key, path, mimeType]);
+  }, [key, path, mimeType, stillPngOnly]);
 
   return (asset: AssetUrlInput): string | null | undefined =>
     isProtectedAsset(asset.url)
