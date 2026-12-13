@@ -94,7 +94,7 @@ After bookmark enrollment, a device can explicitly select `reading_content_v1` i
 | PUT | `/items/{id}` | Submit one complete versioned record with an expected head and a mutation UUID. A stale write returns 409. |
 | PUT / GET | `/items/{id}/bytes` | Upload or download the kept file for this exact head and scope. The descriptor contains the media type, length and SHA-256. |
 
-A missing Note or Media target stays pending until the same dataset maps it. Unknown search clauses and highlight anchors remain available in their original form. Uploaded files become readable through the ordinary outputs endpoint after length and digest verification. The previous output remains readable during an interrupted replacement. Ordinary Reading List retirement preserves other devices' existing records. The companion guide is `tldw_chatbook/Docs/Development/Reading-List-sync.md`. [Content ownership and recovery](../ADR/157-reading-list-content-sync.md)
+A missing Note or Media target stays pending until the same dataset maps it. Unknown search clauses and highlight anchors remain available in their original form. Uploaded files become readable through the ordinary outputs endpoint after length and digest verification. The previous output remains readable during an interrupted replacement. Ordinary Reading List retirement preserves other devices' existing records. The companion guide is `tldw_chatbook/Docs/Development/Reading-List-sync.md`. [Content ownership and recovery](../ADR/167-reading-list-content-sync.md)
 
 ## Highlights
 

@@ -1,4 +1,6 @@
-# ADR-157 — Enrolled Reading List content
+# ADR-167 — Enrolled Reading List content
+
+Renumbered from ADR-157 on 2026-12-12 because dev already uses ADR-157 for Audio Studio.
 
 Accepted December 10, 2026 for TASK-16166 and companion Chatbook TASK-45613.
 

@@ -1250,7 +1250,7 @@ def _initialize_schema_postgres(ctx):
             for source in range(99, target_version):
                 getattr(postgres_steps, postgres_steps.POSTGRES_STEPS[source])(ctx, conn)
             ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
-            if not _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True):
+            if not _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_receipts=True):
                 raise SchemaError("Joined PostgreSQL schema failed readiness verification.")
             return
         if current_version == 86 and target_version >= 89:
