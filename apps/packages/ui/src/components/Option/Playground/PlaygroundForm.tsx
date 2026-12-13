@@ -275,6 +275,7 @@ import { PlaygroundToolsPopover } from "./PlaygroundToolsPopover";
 import { openModelSelector } from "./playground-cockpit-actions";
 import type { RolePlaySetupApplyPayload } from "./RolePlaySetupDrawer";
 import { TokenProgressBar } from "./TokenProgressBar";
+import { useSessionCost } from "./CostEstimation";
 import { VoiceChatIndicator } from "./VoiceChatIndicator";
 import { buildConversationSummaryCheckpointPrompt } from "./conversation-summary-checkpoint";
 import {
@@ -3428,6 +3429,12 @@ export const PlaygroundForm = ({
       onClick={openContextWindowModal}
     />,
   );
+  // The meter sits beside the model picker while the chat has messages; pro mode adds the session cost.
+  const sessionCostLine = useSessionCost(isProMode ? selectedModel : null, currentChatModelSettings.apiProvider, messages);
+  const tokenMeter = messages.length > 0 ? (
+    <TokenProgressBar conversationTokens={conversationTokenCount} draftTokens={draftTokenCount} maxTokens={resolvedMaxContext}
+      compact onClick={openContextWindowModal} costLine={sessionCostLine} />
+  ) : null;
   const compareControl = renderCompareControl();
   const imageProviderControl = (
     <Dropdown
@@ -7210,6 +7217,7 @@ export const PlaygroundForm = ({
                                 toolsButton={toolsButton}
                                 voiceChatButton={voiceChatButton}
                                 modelUsageBadge={modelUsageBadge}
+                                tokenMeter={tokenMeter}
                                 temporaryChat={temporaryChat}
                                 onToggleTemporaryChat={
                                   handleToggleTemporaryChat
@@ -7639,6 +7647,7 @@ export const PlaygroundForm = ({
               onCreateSummaryCheckpoint={insertSummaryCheckpointPrompt}
               onReviewCharacterContext={() => setOpenActorSettings(true)}
               onTrimLargestContextContributor={trimLargestContextContributor}
+              onOpenSessionInsights={() => { setContextWindowModalOpen(false); openSessionInsightsModal(); }}
               sessionInsightsOpen={sessionInsightsOpen}
               onCloseSessionInsights={() => setSessionInsightsOpen(false)}
               sessionInsights={sessionInsights}

@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
 import { CompareToggle } from "../CompareToggle"
+import { TokenProgressBar } from "../TokenProgressBar"
 import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
@@ -87,6 +88,13 @@ describe("composer toolbar size tokens", () => {
       screen.getByTestId("model-selector"),
       COMPOSER_TOOLBAR_TOKENS.textControl
     )
+  })
+
+  it("sizes the token meter with the text-control token", () => {
+    render(
+      <TokenProgressBar conversationTokens={1200} draftTokens={80} maxTokens={4096} compact onClick={vi.fn()} />
+    )
+    expectTokens(screen.getByRole("button", { name: "Configure context window size" }), COMPOSER_TOOLBAR_TOKENS.textControl)
   })
 
   it("sizes the compact Compare pill with the text-control token", () => {

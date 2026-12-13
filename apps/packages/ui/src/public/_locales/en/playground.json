@@ -5408,5 +5408,8 @@
   },
   "composer_tools_savedRoleplayBlocked": {
     "message": "A saved role-play chat can't send this. Start a new chat to use it."
+  },
+  "cost_costLabel": {
+    "message": "Cost"
   }
 }

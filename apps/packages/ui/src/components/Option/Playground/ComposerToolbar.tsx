@@ -73,6 +73,8 @@ export type ComposerToolbarProps = {
   toolsButton: React.ReactNode;
   voiceChatButton: React.ReactNode;
   modelUsageBadge: React.ReactNode;
+  /** The token meter, beside the model picker in the bottom bar. */
+  tokenMeter?: React.ReactNode;
   // Ephemeral toggle
   temporaryChat: boolean;
   onToggleTemporaryChat: (next: boolean) => void;
@@ -167,6 +169,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     voiceChatButton,
     promptAssistAction,
     modelUsageBadge,
+    tokenMeter,
     selectedModel,
     resolvedProviderKey,
     messages,
@@ -915,6 +918,11 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
           >
             {voiceChatButton}
           </div>
+          {tokenMeter ? (
+            <div data-testid="composer-token-meter" className={`shrink-0 ${shortHidden}`}>
+              {tokenMeter}
+            </div>
+          ) : null}
           <div
             className={`min-w-0 ${isMobile ? "max-w-[10rem]" : "min-w-[8rem] max-w-[18rem]"} [&>button]:max-w-full ${shortHidden}`}
           >

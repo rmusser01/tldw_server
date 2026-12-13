@@ -378,6 +378,21 @@ describe("calm composer", () => {
   // 400% zoom) the toolbar row collapses behind one "Composer options" button
   // first; the input and Send stay. The layout is measured in
   // e2e/smoke/composer-calm.spec.ts.
+  it("shows the token meter beside the model picker", () => {
+    render(<ComposerToolbar {...createProps({ tokenMeter: <button type="button">Token meter</button> })} />);
+    const meter = screen.getByRole("button", { name: "Token meter" });
+    expect(meter.closest("#composer-options-panel")).toBeNull();
+    const slot = meter.closest('[data-testid="composer-token-meter"]');
+    expect(slot?.nextElementSibling).toContainElement(screen.getByRole("button", { name: "Model selector" }));
+  });
+
+  it("hides the token meter on short viewports", () => {
+    render(<ComposerToolbar {...createProps({ tokenMeter: <button type="button">Token meter</button> })} />);
+    expect(
+      screen.getByRole("button", { name: "Token meter" }).closest('[class*="[@media(max-height:500px)]:hidden"]'),
+    ).not.toBeNull();
+  });
+
   it("collapses the toolbar row in short viewports but keeps Send", () => {
     const shortHidden = "[@media(max-height:500px)]:hidden";
     render(<ToolbarHarness hasDictation speechAvailable isListening />);

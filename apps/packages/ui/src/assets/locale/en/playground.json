@@ -1101,7 +1101,8 @@
     "noPricing": "Pricing data not available for this model",
     "disclaimer": "Estimates are approximate and may vary based on actual API usage.",
     "unknown": "Cost N/A",
-    "sessionStats": "Session Statistics"
+    "sessionStats": "Session Statistics",
+    "costLabel": "Cost"
   },
   "jsonMode": {
     "title": "JSON Mode",
