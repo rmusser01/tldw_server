@@ -31,7 +31,8 @@ dataset can take chats: not client-private, with ``chat.conversation`` and
 ``chat.message`` enrolled. Rows such a dataset refuses could only be marked
 failed, so they are never written.
 
-The profile lookup is bounded (``PROFILE_LOOKUP_TIMEOUT_SEC``). A lookup that
+The profile lookup is bounded (``PROFILE_LOOKUP_TIMEOUT_SEC``), and runs on
+threads of its own, never the default executor's. A lookup that
 failed for now (past that bound, a store or database that did not answer, busy
 contention) arms the save anyway, so a lookup error never loses a publication:
 the sweep looks the owner up again and publishes the rows. A lookup that can
@@ -68,9 +69,12 @@ device's next push or pull and the periodic sweep.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import sqlite3
+import threading
 from collections.abc import Awaitable, Callable, Iterable
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -86,9 +90,13 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_contention
 from tldw_Server_API.app.core.Sync_Contracts.errors import SyncStoreConfigurationError, SyncStoreError
+from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
 # How long a completion waits for its owner's Sync profile lookup; past it, the lookup counts as failed for now.
 PROFILE_LOOKUP_TIMEOUT_SEC = 2.0
+# The profile lookups' own threads (``_PROFILE_LOOKUP_POOL``), registered for the app's shutdown under this name.
+PROFILE_LOOKUP_THREADS = 4
+PROFILE_LOOKUP_POOL_NAME = "sync_outbox_profile_lookups"
 # What an armed save enqueues; the owner's default dataset must be able to take both.
 _ARMED_DOMAINS = ("chat.conversation", "chat.message")
 # Lookup failures that may clear by themselves: a timeout, a lost connection, a store or database that did not answer.
@@ -107,6 +115,42 @@ _PERMANENT_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
     ConstraintViolationError,
     NotSupportedError,
 )
+
+
+class _ProfileLookupPool(Executor):
+    """The threads the profile lookups run on, built and registered for the app's shutdown at the first lookup.
+
+    A lookup past its bound keeps running until it returns, and keeps its
+    thread: on the default executor that would be a thread the message saves
+    need, one more for every slow lookup. Here at most
+    ``PROFILE_LOOKUP_THREADS`` lookups hold threads; one queued behind them
+    times out at its bound like one that runs, and is cancelled before it
+    starts. The shutdown never waits for a lookup, and a lookup after it builds
+    a new pool.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pool: ThreadPoolExecutor | None = None
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        with self._lock:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(
+                    max_workers=PROFILE_LOOKUP_THREADS, thread_name_prefix="sync-outbox-profile-lookup"
+                )
+                register_executor(PROFILE_LOOKUP_POOL_NAME, self)
+            return self._pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        """Stop the pool without waiting and cancel the lookups that have not started, whatever the caller asks."""
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+_PROFILE_LOOKUP_POOL = _ProfileLookupPool()
 
 
 @dataclass(frozen=True)
@@ -193,9 +237,10 @@ async def arm_completion_save(
     workspace chat into a new global chat.
 
     ``lookup_active_profile`` returns the owner's active Sync v2 service, or
-    ``None``. It runs only for a save that could be armed, off the event loop,
-    with the check that the owner's default dataset can take chats, and the
-    completion waits for both at most ``lookup_timeout_sec``.
+    ``None``. It runs only for a save that could be armed, on the lookups' own
+    threads (``_ProfileLookupPool``), with the check that the owner's default
+    dataset can take chats, and the completion waits for both at most
+    ``lookup_timeout_sec``, a wait for a free thread included.
 
     ``tenant_id`` is the ``client_id`` of the database the save writes to. On
     PostgreSQL it is the row-level security tenant, and an outbox row for any
@@ -229,9 +274,12 @@ async def arm_completion_save(
             current_sync_outbox_arming.set(None)
             return None
         service: object | None = None
+        lookup = functools.partial(
+            contextvars.copy_context().run, _publishable_profile, lookup_active_profile, owner_id
+        )
         try:
             service = await asyncio.wait_for(
-                asyncio.to_thread(_publishable_profile, lookup_active_profile, owner_id), timeout=lookup_timeout_sec
+                asyncio.get_running_loop().run_in_executor(_PROFILE_LOOKUP_POOL, lookup), timeout=lookup_timeout_sec
             )
             active = service is not None
         except Exception as exc:  # noqa: BLE001 - classified below; a lookup never fails the save

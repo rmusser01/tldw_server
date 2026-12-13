@@ -24,6 +24,7 @@ import pytest
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.sync_outbox_arming import (
+    PROFILE_LOOKUP_THREADS,
     SyncOutboxArming,
     arm_completion_save,
     current_sync_outbox_arming,
@@ -156,6 +157,61 @@ async def test_a_lookup_past_its_bound_counts_as_a_failed_lookup() -> None:
     assert time.monotonic() - began < 1.5
     assert arming == SyncOutboxArming("7")
     assert arming is not None and arming.sync_service is None
+
+
+class _HungLookup:
+    """A lookup that never answers until the test lets it, recording the thread it ran on."""
+
+    def __init__(self) -> None:
+        self.answer = threading.Event()
+        self.threads: list[str] = []
+
+    def __call__(self) -> object | None:
+        self.threads.append(threading.current_thread().name)
+        self.answer.wait(timeout=10)
+        return None
+
+
+async def test_a_lookup_past_its_bound_holds_no_default_executor_thread() -> None:
+    """The message saves run on the default executor; a lookup that never answers must not keep one of its threads."""
+    hung = _HungLookup()
+    loop = asyncio.get_running_loop()
+    default_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="default-executor")
+    loop.set_default_executor(default_executor)
+    try:
+        arming = await arm_completion_save(**_SAVE, lookup_active_profile=hung, lookup_timeout_sec=0.1)
+
+        assert arming == SyncOutboxArming("7")
+        assert hung.threads and not hung.threads[0].startswith("default-executor"), hung.threads
+        assert await asyncio.wait_for(loop.run_in_executor(None, lambda: "free"), timeout=1) == "free"
+    finally:
+        hung.answer.set()
+        default_executor.shutdown(wait=False, cancel_futures=True)
+
+
+async def test_a_lookup_queued_behind_hung_ones_still_counts_as_failed_at_its_bound() -> None:
+    """The lookups' own threads are few; one that waits for a thread is bounded like one that runs."""
+    hung = _HungLookup()
+    try:
+        await asyncio.gather(
+            *(
+                arm_completion_save(**_SAVE, lookup_active_profile=hung, lookup_timeout_sec=0.1)
+                for _ in range(PROFILE_LOOKUP_THREADS)
+            )
+        )
+        assert len(hung.threads) == PROFILE_LOOKUP_THREADS
+        queued = _Lookup(result=_service())
+        began = time.monotonic()
+
+        arming = await arm_completion_save(**_SAVE, lookup_active_profile=queued, lookup_timeout_sec=0.2)
+
+        assert time.monotonic() - began < 1.5
+        assert arming == SyncOutboxArming("7")
+        assert arming is not None and arming.sync_service is None
+    finally:
+        hung.answer.set()
+    await asyncio.sleep(0.2)
+    assert queued.calls == 0, "a lookup that timed out while queued must not run later"
 
 
 @pytest.mark.parametrize(
