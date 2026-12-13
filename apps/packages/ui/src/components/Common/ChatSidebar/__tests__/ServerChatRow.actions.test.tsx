@@ -93,7 +93,13 @@ describe("ServerChatRow per-chat actions (CS-09)", () => {
     for (const format of ["Markdown", "JSON"]) {
       const menu = await openMenu()
       await user.hover(within(menu).getByRole("menuitem", { name: "Export" }))
-      await user.click(await screen.findByRole("menuitem", { name: format }))
+      // The closing submenu can still expose both formats while it ignores clicks.
+      const item = await waitFor(() => {
+        const option = screen.getByRole("menuitem", { name: format })
+        expect(getComputedStyle(option).pointerEvents).not.toBe("none")
+        return option
+      })
+      await user.click(item)
     }
     expect(onExportChat.mock.calls).toEqual([[chat, "markdown"], [chat, "json"]])
   })
