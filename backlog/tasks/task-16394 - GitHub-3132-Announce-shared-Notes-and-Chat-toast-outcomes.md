@@ -1,5 +1,5 @@
 ---
-id: TASK-16154
+id: TASK-16394
 title: 'GitHub #3132: Announce shared Notes and Chat toast outcomes'
 status: Done
 labels:
@@ -33,6 +33,7 @@ AX-06 and N24 call for Notes and Chat toast outcomes to reach the app live annou
 AX-06 in Docs/Design/2026-10-02-notes-chat-ux-review.md specifies using useAntdMessage with the existing LiveAnnouncer. The existing shared app provider contract governs this adapter, with no new durable architecture decision.
 Verified 493 shared UI tests and 9 WebUI app provider tests. Two existing Chat last-reply toolbar failures reproduced on clean dev and were isolated from the final passing set. Chromium exercised the production toast components and live regions, including both Open note actions.
 Required shared UI lint, the import-cycle check, and copy lint passed. Shared UI TypeScript reproduced the 32 diagnostics from clean dev. Bandit was inapplicable for the TypeScript and Markdown scope.
+Rebased #4446 onto c2debac59f. Renumbered from TASK-16154 because dev uses that ID for another task. New ID TASK-16394. Verified Notes and Chat announcements with 155 tests and scoped ESLint. Reproduced three failures, opened the View menu before choosing Graph during save and tested the hidden but focusable Copy action for older replies in both shells. No Python changes.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

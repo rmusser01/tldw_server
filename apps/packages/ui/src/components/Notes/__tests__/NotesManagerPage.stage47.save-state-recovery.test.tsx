@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { LiveAnnouncer } from "@/components/a11y/LiveAnnouncer"
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 const {
   mockBgRequest,
@@ -363,6 +364,7 @@ describe("NotesManagerPage stage 47 save state and recovery", () => {
       })
     }
     if (action === "Open graph during save") {
+      await openNotesViewSelect()
       fireEvent.click(screen.getByTestId("notes-view-mode-graph"))
       expect(screen.queryByTestId("notes-save-status-announcement")).not.toBeInTheDocument()
     }

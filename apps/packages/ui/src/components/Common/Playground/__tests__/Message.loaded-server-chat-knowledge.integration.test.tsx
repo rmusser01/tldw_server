@@ -1052,7 +1052,11 @@ describe("TASK-13279 Casual last-reply action reachability", { timeout: 20_000 }
         { id: "later-reply", isBot: true, name: "Assistant", message: "Later answer", sources: [] }]
       renderChat()
       const older = messageCard("assistant")
-      expect(within(older).queryByRole("button", { name: "copyToClipboard" })).toBeNull()
+      // Older actions are visually hidden until hover or focus but stay keyboard accessible.
+      const copy = within(older).getByRole("button", { name: "copyToClipboard" })
+      expect(copy).not.toBeVisible()
+      copy.focus()
+      expect(copy).toHaveFocus()
       fireEvent.click(within(older).getByRole("button", { name: "More actions" }))
       expect(within(await activeMenu()).getByRole("menuitem", { name: "Save to Notes" })).toBeVisible()
     })
