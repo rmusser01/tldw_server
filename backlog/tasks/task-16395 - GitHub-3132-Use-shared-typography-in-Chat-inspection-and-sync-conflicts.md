@@ -1,5 +1,5 @@
 ---
-id: TASK-16155
+id: TASK-16395
 title: 'GitHub #3132: Use shared typography in Chat inspection and sync conflicts'
 status: Done
 labels:
@@ -31,6 +31,7 @@ Migrate arbitrary pixel font sizes in the Chat Conversation inspector and sync-c
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment: this adopts the existing typography authority and follows ADR-098 (Docs/ADR/098-advisory-ui-design-drift-reporting.md). The approved shared scale in DESIGN.md and #3132 N25 governs the migration.
 All three Conversation inspector tests passed. Chromium exercised the production components with both app stylesheets at 360 px and 1100 px, validated the 12 px caption default and theme override, and exercised tabs, details, and Keep Both by keyboard. Scoped ESLint and the typography scan passed. Shared UI TypeScript reproduced the 32 dev diagnostics. Bandit was inapplicable for the TypeScript and Markdown scope.
+Rebased #4447 onto c2debac59f. Renumbered from TASK-16155 because dev uses that ID for another task. New ID TASK-16395. Checked the inspector and conflict drawer text controls. 3 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
