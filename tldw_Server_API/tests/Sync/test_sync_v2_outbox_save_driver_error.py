@@ -29,9 +29,6 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import 
     _rows,
     wait_for_inline_drain,
 )
-from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import (
-    _inline_drain_settled as _inline_drain_settled,
-)
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import chat_db as chat_db
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import client as client
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import inline_drains as inline_drains

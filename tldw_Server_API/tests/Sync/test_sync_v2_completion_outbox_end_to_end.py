@@ -44,9 +44,6 @@ from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import 
     _conversation_id,
     wait_for_inline_drain,
 )
-from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import (
-    _inline_drain_settled as _inline_drain_settled,
-)
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import provider as provider
 from tldw_Server_API.tests.Sync.test_sync_v2_unversioned_completion_save import sync_profile as sync_profile
 
@@ -62,6 +59,8 @@ def owner_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[C
     """The owner's ChaChaNotes database, and the Sync materializers' own handle on it.
 
     On PostgreSQL both run under a role that cannot bypass row-level security.
+    They close only once no drain of the owner runs: the reply never waits for
+    its inline drain, which may outlive the test.
     """
     if request.param == "postgres":
         backend = request.getfixturevalue("pg_restricted_backend")
@@ -74,8 +73,11 @@ def owner_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[C
     try:
         yield database, projection
     finally:
-        for handle in (projection, database):
-            handle.close_all_connections()
+        try:
+            wait_for_inline_drain()
+        finally:
+            for handle in (projection, database):
+                handle.close_all_connections()
 
 
 @pytest.fixture

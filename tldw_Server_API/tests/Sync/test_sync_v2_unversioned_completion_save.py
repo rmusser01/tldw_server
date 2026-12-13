@@ -58,23 +58,23 @@ def wait_for_inline_drain(owner_id: str = OWNER, timeout: float = 30.0) -> None:
     release_owner_drain(owner_id)
 
 
-@pytest.fixture(autouse=True)
-def _inline_drain_settled() -> Iterator[None]:
-    """A drain a test's reply left running ends before the test's databases close."""
-    yield
-    wait_for_inline_drain()
-
-
 @pytest.fixture(params=["sqlite", "postgres"])
 def chat_db(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[CharactersRAGDB]:
-    """The owner's ChaChaNotes database; on PostgreSQL under a role that cannot bypass RLS."""
+    """The owner's ChaChaNotes database; on PostgreSQL under a role that cannot bypass RLS.
+
+    It closes only once no drain of the owner runs: the reply never waits for
+    its inline drain, which may outlive the test.
+    """
     backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
     db = CharactersRAGDB(tmp_path / "ChaChaNotes.db", client_id=OWNER, backend=backend)
     db.add_character_card({"name": DEFAULT_CHARACTER_NAME, "system_prompt": "You are a helpful AI assistant."})
     try:
         yield db
     finally:
-        db.close_all_connections()
+        try:
+            wait_for_inline_drain()
+        finally:
+            db.close_all_connections()
 
 
 class _DefaultDatasetStore:
@@ -532,6 +532,36 @@ def slow_drain(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     monkeypatch.setenv("SYNC_V2_OUTBOX_DRAIN_REQUEST_WAIT_SEC", "10")
     yield state
     state.gate.set()
+
+
+@pytest.fixture
+def closing_order() -> Iterator[list[str]]:
+    """What happened at the end of a test, as seen by a fixture set up before ``chat_db`` and so torn down after it."""
+    events: list[str] = []
+    yield events
+    assert events == ["the drain ended", "the database closed"]
+
+
+@pytest.mark.parametrize("chat_db", ["sqlite"], indirect=True)
+def test_a_drain_the_test_left_running_ends_before_its_database_closes(
+    closing_order: list[str], chat_db: CharactersRAGDB
+) -> None:
+    """The reply never waits for its inline drain, so the drain may outlive the test; the database outlives the drain."""
+    close = chat_db.close_all_connections
+
+    def closing() -> None:
+        closing_order.append("the database closed")
+        close()
+
+    chat_db.close_all_connections = closing  # type: ignore[method-assign]
+    assert try_claim_owner_drain(OWNER)
+
+    def late_drain() -> None:
+        time.sleep(0.3)
+        closing_order.append("the drain ended")
+        release_owner_drain(OWNER)
+
+    threading.Thread(target=late_drain, daemon=True).start()
 
 
 @pytest.mark.parametrize("stream", [False, True])
