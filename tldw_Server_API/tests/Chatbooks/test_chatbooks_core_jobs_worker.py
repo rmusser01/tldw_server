@@ -3,6 +3,7 @@ import contextlib
 import json
 import zipfile
 from pathlib import Path
+from time import monotonic
 
 import pytest
 
@@ -50,6 +51,7 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
                     "import_embeddings": True,
                 },
                 "lease_id": "lease-1",
+                "lease_deadline_monotonic": monotonic() + 60,
             }
 
         def get_job(self, _job_id):
@@ -59,6 +61,7 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
             nonlocal public_job_status
             public_job_status = "completed"
             stop_event.set()
+            return True
 
         def fail_job(self, *_args, **kwargs):
             nonlocal public_job_status
@@ -69,8 +72,8 @@ async def test_completed_import_restores_chatbook_media_and_embeddings(tmp_path,
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
 
     class FakeChatbookService:
         def __init__(self, *_args, **_kwargs):
@@ -182,6 +185,7 @@ async def test_completed_export_persists_progress_counts_size_and_redacted_metad
                     "content_selections": None,
                 },
                 "lease_id": "lease-2",
+                "lease_deadline_monotonic": monotonic() + 60,
             }
 
         def get_job(self, _job_id):
@@ -201,8 +205,8 @@ async def test_completed_export_persists_progress_counts_size_and_redacted_metad
         def finalize_cancelled(self, *_args, **_kwargs):
             stop_event.set()
 
-        def renew_job_lease(self, *_args, **_kwargs):
-            return None
+        def renew_owned_job_lease(self, *_args, **_kwargs):
+            return monotonic() + 60
 
     class FakeChatbookService:
         def __init__(self, *_args, **_kwargs):
@@ -274,7 +278,10 @@ def first_job_cleanup_fails(monkeypatch):
 async def test_a_failed_operation_cleanup_does_not_stop_the_worker(first_job_cleanup_fails, monkeypatch):
     stop_event = asyncio.Event()
     queued = [
-        {"id": job_id, "owner_user_id": "1", "payload": {"action": "noop"}, "lease_id": f"lease-{job_id}"}
+        {
+            "id": job_id, "owner_user_id": "1", "payload": {"action": "noop"},
+            "lease_id": f"lease-{job_id}", "lease_deadline_monotonic": monotonic() + 60,
+        }
         for job_id in (1, 2)
     ]
     failed = []
