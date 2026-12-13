@@ -40,6 +40,8 @@ Reopened AC 2 for a 4 GiB Vitest worker failure on b4a6395b3e. The standalone su
 Replaced 38 unobserved per-render spies with plain callbacks in the role-play fixture. The test bodies and assertions are unchanged. With the standard 4 GiB worker, all 233 cases passed on the branch (highest reported heap 3291 MB), the combined queue and the queue with 29 early drafts. Full frontend typecheck passed. ESLint retained the same 24 existing warnings and zero errors. Test fixture and task only, no Python for Bandit.
 After #4492 landed, integrate 797dcf3928 while preserving the shared image provider menu. Remove the unused icon imports from the old provider menu and retired templates control. The resolved code tree matches the independent trial that passed 413 checks in 22 suites.
 The merged tree passed the same 413 tests at the standard 4 GiB worker limit and passed the full frontend non-incremental typecheck. ESLint on the resolved form matched all 71 pre-existing warnings without errors. No changed Python versus dev for Bandit.
+Reconcile the Chat model selector after #4590 landed. Preserve the live announcement hook and the accessible footer reason ID. The resolved selector matches the earlier queue trial.
+After integrating dev 1578556beb the selector matches the independent trial. All 420 tests in 23 suites passed at the standard 4 GiB heap, including model readiness, keyboard navigation and role-play. Full frontend typecheck passed. Selector ESLint matched the existing single warning and zero errors. No Python changes relative to dev for Bandit.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -7,6 +7,7 @@ import { Link } from "react-router-dom"
 import type { ModelSortMode } from "@/hooks/playground"
 import type { ComposerModelReadiness } from "./hooks/useComposerModelReadiness"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 
 // The search box, not the scope control's radio inputs, takes focus on open.
 const MODEL_SEARCH_INPUT = 'input:not([type="radio"]):not([type="checkbox"])'
@@ -100,6 +101,7 @@ export const ChatModelSelectorDropdown = React.memo(
     footerAction
   }: ChatModelSelectorDropdownProps) {
     const { t } = useTranslation(["playground", "common"])
+    const announce = useAnnounce()
     const footerReasonId = React.useId()
     const selectorRef = React.useRef<HTMLButtonElement>(null)
     const popupRef = React.useRef<HTMLDivElement>(null)
@@ -165,7 +167,6 @@ export const ChatModelSelectorDropdown = React.memo(
       modelSelectorWarning ||
       readinessWarning
     const switchTarget = readinessShown ? modelReadiness?.switchTarget ?? null : null
-    const [switchAnnouncement, setSwitchAnnouncement] = React.useState("")
     // The aria-label replaces the chip's content (and the Tooltip overrides
     // aria-describedby), so the name carries the status: the model, the
     // status word when the explanation does not already say it, then the
@@ -181,21 +182,19 @@ export const ChatModelSelectorDropdown = React.memo(
       .join(". ")
     // The switch button unmounts once the new model is selected, so focus
     // moves to the chip and the change is announced (CC-01).
-    const handleSwitchToTarget = React.useCallback(() => {
+    const handleSwitchToTarget = () => {
       if (!switchTarget || !modelReadiness) return
       modelReadiness.switchToTarget()
-      // Clear first so a repeat switch to the same model is announced again.
-      setSwitchAnnouncement("")
-      window.setTimeout(() => setSwitchAnnouncement(
+      selectorRef.current?.focus()
+      announce(
         String(
           t("playground:composer.modelReadiness.switchedTo", {
             defaultValue: "Switched to {{model}}",
             model: switchTarget.modelLabel
           } as never)
         )
-      ), 0)
-      selectorRef.current?.focus()
-    }, [modelReadiness, switchTarget, t])
+      )
+    }
 
     return (
       <>
@@ -402,14 +401,6 @@ export const ChatModelSelectorDropdown = React.memo(
           <span className="truncate">{switchTarget.label}</span>
         </button>
       ) : null}
-      <span
-        aria-live="polite"
-        aria-atomic="true"
-        data-testid="model-readiness-announcement"
-        className="sr-only"
-      >
-        {switchAnnouncement}
-      </span>
       </>
     )
   }
