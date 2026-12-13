@@ -376,13 +376,21 @@ def test_a_chat_that_already_exists_is_enqueued_once_before_its_messages(client,
     assert [row["sender"] for row in rows].count("assistant") == 2
 
 
-def test_a_chat_whose_outbox_row_cannot_be_written_still_saves_the_turn(client, chat_db, monkeypatch) -> None:
-    """Recording the existing chat is bookkeeping in a transaction of its own: its failure never fails the save."""
+@pytest.mark.parametrize("failure", ["refused", "failed-in-the-transaction"])
+def test_a_chat_whose_outbox_row_cannot_be_written_still_saves_the_turn(client, chat_db, monkeypatch, failure) -> None:
+    """Recording the existing chat is bookkeeping: its failure never fails the save, nor its messages' rows.
+
+    The chat's row goes into the first message's transaction, under a
+    savepoint: on PostgreSQL a statement that fails there would otherwise
+    abort the message's transaction with it.
+    """
     conversation_id = chat_db.add_conversation({"title": "Saved before Sync", "client_id": OWNER})
     enqueue = chat_db.sync_outbox.enqueue
 
     def refuse_chats(conn: Any, **kwargs: Any) -> bool:
         if kwargs["domain"] == "chat.conversation":
+            if failure == "failed-in-the-transaction":
+                conn.execute("SELECT no_such_column FROM sync_outbox")
             raise CharactersRAGDBError("the outbox refused the chat row")
         return enqueue(conn, **kwargs)
 
@@ -392,6 +400,20 @@ def test_a_chat_whose_outbox_row_cannot_be_written_still_saves_the_turn(client, 
     rows = _rows(chat_db, conversation_id)
     assert any(row["sender"] == "assistant" for row in rows)
     assert sorted(object_id for _, object_id, _ in _outbox(chat_db)) == sorted(row["id"] for row in rows)
+
+
+def test_a_chat_found_again_keeps_its_earlier_outbox_row(client, chat_db) -> None:
+    """Each save into a chat it found enqueues the chat, which keeps the row it has: its messages stay behind it."""
+    conversation_id = chat_db.add_conversation({"title": "Saved before Sync", "client_id": OWNER})
+    assert _complete(client, conversation_id=conversation_id).status_code == 200
+    [first] = [row for row in chat_db.sync_outbox.list_pending(OWNER, 100) if row["domain"] == "chat.conversation"]
+
+    assert _complete(client, "and again", conversation_id=conversation_id).status_code == 200
+
+    pending = chat_db.sync_outbox.list_pending(OWNER, 100)
+    assert [row["seq"] for row in pending if row["domain"] == "chat.conversation"] == [first["seq"]]
+    assert pending[0]["seq"] == first["seq"]
+    _assert_every_row_enqueued(chat_db, conversation_id)
 
 
 def test_a_workspace_chat_enqueues_nothing(client, chat_db, sync_profile) -> None:

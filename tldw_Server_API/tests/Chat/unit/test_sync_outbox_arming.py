@@ -329,9 +329,12 @@ class _RecordingOutbox:
 
 
 class _Db:
+    """A ChaChaNotes stand-in: its transactions, and the savepoints opened in the caller's transaction, by kind."""
+
     def __init__(self) -> None:
         self.sync_outbox = _RecordingOutbox()
         self.transactions: list[object] = []
+        self.savepoints: list[str] = []
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[object]:
@@ -339,16 +342,62 @@ class _Db:
         self.transactions.append(conn)
         yield conn
 
+    @contextlib.contextmanager
+    def savepoint_transaction(self) -> Iterator[object]:
+        try:
+            yield _CALLERS_TRANSACTION
+        except BaseException:
+            self.savepoints.append("rolled back")
+            raise
+        self.savepoints.append("released")
 
-async def test_an_existing_chat_is_recorded_once_in_a_transaction_of_its_own() -> None:
-    """A chat the save writes into but did not create may never have been published; it goes in before its messages."""
+
+_CALLERS_TRANSACTION = object()
+_CHAT_ROW = {"owner_id": "7", "domain": "chat.conversation", "object_id": "chat-1"}
+
+
+def _message_row(message_id: str, chat_id: str = "chat-1") -> dict[str, Any]:
+    return {"owner_id": "7", "domain": "chat.message", "object_id": message_id, "conversation_id": chat_id}
+
+
+async def test_an_existing_chat_is_enqueued_with_the_first_message_in_its_transaction() -> None:
+    """A chat the save writes into but did not create may never have been published; it goes in before its messages.
+
+    It writes nothing of its own: the chat's row goes into the transaction
+    of the save's first message, ahead of the message's row.
+    """
     db = _Db()
-    current_sync_outbox_arming.set(SyncOutboxArming("7"))
+    arming = SyncOutboxArming("7")
+    current_sync_outbox_arming.set(arming)
 
     await record_existing_conversation(db, "chat-1", created=False, persists=True)
+    assert (db.transactions, db.sync_outbox.calls) == ([], [])
 
-    [conn] = db.transactions
-    assert db.sync_outbox.calls == [(conn, {"owner_id": "7", "domain": "chat.conversation", "object_id": "chat-1"})]
+    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-1", ["m-1"])
+
+    assert db.sync_outbox.calls == [(_CALLERS_TRANSACTION, _CHAT_ROW), (_CALLERS_TRANSACTION, _message_row("m-1"))]
+    assert (db.transactions, db.savepoints) == ([], ["released"])
+
+
+async def test_every_message_transaction_of_the_save_enqueues_the_chat_it_found_first() -> None:
+    """An enqueue of a chat that has a row does nothing, so a rolled-back first save cannot leave later ones without it."""
+    db = _Db()
+    arming = SyncOutboxArming("7")
+    current_sync_outbox_arming.set(arming)
+    await record_existing_conversation(db, "chat-1", created=False, persists=True)
+
+    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-1", ["m-1"])
+    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-1", ["m-2", "m-3"])
+    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-2", ["m-4"])
+
+    assert [kwargs for _, kwargs in db.sync_outbox.calls] == [
+        _CHAT_ROW,
+        _message_row("m-1"),
+        _CHAT_ROW,
+        _message_row("m-2"),
+        _message_row("m-3"),
+        _message_row("m-4", "chat-2"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -361,20 +410,33 @@ async def test_a_chat_is_recorded_only_for_an_armed_save_into_a_chat_it_found(
 ) -> None:
     """A chat this save created is recorded in its create transaction already."""
     db = _Db()
-    current_sync_outbox_arming.set(SyncOutboxArming("7") if armed else None)
+    arming = SyncOutboxArming("7")
+    current_sync_outbox_arming.set(arming if armed else None)
     await record_existing_conversation(db, "chat-1", created=created, persists=persists)
-    assert db.sync_outbox.calls == []
+    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-1", ["m-1"])
+    assert [kwargs for _, kwargs in db.sync_outbox.calls] == [_message_row("m-1")]
 
 
-async def test_a_chat_that_cannot_be_recorded_never_fails_the_save() -> None:
+async def test_a_chat_that_cannot_be_recorded_never_fails_its_message(warnings_logged: list[str]) -> None:
+    """The chat's row is rolled back to its savepoint, and the message's row still goes into the transaction."""
+
     class _Refusing(_RecordingOutbox):
         def enqueue(self, conn: Any, **kwargs: Any) -> bool:
-            raise CharactersRAGDBError("outbox refused")
+            if kwargs["domain"] == "chat.conversation":
+                raise CharactersRAGDBError("outbox refused")
+            return super().enqueue(conn, **kwargs)
 
     db = _Db()
     db.sync_outbox = _Refusing()
-    current_sync_outbox_arming.set(SyncOutboxArming("7"))
+    arming = SyncOutboxArming("7")
+    current_sync_outbox_arming.set(arming)
     await record_existing_conversation(db, "chat-1", created=False, persists=True)
+
+    arming.enqueue_messages(db, _CALLERS_TRANSACTION, "chat-1", ["m-1"])
+
+    assert db.sync_outbox.calls == [(_CALLERS_TRANSACTION, _message_row("m-1"))]
+    assert db.savepoints == ["rolled back"]
+    assert any("chat-1" in message and "owner 7" in message for message in warnings_logged), warnings_logged
 
 
 def test_the_arming_enqueues_in_the_callers_transaction() -> None:
@@ -382,11 +444,7 @@ def test_the_arming_enqueues_in_the_callers_transaction() -> None:
     arming = SyncOutboxArming("7")
     arming.enqueue_conversation(db, conn, "chat-1")
     arming.enqueue_messages(db, conn, "chat-1", ["m-1", "m-2"])
-    assert db.sync_outbox.calls == [
-        (conn, {"owner_id": "7", "domain": "chat.conversation", "object_id": "chat-1"}),
-        (conn, {"owner_id": "7", "domain": "chat.message", "object_id": "m-1", "conversation_id": "chat-1"}),
-        (conn, {"owner_id": "7", "domain": "chat.message", "object_id": "m-2", "conversation_id": "chat-1"}),
-    ]
+    assert db.sync_outbox.calls == [(conn, _CHAT_ROW), (conn, _message_row("m-1")), (conn, _message_row("m-2"))]
 
 
 # ---------------------------------------------------------------------------
