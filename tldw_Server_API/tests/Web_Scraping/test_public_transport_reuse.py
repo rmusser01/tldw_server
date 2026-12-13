@@ -61,7 +61,11 @@ async def test_public_httpx_probe_enforces_existing_body_limit(monkeypatch, kind
         else:
             with pytest.raises(hc.NetworkError) as failure:
                 await adapter.HttpxProbeTransport().send(ProbeHttpRequest(URL))
-            assert str(failure.value) == "NetworkError"
+            if kind == "excess":
+                assert isinstance(failure.value, hc.ResponseTooLargeError)
+                assert str(failure.value) == "Response exceeds max_response_bytes limit"
+            else:
+                assert str(failure.value) == "NetworkError"
             assert failure.value.__cause__ is None
     assert clients[0].is_closed
     assert requests[0].headers["Accept-Encoding"] == "identity"
