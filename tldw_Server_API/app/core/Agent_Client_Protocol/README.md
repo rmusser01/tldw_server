@@ -98,7 +98,7 @@ request, including retries. Each trigger admits up to 60 distinct deliveries
 in a sliding minute. Set `ACP_WEBHOOK_MAX_PER_MINUTE` to a positive integer
 to override that limit on all replicas. Excess new deliveries receive HTTP 429.
 
-Receipts in the shared ACP sessions database (schema 19) last five minutes.
+Receipts in the shared ACP sessions database (schema 20) last five minutes.
 All replicas must use the same SQLite file (`ACP_SESSIONS_DB_PATH`) and the
 same Scheduler queue for this guarantee. Separate copies do not coordinate.
 Upgrade replicas together because older binaries refuse newer schemas.

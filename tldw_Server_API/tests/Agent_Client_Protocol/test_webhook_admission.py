@@ -171,7 +171,8 @@ async def test_failed_enqueue_is_retryable_with_one_scheduler_key(scheduler, del
     assert await scheduler.backend.get_queue_size("acp") == 1
 
 
-def test_webhook_admission_migrates_expires_and_fences_stale_claims(trigger_store):
+@pytest.mark.parametrize("source_version", [18, 19])
+def test_webhook_admission_migrates_expires_and_fences_stale_claims(trigger_store, source_version):
     trigger = acp_triggers._get_trigger_manager().create_trigger(
         name="upgrade",
         source_type="generic",
@@ -180,7 +181,7 @@ def test_webhook_admission_migrates_expires_and_fences_stale_claims(trigger_stor
     )
     with closing(sqlite3.connect(trigger_store)) as conn:
         conn.execute("DROP TABLE IF EXISTS webhook_deliveries")
-        conn.execute("PRAGMA user_version = 18")
+        conn.execute(f"PRAGMA user_version = {source_version}")
 
     with closing(ACPSessionsDB(str(trigger_store))) as db:
         assert db.get_webhook_trigger(trigger)["name"] == "upgrade"
