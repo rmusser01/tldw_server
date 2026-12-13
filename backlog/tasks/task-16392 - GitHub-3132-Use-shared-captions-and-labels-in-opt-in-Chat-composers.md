@@ -1,5 +1,5 @@
 ---
-id: TASK-16152
+id: TASK-16392
 title: 'GitHub #3132: Use shared captions and labels in opt-in Chat composers'
 status: Done
 labels:
@@ -29,6 +29,7 @@ N25 applies the shared UI scale across Chat. The composer variant picker and opt
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Existing ADR-098 in Docs/ADR/098-advisory-ui-design-drift-reporting.md governs the shared caption and label choices. All 569 composer tests and the final 34 focused cases passed. Chromium verified computed sizes at 390 px and 1440 px, keyboard preference persistence, and both composer preview densities. Scoped ESLint matched an existing test warning. The 32 package-wide TypeScript diagnostics exactly match clean dev f6e5b560f1. Bandit applies to Python and this diff changes TypeScript and Backlog Markdown.
+Rebased #4441 onto fefbdfe348. Renumbered from TASK-16152 because dev uses that ID for another task. New ID TASK-16392. Reviewed caption token use across the composer variants and settings. 34 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
