@@ -38,7 +38,7 @@ import tempfile
 from functools import partial
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from loguru import logger
@@ -647,6 +647,19 @@ def _read_json(path: Path, *, required_stage: str | None = None) -> Any:
         raise EmbeddingsJobError("Could not read embeddings checkpoint", retryable=True) from exc
 
 
+def _chunk_checkpoint(chunks: list) -> str | None:
+    """Legacy chunk lists have no checkpoint ID and pair with unmarked vectors."""
+    if chunks and isinstance(chunks[0], dict):
+        return chunks[0].get("_chunk_checkpoint")
+    return None
+
+
+def _vectors_match_chunks(chunks: list, vectors: Any) -> bool:
+    """Reject vectors from a previous publication even when the counts agree."""
+    checkpoint = vectors.get("_chunk_checkpoint") if isinstance(vectors, dict) else None
+    return checkpoint == _chunk_checkpoint(chunks)
+
+
 def _extract_content_text(media_content: dict[str, Any]) -> str:
     content_payload = media_content.get("content")
     if isinstance(content_payload, dict):
@@ -884,6 +897,9 @@ async def _handle_chunking_job(
         return {"chunks_path": str(chunks_path), "total_chunks": 0, "chunks_processed": 0,
                 "allow_zero_embeddings": True, "skip_pipeline": True}, True
 
+    # Keep the list format. Publish the ID in the same atomic write as the text.
+    chunks = list(chunks)
+    chunks[0] = {**chunks[0], "_chunk_checkpoint": uuid4().hex}
     _write_json(chunks_path, chunks)
     return {
         "chunks_path": str(chunks_path),
@@ -922,7 +938,7 @@ async def _handle_embedding_job(
         _embedding_artifact_path(artifact_dir),
     )
     stored = None if force_regenerate else _read_json(embeddings_path)
-    if stored is not None:
+    if stored is not None and _vectors_match_chunks(chunks, stored):
         if isinstance(stored, dict):
             embeddings = stored.get("embeddings") or []
             embedding_model = stored.get("embedding_model") or embedding_model
@@ -1000,6 +1016,8 @@ async def _handle_embedding_job(
         "embedding_provider": embedding_provider,
         "embedding_count": len(embeddings_list),
     }
+    if checkpoint := _chunk_checkpoint(chunks):
+        payload_to_store["_chunk_checkpoint"] = checkpoint
     _write_json(embeddings_path, payload_to_store)
     return {
         "embeddings_path": str(embeddings_path),
@@ -1045,6 +1063,8 @@ async def _handle_storage_job(
     if not isinstance(chunks, list):
         raise EmbeddingsJobError("Chunk payload invalid for storage stage", retryable=False)
     stored_embeddings = _read_json(embeddings_path, required_stage="embedding")
+    if not _vectors_match_chunks(chunks, stored_embeddings):
+        raise EmbeddingsJobError("Chunk checkpoint changed, rerun the embedding stage", retryable=False)
     if isinstance(stored_embeddings, dict):
         embeddings = stored_embeddings.get("embeddings") or []
         embedding_model = stored_embeddings.get("embedding_model") or embedding_model

@@ -189,7 +189,26 @@ async def test_incomplete_inputs_require_upstream_replay_before_dispatch(tmp_pat
     assert not (tmp_path / stage).exists()
     assert not stages
     await _run(damaged, payload)
+    if stage == "storage.json" and damaged == "chunks.json":
+        with pytest.raises(worker.EmbeddingsJobError, match="rerun the embedding stage"):
+            await _run(stage, payload)
+        assert stages == ["chunk"]
+        await _run("embeddings.json", payload)
     assert (await _run(stage, payload))["total_chunks"] == 1
+
+
+@pytest.mark.asyncio
+async def test_repaired_chunks_do_not_publish_vectors_for_previous_text(tmp_path, stages):
+    """Rebuilding one chunk can change its text without changing the vector count."""
+    (tmp_path / "chunks.json").write_text("[")
+    (tmp_path / "embeddings.json").write_text(json.dumps([[0.75, 0.0]]))
+    payload = {"media_generation": 33}
+    await _run("chunks.json", payload)
+    await _run("embeddings.json", payload)
+    assert stages == ["chunk", "embed"]
+    assert (await _run("embeddings.json", payload))["idempotent"]
+    await _run("storage.json", payload)
+    assert stages[-1] == ("publish", 33)
 
 
 @pytest.mark.asyncio
@@ -229,4 +248,7 @@ async def test_redis_interruption_requeues_same_stage_without_advancing_root(tmp
     await handle(retry)
     assert updates == [1.0, 1.0, 33.0]
     assert await client.xlen(streams.streams["embedding"]) == 1
-    assert json.loads((tmp_path / "chunks.json").read_text()) == _CHUNKS
+    chunks = json.loads((tmp_path / "chunks.json").read_text())
+    checkpoint = chunks[0].pop("_chunk_checkpoint")
+    assert len(checkpoint) == 32
+    assert chunks == _CHUNKS
