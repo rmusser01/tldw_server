@@ -5381,5 +5381,17 @@
   },
   "actions_insertSavedPromptHint": {
     "message": "/prompt"
+  },
+  "composer_tools_styleValues": {
+    "message": "Temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleModelDefault": {
+    "message": "Model default · temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleCustom": {
+    "message": "Custom: temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleCharacterDefault": {
+    "message": "Character default"
   }
 }

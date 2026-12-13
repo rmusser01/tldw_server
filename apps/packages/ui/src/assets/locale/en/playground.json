@@ -836,7 +836,13 @@
     "toolsPreferenceUnavailable": "Display preference unavailable. Tools still work for this visit.",
     "slashNote": "Attach a note",
     "slashNoteDesc": "Search your notes and attach one to this message",
-    "instructions": "Instructions"
+    "instructions": "Instructions",
+    "tools": {
+      "styleValues": "Temperature {{temperature}} · top-p {{topP}}",
+      "styleModelDefault": "Model default · temperature {{temperature}} · top-p {{topP}}",
+      "styleCustom": "Custom: temperature {{temperature}} · top-p {{topP}}",
+      "styleCharacterDefault": "Character default"
+    }
   },
   "tour": {
     "modelTitle": "Choose a Model",
