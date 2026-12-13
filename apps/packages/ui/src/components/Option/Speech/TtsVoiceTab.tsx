@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react"
-import { Select, Slider, Switch } from "antd"
+import { Button, Select, Slider, Switch } from "antd"
 import { useTranslation } from "react-i18next"
 import { VoicePreviewButton } from "@/components/Common/VoicePreviewButton"
 import { TTS_PROVIDER_OPTIONS } from "@/services/tts-providers"
@@ -27,6 +27,7 @@ type Props = {
   useVoiceRoles?: boolean
   onVoiceRolesChange?: (value: boolean) => void
   voiceRolesContent?: React.ReactNode
+  onOpenVoiceMixer?: () => void
   focusField: string | null
   onFocusHandled: () => void
 }
@@ -97,6 +98,11 @@ export const TtsVoiceTab: React.FC<Props> = (props) => {
               disabledReason={props.previewDisabledReason}
             />
           </div>
+        )}
+        {props.onOpenVoiceMixer && (
+          <Button type="link" size="small" className="px-0" onClick={props.onOpenVoiceMixer}>
+            {t("playground:tts.mixer.openMixer", "Mix a voice")}
+          </Button>
         )}
       </div>
       {props.languageOptions && props.languageOptions.length > 0 && (
