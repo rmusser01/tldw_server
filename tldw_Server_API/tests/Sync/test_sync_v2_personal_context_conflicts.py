@@ -13,6 +13,7 @@ import pytest
 from tldw_profile_core import ProfileRecord, canonical_bytes
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.notes_deletion_home import NotesDeletionHome
 from tldw_Server_API.app.core.Personalization.personal_context_service import (
     PersonalContextService,
     ProfileConflictError,
@@ -328,6 +329,7 @@ def test_stale_purge_after_failed_ingress_requires_refresh_and_reconfirmation(
         backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
         request.addfinalizer(backend.get_pool().close_all)
         sync.store = SyncV2Store(SyncDatabase(backend=backend))
+        sync.notes_deletion_home = NotesDeletionHome(sync.store.db)
     relay_type = type(sync.personal_context_relay)
     original_relay = relay_type.relay_profile
 
@@ -1266,6 +1268,7 @@ def test_postgres_candidate_attachment_replay_and_retention(
     canonical, sync = production_factories
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     sync.store = SyncV2Store(SyncDatabase(backend=backend))
+    sync.notes_deletion_home = NotesDeletionHome(sync.store.db)
     relay_type = type(sync.personal_context_relay)
     original_relay = relay_type.relay_profile
 
