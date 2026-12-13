@@ -37,7 +37,7 @@ export function UnlockAccountButton({ user, onRefresh, disabled = false, compact
       const requirePassword = !isSingleUserMode();
       const approval = await prompt({
         title: 'Unlock Account',
-        message: `Unlock ${name}? API keys created in the 7 days before the lock stay suspended until the user restores them.`,
+        message: `Unlock ${name}? An account its owner locked may have been compromised. After unlocking, any existing password can be used again. API keys created in the 7 days before the lock stay suspended until the user restores them.`,
         confirmText: 'Unlock',
         requirePassword,
       });

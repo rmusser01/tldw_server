@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-from .errors import SyncMaterializationContractError, SyncStoreError
+from .errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError, SyncStoreError
 from .materializers.base import MaterializationResult
 from .materializers.guarded_product_mutation import GuardedProductMutation
 from .materializers.notes import NotesMaterializer
@@ -200,6 +200,13 @@ def project_notes_provenance(
                         conn=conn,
                         restore=member.routing_metadata.get("restore_intent") is True,
                     )
+    except SyncNoteAlreadyExistsError as exc:
+        for _, projected_state in pending:
+            store.mark_envelope_apply_status(
+                projected_state.latest_server_cursor, apply_status="conflict",
+                apply_error_code=exc.error_code, apply_error_message="Note already exists.",
+            )
+        return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
     except Exception:  # noqa: BLE001 - product rollback is replayable, never expose source bytes.
         for _, projected_state in pending:
             store.mark_envelope_apply_status(

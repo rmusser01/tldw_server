@@ -202,6 +202,7 @@ class ChaChaContext:
         self, query: str, *, postgres_guard: str, sqlite_guard: str, params: tuple[str, ...], owner_id: str,
         postgres_guard_params: tuple[str, ...] = (),
         sqlite_guard_params: tuple[str, ...] = (),
+        postgres_query: str | None = None,
         all_rows: bool = False,
     ) -> Any:
         """Read committed revision evidence without backend refresh or caller-transaction borrowing."""
@@ -227,7 +228,8 @@ class ChaChaContext:
                         backend.execute("SET TRANSACTION READ ONLY", connection=reader, log_errors=False)
                         backend.execute("SET LOCAL statement_timeout = '1s'", connection=reader, log_errors=False)
                         result = backend.execute(
-                            query + postgres_guard, (*params, *postgres_guard_params), connection=reader, log_errors=False,
+                            (query if postgres_query is None else postgres_query) + postgres_guard,
+                            (*params, *postgres_guard_params), connection=reader, log_errors=False,
                         )
                         return result.rows if all_rows else next(iter(result.rows), None)
             except (AttributeError, DatabaseError):

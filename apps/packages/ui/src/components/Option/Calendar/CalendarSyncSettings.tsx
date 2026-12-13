@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react"
 import {
-  Alert,
   Button,
   Drawer,
   Empty,
@@ -15,6 +14,7 @@ import {
 } from "antd"
 import { Plus, RefreshCw, Search, Trash2 } from "lucide-react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Alert } from "@/components/ui/primitives"
 import type {
   CalendarResponse,
   ExternalCalendarAccountResponse,
@@ -319,9 +319,8 @@ const CalendarSyncWorkspace: React.FC<CalendarSyncSettingsProps> = ({
 
       {calendars.length === 0 ? (
         <Alert
-          type="warning"
-          showIcon
-          message="Create a local calendar before binding remote calendars."
+          variant="warning"
+          title="Create a local calendar before binding remote calendars."
         />
       ) : null}
 

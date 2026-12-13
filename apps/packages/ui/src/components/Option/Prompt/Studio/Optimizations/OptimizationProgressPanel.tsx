@@ -19,6 +19,7 @@ import {
 } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
+import { UNAVAILABLE_STATE_LABEL } from "@/design-system/states"
 import {
   getOptimization,
   getOptimizationIterations,
@@ -272,7 +273,11 @@ export const OptimizationProgressPanel: React.FC<
                   </span>
                 }
                 value={
-                  bestScore === null ? t("common:unavailable", { defaultValue: "Unavailable" }) : bestScore * 100
+                  bestScore === null
+                    ? t("common:unavailable", {
+                        defaultValue: UNAVAILABLE_STATE_LABEL
+                      })
+                    : bestScore * 100
                 }
                 precision={1}
                 suffix={bestScore === null ? undefined : "%"}

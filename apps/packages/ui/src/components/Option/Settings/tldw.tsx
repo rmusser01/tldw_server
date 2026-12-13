@@ -1,7 +1,7 @@
 import type { InitialChatSetupAttempt } from "@/utils/settings-return"
 import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
+import { Alert } from "@/components/ui/primitives/Alert"
 import {
-  Alert,
   Form,
   Modal,
   Spin,
@@ -1097,31 +1097,33 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
         />
         {initializingError && (
           <Alert
-            type="error"
-            showIcon
-            closable
+            variant="error"
+            dismissible
+            dismissLabel={t('common:dismiss', 'Dismiss')}
             className="mb-4"
             title={t('settings:tldw.loadError', 'Unable to load tldw settings')}
-            description={initializingError}
-            onClose={() => setInitializingError(null)}
-          />
+            onDismiss={() => setInitializingError(null)}
+          >
+            {initializingError}
+          </Alert>
         )}
         {showDefaultKeyWarning && authMode === 'single-user' && (
           <Alert
-            type="warning"
-            showIcon
-            closable
+            variant="warning"
+            dismissible
+            dismissLabel={t('common:dismiss', 'Dismiss')}
             className="mb-4"
             title={t(
               'settings:tldw.defaultKeyWarning.title',
               'Default demo API key in use'
             )}
-            description={t(
+            onDismiss={() => setShowDefaultKeyWarning(false)}
+          >
+            {t(
               'settings:tldw.defaultKeyWarning.body',
               'You are using the default demo API key for tldw_server. For production or shared deployments, rotate the key on your server and update it here. Continue at your own risk.'
             )}
-            onClose={() => setShowDefaultKeyWarning(false)}
-          />
+          </Alert>
         )}
         <div className="mb-4 rounded-lg bg-surface2 p-4">
           <h3 className="mb-2 font-semibold">
@@ -1155,9 +1157,15 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
           </Space>
         </div>
         <TldwSettingsTabs authMode={authMode} isLoggedIn={isLoggedIn} billingAvailable={billingAvailable} />
-        {connectionDirty && <Alert className="mb-4" type="warning" showIcon
-          title={t('settings:tldw.unsaved.title', 'Unsaved connection settings')}
-          description={t('settings:tldw.unsaved.guidance', 'Save your connection settings before leaving this page, or cancel navigation to keep editing.')} />}
+        {connectionDirty && (
+          <Alert
+            className="mb-4"
+            variant="warning"
+            title={t('settings:tldw.unsaved.title', 'Unsaved connection settings')}
+          >
+            {t('settings:tldw.unsaved.guidance', 'Save your connection settings before leaving this page, or cancel navigation to keep editing.')}
+          </Alert>
+        )}
         <h2
           id="tldw-settings-connection"
           className="mb-4 scroll-mt-24 text-base font-semibold text-text">

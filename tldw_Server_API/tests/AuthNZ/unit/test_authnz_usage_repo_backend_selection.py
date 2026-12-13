@@ -24,7 +24,7 @@ class _PoolStub:
         self._conn = conn
         self.pool = object() if postgres else None
 
-    def transaction(self) -> _Tx:
+    def transaction(self, *, repeatable_read: bool = False) -> _Tx:
         return _Tx(self._conn)
 
 
@@ -38,6 +38,9 @@ class _SqliteConnWithFetchTrap:
         self.rowcount = rowcount
         self.execute_calls: list[tuple[str, Any]] = []
 
+    async def enable_utc_timestamp_comparison(self) -> None:
+        pass
+
     async def fetch(self, *args, **kwargs):  # noqa: ANN001, ANN002, ARG002
         raise AssertionError("SQLite backend path should not call conn.fetch")
 
@@ -50,6 +53,9 @@ class _PostgresConnWithSqliteTrap:
     def __init__(self) -> None:
         self.fetch_calls: list[tuple[str, tuple[Any, ...]]] = []
         self.execute_calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    def transaction(self) -> _Tx:
+        return _Tx(self)
 
     async def fetch(self, query: str, *params: Any) -> list[dict[str, int]]:
         self.fetch_calls.append((str(query), tuple(params)))
@@ -73,22 +79,21 @@ async def test_prune_usage_log_before_sqlite_backend_selection_uses_execute():
 
     assert deleted == 3
     assert conn.execute_calls
-    query, params = conn.execute_calls[0]
+    query, params = conn.execute_calls[-1]
     assert "delete from usage_log where ts < ?" in query.lower()
     assert isinstance(params, tuple)
 
 
 @pytest.mark.asyncio
-async def test_prune_usage_log_before_postgres_backend_selection_uses_fetch():
+async def test_prune_usage_log_before_postgres_backend_selection_uses_command_count():
     conn = _PostgresConnWithSqliteTrap()
     repo = AuthnzUsageRepo(db_pool=_PoolStub(conn, postgres=True))
     cutoff = datetime.now(timezone.utc)
 
     deleted = await repo.prune_usage_log_before(cutoff)
 
-    assert deleted == 2
-    assert conn.fetch_calls
-    assert "delete from usage_log where ts < $1 returning 1" in conn.fetch_calls[0][0].lower()
+    assert deleted == 4
+    assert "delete from usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
 @pytest.mark.asyncio
@@ -101,22 +106,21 @@ async def test_prune_llm_usage_log_before_sqlite_backend_selection_uses_execute(
 
     assert deleted == 5
     assert conn.execute_calls
-    query, params = conn.execute_calls[0]
+    query, params = conn.execute_calls[-1]
     assert "delete from llm_usage_log where ts < ?" in query.lower()
     assert isinstance(params, tuple)
 
 
 @pytest.mark.asyncio
-async def test_prune_llm_usage_log_before_postgres_backend_selection_uses_fetch():
+async def test_prune_llm_usage_log_before_postgres_backend_selection_uses_command_count():
     conn = _PostgresConnWithSqliteTrap()
     repo = AuthnzUsageRepo(db_pool=_PoolStub(conn, postgres=True))
     cutoff = datetime.now(timezone.utc)
 
     deleted = await repo.prune_llm_usage_log_before(cutoff)
 
-    assert deleted == 2
-    assert conn.fetch_calls
-    assert "delete from llm_usage_log where ts < $1 returning 1" in conn.fetch_calls[0][0].lower()
+    assert deleted == 4
+    assert "delete from llm_usage_log where ts < $1" in conn.execute_calls[-1][0].lower()
 
 
 @pytest.mark.asyncio

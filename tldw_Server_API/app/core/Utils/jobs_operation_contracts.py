@@ -504,6 +504,10 @@ class IdempotentOperationUnavailableError(RuntimeError):
     """A receipt-to-Job correlation cannot be proven safe."""
 
 
+class IdempotentOperationPayloadRejectedError(ValueError):
+    """Jobs admission policy does not allow storing the command's exact payload."""
+
+
 class SlidesArchiveNormalizationError(Exception):
     """A compressed Slides archive projection is invalid."""
 
@@ -1287,6 +1291,7 @@ class IdempotentOperationCommand:
     request_fingerprint: str
     operation_scope: str
     receipt_expires_at: datetime
+    require_exact_payload: bool = False
 
     def __post_init__(self) -> None:
         """Reject unowned, malformed, or unbounded receipt metadata."""

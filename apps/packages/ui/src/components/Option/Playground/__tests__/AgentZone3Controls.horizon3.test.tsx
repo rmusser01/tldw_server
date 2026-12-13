@@ -33,11 +33,13 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
         ]}
       />
     )
-    expect(screen.getByTestId("agent-plan-strip")).toBeTruthy()
-    expect(screen.getByText(/Plan: 1\/2/)).toBeTruthy()
+    expect(screen.getByTestId("agent-plan-strip")).toHaveClass("text-caption")
+    expect(screen.getByText(/Plan: 1\/2/)).toHaveClass("tabular-nums")
     expect(screen.queryByTestId("agent-plan-task-list")).toBeNull()
 
-    fireEvent.click(screen.getByRole("button"))
+    const disclosure = screen.getByRole("button")
+    expect(disclosure).toHaveClass("min-h-8")
+    fireEvent.click(disclosure)
     expect(screen.getByTestId("agent-plan-task-list")).toBeTruthy()
     expect(screen.getByText("Vitest unit suite")).toBeTruthy()
   })
@@ -148,8 +150,11 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       />
     )
 
+    expect(screen.getByTestId("agent-ask-user-card")).toHaveClass("text-caption")
+    expect(screen.getByText("Which test runner should I use?")).toHaveClass("text-body")
     // Zero preselection -> Submit disabled initially
     const submitBtn = screen.getByRole("button", { name: "Submit response" }) as HTMLButtonElement
+    expect(submitBtn).toHaveClass("min-h-8")
     expect(submitBtn.disabled).toBe(true)
     const radios = screen.getAllByRole("radio") as HTMLInputElement[]
     expect(radios.every((r) => !r.checked)).toBe(true)
@@ -216,11 +221,13 @@ describe("Horizon 3.6 Zone 3 Agent Controls & Hyphenated Slash Grammar", () => {
       />
     )
 
-    expect(screen.getByTestId("agent-live-run-bar")).toBeTruthy()
+    expect(screen.getByTestId("agent-live-run-container")).toHaveClass("text-caption")
     expect(screen.getByTestId("agent-context-epoch-banner")).toBeTruthy()
     expect(screen.getByText("Cross-tab host")).toBeTruthy()
 
-    fireEvent.click(screen.getByRole("button", { name: "Redirect" }))
+    const redirect = screen.getByRole("button", { name: "Redirect" })
+    expect(redirect).toHaveClass("min-h-7")
+    fireEvent.click(redirect)
     expect(onSendModeChange).toHaveBeenCalledWith("redirect")
 
     fireEvent.click(screen.getByRole("button", { name: "Hold" }))

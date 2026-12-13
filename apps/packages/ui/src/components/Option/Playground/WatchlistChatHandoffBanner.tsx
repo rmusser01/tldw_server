@@ -1,5 +1,6 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
+import { X } from "lucide-react"
 import { clearSetting } from "@/services/settings/registry"
 import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
 import {
@@ -169,9 +170,9 @@ export const WatchlistChatHandoffBanner: React.FC<
     <div
       role="status"
       data-testid="playground-watchlist-handoff-banner"
-      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5 text-xs text-text"
+      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5 text-caption text-text"
     >
-      <div className="min-w-0 flex-1 truncate">
+      <div className="line-clamp-2 min-w-0 grow basis-48 break-words">
         <span className="font-medium">
           {t("playground:watchlistHandoff.fromWatchlists", "From Watchlists:")}
         </span>{" "}
@@ -179,11 +180,11 @@ export const WatchlistChatHandoffBanner: React.FC<
           {context.title}
         </span>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           data-testid="playground-watchlist-handoff-return"
-          className="text-xs font-medium text-primary hover:underline"
+          className="min-h-8 min-w-0 max-w-full break-words rounded-md px-2 text-start font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={() => onReturn(context.returnPath || "/watchlists")}
         >
           {t(
@@ -198,10 +199,10 @@ export const WatchlistChatHandoffBanner: React.FC<
             "playground:watchlistHandoff.dismiss",
             "Dismiss Watchlists context"
           )}
-          className="rounded px-1.5 py-0.5 text-text-muted hover:bg-surface hover:text-text"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={onDismiss}
         >
-          ×
+          <X className="size-4" aria-hidden="true" />
         </button>
       </div>
     </div>

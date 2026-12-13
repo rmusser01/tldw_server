@@ -2,6 +2,7 @@ import React from "react"
 
 import { Button } from "@/components/Common/Button"
 import { Badge } from "@/components/ui"
+import { getDesignSystemState, UNAVAILABLE_STATE_LABEL } from "@/design-system/states"
 import { useStandaloneHtmlGeneration } from "@/hooks/useStandaloneHtmlGeneration"
 import type { SlidesCapabilities } from "@/services/tldw/TldwApiClient"
 
@@ -60,7 +61,7 @@ const phaseLabel = (phase: string): string | null => {
   if (phase === "cancelled") return "Cancelled"
   if (phase === "completed_missing_binding") return "Completed"
   if (phase === "ambiguous") return "Submission outcome unknown"
-  if (phase === "auth_lost") return "Sign in required"
+  if (phase === "auth_lost") return getDesignSystemState("auth_required").label
   if (phase === "missing") return "Generation not found"
   if (phase === "throttled") return "Status checks paused"
   if (phase === "outage") return "Status unavailable"
@@ -212,11 +213,11 @@ const EnabledStandaloneHtmlGenerationForm: React.FC<{
         </div>
 
         <dl className="mt-4 grid gap-x-6 gap-y-2 border-t border-border pt-4 text-sm sm:grid-cols-2">
-          <div><dt className="text-text-muted">Provider</dt><dd className="break-all font-medium text-text">{displayCapability?.provider ?? "Unavailable"}</dd></div>
-          <div><dt className="text-text-muted">Model</dt><dd className="break-all font-medium text-text">{displayCapability?.model ?? "Unavailable"}</dd></div>
-          <div><dt className="text-text-muted">Adapter</dt><dd className="break-all font-medium text-text">{displayCapability?.adapter_id ?? "Unavailable"}</dd></div>
-          <div><dt className="text-text-muted">Endpoint</dt><dd className="break-all font-medium text-text">{displayCapability?.endpoint_identity ?? "Unavailable"}</dd></div>
-          <div className="sm:col-span-2"><dt className="text-text-muted">Generation configuration revision</dt><dd className="break-all font-mono text-xs text-text">{displayCapability?.generation_config_revision ?? "Unavailable"}</dd></div>
+          <div><dt className="text-text-muted">Provider</dt><dd className="break-all font-medium text-text">{displayCapability?.provider ?? UNAVAILABLE_STATE_LABEL}</dd></div>
+          <div><dt className="text-text-muted">Model</dt><dd className="break-all font-medium text-text">{displayCapability?.model ?? UNAVAILABLE_STATE_LABEL}</dd></div>
+          <div><dt className="text-text-muted">Adapter</dt><dd className="break-all font-medium text-text">{displayCapability?.adapter_id ?? UNAVAILABLE_STATE_LABEL}</dd></div>
+          <div><dt className="text-text-muted">Endpoint</dt><dd className="break-all font-medium text-text">{displayCapability?.endpoint_identity ?? UNAVAILABLE_STATE_LABEL}</dd></div>
+          <div className="sm:col-span-2"><dt className="text-text-muted">Generation configuration revision</dt><dd className="break-all font-mono text-xs text-text">{displayCapability?.generation_config_revision ?? UNAVAILABLE_STATE_LABEL}</dd></div>
         </dl>
 
         {refreshing ? (

@@ -453,7 +453,7 @@
   },
   "activeSessions": {
     "navTitle": "Active sessions",
-    "title": "Active sessions",
+    "title": "Signed-in devices",
     "intro": "These are the browsers and devices signed in to your account. Sign out any you do not recognise.",
     "singleUserNote": "If you did not sign in, rotate your API key.",
     "colDevice": "Device",
@@ -823,10 +823,10 @@
   "admin": {
     "users": {
       "lockedLabel": "Locked",
-      "lockedSince": "since {{time}}",
+      "lockedSince": "since {time}",
       "unlock": "Unlock",
       "unlockUser": "Unlock {{username}}",
-      "unlockBody": "Unlocking lets the account sign in again. Sessions and tokens from before the lock stay dead, and API keys created in the 7 days before the lock stay suspended until the user restores them.",
+      "unlockBody": "An account its owner locked may have been compromised. After unlocking, any existing password can be used again. Earlier sessions and tokens stay invalid. API keys created in the 7 days before the lock stay suspended until the user restores them.",
       "unlocked": "Account unlocked",
       "notLocked": "This account was not locked.",
       "unlockFailed": "Unable to unlock the account",

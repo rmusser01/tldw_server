@@ -7,6 +7,11 @@ import { initReactI18next } from "react-i18next"
 import ICU from "@/i18n/icu-format"
 import { LlamacppSnapshotsPanel } from "../LlamacppSnapshotsPanel"
 
+vi.mock("@/design-system", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/design-system")>()),
+  READY_STATE_LABEL: "Registry ready"
+}))
+
 void i18next
   .use(ICU)
   .use(initReactI18next)
@@ -53,6 +58,11 @@ const fixture = () => ({
 })
 
 describe("LlamacppSnapshotsPanel", () => {
+  it("uses the shared Ready label as the snapshot status fallback", () => {
+    render(<LlamacppSnapshotsPanel {...fixture()} />)
+    expect(screen.getByText("Registry ready")).toBeVisible()
+  })
+
   it.each(["Delete", "Stop recovery"])(
     "focuses the %s confirmation so immediate Escape closes it",
     async (name) => {

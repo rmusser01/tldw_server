@@ -64,6 +64,7 @@ from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     GuardedClient,
     StorageSession,
 )
+from tldw_Server_API.app.core.Embeddings.chunk_metadata_backfill import first_chunk_offset
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
 # Import embeddings creation lazily/safely to avoid hard dependency at import time. The seams run on the embeddings
@@ -1346,24 +1347,15 @@ class ChromaDBManager:
                         elif "chunk_type" not in meta:
                             meta["chunk_type"] = "text"
 
-                        start_val = (
-                            meta.get("start_char")
-                            or chunk_meta.get("start_char")
-                            or chunk_meta.get("start_index")
-                            or chunk_meta.get("start_offset")
-                        )
-                        end_val = (
-                            meta.get("end_char")
-                            or chunk_meta.get("end_char")
-                            or chunk_meta.get("end_index")
-                            or chunk_meta.get("end_offset")
-                        )
-                        start_int = _coerce_int(start_val)
-                        if start_int is not None:
-                            meta["start_char"] = start_int
-                        end_int = _coerce_int(end_val)
-                        if end_int is not None:
-                            meta["end_char"] = end_int
+                        for side in ("start", "end"):
+                            canonical = f"{side}_char"
+                            offset = first_chunk_offset(
+                                chunk_meta.get(canonical),
+                                chunk_meta.get(f"{side}_index"),
+                                chunk_meta.get(f"{side}_offset"),
+                            )
+                            if offset is not None:
+                                meta[canonical] = offset
 
                         citation_payload = chunk_meta.get("citation")
                         if not isinstance(citation_payload, dict):

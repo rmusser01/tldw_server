@@ -2482,34 +2482,25 @@ class WorkflowsDatabase:
         *,
         connection: Any = None,
     ) -> int:
-        # Prefer per-run counters when available
+        # Keep imported events and a concurrently advanced counter in order.
         if self._using_backend():
             def _append_with_connection(conn: Any) -> int:
-                # Increment or initialize per-run counter atomically
-                try:
-                    # Use upsert to bump counter and read back the new value
-                    inc = self._execute_backend(
-                        """
-                        INSERT INTO workflow_event_counters(run_id, next_seq)
-                        VALUES (?, 1)
-                        ON CONFLICT (run_id) DO UPDATE SET next_seq = workflow_event_counters.next_seq + 1
-                        RETURNING next_seq
-                        """,
-                        (run_id,),
-                        connection=conn,
-                    )
-                    r = self._row_from_result(inc)
-                    next_seq = int(r["next_seq"]) if r else 1
-                except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                    # Fallback to aggregate
-                    seq_result = self._execute_backend(
-                        "SELECT COALESCE(MAX(event_seq), 0) AS max_seq FROM workflow_events WHERE run_id = ?",
-                        (run_id,),
-                        connection=conn,
-                    )
-                    row = self._row_from_result(seq_result)
-                    max_seq = int(row["max_seq"]) if row else 0
-                    next_seq = max_seq + 1
+                counter = self._execute_backend(
+                    """
+                    INSERT INTO workflow_event_counters(run_id, next_seq)
+                    SELECT ?, COALESCE(MAX(event_seq), 0) + 1
+                    FROM workflow_events WHERE run_id = ?
+                    ON CONFLICT (run_id) DO UPDATE SET next_seq =
+                        GREATEST(workflow_event_counters.next_seq + 1, EXCLUDED.next_seq)
+                    RETURNING next_seq
+                    """,
+                    (run_id, run_id),
+                    connection=conn,
+                )
+                row = self._row_from_result(counter)
+                if row is None:
+                    raise RuntimeError("Workflow event counter did not return a sequence")
+                next_seq = int(row["next_seq"])
                 self._execute_backend(
                     """
                     INSERT INTO workflow_events(tenant_id, run_id, step_run_id, event_seq, event_type, payload_json, created_at)
@@ -2554,39 +2545,24 @@ class WorkflowsDatabase:
                             raise
 
                     cur = conn.cursor()
-                    try:
-                        # Try per-run counter with an explicit write transaction so
-                        # the counter increment and event insert share one serialized
-                        # critical section on SQLite.
+                    counter_sql = """
+                        INSERT INTO workflow_event_counters(run_id, next_seq)
+                        SELECT ?, COALESCE(MAX(event_seq), 0) + 1
+                        FROM workflow_events WHERE run_id = ?
+                        ON CONFLICT (run_id) DO UPDATE SET next_seq =
+                            MAX(workflow_event_counters.next_seq + 1, excluded.next_seq)
+                    """
+                    if sqlite3.sqlite_version_info >= (3, 35, 0):
+                        row = cur.execute(counter_sql + " RETURNING next_seq", (run_id, run_id)).fetchone()
+                    else:
+                        # Older SQLite builds read the counter within the same write transaction.
+                        cur.execute(counter_sql, (run_id, run_id))
                         row = cur.execute(
-                            """
-                            INSERT INTO workflow_event_counters(run_id, next_seq)
-                            VALUES (?, 1)
-                            ON CONFLICT(run_id) DO UPDATE SET next_seq = workflow_event_counters.next_seq + 1
-                            RETURNING next_seq
-                            """,
-                            (run_id,),
+                            "SELECT next_seq FROM workflow_event_counters WHERE run_id = ?", (run_id,),
                         ).fetchone()
-                        next_seq = int(row["next_seq"] if isinstance(row, dict) else row[0]) if row else 1
-                    except _WORKFLOWS_DB_NONCRITICAL_EXCEPTIONS:
-                        # Fallback for older SQLite builds or partially migrated tables.
-                        row = cur.execute(
-                            "SELECT next_seq FROM workflow_event_counters WHERE run_id = ?",
-                            (run_id,),
-                        ).fetchone()
-                        if not row:
-                            next_seq = 1
-                            cur.execute(
-                                "INSERT OR IGNORE INTO workflow_event_counters(run_id, next_seq) VALUES (?, ?)",
-                                (run_id, next_seq),
-                            )
-                        else:
-                            current = int(row[0] if not isinstance(row, dict) else row.get("next_seq", 0))
-                            next_seq = current + 1
-                            cur.execute(
-                                "UPDATE workflow_event_counters SET next_seq = ? WHERE run_id = ?",
-                                (next_seq, run_id),
-                            )
+                    if row is None:
+                        raise RuntimeError("Workflow event counter did not return a sequence")
+                    next_seq = int(row["next_seq"] if isinstance(row, dict) else row[0])
 
                     params_insert = (
                         tenant_id,
@@ -2606,7 +2582,7 @@ class WorkflowsDatabase:
                     )
                     conn.commit()
                     return next_seq
-                except (sqlite3.Error, TypeError, ValueError):
+                except (sqlite3.Error, RuntimeError, TypeError, ValueError):
                     with contextlib.suppress(sqlite3.Error):
                         conn.rollback()
                     raise

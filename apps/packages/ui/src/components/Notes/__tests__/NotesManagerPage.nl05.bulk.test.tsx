@@ -574,7 +574,7 @@ describe("NotesManagerPage NL-05 select all", () => {
     await waitFor(() => expect(screen.getByTestId("notes-bulk-selected-count")).toHaveTextContent("5 selected"))
 
     fireEvent.click(screen.getByTestId("notes-mode-trash"))
-    await waitFor(() => expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true"))
+    await waitFor(() => expect(screen.getByTestId("notes-mode-trash")).toBeChecked())
     fireEvent.click(screen.getByTestId("notes-mode-active"))
     await screen.findByTestId("notes-select-checkbox-m3")
 
@@ -709,7 +709,7 @@ describe("NotesManagerPage NL-05 Trash", () => {
     await waitFor(() => expect(mockMessageOpen).toHaveBeenCalled())
     expect(restoreCalls()).toEqual(["/api/v1/notes/t1/restore?expected_version=3"])
     await waitFor(() => expect(screen.queryByTestId("notes-trash-row-t1")).not.toBeInTheDocument())
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
     expect(screen.getByTestId("notes-trash-row-t2")).toBeInTheDocument()
     expect(callsTo("GET", "t1")).toHaveLength(0)
 
@@ -717,7 +717,7 @@ describe("NotesManagerPage NL-05 Trash", () => {
     expect(toast.container).toHaveTextContent("Note restored")
     fireEvent.click(within(toast.container).getByTestId("notes-restored-open-note"))
 
-    await waitFor(() => expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "false"))
+    await waitFor(() => expect(screen.getByTestId("notes-mode-trash")).not.toBeChecked())
     await waitFor(() => expect(callsTo("GET", "t1").length).toBeGreaterThan(0))
   })
 
@@ -751,7 +751,7 @@ describe("NotesManagerPage NL-05 Trash", () => {
       "/api/v1/notes/t1/restore?expected_version=3",
       "/api/v1/notes/t2/restore?expected_version=5"
     ])
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
     await waitFor(() => expect(screen.queryByTestId("notes-trash-row-t1")).not.toBeInTheDocument())
     expect(screen.getByTestId("notes-trash-row-t3")).toBeInTheDocument()
   })

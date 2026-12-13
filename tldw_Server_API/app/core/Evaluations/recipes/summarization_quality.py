@@ -277,7 +277,7 @@ class SummarizationQualityRecipe(RecipeDefinition):
                     "coverage": self._normalize_unit_score(metrics.get("coverage")),
                     "usefulness": self._normalize_unit_score(metrics.get("usefulness")),
                 }
-            except (TypeError, ValueError):
+            except (OverflowError, TypeError, ValueError):
                 return None
 
         try:
@@ -285,7 +285,7 @@ class SummarizationQualityRecipe(RecipeDefinition):
             coverage = self._normalize_geval_score("relevance", metrics.get("relevance"))
             coherence = self._normalize_geval_score("coherence", metrics.get("coherence"))
             fluency = self._normalize_geval_score("fluency", metrics.get("fluency"))
-        except (TypeError, ValueError):
+        except (OverflowError, TypeError, ValueError):
             return None
         usefulness = (coherence + fluency) / 2.0
         return {
@@ -297,8 +297,8 @@ class SummarizationQualityRecipe(RecipeDefinition):
     @staticmethod
     def _non_negative(value: Any) -> float:
         score = float(value)
-        if score < 0:
-            raise ValueError("Scores must be non-negative.")
+        if isinstance(value, bool) or not math.isfinite(score) or score < 0:
+            raise ValueError("Scores must be finite, non-negative numbers.")
         return score
 
     def _normalize_unit_score(self, value: Any) -> float:

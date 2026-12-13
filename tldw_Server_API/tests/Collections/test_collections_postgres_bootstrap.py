@@ -1,11 +1,15 @@
 """Real PostgreSQL regressions for idempotent Collections schema setup."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
+
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.Utils.app_services import AppServices
 
 
 @pytest.fixture
@@ -190,6 +194,301 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
     db.ensure_schema()
     assert _collections_schema_metadata(owner) == before  # nosec B101 -- direct runtime ensure leaves owner schema intact.
 
+
+def test_section_audio_head_migration_applies_with_pilot_disabled(
+    migrated_collections_serving, monkeypatch,
+):
+    """Upgrade an existing catalog before reopening it with a DML-only role."""
+    from psycopg import errors, sql
+
+    owner, serving, _ = migrated_collections_serving
+    monkeypatch.delenv("TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED", raising=False)
+    owner.execute("DROP TABLE IF EXISTS audio_studio_section_audio")
+    CollectionsDatabase._bootstrapped_backend_targets.clear()
+    db = CollectionsDatabase.from_backend("1", owner)
+    project = db.create_audio_studio_project(
+        project_id="existing_project", title="Existing project", workflow="narration",
+        revision_id="r1", mutation_kind="project.create", resource_kind="project",
+        resource_id="existing_project", content_hash="project_hash", payload_json="{}",
+    )
+    db.upsert_audio_studio_section(
+        project_row_id=project.id, section_id="chapter", base_revision_id="r1", revision_id="r2",
+        workflow="narration", title="Chapter", body_text="Text", speaker_id=None, order_index=0,
+        settings_json="{}", content_hash="chapter_hash", payload_json="{}",
+    )
+    with owner.transaction() as conn:
+        conn.execute(sql.SQL("GRANT SELECT, INSERT, UPDATE, DELETE ON audio_studio_section_audio TO {}")
+                     .format(sql.Identifier(serving.config.pg_user)))
+    with scoped_context(user_id=1):
+        live = CollectionsDatabase.from_backend("1", serving)
+        snapshot = live.get_audio_studio_section_audio_snapshot(project.id, "chapter")
+        assert snapshot.project.current_revision_id == "r2"  # nosec B101
+        assert snapshot.head.audio_state_version == 0  # nosec B101
+        with serving.transaction() as conn:
+            conn.execute(
+                "INSERT INTO audio_studio_section_audio (project_row_id, section_id, user_id) "
+                "VALUES (%s, %s, %s)", (project.id, "chapter", "1"),
+            )
+        with pytest.raises(errors.InsufficientPrivilege), serving.transaction() as conn:
+            conn.execute(
+                "INSERT INTO audio_studio_section_audio (project_row_id, section_id, user_id) "
+                "VALUES (%s, %s, %s)", (project.id, "chapter", "2"),
+            )
+    with scoped_context(user_id=2), serving.transaction() as conn:
+        assert conn.execute("SELECT * FROM audio_studio_section_audio").fetchall() == []  # nosec B101
+
+
+def test_ready_export_publication_replays_under_restricted_postgres_role(
+    migrated_collections_serving, tmp_path, monkeypatch,
+):
+    """Check the review snapshot and output receipt under the shared Collections owner policies."""
+    from datetime import UTC, datetime, timedelta
+    from hashlib import sha256
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.Audio_Studio.ready_export import build_ready_export_review
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    _, serving, _ = migrated_collections_serving
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.delenv("TLDW_AUDIO_STUDIO_SECTION_EDITOR_ENABLED", raising=False)
+    with scoped_context(user_id=1):
+        db = CollectionsDatabase.from_backend(1, serving)
+        project = db.create_audio_studio_project(
+            project_id="ready-project", title="Ready project", workflow="narration",
+            revision_id="initial", mutation_kind="project.create", resource_kind="project",
+            resource_id="ready-project", content_hash="initial_hash", payload_json="{}",
+        )
+        section = db.upsert_audio_studio_section(
+            project_row_id=project.id, section_id="chapter", base_revision_id="initial", revision_id="script",
+            workflow="narration", title="Chapter", body_text="Text", speaker_id=None, order_index=0,
+            settings_json="{}", content_hash="chapter_hash", payload_json="{}",
+        )
+        generated_hash = sha256(b"generated WAV").hexdigest()
+        db.create_audio_studio_artifact(
+            project_row_id=project.id, artifact_id="generated-take", artifact_type="generated_audio",
+            provider="tts", output_id=None, storage_path="generated.wav", mime_type="audio/wav",
+            size_bytes=192, source_resource_kind="section", source_resource_id=section.section_id,
+            source_revision_id="script", content_hash=generated_hash, metadata_json="{}",
+        )
+        db.change_audio_studio_section_ready(
+            project_row_id=project.id, section_id=section.section_id, artifact_id="generated-take",
+            expected_version=0, request_key="ready-key", request_hash="ready-fingerprint", allow_new_project=True,
+        )
+        review = build_ready_export_review(db, project.id, [])
+        assert review.can_queue and review.sections[0].content_hash == generated_hash  # nosec B101
+
+        now = datetime.now(UTC)
+        attempt = db.begin_audio_studio_ready_export_attempt(
+            project_row_id=project.id, attempt_id=uuid4().hex, user_uuid=str(uuid4()), job_uuid=str(uuid4()),
+            expires_at=(now + timedelta(hours=1)).isoformat(),
+        )
+        audio = b"assembled WAV"
+        storage = DatabasePaths.resolve_audio_studio_section_audio_dir(1)
+        storage.mkdir(parents=True)
+        (storage / f"{attempt.attempt_id}.wav").write_bytes(audio)
+        artifact = db.publish_audio_studio_ready_export(
+            attempt=attempt, target_revision_id=review.project_revision_id, review_id=review.review_id,
+            size_bytes=len(audio), content_hash=sha256(audio).hexdigest(), metadata_json="{}",
+        )
+        assert db.get_audio_studio_ready_export_result(  # nosec B101
+            project_row_id=project.id, job_uuid=attempt.job_uuid, review_id=review.review_id,
+        ) == artifact
+        [published] = db.list_expired_audio_studio_ready_export_attempts(now.isoformat())
+        assert published.state == "published"  # nosec B101
+        db.settle_audio_studio_ready_export_attempt(published)
+        assert db.list_expired_audio_studio_ready_export_attempts(now.isoformat()) == []  # nosec B101
+
+    with scoped_context(user_id=2), serving.transaction() as conn:
+        assert conn.execute("SELECT job_uuid FROM audio_studio_ready_export_attempts").fetchall() == []  # nosec B101
+
+
+def test_postgres_section_save_and_archive_serialize_with_receipt_replay(
+    migrated_collections_serving, tmp_path, monkeypatch,
+):
+    """Check competing HTTP-domain writes through a real shared Collections catalog."""
+    import hashlib
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+    from threading import Barrier
+    from uuid import uuid4
+
+    from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import (
+        AudioStudioArtifactResponse,
+        PublishSectionMix,
+        SaveSectionEdit,
+    )
+    from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import SectionAudioScope
+    from tldw_Server_API.app.core.Audio_Studio.section_edit_service import publish_section_mix, save_section_edit
+    from tldw_Server_API.app.core.Audio_Studio.section_wav import inspect_section_wav
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    _, serving, _ = migrated_collections_serving
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    with scoped_context(user_id=1):
+        db = CollectionsDatabase.from_backend("1", serving)
+        project = db.create_audio_studio_project(
+            project_id="racing-project", title="Racing project", workflow="narration",
+            revision_id="original-project", mutation_kind="project.create", resource_kind="project",
+            resource_id="racing-project", content_hash="project_hash", payload_json="{}",
+        )
+        section = db.upsert_audio_studio_section(
+            project_row_id=project.id, section_id="chapter", base_revision_id="original-project", revision_id="script-revision",
+            workflow="narration", title="Chapter", body_text="Text", speaker_id=None, order_index=0,
+            settings_json="{}", content_hash="chapter_hash", payload_json="{}",
+        )
+        scope = SectionAudioScope(db, project.id, section.section_id)
+        root = DatabasePaths.resolve_audio_studio_section_audio_dir(1)
+        root.mkdir(parents=True)
+
+        def stage_wav(channels: int) -> str:
+            from wave import open as open_wave
+
+            stage_id = uuid4().hex
+            path = root / f"{stage_id}.wav"
+            with open_wave(str(path), "wb") as writer:
+                writer.setparams((channels, 2, 48_000, 48, "NONE", "not compressed"))
+                writer.writeframes(b"\x01\x00" * 48 * channels)
+            info = inspect_section_wav(path)
+            now = datetime.now(UTC)
+            stage = db.begin_audio_studio_section_stage(
+                project_row_id=project.id, section_id=section.section_id, stage_id=stage_id,
+                user_uuid=str(uuid4()), request_key=f"stage-{stage_id}", byte_length=info.byte_length,
+                sha256=info.sha256, derived_from_json=None, expires_at=(now + timedelta(days=1)).isoformat(),
+                now=now.isoformat(), owner_budget=256 * 1024 * 1024,
+            )
+            stage = db.advance_audio_studio_section_stage(stage, "reserved")
+            db.advance_audio_studio_section_stage(stage, "uploaded", wav_info_json=info.model_dump_json())
+            return stage_id
+
+        source_id = stage_wav(1)
+        mix_id = stage_wav(2)
+        save = SaveSectionEdit.model_validate({
+            "request_key": "same-key-section-save", "expected_audio_state_version": 0,
+            "manifest": {"tracks": [{"track_id": "voice", "label": "Voice"}], "clips": [{
+                "clip_id": "body", "track_id": "voice", "source": {"stage_id": source_id},
+                "source_in_frame": 0, "source_out_frame": 48, "start_frame": 0,
+            }]},
+        })
+
+        def wav_info(artifact):
+            return inspect_section_wav(root / artifact.storage_path)
+
+        def artifact_reply(artifact):
+            return AudioStudioArtifactResponse(
+                artifact_id=artifact.artifact_id, artifact_type=artifact.artifact_type,
+                source_revision_id=artifact.source_revision_id, size_bytes=artifact.size_bytes,
+                created_at=artifact.created_at, metadata=json.loads(artifact.metadata_json),
+            )
+
+        def race(left, right):
+            barrier = Barrier(2, timeout=10)
+
+            def run(call):
+                with scoped_context(user_id=1):
+                    barrier.wait()
+                    return call()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(run, left)
+                second = pool.submit(run, right)
+                return first.result(timeout=20), second.result(timeout=20)
+
+        first, second = race(lambda: save_section_edit(scope, save, wav_info), lambda: save_section_edit(scope, save, wav_info))
+        assert first == second and first.audio_state_version == 1  # nosec B101
+        assert db.get_audio_studio_project(project.id).current_revision_id == section.current_revision_id  # nosec B101
+        mix = PublishSectionMix(edit_id=first.edit_id, stage_id=mix_id, request_key="archived-mix-publish")
+
+        def publish():
+            try:
+                return publish_section_mix(scope, mix, artifact_reply)
+            except KeyError:
+                return None
+
+        def archive():
+            return db.archive_audio_studio_project(
+                project_row_id=project.id, base_revision_id=section.current_revision_id,
+                revision_id="archive-revision", content_hash=hashlib.sha256(b"{}").hexdigest(), payload_json="{}",
+            )
+
+        published, archived = race(publish, archive)
+        assert archived.archived_at is not None  # nosec B101
+        assert save_section_edit(scope, save, wav_info) == first  # nosec B101
+        assert publish() == published  # nosec B101
+        artifacts = db.list_audio_studio_artifacts(project_row_id=project.id)
+        assert sum(row.artifact_type == "section_audio_mix" for row in artifacts) == int(published is not None)  # nosec B101
+        assert db.get_audio_studio_section_audio_snapshot(project.id, section.section_id).head.audio_state_version == 1  # nosec B101
+
+
+def test_postgres_archive_ticket_resolves_generated_pin_without_request_auth(
+    migrated_collections_serving, tmp_path, monkeypatch,
+):
+    """A redeemed token supplies the RLS owner of a saved generated take."""
+    from datetime import timedelta
+    from hashlib import sha256
+    from wave import open as open_wave
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.endpoints.audio import audio_studio
+    from tldw_Server_API.app.api.v1.schemas.audio_studio_schemas import SaveSectionEdit
+    from tldw_Server_API.app.core.Audio_Studio.section_audio_storage import SectionAudioScope
+    from tldw_Server_API.app.core.Audio_Studio.section_edit_service import save_section_edit
+    from tldw_Server_API.app.core.Audio_Studio.section_wav import inspect_section_wav
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    _, serving, _ = migrated_collections_serving
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
+    owner = CollectionsDatabase.from_backend("1", serving)
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: owner))
+    path = DatabasePaths.get_user_outputs_dir(1) / "take.wav"
+    with open_wave(str(path), "wb") as writer:
+        writer.setparams((1, 2, 48_000, 48, "NONE", "not compressed"))
+        writer.writeframes(b"\x01\x00" * 48)
+    wav_info = inspect_section_wav(path)
+
+    with scoped_context(user_id=1):
+        project = owner.create_audio_studio_project(
+            project_id="archive-ticket", title="Archive ticket", workflow="narration",
+            revision_id="ticket-project", mutation_kind="project.create", resource_kind="project",
+            resource_id="archive-ticket", content_hash="ticket_hash", payload_json="{}",
+        )
+        section = owner.upsert_audio_studio_section(
+            project_row_id=project.id, section_id="chapter", base_revision_id="ticket-project", revision_id="ticket-script",
+            workflow="narration", title="Chapter", body_text="Text", speaker_id=None, order_index=0,
+            settings_json="{}", content_hash="script_hash", payload_json="{}",
+        )
+        artifact = owner.create_audio_studio_artifact(
+            project_row_id=project.id, artifact_id="take", artifact_type="generated_audio", provider="tts", output_id=None,
+            storage_path=str(path), mime_type="audio/wav", size_bytes=wav_info.byte_length,
+            source_resource_kind="section", source_resource_id=section.section_id,
+            source_revision_id=section.current_revision_id, content_hash=wav_info.sha256, metadata_json="{}",
+        )
+        save_section_edit(SectionAudioScope(owner, project.id, section.section_id), SaveSectionEdit.model_validate({
+            "request_key": "persist-generated-take", "expected_audio_state_version": 0,
+            "manifest": {"tracks": [{"track_id": "voice", "label": "Voice"}], "clips": [{
+                "clip_id": "body", "track_id": "voice", "source": {"artifact_id": artifact.artifact_id},
+                "source_in_frame": 0, "source_out_frame": 48, "start_frame": 0,
+            }]},
+        }), lambda _artifact: wav_info)
+        owner.archive_audio_studio_project(
+            project_row_id=project.id, base_revision_id=section.current_revision_id, revision_id="ticket-archived",
+            content_hash=sha256(b"{}").hexdigest(), payload_json="{}",
+        )
+
+    ticket_store = audio_studio.get_audio_studio_media_ticket_store()
+    app = FastAPI()
+    app.include_router(audio_studio.router, prefix="/api/v1")
+    app.dependency_overrides[audio_studio.get_audio_studio_media_ticket_store] = lambda: ticket_store
+    token, _ = ticket_store.create_ticket(
+        user_id=1, project_id=project.project_id, artifact_id=artifact.artifact_id, purpose="playback",
+        expires_at=audio_studio.utc_now() + timedelta(minutes=1), created_by_auth_mode="single_user",
+    )
+    with scoped_context(user_id=None), TestClient(app) as client:
+        response = client.get(f"/api/v1/audio-studio/media-tickets/{token}")
+    assert response.status_code == 200 and response.content == path.read_bytes()  # nosec B101
 
 def test_nonowner_removes_render_atomically_after_owner_migration(migrated_collections_serving):
     """Ordinary DML roles record only the deleting owner's immutable publication and filename token."""
@@ -757,16 +1056,39 @@ async def test_reading_import_job_records_and_replays_its_receipt_under_rls(owne
     assert owner.execute(count).first["n"] == 1  # nosec B101
 
 
+@pytest.fixture
+async def export_owner_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_services: AppServices,
+) -> AsyncIterator[int]:
+    """Provide the export worker with a real AuthNZ owner and isolated quota storage."""
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+    from tldw_Server_API.app.services.storage_quota_service import reset_storage_service
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'export-auth.db'}")
+    reset_settings()
+    await reset_storage_service()
+    try:
+        pool = await get_db_pool()
+        # Keep the export owner distinct from the first AuthNZ user.
+        await ensure_test_user(pool, "collections-other-owner")
+        yield await ensure_test_user(pool, "collections-export-owner")
+    finally:
+        await reset_storage_service()
+
+
 @pytest.mark.asyncio
-async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_background_env, monkeypatch):
+async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_background_env, export_owner_id, monkeypatch):
     """A lost export race removes the temp file and leaves no cleanup row behind."""
     from tldw_Server_API.app.core.DB_Management.Collections_DB import FileExportChanged
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
     from tldw_Server_API.app.core.File_Artifacts.jobs_worker import _handle_export_job
 
     _, serving = owner_background_env
-    with scoped_context(user_id=2):
-        row = CollectionsDatabase.from_backend(2, serving).create_file_artifact(
+    with scoped_context(user_id=export_owner_id):
+        row = CollectionsDatabase.from_backend(export_owner_id, serving).create_file_artifact(
             file_type="data_table", title="Roster", validation_json="{}", export_status="pending",
             structured_json='{"columns": ["Name"], "rows": [["Ada"]]}',
         )
@@ -775,8 +1097,11 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
         raise FileExportChanged("lost")
 
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
-    job = {"job_type": "file_artifact_export", "payload": {"file_id": row.id, "user_id": "2", "export_format": "csv"}}
+    job = {
+        "job_type": "file_artifact_export",
+        "payload": {"file_id": row.id, "user_id": str(export_owner_id), "export_format": "csv"},
+    }
     result = await _handle_export_job(job)
     assert result["skipped"] is True  # nosec B101
-    assert list(DatabasePaths.get_user_temp_outputs_dir(2).glob("file_*")) == []  # nosec B101
-    assert _owner_rows("file_artifact_export_cleanup", 2, serving) == []  # nosec B101
+    assert list(DatabasePaths.get_user_temp_outputs_dir(export_owner_id).glob("file_*")) == []  # nosec B101
+    assert _owner_rows("file_artifact_export_cleanup", export_owner_id, serving) == []  # nosec B101

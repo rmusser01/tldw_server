@@ -114,14 +114,16 @@ def test_real_postgres_unique_failure_retains_only_a_safe_category(pg_database_c
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "category",
-    ["unique", "saved-view-name", "other-unique", "private-unique", "check", "foreign-runtime"],
+    ["unique", "saved-view-name", "note-owner-id", "other-table", "other-unique", "private-unique", "check", "foreign-runtime"],
 )
 @pytest.mark.parametrize("rollback_fails", [False, True])
 def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, rollback_fails):
     psycopg = pytest.importorskip("psycopg")
-    if category in {"saved-view-name", "other-unique", "private-unique"}:
+    if category in {"saved-view-name", "note-owner-id", "other-table", "other-unique", "private-unique"}:
         constraint_name = {
             "saved-view-name": "uq_workspace_source_saved_views_owner_name",
+            "note-owner-id": "uq_notes_owner_id",
+            "other-table": "uq_notes_owner_id",
             "other-unique": "workspace_source_saved_views_pkey",
             "private-unique": "PRIVATE_CONSTRAINT_NAME",
         }[category]
@@ -129,7 +131,7 @@ def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, ro
         class NamedUniqueViolation(psycopg.errors.UniqueViolation):
             @property
             def diag(self):
-                return SimpleNamespace(constraint_name=constraint_name)
+                return SimpleNamespace(constraint_name=constraint_name, table_name="notes" if category == "note-owner-id" else "other")
 
         failure = NamedUniqueViolation("PRIVATE_DRIVER_DETAIL")
     elif category == "unique":
@@ -180,14 +182,16 @@ def test_redacted_category_does_not_keep_driver_or_rollback_payload(category, ro
         logger.remove(sink)
     error = raised.value
     assert ChaChaContext(None).is_unique_violation(error) is (
-        category in {"unique", "saved-view-name", "other-unique", "private-unique"}
+        category in {"unique", "saved-view-name", "other-unique", "private-unique", "note-owner-id", "other-table"}
     )
     assert WorkspaceStore._is_workspace_source_saved_view_postgres_unique_error(error) is (
         category == "saved-view-name"
     )
     if category == "saved-view-name":
         assert type(error) is backend_errors.SavedViewNameUniqueConstraintError
-    elif category in {"unique", "other-unique", "private-unique"}:
+    elif category == "note-owner-id":
+        assert type(error) is backend_errors.NoteIdentityUniqueConstraintError
+    elif category in {"unique", "other-unique", "private-unique", "other-table"}:
         assert type(error) is backend_errors.UniqueConstraintError
     elif category == "check":
         assert type(error) is backend_errors.ConstraintViolationError

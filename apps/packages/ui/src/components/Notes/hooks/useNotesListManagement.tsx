@@ -14,6 +14,7 @@ import {
   NOTES_PAGE_SIZE_SETTING,
   NOTES_NOTEBOOKS_SETTING,
 } from '@/services/settings/ui-settings'
+import { limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type {
   NotesBrowseSortOption,
@@ -285,21 +286,19 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
         : selectedNotebook?.keywords ?? [],
     [authorityScope, notebookKeywordTokens, selectedNotebook]
   )
-  const effectiveKeywordTokens = React.useMemo(() => {
-    const merged = [
-      ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
-      ...keywordTokens,
-      ...effectiveNotebookKeywordTokens
-    ]
-    const deduped: string[] = []
-    for (const token of merged) {
-      const normalized = String(token || '').trim().toLowerCase()
-      if (!normalized) continue
-      if (deduped.includes(normalized)) continue
-      deduped.push(normalized)
-    }
-    return deduped
-  }, [effectiveNotebookKeywordTokens, keywordTokens, listViewMode])
+  // The server takes at most 20 tags in one search (W7-4, decision 40). The
+  // view's and saved filter's tags come first; picked tags fill the rest.
+  const effectiveKeywordTokens = React.useMemo(
+    () =>
+      limitNotesFilterTokens({
+        required: [
+          ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+          ...effectiveNotebookKeywordTokens
+        ],
+        picked: keywordTokens
+      }).tokens,
+    [effectiveNotebookKeywordTokens, keywordTokens, listViewMode]
+  )
   // The view's tag and a saved filter's tags always all match, whatever the
   // any/all toggle says (NL-12, decision 19); the toggle is for picked tags.
   const requiredKeywordTokens = React.useMemo(
@@ -1183,7 +1182,8 @@ export function useNotesListManagement(deps: UseNotesListManagementDeps) {
         normalizedCurrent.map((entry) =>
           entry.id === existing.id
             ? {
-                ...entry,
+                // New tags replace a trimmed filter's, so its notice goes too (W7-4).
+                id: entry.id,
                 name: notebookName,
                 keywords: normalizedKeywords
               }

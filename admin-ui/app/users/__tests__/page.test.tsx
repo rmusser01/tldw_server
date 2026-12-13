@@ -730,6 +730,27 @@ describe('UsersPage', () => {
       ]});
     const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
 
+    it.each([
+      { name: 'Bob', button: 'Activate user', active: true },
+      { name: 'Carol', button: 'Deactivate user', active: false },
+    ])('guards $button through confirmation and enables retry after a failure', async ({ name, button, active }) => {
+      let fail!: (cause: Error) => void;
+      apiMock.updateUser.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+      render(<UsersPage />);
+      const toggle = within(await rowOf(name)).getByRole('button', { name: button });
+
+      act(() => {
+        fireEvent.click(toggle);
+        fireEvent.click(toggle);
+      });
+      await waitFor(() => expect(apiMock.updateUser).toHaveBeenCalledTimes(1));
+      expect(privilegedActionMock).toHaveBeenCalledTimes(1);
+      expect(toggle).toBeDisabled();
+      expect(apiMock.updateUser).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ is_active: active }));
+      await act(async () => fail(new Error('Update unavailable')));
+      expect(toggle).not.toBeDisabled();
+    });
+
     it('shows Locked and Unlock only on a locked account', async () => {
       withDana();
       render(<UsersPage />);
@@ -751,13 +772,34 @@ describe('UsersPage', () => {
 
       await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith('Account unlocked', 'Dana is no longer locked.'));
       expect(privilegedActionMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Unlock Account', confirmText: 'Unlock' }),
+        expect.objectContaining({
+          title: 'Unlock Account',
+          confirmText: 'Unlock',
+          message: expect.stringMatching(/may have been compromised.*existing password can be used again/i),
+        }),
       );
       expect(apiMock.securityUnlockUser).toHaveBeenCalledWith('4', {
         reason: 'Customer requested this change',
         admin_password: 'AdminPass123!',
       });
       await waitFor(() => expect(apiMock.getUsersPage).toHaveBeenCalledTimes(2));
+    });
+
+    it('sends a single unlock while the row action is pending', async () => {
+      withDana();
+      let finish!: (value: { unlocked: boolean }) => void;
+      apiMock.securityUnlockUser.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      render(<UsersPage />);
+      const unlock = within(await rowOf('Dana')).getByRole('button', { name: 'Unlock account' });
+
+      act(() => {
+        fireEvent.click(unlock);
+        fireEvent.click(unlock);
+      });
+      await waitFor(() => expect(apiMock.securityUnlockUser).toHaveBeenCalledTimes(1));
+      expect(unlock).toBeDisabled();
+      expect(privilegedActionMock).toHaveBeenCalledTimes(1);
+      await act(async () => finish({ unlocked: true }));
     });
 
     it('says the account was not locked when the server answers unlocked: false', async () => {
