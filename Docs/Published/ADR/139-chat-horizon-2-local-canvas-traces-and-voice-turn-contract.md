@@ -4,8 +4,8 @@
 **Date:** 2026-12-05
 **Backfilled from:** not backfilled
 **Decision owner:** Repository owner (approved in Horizon 2 implementation plan review)
-**Related task:** [TASK-16002](../../backlog/tasks/task-16002%20-%20Horizon-2.0-Draft-ADR-139-and-consolidated-Horizon-2-WebUI-chat-design-spec.md)
-**Related spec/plan:** [Docs/Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md](../Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md), [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md)
+**Related task:** [TASK-16002](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-16002%20-%20Horizon-2.0-Draft-ADR-098-and-consolidated-Horizon-2-WebUI-chat-design-spec.md)
+**Related spec/plan:** [Docs/Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md), [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md)
 
 ## Decision
 

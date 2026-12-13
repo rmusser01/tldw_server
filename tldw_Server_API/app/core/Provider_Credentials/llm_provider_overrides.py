@@ -365,7 +365,6 @@ def _complete_override_refresh_success(
     """Publish only the latest-started successful refresh snapshot."""
     global _OVERRIDE_CACHE_HEALTHY
     global _OVERRIDE_CACHE_REFRESHED_AT
-    global _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS
     global _OVERRIDE_COMPLETED_GENERATION
     global _OVERRIDE_RECOVERY_FAILURES
     global _OVERRIDE_RECOVERY_NEXT_RETRY_AT
@@ -376,7 +375,6 @@ def _complete_override_refresh_success(
             _OVERRIDE_CACHE.update(_copy_override_map(overrides))
             _OVERRIDE_CACHE_HEALTHY = True
             _OVERRIDE_CACHE_REFRESHED_AT = time.monotonic()
-            _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS = False
             _OVERRIDE_COMPLETED_GENERATION = generation
             _OVERRIDE_RECOVERY_FAILURES = 0
             _OVERRIDE_RECOVERY_NEXT_RETRY_AT = 0.0

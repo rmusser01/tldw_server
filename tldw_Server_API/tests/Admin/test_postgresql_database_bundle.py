@@ -209,22 +209,28 @@ def test_pg_tools_preserve_explicit_connect_timeout(database_scope, monkeypatch,
     monkeypatch.setattr(DB_Backups.shutil, "which", lambda tool: "/fixture/bin/" + tool)
     seen = []
 
-    def tool(command, *, env, capture_output, text):
-        seen.append(env.get("PGCONNECT_TIMEOUT"))
-        if operation == "dump":
+    def tool(command, *, env, timeout_seconds):
+        tool_name = Path(command[0]).name
+        seen.append((tool_name, env.get("PGCONNECT_TIMEOUT")))
+        if tool_name == "pg_dump":
             Path(command[command.index("-f") + 1]).write_bytes(b"PGDMP unit boundary")
+        elif "--list" in command:
+            return SimpleNamespace(returncode=0, stdout="1; 1259 1 TABLE public ordinary owner\n")
+        elif tool_name == "psql":
+            return SimpleNamespace(returncode=0, stdout="f\n")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(DB_Backups.subprocess, "run", tool)
+    monkeypatch.setattr(DB_Backups, "_run_postgres_tool", tool)
     directory = database_scope / "backups"
     directory.mkdir()
     if operation == "dump":
         DB_Backups.create_postgres_backup(backend, backup_dir=str(directory))
+        assert seen == [("pg_dump", "3")]  # nosec B101 -- preserve the configured timeout for dump.
     else:
         source = directory / "source.dump"
         source.write_bytes(b"PGDMP unit boundary")
         assert DB_Backups.restore_postgres_backup(backend, dump_file=str(source)) == "ok"  # nosec B101 -- actual restore command boundary completes.
-    assert seen == ["3"]  # nosec B101 -- admission and CLI transport must honor the same explicit timeout.
+        assert seen == [("pg_restore", None), ("psql", "3"), ("pg_restore", "3")]  # nosec B101 -- only connecting tools get the explicit libpq timeout.
 
 
 @pytest.mark.parametrize("key", ["PGHOSTADDR", "PGSERVICE", "PGOPTIONS"])

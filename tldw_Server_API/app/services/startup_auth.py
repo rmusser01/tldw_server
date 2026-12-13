@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -93,7 +94,8 @@ async def init_auth_services() -> object:
     db_pool = await _get_startup_db_pool()
 
     override_store = await refresh_provider_override_snapshot(db_pool)
-    if override_store is not None:
+    # A TestClient's poller can replace the AuthNZ pool held by a test on another loop (TASK-15684).
+    if override_store is not None and not is_explicit_pytest_runtime():
         try:
             override_store.start_llm_provider_override_refresh_service()
         except _IMPORT_EXCEPTIONS:

@@ -107,6 +107,22 @@ SKIP_COUNT=0
 # -------------------------------------------------------------------------
 # Helper: restore a single database file
 # -------------------------------------------------------------------------
+check_restore_schema() {
+    local relation
+    if ! relation="$(sqlite3 -batch -bail -init /dev/null -readonly -noheader "$1" \
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_master WHERE name = 'conversation_tool_preferences' COLLATE NOCASE);" \
+        2>/dev/null)"; then
+        error "SQLite restore refused: could not verify database schema"
+        return 1
+    fi
+    case "$relation" in
+        0) return 0 ;;
+        1) error "conversation_preference_restore_requires_offline_handoff" ;;
+        *) error "SQLite restore refused: unexpected schema probe output" ;;
+    esac
+    return 1
+}
+
 restore_file() {
     local src="$1"
     local dest="$2"
@@ -117,8 +133,13 @@ restore_file() {
         return
     fi
 
+    check_restore_schema "$src"
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        check_restore_schema "$dest"
+    fi
+
     # Verify the backup is a valid SQLite database
-    if ! sqlite3 "$src" "PRAGMA integrity_check;" >/dev/null 2>&1; then
+    if ! sqlite3 -batch -bail -init /dev/null -readonly "$src" "PRAGMA integrity_check;" >/dev/null 2>&1; then
         warn "Integrity check failed for $src, skipping"
         SKIP_COUNT=$((SKIP_COUNT + 1))
         return
@@ -151,6 +172,51 @@ restore_file() {
     RESTORE_COUNT=$((RESTORE_COUNT + 1))
     success "Restored: $dest"
 }
+
+restore_chroma() (
+    local archive="$1" parent="$2"
+    local dest="$parent/chroma_storage" stage incoming previous=""
+    mkdir -p "$parent"
+    stage="$(mktemp -d "$parent/.chroma-restore.XXXXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
+    if ! tar -xzf "$archive" -C "$stage" -- chroma_storage 2>/dev/null; then
+        error "Failed to stage ChromaDB backup"
+        return 1
+    fi
+    incoming="$stage/chroma_storage"
+    if [[ ! -d "$incoming" ]]; then
+        error "ChromaDB restore refused: missing staged storage directory"
+        return 1
+    fi
+
+    local store db
+    for store in "$incoming" "$dest"; do
+        db="$store/chroma.sqlite3"
+        if [[ -L "$store" || -L "$db" || ( -e "$store" && ! -d "$store" ) || ( -e "$db" && ! -f "$db" ) ]]; then
+            error "ChromaDB restore refused: could not verify database store"
+            return 1
+        fi
+        if [[ -f "$db" ]]; then
+            check_restore_schema "$db" || return 1
+        fi
+    done
+
+    if [[ -d "$dest" ]]; then
+        previous="${dest}.pre_restore_$(date +%Y%m%d_%H%M%S)"
+        if [[ -e "$previous" || -L "$previous" ]]; then
+            error "ChromaDB restore refused: safety-copy path already exists"
+            return 1
+        fi
+        mv "$dest" "$previous"
+        info "Moved existing ChromaDB to: $previous"
+    fi
+    if ! mv "$incoming" "$dest"; then
+        if [[ -n "$previous" ]]; then
+            mv "$previous" "$dest"
+        fi
+        return 1
+    fi
+)
 
 # -------------------------------------------------------------------------
 # 1. AuthNZ database
@@ -237,20 +303,8 @@ if [[ -d "$CHROMA_BACKUP" ]]; then
         esac
 
         if [[ -n "$dest_parent" ]]; then
-            info "Extracting $tar_name -> $dest_parent/"
-
-            # Back up existing chroma_storage if present
-            if [[ -d "$dest_parent/chroma_storage" ]]; then
-                pre_restore="${dest_parent}/chroma_storage.pre_restore_$(date +%Y%m%d_%H%M%S)"
-                mv "$dest_parent/chroma_storage" "$pre_restore"
-                info "Moved existing ChromaDB to: $pre_restore"
-            fi
-
-            tar -xzf "$tar_file" -C "$dest_parent" 2>/dev/null || {
-                warn "Failed to extract $tar_name"
-                SKIP_COUNT=$((SKIP_COUNT + 1))
-                continue
-            }
+            info "Checking $tar_name before restoring to $dest_parent/"
+            restore_chroma "$tar_file" "$dest_parent"
             RESTORE_COUNT=$((RESTORE_COUNT + 1))
             success "Restored ChromaDB: $dest_parent/chroma_storage"
         fi

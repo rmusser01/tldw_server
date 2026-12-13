@@ -149,7 +149,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                     sqlite_schema._ensure_quiz_remediation_conversion_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_fts_triggers_sqlite(ctx, conn)
                     sqlite_schema._ensure_character_cards_fts_triggers_sqlite(ctx, conn)
-                    sqlite_schema._ensure_notes_fts_triggers_sqlite(ctx, conn)
+                    sqlite_schema._ensure_notes_fts_sqlite(ctx, conn)
                     sqlite_schema._ensure_messages_fts_triggers_sqlite(ctx, conn)
                     sqlite_schema._ensure_recent_persona_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_recent_voice_command_schema_sqlite(ctx, conn)
@@ -944,7 +944,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
             sqlite_schema._ensure_web_clipper_schema_sqlite(ctx, conn)
             sqlite_schema._ensure_flashcard_fts_triggers_sqlite(ctx, conn)
             sqlite_schema._ensure_character_cards_fts_triggers_sqlite(ctx, conn)
-            sqlite_schema._ensure_notes_fts_triggers_sqlite(ctx, conn)
+            sqlite_schema._ensure_notes_fts_sqlite(ctx, conn)
             sqlite_schema._ensure_messages_fts_triggers_sqlite(ctx, conn)
             # Seed/heal character_cards_fts before request traffic. Schema V4
             # inserts "Default Assistant" before FTS triggers are created.

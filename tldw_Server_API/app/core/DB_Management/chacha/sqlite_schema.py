@@ -3192,7 +3192,8 @@ def _notes_fts_sqlite_contract() -> tuple[str, tuple[str, ...]]:
             USING fts5(
               title,content,
               content='notes',
-              content_rowid='rowid'
+              content_rowid='rowid',
+              tokenize='porter unicode61'
             )
             """,
         (
@@ -3228,29 +3229,37 @@ def _notes_fts_sqlite_contract() -> tuple[str, tuple[str, ...]]:
     )
 
 
-def _ensure_notes_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Normalize notes FTS triggers to avoid invalid delete operations.
+def _ensure_notes_fts_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Bring the notes FTS table and triggers to ``_notes_fts_sqlite_contract``.
 
-        When restoring a soft-deleted note (`deleted: 1 -> 0`), the old trigger
-        shape always issued an FTS `delete` against the previous row snapshot.
-        If the row was already absent from FTS because of the earlier soft-delete,
-        SQLite could surface `database disk image is malformed` from FTS internals.
-        We guard this by deleting from FTS only when `old.deleted = 0`.
+        A table defined otherwise (before stemming, notes search used the
+        default tokenizer) is recreated and refilled from live notes only, as
+        the triggers keep it: a soft-deleted note is never in the index.
+
+        The triggers delete from FTS only when `old.deleted = 0`. When restoring
+        a soft-deleted note (`deleted: 1 -> 0`) the row is already absent from
+        FTS, and deleting it again could surface `database disk image is
+        malformed` from FTS internals.
         """
 
     try:
-        _, trigger_definitions = _notes_fts_sqlite_contract()
-        conn.executescript(
-            """\
-                DROP TRIGGER IF EXISTS notes_ai;
-                DROP TRIGGER IF EXISTS notes_au;
-                DROP TRIGGER IF EXISTS notes_ad;
-                """
-            + ";\n".join(trigger_definitions)
-            + ";"
-        )
+        table_definition, trigger_definitions = _notes_fts_sqlite_contract()
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'").fetchone()
+        rebuild = row is None or " ".join(str(row[0]).split()) != " ".join(table_definition.split())
+        # One transaction: a crash mid-rebuild must not leave an empty table that matches the contract.
+        script = "BEGIN;\nDROP TRIGGER IF EXISTS notes_ai; DROP TRIGGER IF EXISTS notes_au; DROP TRIGGER IF EXISTS notes_ad;\n"
+        if rebuild:
+            logger.info("Rebuilding notes_fts to the current definition (stemmed notes search).")
+            script += "DROP TABLE IF EXISTS notes_fts;\n" + table_definition + ";\n"
+            script += (
+                "INSERT INTO notes_fts(rowid,title,content) "
+                "SELECT rowid,title,content FROM notes WHERE deleted = 0;\n"
+            )
+        conn.executescript(script + ";\n".join(trigger_definitions) + ";\nCOMMIT;")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring notes FTS triggers: {exc}") from exc  # noqa: TRY003
+        if conn.in_transaction:
+            conn.rollback()
+        raise SchemaError(f"Failed ensuring notes FTS table and triggers: {exc}") from exc  # noqa: TRY003
 
 
 def _ensure_flashcard_asset_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:

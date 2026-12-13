@@ -40,7 +40,7 @@ import {
   getRouteCommandPaletteLabel
 } from "@/routes/route-metadata"
 import { ADMIN_MODULES } from "@/components/Option/Admin/admin-modules"
-import { CLAIMS_REVIEW_PATH, RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
+import { CHAT_PATH, CLAIMS_REVIEW_PATH, RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
 import { searchSettings } from "@/data/settings-index"
 import { NEW_NOTE_PATH, buildNewNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { cn } from "@/libs/utils"
@@ -158,6 +158,10 @@ export function CommandPalette({
   const isSidepanel = scope === "sidepanel"
   const shortcutEnabled = location.pathname !== RESEARCH_WORKSPACE_PATH
   const { shortcuts: configuredShortcuts } = useShortcutConfig()
+  // Each surface advertises only its own keys (W5-9). Ctrl+E (chat with the
+  // current page) and Alt+W are bound in the side panel alone; on the full
+  // page /chat binds Mod+E to Switch model instead.
+  const switchModelKeyBound = !isSidepanel && location.pathname === CHAT_PATH
 
   const rememberFocusBeforeOpen = useCallback(
     (incoming?: PaletteFocusRequest) => {
@@ -569,7 +573,9 @@ export function CommandPalette({
               ) : (
                 <Search className="size-4" />
               ),
-              shortcut: toCommandShortcut(configuredShortcuts.toggleChatMode),
+              shortcut: isSidepanel
+                ? toCommandShortcut(configuredShortcuts.toggleChatMode)
+                : undefined,
               action: () => {
                 onToggleRag()
                 setOpen(false)
@@ -594,7 +600,9 @@ export function CommandPalette({
                 "Search the internet"
               ),
               icon: <Globe className="size-4" />,
-              shortcut: toCommandShortcut(configuredShortcuts.toggleWebSearch),
+              shortcut: isSidepanel
+                ? toCommandShortcut(configuredShortcuts.toggleWebSearch)
+                : undefined,
               action: () => {
                 onToggleWebSearch()
                 setOpen(false)
@@ -629,6 +637,9 @@ export function CommandPalette({
               id: "action-switch-model",
               label: t("common:commandPalette.switchModel", "Switch Model"),
               icon: <BrainCircuit className="size-4" />,
+              shortcut: switchModelKeyBound
+                ? buildShortcut("e", "meta")
+                : undefined,
               action: () => {
                 onSwitchModel()
                 setOpen(false)
@@ -709,7 +720,8 @@ export function CommandPalette({
     onSearchHistory,
     onSwitchChat,
     sidepanelChats,
-    isSidepanel
+    isSidepanel,
+    switchModelKeyBound
   ])
 
   // Convert settings to commands

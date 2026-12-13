@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigProvider } from "antd"
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 const {
   mockBgRequest,
@@ -362,6 +363,7 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
     renderPage()
     await seedAndSaveNote()
 
+    await openNotesViewSelect()
     expect(screen.getByTestId("notes-view-mode-list")).toBeInTheDocument()
     expect(screen.getByTestId("notes-view-mode-timeline")).toBeInTheDocument()
     expect(screen.getByTestId("notes-view-mode-inbox")).toBeInTheDocument()
@@ -385,6 +387,7 @@ describe("NotesManagerPage stage 21 accessibility overlay and view focus handoff
     mockGetCurrentUser.mockReset()
     mockGetCurrentUser.mockReturnValue(new Promise(() => undefined))
     renderPage()
+    await openNotesViewSelect()
     fireEvent.click(await screen.findByTestId("notes-view-mode-graph"))
     await screen.findByTestId("notes-graph-workspace")
 

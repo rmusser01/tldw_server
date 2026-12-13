@@ -39,7 +39,7 @@
   "api/v1/endpoints/audio/audio_voices.py": {"monkeypatch": 2, "other": 0, "reason": null},
   "api/v1/endpoints/audio/audiobooks.py": {"monkeypatch": 7, "other": 0, "reason": null},
   "api/v1/endpoints/audit.py": {"monkeypatch": 2, "other": 0, "reason": null},
-  "api/v1/endpoints/auth.py": {"monkeypatch": 57, "other": 3, "reason": null},
+  "api/v1/endpoints/auth.py": {"monkeypatch": 56, "other": 0, "reason": null},
   "api/v1/endpoints/authnz_debug.py": {"monkeypatch": 1, "other": 0, "reason": null},
   "api/v1/endpoints/benchmark_api.py": {"monkeypatch": 6, "other": 0, "reason": null},
   "api/v1/endpoints/billing.py": {"monkeypatch": 2, "other": 0, "reason": null},

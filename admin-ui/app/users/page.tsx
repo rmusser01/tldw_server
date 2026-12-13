@@ -171,6 +171,8 @@ function UsersPageContent() {
   const [createUserError, setCreateUserError] = useState('');
   const [creatingUser, setCreatingUser] = useState(false);
   const [deletingUserIds, setDeletingUserIds] = useState<Set<number>>(new Set());
+  const activeChangePending = useRef(false);
+  const [changingActiveUserId, setChangingActiveUserId] = useState<number | null>(null);
   const [showInviteUserDialog, setShowInviteUserDialog] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('user');
@@ -719,26 +721,34 @@ function UsersPageContent() {
   });
 
   const handleToggleActive = async (user: User) => {
+    if (activeChangePending.current || !active.current) return;
+    activeChangePending.current = true;
     const nextState = !user.is_active;
-    const approval = await promptPrivilegedAction({
-      title: nextState ? 'Activate User' : 'Deactivate User',
-      message: `${nextState ? 'Activate' : 'Deactivate'} ${user.username || user.email}? Reauthentication is required.`,
-      confirmText: nextState ? 'Activate' : 'Deactivate',
-      requirePassword: requirePasswordReauth,
-    });
-    if (!approval) return;
-
     try {
+      const approval = await promptPrivilegedAction({
+        title: nextState ? 'Activate User' : 'Deactivate User',
+        message: `${nextState ? 'Activate' : 'Deactivate'} ${user.username || user.email}? Reauthentication is required.`,
+        confirmText: nextState ? 'Activate' : 'Deactivate',
+        requirePassword: requirePasswordReauth,
+      });
+      if (!approval || !active.current) return;
+      setChangingActiveUserId(user.id);
       await api.updateUser(user.id.toString(), {
         is_active: nextState,
         reason: approval.reason,
         admin_password: approval.adminPassword,
       });
+      if (!active.current) return;
       success('User updated', `${user.username || user.email} ${nextState ? 'activated' : 'deactivated'}.`);
-      void loadUsers();
+      await loadUsers();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to update user';
-      showError('Update failed', message);
+      if (active.current) {
+        const message = err instanceof Error ? err.message : 'Failed to update user';
+        showError('Update failed', message);
+      }
+    } finally {
+      activeChangePending.current = false;
+      setChangingActiveUserId(null);
     }
   };
 
@@ -1462,6 +1472,8 @@ function UsersPageContent() {
                               variant="ghost"
                               size="sm"
                               onClick={() => handleToggleActive(user)}
+                              disabled={changingActiveUserId !== null}
+                              loading={changingActiveUserId === user.id}
                             />
                             {user.security_locked_at && (
                               <UnlockAccountButton user={user} onRefresh={loadUsers} compact />

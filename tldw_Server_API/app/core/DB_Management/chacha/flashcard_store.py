@@ -40,8 +40,8 @@ from tldw_Server_API.app.core.Flashcards.asset_refs import (
     extract_flashcard_asset_uuids,
     sanitize_flashcard_text_for_search,
 )
-from tldw_Server_API.app.core.Flashcards.cloze import validate_cloze_front
-from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_cloze import validate_cloze_front
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     MATURE_INTERVAL_DAYS,
     coerce_queue_state,
