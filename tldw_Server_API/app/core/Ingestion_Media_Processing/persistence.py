@@ -3537,7 +3537,11 @@ async def add_media_orchestrate(
                                 item["original_filename"] for item in saved_files_info if str(item["path"]) == source_path
                             )
                             original_filename = FilePath(str(upload_name).replace("\\", "/")).name
-                            if form_data.media_type == "pdf":
+                            if source_path in originals:
+                                # The retained bytes predate HTML/XML sanitization.
+                                # Keep that original a binary download.
+                                mime_type = "application/octet-stream"
+                            elif form_data.media_type == "pdf":
                                 mime_type = "application/pdf"
                             else:
                                 mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
