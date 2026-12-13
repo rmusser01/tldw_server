@@ -180,25 +180,31 @@ Built separately and cherry-picked as four commits.
 
 ## 7. Test runs
 
-The second pass's runs, at `f670cb83b8`, with a local PostgreSQL for the PostgreSQL variants. The PostgreSQL column counts the tests whose name says PostgreSQL; a test that runs on both backends in one body counts under SQLite.
+The final runs were at the restacked head, on Wave 14's `b4a8b2c61f`. They used Python 3.12 with a local PostgreSQL, ran three workers in random order, and had a 240-second signal timeout per test. Each set includes its PostgreSQL variants. Every failure was rerun in a fixed order on this branch and on Wave 14: the same ids fail on both, except where noted.
 
-| Set | SQLite and other | PostgreSQL | Failures |
-|---|---|---|---|
-| Sync: outbox drain and its contract, push/pull hook, end to end, completion saves, history capture, unenrolled delete and its contract, notes Trash purge, `test_sync_v2_service.py`, factory, endpoints, outbox store, v93 migration, structure pins | 556 | 116 | none |
-| Services: the sweep, cleanup workers, worker groups, lifecycle matrix and catalog, Trash purge job | 109 | 1 | none |
-| Chat: `Chat_NEW`, and the `Chat/unit` and `Chat/integration` files 12C touched | 1,677 passed, 15 skipped | 74 | 3, all on base |
-| Notes: `ChaChaNotesDB`, Trash purge API, MCP permanent delete, four `Notes_NEW` files | 1,254 | 349, 1 skipped | 1, on base |
-| `tests/lint` | 614 passed | | the 16 known (above) |
+| Set | Passed | Failed |
+|---|---|---|
+| `tests/Sync` | 3,690 | 1, on base |
+| `tests/ChaChaNotesDB` | 1,561 (1 skipped) | 1, on base |
+| `tests/DB_Management`: the ChaChaNotes, migration, structure and history-select files | 1,081 (1 skipped) | 15: 14 on base, and `test_db_migration_planning.py::test_split_statements_preserves_sql_literal_values`, which passes alone |
+| `tests/Services` | 1,909 | 3, on base |
+| `tests/Chat_NEW` | 1,048 (11 skipped) | 3: 2 on base, and `test_chat_command_replace_mode.py::test_chat_command_replace_mode_truncates_injected_text`, which passes alone |
+| `tests/Chat/unit` | 2,864 (1 skipped) | 1: this wave's lookup-saturation test (below) |
+| Notes Trash purge API | 18 | none |
+| `tests/lint` | 626 | the 16 known (§6) |
+| OpenAPI contract artifacts | 25 | none |
 
-`d61bd467a0` changed only the drainer's pool and `SyncV2Service.push`. After it these ran again:
-- the singleton and function-size ratchets, which now hold only base entries;
-- 143 tests (26 PostgreSQL), covering the push rejections, the hook, the drain, the inline drain, the sweep and the end-to-end file. All passed.
-
-Each failure also fails alone, and fails the same way at `44a07ccc53`:
-
-- `Chat_NEW/integration/test_chat_completions_api.py::test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits`, the two 1,405,967-token cases: 503 `moderation_unavailable`.
-- `Chat/integration/test_persona_backed_chat_conversations.py::test_failed_retry_handles_legacy_metadata_reads[invalid-json]`: 500.
-- `ChaChaNotesDB/test_notes_moodboard_studio_sync_postgres_tenancy.py::test_current_postgres_ordinary_runtime_still_rejects_writable_migration_version`: "Ingestion sink receipts table is missing" where it expects "runtime migration-version authority is unsafe".
+- **The lookup-saturation test** (`test_a_lookup_queued_behind_hung_ones_still_counts_as_failed_at_its_bound`) was racy. When a pool thread was still busy from an earlier test, one of its four hung lookups timed out while queued and was cancelled, as designed, and the test counted three threads.
+  - `b4bda844eb` waits for all four threads to be inside a hung lookup.
+  - With one thread held busy, the old version failed three times out of three; the new one passed every run.
+- **The base failures:**
+  - the PostgreSQL migration and handle tests in `DB_Management`;
+  - `test_notes_moodboard_studio_sync_postgres_tenancy`;
+  - `test_sync_v2_notes_link_postgres_contract`'s RLS case;
+  - two Kanban retention tests and the router-groups contract;
+  - the two 1,405,967-token media-analysis cases (503 `moderation_unavailable`).
+- **Earlier runs** were full gate runs on each review round's head. Their failures were base failures or flakes that passed alone, and one run where the disk filled.
+- **pre-commit** over `b4a8b2c61f..HEAD` passes.
 
 ## 8. The review and its fixes
 
