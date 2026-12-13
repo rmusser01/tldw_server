@@ -106,7 +106,7 @@ def _embedding_fixture(monkeypatch):
         return embed(texts, None)
 
     monkeypatch.setattr(Embeddings_Create, "get_embedding_config", lambda: {})
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", embed)
+    # Candidate indexes and the Media DB vector search both embed through the runtime (the bridge runs this stub).
     monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", runtime_embed)
     return batches
 
@@ -146,23 +146,23 @@ def test_reused_note_index_serves_fts_native_vector_and_hybrid_without_leaking_t
 def test_failed_build_cleans_native_collection_and_retry_uses_fresh_source(tmp_path, monkeypatch):
     import chromadb
 
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
     from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import RecipeRunJobError
 
     owner = "414"
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
     media_id = _insert(owner, "ochre painting")
     batches = _embedding_fixture(monkeypatch)
-    embed = Embeddings_Create.create_embeddings_batch
+    embed = provider_runtime.create_embeddings_batch_async
     client = chromadb.EphemeralClient()
     before = {c.name for c in client.list_collections()}
 
-    def fail(texts, config):
+    async def fail(texts, *_args, **_kwargs):
         raise TimeoutError("fixture provider unavailable")
 
     schema = _config("vector", [], ["compact"])
     del schema["corpus_scope"]["media_ids"]
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", fail)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", fail)
     db, jobs, run, job_id = _submit(tmp_path, owner, schema, "amber", {"relevant_media_ids": [media_id]})
     job = _claim(jobs)
     with pytest.raises(RecipeRunJobError) as error:
@@ -179,7 +179,7 @@ def test_failed_build_cleans_native_collection_and_retry_uses_fresh_source(tmp_p
     )  # nosec B101
     assert error.value.retryable  # nosec B101
     assert {c.name for c in client.list_collections()} == before  # nosec B101
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", embed)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", embed)
     _insert(owner, "another blue painting")
     rows = _finish(db, jobs, run, job_id)
     assert rows[0]["index_plan"]["materialized_chunks"] == 2  # nosec B101
@@ -287,21 +287,21 @@ def test_explicit_empty_media_selection_never_expands_in_fixed_or_rebuilt_mixed_
 def test_private_query_failure_is_sanitized_and_cleans_its_collection(tmp_path, monkeypatch, failure, retryable):
     import chromadb
 
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
     from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import RecipeRunJobError
 
     owner = "418"
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
     media_id = _insert(owner, "ochre painting")
     _embedding_fixture(monkeypatch)
-    embed = Embeddings_Create.create_embeddings_batch
+    embed = provider_runtime.create_embeddings_batch_async
 
-    def timeout_on_query(texts, config):
+    async def timeout_on_query(texts, *args, **kwargs):
         if texts == ["amber"]:
             raise failure("fixture raw query text")
-        return embed(texts, config)
+        return await embed(texts, *args, **kwargs)
 
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", timeout_on_query)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", timeout_on_query)
     client = chromadb.EphemeralClient()
     before = {c.name for c in client.list_collections()}
     with pytest.raises(RecipeRunJobError) as error:
@@ -313,12 +313,12 @@ def test_private_query_failure_is_sanitized_and_cleans_its_collection(tmp_path, 
 
 @pytest.mark.parametrize("preset", ["fixed_index", "compact"])
 def test_lexical_only_hybrid_completes_without_a_vector_provider(preset, tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
 
-    def unavailable(*args):
+    async def unavailable(*args, **kwargs):
         raise TimeoutError("this lexical candidate must not use embeddings")
 
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", unavailable)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", unavailable)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "owners"))
     mid = _insert("419", "Meadowlark schedule")
     cfg = _config("hybrid", [mid], [preset])

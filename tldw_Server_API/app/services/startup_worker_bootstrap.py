@@ -4,6 +4,7 @@ Startup worker-bootstrap helper extracted from the application lifespan.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -15,6 +16,7 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerSpec,
 )
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
+from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
 
 @dataclass
@@ -52,6 +54,9 @@ async def initialize_startup_worker_bootstrap(
     )
     worker_specs = _collect_startup_worker_specs(context)
     worker_lifecycle_session = await _start_lifecycle_workers(context, worker_specs)
+    lifespan_owns_session = on_startup_failure(
+        _stop_lifecycle_workers_after_tail_failure, worker_lifecycle_session, logger=logger,
+    )
     try:
         await _run_startup_non_worker_tail(
             app=app,
@@ -63,11 +68,9 @@ async def initialize_startup_worker_bootstrap(
             startup_guard_exceptions=startup_guard_exceptions,
             import_exceptions=import_exceptions,
         )
-    except Exception:
-        await _stop_lifecycle_workers_after_tail_failure(
-            worker_lifecycle_session,
-            logger=logger,
-        )
+    except (Exception, asyncio.CancelledError):
+        if not lifespan_owns_session:
+            await _stop_lifecycle_workers_after_tail_failure(worker_lifecycle_session, logger=logger)
         raise
     return StartupWorkerBootstrapHandles(
         worker_lifecycle_session=worker_lifecycle_session,

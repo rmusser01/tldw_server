@@ -35,6 +35,8 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
@@ -680,6 +682,7 @@ class RetrievalConfig:
     chunk_language: Optional[str] = None
     require_existing_index: bool = False
     hybrid_alpha: float = 0.7
+    query_vector: list[float] | None = None
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -2423,10 +2426,11 @@ class MediaDBRetriever(BaseRetriever):
         Returns:
             List of documents from vector search
         """
+        allow_fts_fallback = kwargs.pop("allow_fts_fallback", True)
         vector_store = self.vector_store
         if vector_store is None:
             logger.warning("Vector store not initialized, falling back to FTS")
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
         def _finalize_docs(documents: list[Document]) -> list[Document]:
             for doc in documents:
@@ -2435,7 +2439,7 @@ class MediaDBRetriever(BaseRetriever):
 
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
-            provided_vector = kwargs.get("query_vector")
+            provided_vector = kwargs.get("query_vector", self.config.query_vector)
             # Initialize vector store if needed
             if not vector_store._initialized:
                 await vector_store.initialize()
@@ -2808,13 +2812,13 @@ class MediaDBRetriever(BaseRetriever):
             if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                 raise
             logger.error("Vector search failed")
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
             if self.config.require_existing_index:
                 raise
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
     async def retrieve_hybrid(
         self, query: str, media_type: Optional[str] = None, alpha: float = 0.7, **kwargs
@@ -2830,6 +2834,12 @@ class MediaDBRetriever(BaseRetriever):
         Returns:
             Merged and re-ranked documents
         """
+        if alpha == 0:
+            return self._reciprocal_rank_fusion(await self._retrieve_fts(query, media_type, **kwargs), [], alpha)
+        if alpha == 1:
+            vector_docs = await self._retrieve_vector(query, media_type, allow_fts_fallback=False, **kwargs)
+            return self._reciprocal_rank_fusion([], vector_docs, alpha)
+
         async def _read_component(
             search: Awaitable[list[Document]],
         ) -> list[Document] | RAGDatabaseError:
@@ -2993,6 +3003,9 @@ class NotesDBRetriever(BaseRetriever):
         top_k: int,
     ) -> list[Document]:
         """Search owner-local note FTS while returning metadata only."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self.chacha_db)
         if self.chacha_db is None:
             raise RAGDatabaseError(
                 "The owner-local notes database is unavailable.",
@@ -3236,6 +3249,9 @@ class NotesDBRetriever(BaseRetriever):
 
     async def retrieve(self, query: str, notebook_id: Optional[int] = None, **kwargs) -> list[Document]:
         """Retrieve from notes database."""
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self.chacha_db)
         allowed_note_ids = self._normalize_allowed_note_ids(kwargs.get("allowed_note_ids"))
         if allowed_note_ids:
             if self.chacha_db is not None:
@@ -3562,8 +3578,10 @@ class KanbanDBRetriever(BaseRetriever):
         db = self._get_db()
         limit = int(getattr(self.config, "max_results", 20) or 20)
 
+        # Vector and hybrid modes embed through the runtime's blocking bridge (TASK-13950.222): off the event loop.
         if getattr(self.config, "use_vector", False) and getattr(self.config, "use_fts", True):
-            cards = self._hybrid_search(
+            cards = await asyncio.to_thread(
+                self._hybrid_search,
                 db,
                 query=query,
                 board_id=board_id,
@@ -3573,7 +3591,8 @@ class KanbanDBRetriever(BaseRetriever):
                 limit=limit,
             )
         elif getattr(self.config, "use_vector", False):
-            cards = self._vector_search(
+            cards = await asyncio.to_thread(
+                self._vector_search,
                 db,
                 query=query,
                 board_id=board_id,
@@ -5019,6 +5038,13 @@ class MultiDatabaseRetriever:
             )
 
         if "notes_db" in db_paths or chacha_db is not None:
+            if chacha_db is None:
+                from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_owner_notes_reads
+                from tldw_Server_API.app.core.DB_Management.notes_purge_cleanup import _product_for
+
+                if require_owner_notes_reads(str(user_id)):
+                    # Use the recovered owner's open descriptor for every query.
+                    chacha_db = _product_for(str(user_id))
             self.retrievers[DataSource.NOTES] = NotesDBRetriever(
                 db_paths.get("notes_db"),
                 chacha_db=chacha_db,
@@ -5187,7 +5213,7 @@ class MultiDatabaseRetriever:
                         retr,
                         retr.retrieve_hybrid,
                         query=query,
-                        **({"alpha": config.hybrid_alpha} if config.require_existing_index else {}),
+                        alpha=config.hybrid_alpha,
                         index_namespace=index_namespace,
                         allowed_media_ids=allowed_media_ids,
                     )
@@ -5564,14 +5590,21 @@ class ClaimsRetriever(BaseRetriever):
             return self._retrieve_via_media_backend(query)
 
         documents: list[Document] = []
+        visible, filters = claim_visibility(get_scope())
+        like_sql = (
+            "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "  # nosec B608
+            "FROM Claims c JOIN Media m ON m.id = c.media_id "
+            f"WHERE c.claim_text LIKE ? AND {visible} LIMIT ?"
+        )
         try:
             # Try FTS on claims_fts first
             sql = (
-                "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "
+                "SELECT c.id, c.media_id, c.chunk_index, c.claim_text "  # nosec B608
                 "FROM claims_fts JOIN Claims c ON claims_fts.rowid = c.id "
-                "WHERE claims_fts MATCH ? AND c.deleted = 0 LIMIT ?"
+                "JOIN Media m ON m.id = c.media_id "
+                f"WHERE claims_fts MATCH ? AND {visible} LIMIT ?"
             )
-            params = (query, int(self.config.max_results))
+            params = (query, *filters, int(self.config.max_results))
             rows = self._execute_query(sql, params)
             for r in rows:
                 doc_id = f"claim_{r['id']}"
@@ -5591,11 +5624,8 @@ class ClaimsRetriever(BaseRetriever):
                 )
             if not documents:
                 # Fallback to LIKE if FTS returns no rows
-                sql = (
-                    "SELECT id, media_id, chunk_index, claim_text FROM Claims "
-                    "WHERE deleted = 0 AND claim_text LIKE ? LIMIT ?"
-                )
-                params = (f"%{query}%", int(self.config.max_results))
+                sql = like_sql
+                params = (f"%{query}%", *filters, int(self.config.max_results))
                 rows = self._execute_query(sql, params)
                 for r in rows:
                     doc_id = f"claim_{r['id']}"
@@ -5615,11 +5645,8 @@ class ClaimsRetriever(BaseRetriever):
                     )
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as e:
             logger.debug(f"Claims FTS failed, fallback to LIKE: {e}")
-            sql = (
-                "SELECT id, media_id, chunk_index, claim_text FROM Claims "
-                "WHERE deleted = 0 AND claim_text LIKE ? LIMIT ?"
-            )
-            params = (f"%{query}%", int(self.config.max_results))
+            sql = like_sql
+            params = (f"%{query}%", *filters, int(self.config.max_results))
             rows = self._execute_query(sql, params)
             for r in rows:
                 doc_id = f"claim_{r['id']}"
@@ -5680,8 +5707,9 @@ class ClaimsRetriever(BaseRetriever):
     async def get_metadata(self, doc_id: str) -> dict[str, Any]:
         try:
             cid = doc_id.replace("claim_", "")
-            sql = "SELECT * FROM Claims WHERE id = ?"
-            rows = self._execute_query(sql, (cid,))
+            visible, filters = claim_visibility(get_scope())
+            sql = f"SELECT c.* FROM Claims c JOIN Media m ON m.id = c.media_id WHERE c.id = ? AND {visible}"  # nosec B608
+            rows = self._execute_query(sql, (cid, *filters))
             return dict(rows[0]) if rows else {}
         except (AttributeError, TypeError, ValueError):
             return {}

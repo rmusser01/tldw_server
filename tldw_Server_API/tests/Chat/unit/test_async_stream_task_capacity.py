@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from starlette.responses import StreamingResponse
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
 from tldw_Server_API.app.core.Chat import streaming_utils
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
@@ -353,7 +353,7 @@ async def test_cancel_after_initial_metadata_closes_primed_stream_and_runtime(
     try:
         first_chunk = await anext(provider_stream)
         response = StreamingResponse(provider_stream)
-        chat_endpoint._attach_credential_runtime_cleanup(
+        stream_response._attach_credential_runtime_cleanup(
             response,
             Runtime(),
             (first_chunk,),
@@ -384,7 +384,7 @@ async def test_endpoint_prime_capacity_failure_closes_unstarted_adapter(
             await release.wait()
 
     monkeypatch.setattr(streaming_utils, "STREAM_TASK_MAX_ACTIVE", capacity, raising=False)
-    monkeypatch.setattr(chat_endpoint, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(stream_response, "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS", 0.1)
     leases = [
         streaming_utils.create_bounded_stream_task(resistant_work(identifier))
         for identifier in range(capacity)
@@ -397,7 +397,7 @@ async def test_endpoint_prime_capacity_failure_closes_unstarted_adapter(
         body_iterator = adapter
 
     try:
-        primed = await chat_endpoint._prime_provider_stream_response(Response(), {})
+        primed = await stream_response._prime_provider_stream_response(Response(), {})
         assert primed == ((), "provider_unavailable", False, False)
         assert adapter.started is False
         assert adapter.closed is True

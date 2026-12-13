@@ -405,7 +405,7 @@ describe("MediaReviewPage stage6 keyboard shortcut scope", () => {
   const getResultRowByTitle = (title: string): HTMLElement => {
     const list = screen.getByTestId("media-review-results-list")
     const text = within(list).getByText(title)
-    const row = text.closest('[role="button"]')
+    const row = text.closest('[data-testid="media-review-result-row"]')
     if (!row) throw new Error(`Missing row for title: ${title}`)
     return row as HTMLElement
   }
@@ -491,7 +491,7 @@ describe("MediaReviewPage stage6 keyboard shortcut scope", () => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
     })
 
-    const row = getResultRowByTitle("Item 1")
+    const row = within(screen.getByTestId("media-review-results-list")).getByRole("button", { name: "Item 1" })
     row.focus()
     expect(row).toHaveFocus()
 
@@ -515,7 +515,7 @@ describe("MediaReviewPage stage6 keyboard shortcut scope", () => {
       expect(screen.getByTestId('media-review-selection-count')).toHaveTextContent('0 selected')
     })
 
-    const row = getResultRowByTitle("Item 1")
+    const row = within(screen.getByTestId("media-review-results-list")).getByRole("button", { name: "Item 1" })
     row.focus()
     expect(row).toHaveFocus()
 

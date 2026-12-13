@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 
+from httpx import HTTPError
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.audit_adapter import (
@@ -41,14 +42,8 @@ from tldw_Server_API.app.core.Evaluations.webhook_security import (
     WebhookPermissionManager,
     webhook_validator,
 )
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
-
-_WEBHOOK_MANAGER_COERCE_EXCEPTIONS = (
-    AttributeError,
-    TypeError,
-    ValueError,
-    json.JSONDecodeError,
-)
 
 _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -72,15 +67,17 @@ _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS = (
 # Functions:
 
 async def _close_response(resp: Any) -> None:
+    """Release resources without losing an already observed HTTP result."""
     if resp is None:
         return
-    close = getattr(resp, "aclose", None)
-    if callable(close):
-        await close()
-        return
-    close = getattr(resp, "close", None)
-    if callable(close):
-        close()
+    try:
+        close = getattr(resp, "aclose", None)
+        if callable(close):
+            await close()
+        elif callable(getattr(resp, "close", None)):
+            resp.close()
+    except (HTTPError, NetworkError, *_WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS):
+        logger.warning("Could not close the webhook response")
 
 
 class WebhookEvent(Enum):
@@ -276,6 +273,22 @@ class WebhookManager:
         # Rebuild helper components that depend on the adapter instance
         self.permission_manager = WebhookPermissionManager(self.db_adapter)
 
+    def _delivery_settings(self, retries: int | None, timeout: int | None) -> tuple[int, int]:
+        """Apply the registration limits to configured defaults and persisted settings."""
+        effective_retries = self.max_retries if retries is None else retries
+        effective_timeout = self.timeout if timeout is None else timeout
+        return min(10, max(0, int(effective_retries))), min(300, max(1, int(effective_timeout)))
+
+    def _stored_delivery_settings(self, retries: Any, timeout: Any) -> tuple[int, int]:
+        """SQLite can hold older untyped settings. Use the configured default for unreadable values."""
+        def as_int(value: Any) -> int | None:
+            try:
+                return int(value)
+            except (ValueError, TypeError, OverflowError):
+                return None
+
+        return self._delivery_settings(as_int(retries), as_int(timeout))
+
     async def register_webhook(
         self,
         user_id: str,
@@ -334,8 +347,7 @@ class WebhookManager:
             events_json = json.dumps([e.value for e in events])
 
             # Register webhook in database
-            effective_retries = self.max_retries if retry_count is None else max(0, int(retry_count))
-            effective_timeout = self.timeout if timeout_seconds is None else max(1, int(timeout_seconds))
+            effective_retries, effective_timeout = self._delivery_settings(retry_count, timeout_seconds)
 
             with self.db_adapter.transaction(write=True):
                 if self._is_postgres_backend():
@@ -447,8 +459,8 @@ class WebhookManager:
 
             log_webhook_registration(user_id=user_id, webhook_id=None, url=url, events=[e.value for e in events], success=False, error=str(e))
 
-            logger.error(f"Failed to register webhook: {e}")
-            raise ValueError(f"Webhook registration failed: {str(e)}") from e
+            logger.error("Failed to register webhook")
+            raise
 
     async def unregister_webhook(self, user_id: str, url: str) -> bool:
         """
@@ -507,8 +519,8 @@ class WebhookManager:
         except _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS as e:
             log_webhook_unregistration(user_id=user_id, webhook_id=None, url=url, events=[], success=False, error=str(e))
 
-            logger.error(f"Failed to unregister webhook: {e}")
-            return False
+            logger.error("Failed to unregister webhook")
+            raise
 
     async def send_webhook(
         self,
@@ -610,81 +622,51 @@ class WebhookManager:
             signature
         )
 
-        # Attempt delivery
-        success = False
-        error: Optional[str] = None
-        retry_count = int(webhook.get("retry_count") or 0)
+        # The manager owns the retry budget. Each afetch performs a single POST.
+        retries, timeout = self._stored_delivery_settings(webhook.get("retry_count"), webhook.get("timeout_seconds"))
         retry_policy = RetryPolicy(attempts=1, retry_on_unsafe=False)
-        for attempt in range(retry_count):
-            status_code: Optional[int] = None
+        headers = {
+            "Content-Type": "application/json",
+            "X-Webhook-Signature": signature,
+            "X-Webhook-Event": payload.event,
+            "X-Webhook-Delivery": str(delivery_id),
+            **host_headers,
+        }
+        for attempt in range(retries + 1):
+            final_attempt = attempt == retries
+            status_code = None
+            response_body = None
+            error = None
             resp = None
+            start_time = asyncio.get_running_loop().time()
             try:
-                headers = {
-                    "Content-Type": "application/json",
-                    "X-Webhook-Signature": signature,
-                    "X-Webhook-Event": payload.event,
-                    "X-Webhook-Delivery": str(delivery_id)
-                }
-                headers.update(host_headers)
-                start_time = datetime.now()
-
-                try:
-                    timeout = min(5, int(webhook.get("timeout_seconds", 30)))
-                except _WEBHOOK_MANAGER_COERCE_EXCEPTIONS:
-                    timeout = 5
                 resp = await afetch(
-                    method="POST",
-                    url=delivery_url,
-                    data=payload_json,
-                    headers=headers,
-                    timeout=timeout,
-                    allow_redirects=False,
-                    retry=retry_policy,
+                    method="POST", url=delivery_url, data=payload_json, headers=headers,
+                    timeout=timeout, allow_redirects=False, retry=retry_policy,
                 )
                 status_code = int(resp.status_code)
-                response_text = resp.text or ""
-
-                response_time = (datetime.now() - start_time).total_seconds() * 1000
-                if not isinstance(response_text, str):
-                    response_text = str(response_text)
-                # Update delivery record
-                self._update_delivery_record(
-                    delivery_id,
-                    status_code=status_code,
-                    response_body=response_text[:1000],
-                    response_time_ms=int(response_time),
-                    delivered=status_code < 400,
-                    retry_count=attempt
-                )
-                if status_code < 400:
-                    success = True
-                    self._update_webhook_stats(webhook_id, success=True)
-                    logger.info(f"Webhook delivered successfully: {delivery_id}")
-                    break
-                error = f"status={status_code}"
-            except _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS as e:
-                error = str(e)
-                logger.error(f"Webhook delivery error: {delivery_id} - {error}")
+                response_body = str(resp.text or "")[:1000]
+                if status_code >= 400:
+                    error = f"status={status_code}"
+            except EgressPolicyError:
+                error = "Webhook destination rejected"
+                final_attempt = True
+            except (HTTPError, NetworkError, RetryExhaustedError, *_WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS) as exc:
+                error = str(exc) or "Webhook delivery failed"
             finally:
                 await _close_response(resp)
-            if not success:
-                if status_code is not None:
-                    logger.warning(f"Webhook delivery failed with status {status_code}: {delivery_id}")
-                else:
-                    logger.warning(f"Webhook delivery failed: {delivery_id}")
-            if attempt < retry_count - 1 and not success:
-                delay = self.retry_delays[min(attempt, len(self.retry_delays) - 1)]
-                await asyncio.sleep(delay)
-
-        # Final update if failed
-        if not success:
-            self._update_delivery_record(
-                delivery_id,
-                delivered=False,
-                retry_count=retry_count,
-                error_message=error or "Max retries exceeded"
-            )
-            self._update_webhook_stats(webhook_id, success=False, error=error)
+            elapsed_ms = int((asyncio.get_running_loop().time() - start_time) * 1000)
+            with self.db_adapter.transaction():
+                self._update_delivery_record(
+                    delivery_id, status_code=status_code, response_body=response_body, response_time_ms=elapsed_ms,
+                    delivered=error is None, retry_count=attempt, error_message=error,
+                )
+                if error is None or final_attempt:
+                    # Commit the final attempt and its registration total together.
+                    self._update_webhook_stats(webhook_id, success=error is None, error=error)
+                    return
+            if self.retry_delays:
+                await asyncio.sleep(self.retry_delays[min(attempt, len(self.retry_delays) - 1)])
 
     def _generate_signature(self, payload: str, secret: str) -> str:
         """Generate HMAC signature for payload."""
@@ -795,7 +777,7 @@ class WebhookManager:
                 rows = self.db_adapter.fetch_all("""
                     SELECT id, url, events, active, total_deliveries,
                            successful_deliveries, failed_deliveries,
-                           last_delivery_at, last_error, created_at
+                           last_delivery_at, last_error, created_at, retry_count, timeout_seconds
                     FROM webhook_registrations
                     WHERE user_id = ? AND url = ?
                 """, (user_id, url))
@@ -803,48 +785,40 @@ class WebhookManager:
                 rows = self.db_adapter.fetch_all("""
                     SELECT id, url, events, active, total_deliveries,
                            successful_deliveries, failed_deliveries,
-                           last_delivery_at, last_error, created_at
+                           last_delivery_at, last_error, created_at, retry_count, timeout_seconds
                     FROM webhook_registrations
                     WHERE user_id = ?
                 """, (user_id,))
 
             webhooks = []
             for row in rows:
-                # Handle both dict and tuple/list row formats
-                if isinstance(row, dict):
-                    webhooks.append({
-                        "webhook_id": row.get("id"),
-                        "url": row.get("url"),
-                        "events": json.loads(row.get("events", "[]")),
-                        "active": bool(row.get("active")),
-                        "status": "active" if row.get("active") else "inactive",
-                        "statistics": {
-                            "total_deliveries": row.get("total_deliveries", 0),
-                            "successful_deliveries": row.get("successful_deliveries", 0),
-                            "failed_deliveries": row.get("failed_deliveries", 0),
-                            "success_rate": row.get("successful_deliveries", 0) / row.get("total_deliveries", 1) if row.get("total_deliveries", 0) > 0 else 0
-                        },
-                        "last_delivery_at": row.get("last_delivery_at"),
-                        "last_error": row.get("last_error"),
-                        "created_at": row.get("created_at")
-                    })
-                else:
-                    webhooks.append({
-                        "webhook_id": row[0],
-                        "url": row[1],
-                        "events": json.loads(row[2]),
-                        "active": bool(row[3]),
-                        "status": "active" if row[3] else "inactive",
-                        "statistics": {
-                            "total_deliveries": row[4],
-                            "successful_deliveries": row[5],
-                            "failed_deliveries": row[6],
-                            "success_rate": row[5] / row[4] if row[4] > 0 else 0
-                        },
-                        "last_delivery_at": row[7],
-                        "last_error": row[8],
-                        "created_at": row[9]
-                    })
+                if not isinstance(row, dict):
+                    # The legacy adapter can return positional rows.
+                    columns = ("id", "url", "events", "active", "total_deliveries", "successful_deliveries",
+                               "failed_deliveries", "last_delivery_at", "last_error", "created_at",
+                               "retry_count", "timeout_seconds")
+                    row = dict(zip(columns, row, strict=False))
+                retries, timeout = self._stored_delivery_settings(row.get("retry_count"), row.get("timeout_seconds"))
+                total = row.get("total_deliveries") or 0
+                successful = row.get("successful_deliveries") or 0
+                webhooks.append({
+                    "webhook_id": row.get("id"),
+                    "url": row.get("url"),
+                    "events": json.loads(row.get("events", "[]")),
+                    "active": bool(row.get("active")),
+                    "status": "active" if row.get("active") else "inactive",
+                    "statistics": {
+                        "total_deliveries": total,
+                        "successful_deliveries": successful,
+                        "failed_deliveries": row.get("failed_deliveries") or 0,
+                        "success_rate": successful / total if total else 0,
+                    },
+                    "last_delivery_at": row.get("last_delivery_at"),
+                    "last_error": row.get("last_error"),
+                    "created_at": row.get("created_at"),
+                    "retry_count": retries,
+                    "timeout_seconds": timeout,
+                })
 
             return webhooks
 
@@ -998,10 +972,10 @@ class WebhookManager:
                 "success": False,
                 "error": "Request timeout"
             }
-        except _WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS as e:
+        except (HTTPError, NetworkError, RetryExhaustedError, EgressPolicyError, *_WEBHOOK_MANAGER_NONCRITICAL_EXCEPTIONS):
             return {
                 "success": False,
-                "error": str(e)
+                "error": "Webhook test delivery failed",
             }
 
 

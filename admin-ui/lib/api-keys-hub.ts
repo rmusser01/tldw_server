@@ -1,14 +1,29 @@
 import type { UserWithKeyCount } from '@/types';
 
-export type UnifiedApiKeyStatus = 'active' | 'revoked' | 'expired';
+export type UnifiedApiKeyStatus = 'active' | 'revoked' | 'expired' | 'suspended' | 'rotated' | 'unknown';
 
 export interface ApiKeyMetadataLike {
   id: number | string;
   key_prefix?: string | null;
   status?: string | null;
+  suspended_at?: string | null;
   created_at?: string | null;
   expires_at?: string | null;
   last_used_at?: string | null;
+}
+
+export interface ApiKeyInventoryEntry extends ApiKeyMetadataLike {
+  owner_user_id: number;
+  owner_username: string;
+  owner_email: string;
+  status: UnifiedApiKeyStatus;
+}
+
+export interface ApiKeyInventoryPage {
+  items: ApiKeyInventoryEntry[];
+  usage?: Record<string, ApiKeyUsageAmounts> | null;
+  total: number;
+  summary: { active: number; needs_rotation: number; expiring_soon: number; expiring_week: number; inactive: number; examined: number; age_known: number };
 }
 
 export interface UnifiedApiKeyRow {
@@ -65,25 +80,55 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 export const resolveUnifiedApiKeyStatus = (
   status: string | null | undefined,
-  expiresAt: string | null | undefined
+  expiresAt: string | null | undefined,
+  suspendedAt?: string | null,
 ): UnifiedApiKeyStatus => {
   const normalized = typeof status === 'string' ? status.trim().toLowerCase() : '';
   if (normalized === 'revoked' || normalized === 'inactive' || normalized === 'disabled') {
     return 'revoked';
   }
 
+  if (normalized === 'rotated') return 'rotated';
+  if (suspendedAt || normalized === 'suspended') return 'suspended';
   const expiresAtMs = toTimestamp(expiresAt);
-  if (expiresAtMs !== null && expiresAtMs < Date.now()) {
-    return 'expired';
-  }
-
-  return 'active';
+  if (normalized === 'expired' || (expiresAtMs !== null && expiresAtMs < Date.now())) return 'expired';
+  return normalized === 'active' ? 'active' : 'unknown';
 };
 
-export interface ApiKeyUsageLike {
-  key_id: string;
+interface ApiKeyUsageAmounts {
   total_tokens?: number;
   estimated_cost_usd?: number;
+}
+
+export interface ApiKeyUsageLike extends ApiKeyUsageAmounts {
+  key_id: string;
+}
+
+function keyRow(user: Pick<UserWithKeyCount, 'id' | 'username' | 'email'>, key: ApiKeyMetadataLike,
+                usageByKeyId: Record<string, ApiKeyUsageAmounts> | undefined, status: UnifiedApiKeyStatus): UnifiedApiKeyRow {
+  const keyId = String(key.id);
+  const keyPrefix = (key.key_prefix || '').trim();
+  const usage = usageByKeyId?.[keyId];
+  return {
+    keyId,
+    keyPrefix,
+    ownerUserId: user.id,
+    ownerUsername: user.username,
+    ownerEmail: user.email,
+    createdAt: key.created_at ?? null,
+    lastUsedAt: key.last_used_at ?? null,
+    expiresAt: key.expires_at ?? null,
+    status,
+    requestCount24h: null,
+    errorRate24h: null,
+    totalTokens: usage?.total_tokens ?? null,
+    estimatedCostUsd: usage?.estimated_cost_usd ?? null,
+  };
+}
+
+export function inventoryRows(items: ApiKeyInventoryEntry[], usage?: Record<string, ApiKeyUsageAmounts> | null) {
+  return items.map(key => keyRow({ id: key.owner_user_id, username: key.owner_username, email: key.owner_email },
+    key, usage ?? undefined, key.status));
 }
 
 export const buildUnifiedApiKeyRows = (
@@ -96,24 +141,7 @@ export const buildUnifiedApiKeyRows = (
   users.forEach((user) => {
     const userKeys = keysByUserId[user.id] ?? [];
     userKeys.forEach((key) => {
-      const keyId = String(key.id);
-      const keyPrefix = (key.key_prefix || '').trim();
-      const usage = usageByKeyId?.[keyId];
-      rows.push({
-        keyId,
-        keyPrefix,
-        ownerUserId: user.id,
-        ownerUsername: user.username,
-        ownerEmail: user.email,
-        createdAt: key.created_at ?? null,
-        lastUsedAt: key.last_used_at ?? null,
-        expiresAt: key.expires_at ?? null,
-        status: resolveUnifiedApiKeyStatus(key.status, key.expires_at),
-        requestCount24h: null,
-        errorRate24h: null,
-        totalTokens: usage?.total_tokens ?? null,
-        estimatedCostUsd: usage?.estimated_cost_usd ?? null,
-      });
+      rows.push(keyRow(user, key, usageByKeyId, resolveUnifiedApiKeyStatus(key.status, key.expires_at, key.suspended_at)));
     });
   });
 

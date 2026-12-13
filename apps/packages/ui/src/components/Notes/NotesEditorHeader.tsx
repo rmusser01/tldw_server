@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react'
-import { Button, Dropdown, Tooltip, Typography, theme } from 'antd'
+import { Button, Tooltip, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { MenuButton } from '@/components/a11y/MenuButton'
 import { useMobile } from '@/hooks/useMediaQuery'
 import { useTutorialStore } from '@/store/tutorials'
 import type { SaveIndicatorState } from './notes-manager-types'
@@ -50,6 +51,7 @@ interface NotesEditorHeaderProps {
   canDelete: boolean
   isDirty?: boolean
   saveIndicator?: SaveIndicatorState
+  announceSavedStatus?: boolean
   hideInlineRetry?: boolean
   hideSecondaryActions?: boolean
   lastSavedAt?: string | null
@@ -102,6 +104,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   canDelete,
   isDirty,
   saveIndicator = 'idle',
+  announceSavedStatus,
   hideInlineRetry = false,
   hideSecondaryActions = false,
   lastSavedAt,
@@ -496,6 +499,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           ) : null}
           <NotesSaveStatus
             state={displayedSaveState}
+            announceSaved={announceSavedStatus}
             lastSavedAt={lastSavedAt}
             onRetry={onSave}
             hideInlineRetry={hideInlineRetry}
@@ -732,32 +736,34 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         ) : null}
 
         {/* Overflow "More actions" menu */}
-        <Dropdown
-          trigger={['click']}
+        <MenuButton
           menu={{
             items: overflowMenuItems,
             onClick: handleOverflowMenuClick
           }}
         >
-          <Tooltip
-            title={t('option:notesSearch.moreActionsTooltip', {
-              defaultValue: 'More actions'
-            })}
-          >
-            <Button
-              size={toolbarButtonSize}
-              icon={(<MoreHorizontal className="w-4 h-4" />)}
-              className={touchTargetIconOnlyClass}
-              aria-label={t('option:notesSearch.moreActionsTooltip', {
+          {(triggerProps) => (
+            <Tooltip
+              title={t('option:notesSearch.moreActionsTooltip', {
                 defaultValue: 'More actions'
               })}
-              data-testid="notes-overflow-menu-button"
-              onClick={() => {
-                useTutorialStore.getState().endTutorial()
-              }}
-            />
-          </Tooltip>
-        </Dropdown>
+            >
+              <Button
+                {...triggerProps}
+                size={toolbarButtonSize}
+                icon={(<MoreHorizontal className="w-4 h-4" />)}
+                className={touchTargetIconOnlyClass}
+                aria-label={t('option:notesSearch.moreActionsTooltip', {
+                  defaultValue: 'More actions'
+                })}
+                data-testid="notes-overflow-menu-button"
+                onClick={() => {
+                  useTutorialStore.getState().endTutorial()
+                }}
+              />
+            </Tooltip>
+          )}
+        </MenuButton>
       </div>
     </div>
   )

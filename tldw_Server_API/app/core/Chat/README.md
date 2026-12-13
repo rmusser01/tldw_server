@@ -41,7 +41,7 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 ---
 
 ## Completion Pipeline Ownership
-`chat_service.py` remains the compatibility facade for existing imports and endpoint wiring. New behavior should be added behind `completion_pipeline.run_non_stream_call`, `streaming_pipeline.run_streaming_call` or one of the focused services:
+`chat_service.py` remains the compatibility facade for existing imports and endpoint wiring. The executor stages read dependencies from their defining modules, and tests patch those owners. New behavior should be added behind `completion_pipeline.run_non_stream_call`, `streaming_pipeline.run_streaming_call` or one of the focused services:
 
 - `response_processor.py`: non-streaming choice extraction, response content mutation, structured validation, response usage estimates, and assistant-name injection.
 - `moderation_pipeline.py`: output self-monitoring, moderation, topic-monitoring scheduling, and moderation audit/review records.

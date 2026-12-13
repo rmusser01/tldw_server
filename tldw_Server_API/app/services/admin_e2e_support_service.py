@@ -884,6 +884,19 @@ async def bootstrap_admin_e2e_jwt_session(principal_key: str) -> dict[str, Any]:
     }
 
 
+def prepare_jobs_sla_fixture() -> dict[str, Any]:
+    """Seed a uniquely identified Jobs fixture with no registered consumer."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    identity = {
+        "domain": "admin-e2e",
+        "queue": "default",
+        "job_type": f"fixture-{secrets.token_hex(6)}",
+    }
+    job = JobManager().create_job(**identity, payload={}, owner_user_id="admin-e2e-fixture")
+    return {"job_id": int(job["id"]), **identity}
+
+
 async def run_due_backup_schedules_for_admin_e2e() -> dict[str, Any]:
     """Force active backup schedules due now and process the resulting queued jobs once."""
     from tldw_Server_API.app.core.Jobs.manager import JobManager

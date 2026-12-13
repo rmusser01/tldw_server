@@ -70,6 +70,7 @@ const formatMessageTypeFallback = (messageType?: string): string => {
 }
 
 type Props = {
+  savedOriginals?: React.ReactNode
   messageView?: ChatMessageView
   message: string
   message_type?: string
@@ -399,6 +400,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         </div>
       </div>
 
+      {props.savedOriginals}
       {props?.documents &&
         props?.documents.length > 0 &&
         props.documents.filter((d) => d.type === "file").length > 0 && (

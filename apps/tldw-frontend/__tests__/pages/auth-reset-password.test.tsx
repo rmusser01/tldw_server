@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const routerMock = vi.hoisted(() => ({
@@ -36,9 +36,10 @@ const refusal = (status: number, detail: unknown) =>
   })
 
 const fill = async (first = PASSWORD, second = PASSWORD) => {
-  render(<ResetPasswordPage />)
+  const view = render(<ResetPasswordPage />)
   fireEvent.change(await screen.findByLabelText("New password"), { target: { value: first } })
   fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: second } })
+  return view
 }
 const submit = () => fireEvent.click(screen.getByRole("button", { name: "Set password" }))
 
@@ -48,6 +49,7 @@ describe("/auth/reset-password", () => {
     deploymentMock.hosted = false
     routerMock.isReady = true
     routerMock.query = { token: "tok" }
+    routerMock.replace.mockReset().mockResolvedValue(true)
     authMock.resetPassword.mockResolvedValue("Password has been reset successfully")
     authMock.requestPasswordReset.mockResolvedValue("If the email exists, a reset link has been sent")
   })
@@ -61,12 +63,57 @@ describe("/auth/reset-password", () => {
     )
   })
 
-  it("clears both password fields after the password is set", async () => {
+  it("removes the password fields after the password is set", async () => {
     await fill()
     submit()
-    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done"))
+    await screen.findByRole("status")
+    expect(screen.queryByLabelText("New password")).toBeNull()
+    expect(screen.queryByLabelText("Confirm new password")).toBeNull()
+  })
+
+  it("offers a direct sign-in link after changing the password when client navigation is cancelled", async () => {
+    routerMock.replace.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await fill()
+    submit()
+    expect(await screen.findByRole("status")).toHaveTextContent("Your password has been reset.")
+    expect(screen.getByRole("link", { name: "Go to sign-in" })).toHaveAttribute(
+      "href", "/login?password_reset=done"
+    )
+    expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done")
+    expect(authMock.resetPassword).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens a fresh form when another reset link arrives on the same page", async () => {
+    routerMock.replace.mockResolvedValue(false)
+    const view = render(<ResetPasswordPage />)
+    fireEvent.change(await screen.findByLabelText("New password"), { target: { value: PASSWORD } })
+    fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: PASSWORD } })
+    submit()
+    await screen.findByRole("status")
+    routerMock.query = {}
+    view.rerender(<ResetPasswordPage />)
+    routerMock.query = { token: link({ email: "bob@example.com" }) }
+    view.rerender(<ResetPasswordPage />)
+    expect(await screen.findByLabelText("Account email")).toHaveValue("bob@example.com")
     expect(screen.getByLabelText("New password")).toHaveValue("")
-    expect(screen.getByLabelText("Confirm new password")).toHaveValue("")
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("stays on the replacement link when the previous reset finishes in the same render", async () => {
+    let finishReset!: () => void
+    authMock.resetPassword.mockReturnValueOnce(new Promise((resolve) => {
+      finishReset = () => resolve("Password has been reset successfully")
+    }))
+    const view = await fill()
+    submit()
+    await waitFor(() => expect(authMock.resetPassword).toHaveBeenCalledOnce())
+    await act(async () => {
+      routerMock.query = { token: link({ email: "bob@example.com" }) }
+      view.rerender(<ResetPasswordPage />)
+      finishReset()
+    })
+    expect(await screen.findByLabelText("Account email")).toHaveValue("bob@example.com")
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/login?password_reset=done")
   })
 
   it("offers the link's account email to a password manager", async () => {
@@ -157,15 +204,27 @@ describe("/auth/reset-password", () => {
     }
   )
 
-  it("shows the password rules the server gave", async () => {
-    authMock.resetPassword.mockRejectedValue(
-      refusal(400, "Password must contain at least one special character")
-    )
+  it.each([
+    ["Password must contain at least one special character", "Include a symbol."],
+    ["Password must be at least 18 characters long; Password must contain at least one number",
+      "Use at least 18 characters. Include a number."]
+  ])("rewrites the known password requirements in %s", async (detail, hint) => {
+    authMock.resetPassword.mockRejectedValue(refusal(400, detail))
     await fill()
     submit()
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Choose a different password. Password must contain at least one special character"
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Choose a different password. ${hint}`)
+  })
+
+  it("shows generic password guidance for an unrecognized server detail", async () => {
+    const detail = "Password policy service returned a private diagnostic"
+    authMock.resetPassword.mockRejectedValue(refusal(400, detail))
+    await fill()
+    submit()
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent(
+      /^Choose a different password\. Use a long, unique password with uppercase and lowercase letters/
     )
+    expect(alert).not.toHaveTextContent(detail)
   })
 
   it("explains a locked account", async () => {

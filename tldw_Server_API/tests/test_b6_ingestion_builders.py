@@ -172,7 +172,7 @@ def test_mediawiki_no_precache_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(Media_Wiki, "save_checkpoint", lambda p, pid: None)
     monkeypatch.setattr(Media_Wiki, "get_safe_checkpoint_path", lambda w, **k: tmp_path / f"{w}.json")
     monkeypatch.setattr(Media_Wiki, "ChromaDBManager", _FakeChromaManager)
-    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch", lambda **k: [[0.1, 0.2]] * len(k["texts"]))
+    monkeypatch.setattr(Media_Wiki, "create_embeddings_batch_blocking", lambda texts, *a, **k: [[0.1, 0.2]] * len(texts))
     monkeypatch.setattr(
         Media_Wiki,
         "_build_mediawiki_embedding_config",

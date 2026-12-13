@@ -20,6 +20,9 @@ describe('resolveUnifiedApiKeyStatus', () => {
   it('classifies active, revoked, and expired keys', () => {
     expect(resolveUnifiedApiKeyStatus('active', null)).toBe('active');
     expect(resolveUnifiedApiKeyStatus('revoked', null)).toBe('revoked');
+    expect(resolveUnifiedApiKeyStatus('active', null, '2025-01-01')).toBe('suspended');
+    expect(resolveUnifiedApiKeyStatus('rotated', null)).toBe('rotated');
+    expect(resolveUnifiedApiKeyStatus(null, null)).toBe('unknown');
     expect(resolveUnifiedApiKeyStatus('active', '2000-01-01T00:00:00Z')).toBe('expired');
   });
 });

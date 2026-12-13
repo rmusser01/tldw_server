@@ -30,6 +30,8 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 
 ## Index
 
+The proposed decision for single-user Docker credential persistence and rotation is [ADR-159](159-container-single-user-bootstrap-state.md).
+
 The proposed persona robustness recipe contract covers admission, trace identity and supervised results. [ADR-134](134-persona-recipe-admission-and-reporting.md)
 
 | ADR | Status | Decision |
@@ -41,7 +43,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-005](005-bandit-touched-scope-security-gate.md) | Superseded by ADR-006 | Run Bandit on touched Python/code scope before completion. |
 | [ADR-006](006-bandit-report-path-portability.md) | Accepted | Keep the Bandit touched-scope gate but require portable report output paths. |
 | [ADR-007](007-research-workspace-canonical-first-slice-shell.md) | Accepted | Use `ResearchWorkspace` as the canonical first-slice workspace shell while preserving specialized routes. |
-| [ADR-008](008-workspace-split-key-persistence-and-indexeddb-offload.md) | Accepted | Use split localStorage workspace persistence with optional IndexedDB offload for heavy payloads. |
+| [ADR-008](008-workspace-split-key-persistence-and-indexeddb-offload.md) | Superseded by ADR-145 | Use split localStorage workspace persistence with optional IndexedDB offload for heavy payloads. |
 | [ADR-009](009-quick-chat-docs-assistant-modes.md) | Accepted | Keep Quick Chat split into `Chat`, `Docs Q&A`, and `Browse Guides` modes. |
 | [ADR-010](010-sandbox-vz-runtime-ownership.md) | Accepted | Keep `vz_linux` as a repo-owned sandbox runtime path instead of requiring Apple `container`. |
 | [ADR-011](011-audio-api-semantics.md) | Accepted | Use centralized Audio API auth, model-first TTS routing, structured streaming errors, and non-streaming-only download links. |
@@ -170,12 +172,38 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-142](142-notes-workspace-ia-calm-writing-and-lifecycle-boundaries.md) | Accepted | Establish `/notes` 4-concept organization model (Collections with Manual + Smart Rules), calm zero-click editor with Right Inspector rail, Dark-Paper Studio with Light Print Preview toggle, `/notes?view=tasks` scope, Rich bridge parity, and Sync-aware Permanent Delete / Empty Trash. |
 | [ADR-143](143-media-library-ia-server-collections-and-multimodal-boundaries.md) | Accepted | Establish `/media` unified Inspector IA, server-backed Library Collections with `"Reading List"` rename and `/items` -> `/reading` redirect, removal of `/media` Notes toggle, PDF/EPUB Document Reader handoff, Range-capable media streaming + batch progress/filter contracts, and `/media?view=compare` consolidation. |
 | [ADR-144](144-flashcards-study-ecosystem-ia-srs-and-lifecycle-boundaries.md) | Accepted | Establish `/flashcards` 4-tab IA (`Study \| Library \| Create \| Transfer`), distraction-free Active Review Focus Mode, default `Scope: All` workspace deck visibility, atomic single-step review undo, Suspend/Bury & leech recovery, FSRS-6 telemetry & leech/fuzz parity, Study Packs/Source Review/Deck lifecycle homes, ADR-083 BYOK parity, and cross-route study ecosystem boundaries. |
+| [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) | Accepted | Establish `/research-workspace` calm 3-pane IA, ClaimsEngine verdict integrity & Strict/Fast workspace grounding mode, server-authoritative connected persistence with silent offline fallback (superseding ADR-008), Agent & Runtime submenu boundary, `default_self_hosted`/primary nav promotion gates, unified academic/Zotero discovery, and `/prototype-workspaces` retirement. |
 | [ADR-146](146-document-workspace-reader-ia-pdf-geometry-and-study-boundaries.md) | Accepted | Establish `/document-workspace` reader-first IA (`Explore \| Read \| Tools`), Zen Mode (`Z`) & auto-collapsed nav rail, `+ Open ▾` Generate placement, optional PDF highlight geometry (`rects_json` + native highlight export), canonical Study/Quiz boundary, and cross-DB read-only All Highlights bridge. |
 | [ADR-147](147-prompts-workspace-ia-canonical-library-sync-and-ecosystem-boundaries.md) | Accepted | Establish `/prompts` canonical `Prompts_DB` Personal Library sync with explicit Promote-to-Studio handoff, single unified composer collapsing Plain + Structured Builder (v1/v2) with integrated `PromptAssist`/`PromptDiff`, in-context Studio Settings drawer retiring `/settings/prompt-studio`, Gallery parity & mobile default, and durable boundaries across `/prompts`, `/settings/prompt`, `/chat`, `/skills`, `/characters`, and `/evaluations`. |
 | [ADR-148](148-reviewed-outbound-destinations-and-privacy-modes.md) | Proposed | Require reviewed outbound destination and asset declarations, and qualify deployment-wide strict modes against enabled network boundaries. |
-| [ADR-149](149-persona-video-packs-require-reviewed-raster-fallback.md) | Proposed | Require a reviewed raster and static fallback for each activated Persona video-pack revision. |
+| [ADR-149](149-persona-video-packs-require-reviewed-raster-fallback.md) | Accepted | Require a reviewed raster and static fallback for each activated Persona video-pack revision. |
 | [ADR-150](150-research-workspace-study-publication.md) | Proposed | Commit native Research Study records and their replay receipts in one authenticated Workspace transaction. |
 | [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md) | Accepted | Establish WebUI `/chat` as a 3-zone adaptive workbench (1 Left Nav Rail + 1 Right Workbench Slot), retire `Casual / Pro` on `/chat`, fold `/chat/agent` and `/chat-workspace` into `/chat`, preserve offline self-hosted header/sidebar, and standardize Sidebar `Needs Attention` + `⌘K` multi-session switching. |
+| [ADR-153](153-prompt-studio-reviewed-case-provenance.md) | Proposed | Save reviewed Studio cases with project-scoped version lineage and idempotent capture. |
+| [ADR-154](154-prompt-studio-held-out-bootstrap-scoring.md) | Proposed | Freeze bootstrap training and evaluation cases and recommend revisions from paired held-out results. |
+| [ADR-155](155-owner-scoped-scheduler-idempotency.md) | Proposed | Scope Scheduler admission by task owner and return the committed task ID for each SQL submission with an idempotency key. |
+| [ADR-156](156-chatbook-import-result-recovery.md) | Proposed | Retain private Chatbook import results and preserve the source when interrupted destination writes have an uncertain outcome. |
+| [ADR-157](157-audio-studio-section-editing-and-ready-mixes.md) | Proposed | Keep section audio state and Ready selections in Audio Studio, with browser mixdown and project export from pinned mixes or takes. |
+| [ADR-158](158-editable-personal-collections.md) | Accepted | Editable mixed personal collections and separately enrolled exchange. |
+| [ADR-160](160-owned-workspace-sync.md) | Accepted | Exchange an owner's named workspaces and preserve existing shared access. |
+| [ADR-161](161-research-studio-files.md) | Accepted | Verify and sync saved Studio files in owned workspaces. |
+| [ADR-162](162-studio-linked-presentations.md) | Accepted | Carry verified images and narration with their slides in saved Research Studio presentations. |
+| [ADR-163](163-editable-studio-presentations.md) | Accepted | Edit projects in the Research workspace while preserving the independent Slides original. |
+| [ADR-164](164-studio-presentation-history.md) | Accepted | Sync workspace presentation history and restore earlier versions on the same card. |
+| [ADR-165](165-studio-artifact-history.md) | Accepted | Retain and restore saved Studio outputs and original files in the same workspace. |
+| [ADR-166](166-studio-text-history.md) | Accepted | Include saved Studio mind maps, timelines and data tables in version history. |
+| [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
+| [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
+| [ADR-308](308-frontend-config-service-below-api-client.md) | Proposed | Keep the frontend connection-config lifecycle in one narrow `TldwConfigService` below `TldwApiClient`, and require shared-bundle modules to reach connection config through it rather than a static import of the client (enforced as an import boundary). |
+| [ADR-309](309-browser-tts-selection-ownership.md) | Accepted | Save browser TTS defaults and history atomically per authenticated account and server, separate from Playground choices and server presets. |
+| [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Utils/search_registry.py` (re-exported via `Web_Scraping/search/registry.py`) as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
+| [ADR-312](312-converge-native-notes-chat-sync-histories.md) | Accepted | Reconcile the deployed SQLite and PostgreSQL Notes and Chat histories and preserve native access controls. |
+| [ADR-313](313-permanent-notes-purge-barriers.md) | Proposed | Preserve a permanent Notes identity barrier across replica restores. |
+| [ADR-314](314-personal-chat-first-link.md) | Accepted | Explicit first link for retained personal Chat history. |
+| [ADR-315](315-personal-chat-message-attachments.md) | Accepted | Original attachments on personal Chat messages. |
+| [ADR-316](316-managed-library-originals.md) | Proposed | Native Library original exchange. |
+| [ADR-317](317-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
+| [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

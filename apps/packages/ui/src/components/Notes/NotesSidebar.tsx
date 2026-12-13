@@ -2,7 +2,6 @@ import React from 'react'
 import type { InputRef } from 'antd'
 import { Input, Pagination, Typography, Select, Button, Tooltip, Popover, Spin } from 'antd'
 import {
-  Network as NetworkIcon,
   Plus as PlusIcon,
   Search as SearchIcon,
   X as CloseIcon,
@@ -15,6 +14,8 @@ import NotesListPanel from '@/components/Notes/NotesListPanel'
 import CollapsibleSection from '@/components/Notes/CollapsibleSection'
 import NotesCollectionControls from '@/components/Notes/NotesCollectionControls'
 import NotesTagFilterSelect from '@/components/Notes/NotesTagFilterSelect'
+import NotesTagLimitNotice from '@/components/Notes/NotesTagLimitNotice'
+import NotesViewControls, { buildNotesViewOptions } from '@/components/Notes/NotesViewControls'
 import type { NotesTagMatch } from '@/components/Notes/hooks/useNotesListManagement'
 import NotesListErrorMessage from '@/components/Notes/NotesListErrorMessage'
 import NotesSectionHelpButton from '@/components/Notes/NotesSectionHelpButton'
@@ -37,6 +38,8 @@ import {
   useNotesOffCanvasList,
 } from './hooks/useNotesOffCanvasList'
 import { focusActiveNotesListRow } from './notes-list-keyboard'
+import { CAPTURED_NOTE_KEYWORD } from '@/services/note-capture'
+import { NOTES_MAX_FILTER_TOKENS, limitNotesFilterTokens } from '@/services/notes-filter-tokens'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -218,23 +221,6 @@ export interface NotesSidebarProps {
 // Component
 // ---------------------------------------------------------------------------
 
-type DescribedButtonProps = React.ComponentProps<typeof Button> & {
-  /** Always describes the button; antd's Tooltip sets aria-describedby only while open. */
-  descriptionId: string
-}
-
-/** A Tooltip child that keeps its own description when the tooltip is closed (NL-12 review). */
-const DescribedButton = React.forwardRef<HTMLButtonElement, DescribedButtonProps>(
-  ({ descriptionId, 'aria-describedby': tooltipId, ...props }, ref) => (
-    <Button
-      ref={ref}
-      {...props}
-      aria-describedby={[descriptionId, tooltipId].filter(Boolean).join(' ')}
-    />
-  )
-)
-DescribedButton.displayName = 'DescribedButton'
-
 const NotesSidebar: React.FC<NotesSidebarProps> = ({
   undoBanner,
   // Layout
@@ -407,6 +393,14 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
     keywordTokens.length +
     (selectedNotebookId != null ? 1 : 0) +
     (queryInput.trim() ? 1 : 0)
+  // The search takes at most 20 tags, counting Inbox and the saved filter (W7-4).
+  const tagLimit = limitNotesFilterTokens({
+    required: [
+      ...(listViewMode === 'inbox' ? [CAPTURED_NOTE_KEYWORD] : []),
+      ...(selectedNotebook?.keywords ?? [])
+    ],
+    picked: keywordTokens
+  })
   // With no rows yet, "0 total" would be wrong while the first page loads (NL-16).
   // A refetch of a loaded empty list keeps its count.
   const isLoadingFirstRows = isFetching && filteredCount === 0 && (isPlaceholderData || !listLoaded)
@@ -438,9 +432,8 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
           total
         })
 
-  const inboxDescription = t('option:notesSearch.viewModeInboxDescription', {
-    defaultValue: 'Notes saved from browser capture.'
-  })
+  const currentViewLabel =
+    buildNotesViewOptions(t).find((option) => option.value === listViewMode)?.label ?? ''
   const switchViewMode = React.useCallback(
     (mode: NotesListViewMode) => {
       setListViewMode(mode)
@@ -523,7 +516,11 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 >
                   {listMode === 'trash'
                     ? t('option:notesSearch.trashHeaderLabel', { defaultValue: 'Trash' })
-                    : t('option:notesSearch.headerLabel', { defaultValue: 'Notes' })}
+                    : t('option:notesSearch.headerLabelWithView', {
+                        // The header names the view (NL-12).
+                        defaultValue: 'Notes · {{view}}',
+                        view: currentViewLabel
+                      })}
                 </div>
                 <span
                   className="ml-2 text-xs uppercase tracking-[0.16em] text-text-muted"
@@ -684,126 +681,16 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                     })}
                   </MetaText>
                 )}
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listMode === 'active' ? 'primary' : 'default'}
-                    aria-pressed={listMode === 'active'}
-                    onClick={() => {
-                      void switchListMode('active')
-                    }}
-                    data-testid="notes-mode-active"
-                  >
-                    {t('option:notesSearch.modeActive', {
-                      defaultValue: 'Notes'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listMode === 'trash' ? 'primary' : 'default'}
-                    aria-pressed={listMode === 'trash'}
-                    onClick={() => {
-                      void switchListMode('trash')
-                    }}
-                    data-testid="notes-mode-trash"
-                  >
-                    {t('option:notesSearch.modeTrash', {
-                      defaultValue: 'Trash'
-                    })}
-                  </Button>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'list' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'list'}
-                    onClick={() => switchViewMode('list')}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-list"
-                  >
-                    {t('option:notesSearch.viewModeList', {
-                      defaultValue: 'List'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'timeline' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'timeline'}
-                    onClick={() => switchViewMode('timeline')}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-timeline"
-                  >
-                    {t('option:notesSearch.viewModeTimeline', {
-                      defaultValue: 'Timeline'
-                    })}
-                  </Button>
-                  {/* The description is the button's own, not just a hover tooltip (NL-12 review). */}
-                  <span id="notes-view-mode-inbox-description" className="sr-only">
-                    {inboxDescription}
-                  </span>
-                  <Tooltip title={inboxDescription} trigger={['hover', 'focus']}>
-                    <DescribedButton
-                      size="small"
-                      className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                      type={listViewMode === 'inbox' ? 'primary' : 'default'}
-                      aria-pressed={listViewMode === 'inbox'}
-                      descriptionId="notes-view-mode-inbox-description"
-                      onClick={() => switchViewMode('inbox')}
-                      disabled={listMode !== 'active'}
-                      data-testid="notes-view-mode-inbox"
-                    >
-                      {t('option:notesSearch.viewModeInbox', {
-                        defaultValue: 'Inbox'
-                      })}
-                    </DescribedButton>
-                  </Tooltip>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'moodboard' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'moodboard'}
-                    onClick={() => {
-                      switchViewMode('moodboard')
-                    }}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-moodboard"
-                  >
-                    {t('option:notesSearch.viewModeMoodboard', {
-                      defaultValue: 'Collection'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'graph' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'graph'}
-                    onClick={() => switchViewMode('graph')}
-                    disabled={listMode !== 'active'}
-                    icon={<NetworkIcon size={14} aria-hidden="true" />}
-                    data-testid="notes-view-mode-graph"
-                  >
-                    {t('option:notesSearch.viewModeGraph', {
-                      defaultValue: 'Graph'
-                    })}
-                  </Button>
-                  <Button
-                    size="small"
-                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
-                    type={listViewMode === 'tasks' ? 'primary' : 'default'}
-                    aria-pressed={listViewMode === 'tasks'}
-                    onClick={() => switchViewMode('tasks')}
-                    disabled={listMode !== 'active'}
-                    data-testid="notes-view-mode-tasks"
-                  >
-                    {t('option:notesSearch.viewModeTasks', {
-                      defaultValue: 'Tasks'
-                    })}
-                  </Button>
-                </div>
+                {/* Notes or Trash, then the view: two choices, kept apart (NL-12). */}
+                <NotesViewControls
+                  listMode={listMode}
+                  listViewMode={listViewMode}
+                  isMobileViewport={isMobileViewport}
+                  onListModeChange={(mode) => {
+                    void switchListMode(mode)
+                  }}
+                  onViewModeChange={switchViewMode}
+                />
                 <CollapsibleSection
                   headingLevel={3}
                   title={t('option:notesSearch.organizeSectionTitle', {
@@ -927,6 +814,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                               'Save the picked tags as a saved filter. A saved filter shows notes that have all of its tags.'
                           })}
                     </Typography.Text>
+                    {selectedNotebook?.droppedKeywords?.length ? (
+                      // An older filter trimmed to the search's 20 tags on load (W7-4).
+                      <Typography.Text
+                        type="secondary"
+                        className="block text-[11px] text-text-muted"
+                        data-testid="notes-notebook-trimmed-notice"
+                      >
+                        {t('option:notesSearch.notebookTrimmedNotice', {
+                          defaultValue:
+                            'This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}. Left out: {{tags}}.',
+                          total: selectedNotebook.keywords.length + selectedNotebook.droppedKeywords.length,
+                          max: NOTES_MAX_FILTER_TOKENS,
+                          tags: selectedNotebook.droppedKeywords.join(', ')
+                        })}
+                      </Typography.Text>
+                    ) : null}
                   </div>
                 )}
                 </CollapsibleSection>
@@ -969,18 +872,22 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                         </Button>
                       </Popover>
                     </div>
-                    <NotesTagFilterSelect
-                      value={keywordTokens}
-                      options={keywordOptions}
-                      renderOptionLabel={(keyword) =>
-                        renderKeywordLabelWithFrequency(keyword, {
-                          includeCount: true,
-                          testIdPrefix: 'notes-keyword-filter-option-label'
-                        })
-                      }
-                      onSearch={handleKeywordFilterSearch}
-                      onChange={handleKeywordFilterChange}
-                    />
+                    <div>
+                      <NotesTagFilterSelect
+                        value={keywordTokens}
+                        options={keywordOptions}
+                        renderOptionLabel={(keyword) =>
+                          renderKeywordLabelWithFrequency(keyword, {
+                            includeCount: true,
+                            testIdPrefix: 'notes-keyword-filter-option-label'
+                          })
+                        }
+                        onSearch={handleKeywordFilterSearch}
+                        onChange={handleKeywordFilterChange}
+                        maxCount={keywordTokens.length + tagLimit.room}
+                      />
+                      <NotesTagLimitNotice limit={tagLimit} />
+                    </div>
                     {tagMatchApplies && onTagMatchChange ? (
                       <div
                         role="group"

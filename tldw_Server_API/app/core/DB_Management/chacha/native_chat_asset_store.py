@@ -327,7 +327,7 @@ class NativeChatAssetStore:
             raise ValueError('stale_candidate')
         if conn.execute("SELECT 1 FROM native_chat_quota_intents WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'release'", (owner.client_id, candidate_id)).fetchone():
             raise ValueError('candidate_release_started')
-        stamp = self._db._get_current_utc_timestamp_iso()
+        stamp = self._db.ctx.utc_now_iso()
         conn.execute(
             "INSERT INTO native_chat_quota_intents (client_id,candidate_id,intent_kind,owner_key,size_bytes,state,created_at,updated_at,quota_owner_json) "
             "VALUES (?,?,'reserve',?,?,'pending',?,?,?) ON CONFLICT (client_id,candidate_id,intent_kind) DO NOTHING",
@@ -397,7 +397,7 @@ class NativeChatAssetStore:
         size = self.record_quota_reservation_intent(owner, kind, operation_id, request_digest, candidate_id, generation, quota_owner, conn=conn)
         if reservation is None or reservation.candidate_key != candidate_id or reservation.owner != quota_owner or reservation.size_bytes != size or reservation.state != 'active':
             raise ValueError('quota_reservation_unconfirmed')
-        conn.execute("UPDATE native_chat_quota_intents SET state = 'confirmed', updated_at = ? WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'reserve'", (self._db._get_current_utc_timestamp_iso(), owner.client_id, candidate_id))
+        conn.execute("UPDATE native_chat_quota_intents SET state = 'confirmed', updated_at = ? WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'reserve'", (self._db.ctx.utc_now_iso(), owner.client_id, candidate_id))
 
     def read_quota_release_intent(
         self, owner: Any, kind: str, operation_id: str, request_digest: str, candidate_id: str, *, conn: Any,
@@ -426,7 +426,7 @@ class NativeChatAssetStore:
         quota_owner, size, generation = self.read_quota_release_intent(owner, kind, operation_id, request_digest, candidate_id, conn=conn)
         if reservation is None or reservation.candidate_key != candidate_id or reservation.owner != quota_owner or reservation.size_bytes != size or reservation.state != 'released':
             raise NativeQuotaReleasePendingError('quota_release_unconfirmed')
-        conn.execute("UPDATE native_chat_quota_intents SET state = 'confirmed', updated_at = ? WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'release'", (self._db._get_current_utc_timestamp_iso(), owner.client_id, candidate_id))
+        conn.execute("UPDATE native_chat_quota_intents SET state = 'confirmed', updated_at = ? WHERE client_id = ? AND candidate_id = ? AND intent_kind = 'release'", (self._db.ctx.utc_now_iso(), owner.client_id, candidate_id))
         return generation
 
     def record_release_after_removal(
@@ -456,7 +456,7 @@ class NativeChatAssetStore:
             return
         if reserve["owner_key"] != owner.owner_key or reserve["size_bytes"] != row["expected_size_bytes"]:
             raise ValueError("quota_intent_mismatch")
-        stamp = self._db._get_current_utc_timestamp_iso()
+        stamp = self._db.ctx.utc_now_iso()
         conn.execute(
             "INSERT INTO native_chat_quota_intents "
             "(client_id,candidate_id,intent_kind,owner_key,size_bytes,state,created_at,updated_at,quota_owner_json) "
@@ -571,7 +571,7 @@ class NativeChatAssetStore:
             return dict(claims[0])
         if claims:
             raise ValueError("candidate_claim_conflict")
-        claim_id, asset_id = self._db._generate_uuid(), self._db._generate_uuid()
+        claim_id, asset_id = self._db.ctx.new_uuid(), self._db.ctx.new_uuid()
         stamp = now.isoformat()
         conn.execute(
             "INSERT INTO native_chat_asset_claims "
@@ -895,7 +895,7 @@ class NativeChatAssetStore:
         if not source_refs:
             return {}
 
-        ts_now = self._db._get_current_utc_timestamp_iso()
+        ts_now = self._db.ctx.utc_now_iso()
         claim_id_map: dict[str, str] = {}
         ref_id_map: dict[str, str] = {}
 
@@ -917,8 +917,8 @@ class NativeChatAssetStore:
                     src_cand = self._candidate_row(owner.client_id, str(src_candidate_id), conn=conn)
                     if src_cand is None:
                         raise ValueError("native_asset_claim_conflict")
-                    new_candidate_id = self._db._generate_uuid()
-                    new_ns_id = self._db._generate_uuid().replace("-", "").lower()
+                    new_candidate_id = self._db.ctx.new_uuid()
+                    new_ns_id = self._db.ctx.new_uuid().replace("-", "").lower()
                     new_upload_id = f"fork-upload:{new_candidate_id}"
                     new_storage_key = namespace_storage_key(new_ns_id, "sha256:" + str(src_cand["expected_hash"]))
                     conn.execute(
@@ -982,7 +982,7 @@ class NativeChatAssetStore:
                             ),
                         )
 
-                new_claim_id = self._db._generate_uuid()
+                new_claim_id = self._db.ctx.new_uuid()
                 conn.execute(
                     "INSERT INTO native_chat_asset_claims "
                     "(client_id, claim_id, owner_key, conversation_id, candidate_id, asset_id, "
@@ -1007,7 +1007,7 @@ class NativeChatAssetStore:
                 )
                 claim_id_map[src_claim_id] = new_claim_id
 
-            new_ref_id = self._db._generate_uuid()
+            new_ref_id = self._db.ctx.new_uuid()
             ref_id_map[str(sref["reference_id"])] = new_ref_id
             ref_role = sref["role"] or "document_context"
             conn.execute(
@@ -1065,7 +1065,7 @@ class NativeChatAssetStore:
                 raise ValueError("stale_native_asset_context")
             result = current
             if target.context_enabled:
-                stamp = self._db._get_current_utc_timestamp_iso()
+                stamp = self._db.ctx.utc_now_iso()
                 changed = conn.execute(
                     "UPDATE native_chat_asset_references SET context_enabled = ?,revision = revision + 1,updated_at = ? "
                     "WHERE client_id = ? AND conversation_id = ? AND reference_id = ? AND revision = ? AND context_enabled = ?",
@@ -1086,7 +1086,7 @@ class NativeChatAssetStore:
                     (owner.client_id, conversation_id),
                 ).fetchone()["native_bundle_json"]
                 bundle = json.loads(original)
-                bundle["asset_manifest_revision"] = self._db._generate_uuid()
+                bundle["asset_manifest_revision"] = self._db.ctx.new_uuid()
                 changed = conn.execute(
                     "UPDATE conversations SET native_bundle_json = ? WHERE client_id = ? AND id = ? "
                     "AND native_bundle_json = ? AND deleted = ?",
@@ -1213,6 +1213,6 @@ class NativeChatAssetStore:
         updated = conn.execute(
             "UPDATE native_chat_asset_candidates SET state = 'discarded', updated_at = ? "
             "WHERE client_id = ? AND candidate_id = ? AND state = 'reclaiming' AND attempt_generation = ?",
-            (self._db._get_current_utc_timestamp_iso(), owner.client_id, candidate_id, generation),
+            (self._db.ctx.utc_now_iso(), owner.client_id, candidate_id, generation),
         )
         return updated.rowcount == 1

@@ -12,7 +12,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
-from tldw_Server_API.app.core.Evaluations.synthetic_eval_schemas import (
+from tldw_Server_API.app.core.DB_Management.synthetic_eval_schemas import (
     SyntheticEvalDraftSampleCreate,
     SyntheticEvalProvenance,
     SyntheticEvalReviewActionType,

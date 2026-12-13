@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from 'react';
+import { useCallback, useEffect, useRef, useState, Suspense } from 'react';
 import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -175,6 +175,14 @@ const parseEnforcementMode = (value: unknown): BudgetEnforcementMode | null | un
 const parseBudgetSettings = (value: unknown): BudgetSettings => {
   if (!isRecord(value)) return {};
 
+  const providers = isRecord(value.provider_budgets)
+    ? Object.fromEntries(Object.entries(value.provider_budgets).flatMap(([name, caps]) =>
+      isRecord(caps) ? [[name, {
+        month_usd: typeof caps.month_usd === 'number' ? caps.month_usd : null,
+        day_usd: typeof caps.day_usd === 'number' ? caps.day_usd : null,
+      }]] : []
+    ))
+    : undefined;
   return {
     budget_day_usd: typeof value.budget_day_usd === 'number' || value.budget_day_usd === null
       ? value.budget_day_usd
@@ -188,6 +196,7 @@ const parseBudgetSettings = (value: unknown): BudgetSettings => {
     budget_month_tokens: typeof value.budget_month_tokens === 'number' || value.budget_month_tokens === null
       ? value.budget_month_tokens
       : undefined,
+    provider_budgets: providers,
     alert_thresholds: parseAlertThresholds(value.alert_thresholds),
     enforcement_mode: parseEnforcementMode(value.enforcement_mode),
   };
@@ -678,106 +687,107 @@ const renderBudgetCaps = (item: OrgBudgetItem) => {
   );
 };
 
+const defaultPagination = { page: 1, pageSize: 20 };
+
 function BudgetsPageContent() {
+  const orgId = useOrgContext().selectedOrg?.id;
+  const [{ page: rawPage, pageSize: rawPageSize }, setPaginationValues] = useUrlMultiState(defaultPagination);
+  const [pageOwner, setPageOwner] = useState({ orgId, resetting: false });
+  if (pageOwner.orgId !== orgId) {
+    setPageOwner({ orgId, resetting: rawPage !== 1 });
+  } else if (pageOwner.resetting && rawPage === 1) {
+    setPageOwner({ orgId, resetting: false });
+  }
+  useEffect(() => {
+    if (pageOwner.resetting) setPaginationValues({ page: 1 });
+  }, [pageOwner.resetting, setPaginationValues]);
+
+  const page = !pageOwner.resetting && Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  const pageSize = Number.isFinite(rawPageSize) && rawPageSize > 0 ? rawPageSize : defaultPagination.pageSize;
+  const [notificationSummary, setNotificationSummary] = useState<NotificationChannelSummary | null>(null);
+  useEffect(() => {
+    let current = true;
+    api.getNotificationSettings().then(data => {
+      if (current) setNotificationSummary(normalizeNotificationSummary(data));
+    }).catch(() => {
+      if (current) setNotificationSummary(null);
+    });
+    return () => { current = false; };
+  }, []);
+
+  return (
+    <PermissionGuard variant="route" requireAuth role="admin">
+      <ResponsiveLayout>
+        <BudgetEditor
+          key={`${orgId ?? 'all'}-${page}-${pageSize}`}
+          orgId={orgId}
+          page={page}
+          pageSize={pageSize}
+          setPaginationValues={setPaginationValues}
+          notificationSummary={notificationSummary}
+        />
+      </ResponsiveLayout>
+    </PermissionGuard>
+  );
+}
+
+function BudgetEditor({ orgId, page, pageSize, setPaginationValues, notificationSummary }: {
+  orgId?: number;
+  page: number;
+  pageSize: number;
+  setPaginationValues: (values: Partial<typeof defaultPagination>) => void;
+  notificationSummary: NotificationChannelSummary | null;
+}) {
   const promptPrivilegedAction = usePrivilegedActionDialog();
   const { success, error: showError } = useToast();
-  const { selectedOrg } = useOrgContext();
-  const defaultPage = 1;
-  const defaultPageSize = 20;
-  const [{ page: rawPage, pageSize: rawPageSize }, setPaginationValues] = useUrlMultiState({
-    page: defaultPage,
-    pageSize: defaultPageSize,
-  });
-  const setPaginationValuesRef = useRef(setPaginationValues);
-  useEffect(() => {
-    setPaginationValuesRef.current = setPaginationValues;
-  }, [setPaginationValues]);
-  const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : defaultPage;
-  const pageSize = Number.isFinite(rawPageSize) && rawPageSize > 0 ? rawPageSize : defaultPageSize;
-  const setPage = useCallback((nextPage: number) => {
-    setPaginationValues({ page: nextPage });
-  }, [setPaginationValues]);
   const [budgets, setBudgets] = useState<OrgBudgetItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [notificationSummary, setNotificationSummary] = useState<NotificationChannelSummary | null>(null);
   const [editingBudget, setEditingBudget] = useState<OrgBudgetItem | null>(null);
   const [editForm, setEditForm] = useState<BudgetEditFormState | null>(null);
   const [editErrors, setEditErrors] = useState<BudgetEditErrorsState>({ caps: {}, thresholds: {} });
   const [savingBudget, setSavingBudget] = useState(false);
   const [providerBudgets, setProviderBudgets] = useState<Record<string, ProviderBudgetDraft>>({});
+  const [providerError, setProviderError] = useState('');
   const [newProviderName, setNewProviderName] = useState('');
   const [showAddProviderInput, setShowAddProviderInput] = useState(false);
 
-  const budgetParams = useMemo(() => {
-    const params: Record<string, string> = {
-      page: String(page),
-      limit: String(pageSize),
-    };
-    if (selectedOrg) {
-      params.org_id = String(selectedOrg.id);
-    }
-    return params;
-  }, [page, pageSize, selectedOrg]);
-
+  const listRequest = useRef<AbortController | null>(null);
   const loadBudgets = useCallback(async () => {
+    listRequest.current?.abort();
+    const controller = new AbortController();
+    listRequest.current = controller;
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-      const [budgetsResult, notificationsResult] = await Promise.allSettled([
-        api.getBudgets(budgetParams),
-        api.getNotificationSettings(),
-      ]);
-
-      if (budgetsResult.status === 'fulfilled') {
-        const data = budgetsResult.value;
-        if (isRecord(data)) {
-          const items = parseOrgBudgetItems(data.items);
-          setBudgets(items);
-          const totalValue = typeof data.total === 'number' ? data.total : items.length;
-          setTotal(totalValue);
-        } else {
-          setBudgets([]);
-          setTotal(0);
-        }
-      } else {
-        const message = budgetsResult.reason instanceof Error && budgetsResult.reason.message
-          ? budgetsResult.reason.message
-          : 'Failed to load budgets';
-        setError(message);
-        setBudgets([]);
-        setTotal(0);
-      }
-
-      if (notificationsResult.status === 'fulfilled') {
-        setNotificationSummary(normalizeNotificationSummary(notificationsResult.value));
-      } else {
-        setNotificationSummary(null);
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error && err.message ? err.message : 'Failed to load budgets';
-      setError(message);
+      const params: Record<string, string> = { page: String(page), limit: String(pageSize) };
+      if (orgId != null) params.org_id = String(orgId);
+      const data = await api.getBudgets(params, controller.signal);
+      if (controller.signal.aborted) return;
+      const items = isRecord(data) ? parseOrgBudgetItems(data.items) : [];
+      setBudgets(items);
+      setTotal(isRecord(data) && typeof data.total === 'number' ? data.total : items.length);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setError(err instanceof Error && err.message ? err.message : 'Failed to load budgets');
       setBudgets([]);
       setTotal(0);
-      setNotificationSummary(null);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }, [budgetParams]);
+  }, [orgId, page, pageSize]);
 
   useEffect(() => {
     void loadBudgets();
+    return () => listRequest.current?.abort();
   }, [loadBudgets]);
-
-  useEffect(() => {
-    setPaginationValuesRef.current({ page: defaultPage });
-  }, [selectedOrg, defaultPage]);
 
   const totalItems = total || budgets.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
 
   const openEditDialog = (item: OrgBudgetItem) => {
+    setProviderError('');
     setEditingBudget(item);
     setEditForm(buildBudgetEditFormState(item.budgets || {}));
     setEditErrors({ caps: {}, thresholds: {} });
@@ -859,12 +869,31 @@ function BudgetsPageContent() {
 
   const saveBudgetEdits = async () => {
     if (!editingBudget || !editForm) return;
+    setProviderError('');
     const validation = validateBudgetEditForm(editForm);
     if (!validation.valid) {
       setEditErrors(validation.errors);
       return;
     }
 
+    const providerChanges: Record<string, ProviderBudget | null> = {};
+    const existingProviders = editingBudget.budgets.provider_budgets ?? {};
+    for (const provider of Object.keys(existingProviders)) {
+      if (!Object.hasOwn(providerBudgets, provider)) providerChanges[provider] = null;
+    }
+    for (const [provider, draft] of Object.entries(providerBudgets)) {
+      const cap = (value: string) => value.trim() ? Number(value) : null;
+      const month = cap(draft.month_usd);
+      const day = cap(draft.day_usd);
+      if ([month, day].some(value => value !== null && (!Number.isFinite(value) || value < 0))) {
+        setProviderError(`${provider} caps must be non-negative numbers.`);
+        return;
+      }
+      const existing = existingProviders[provider];
+      if (month !== (existing?.month_usd ?? null) || day !== (existing?.day_usd ?? null)) {
+        providerChanges[provider] = month === null && day === null ? null : { month_usd: month, day_usd: day };
+      }
+    }
     const hardModeChanges = summarizeHardModeChanges(editingBudget.budgets || {}, editForm);
     if (hardModeChanges.length > 0) {
       const result = await promptPrivilegedAction({
@@ -873,44 +902,29 @@ function BudgetsPageContent() {
         confirmText: 'Enable hard enforcement',
         requirePassword: false,
       });
-      if (!result) return;
+      if (!result || listRequest.current?.signal.aborted) return;
     }
 
     try {
       setSavingBudget(true);
       const budgetsPayload = buildBudgetUpdatePayload(editForm);
-      // Include provider budgets in the payload
-      const providerBudgetsPayload: Record<string, ProviderBudget | null> = {};
-      for (const [provider, draft] of Object.entries(providerBudgets)) {
-        const monthValue = draft.month_usd.trim();
-        const dayValue = draft.day_usd.trim();
-        const monthRaw = monthValue ? Number(monthValue) : null;
-        const dayRaw = dayValue ? Number(dayValue) : null;
-        const monthUsd = monthRaw != null && Number.isFinite(monthRaw) ? monthRaw : null;
-        const dayUsd = dayRaw != null && Number.isFinite(dayRaw) ? dayRaw : null;
-        if (monthUsd === null && dayUsd === null) {
-          providerBudgetsPayload[provider] = null; // Remove provider
-        } else {
-          providerBudgetsPayload[provider] = { month_usd: monthUsd, day_usd: dayUsd };
-        }
-      }
-      if (Object.keys(providerBudgetsPayload).length > 0) {
-        budgetsPayload.provider_budgets = providerBudgetsPayload;
-      }
+      if (Object.keys(providerChanges).length) budgetsPayload.provider_budgets = providerChanges;
       await api.updateBudget(String(editingBudget.org_id), {
         budgets: budgetsPayload,
       });
+      if (listRequest.current?.signal.aborted) return;
       success('Budget updated', `Budget settings saved for ${editingBudget.org_name}.`);
       closeEditDialog();
       await loadBudgets();
     } catch (err: unknown) {
+      if (listRequest.current?.signal.aborted) return;
       const message = err instanceof Error && err.message
         ? err.message
         : 'Failed to update budget settings.';
       showError('Budget update failed', message);
       setError(message);
     } finally {
-      setSavingBudget(false);
+      if (!listRequest.current?.signal.aborted) setSavingBudget(false);
     }
   };
 
@@ -926,8 +940,6 @@ function BudgetsPageContent() {
   };
 
   return (
-    <PermissionGuard variant="route" requireAuth role="admin">
-      <ResponsiveLayout>
         <div className="p-4 lg:p-8">
           <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -1065,9 +1077,9 @@ function BudgetsPageContent() {
                     totalPages={totalPages}
                     totalItems={totalItems}
                     pageSize={pageSize}
-                    onPageChange={setPage}
+                    onPageChange={(nextPage) => setPaginationValues({ page: nextPage })}
                     onPageSizeChange={(size) => {
-                      setPaginationValues({ pageSize: size, page: defaultPage });
+                      setPaginationValues({ pageSize: size, page: 1 });
                     }}
                   />
                 </>
@@ -1161,6 +1173,7 @@ function BudgetsPageContent() {
                   </div>
 
                   {/* Provider Budgets */}
+                  {providerError && <p role="alert" className="text-sm text-destructive">{providerError}</p>}
                   <div>
                     <div className="flex items-center justify-between mb-3">
                       <h3 className="text-sm font-medium">Per-Provider Budgets</h3>
@@ -1354,8 +1367,6 @@ function BudgetsPageContent() {
             </DialogContent>
           </Dialog>
         </div>
-      </ResponsiveLayout>
-    </PermissionGuard>
   );
 }
 

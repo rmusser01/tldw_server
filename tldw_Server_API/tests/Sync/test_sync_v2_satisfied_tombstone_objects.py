@@ -772,7 +772,7 @@ def test_a_workspace_chat_is_a_push_conflict_that_blocks_nothing(
 # ---------------------------------------------------------------------------
 
 
-def test_deleting_a_note_sync_never_saw_publishes_an_id_only_tombstone(
+def test_deleting_a_retained_note_captures_its_source_before_the_based_tombstone(
     notes_client: TestClient, sync_service: SyncV2Service, chacha_db: CharactersRAGDB, third_device: str
 ) -> None:
     """The note route tombstones through the log. A note with no Sync state used to fail it with 503."""
@@ -783,11 +783,17 @@ def test_deleting_a_note_sync_never_saw_publishes_an_id_only_tombstone(
 
     assert deleted.status_code == 204, deleted.text
     assert _is_deleted(chacha_db, "notes.note", "legacy-note")
-    assert _log(sync_service) == [("notes.note", "tombstone", "legacy-note", "applied")]
-    tombstone = _pull(sync_service, third_device)[0]
-    assert (tombstone.device_id, tombstone.base_server_cursor, tombstone.object_revision) == (
-        SERVER_ORIGIN_DEVICE_ID, None, 1,
+    assert _log(sync_service) == [
+        ("notes.note", "upsert", "legacy-note", "applied"),
+        ("notes.note", "tombstone", "legacy-note", "applied"),
+    ]
+    snapshot, tombstone = _pull(sync_service, third_device)
+    assert snapshot.device_id == tombstone.device_id == SERVER_ORIGIN_DEVICE_ID
+    assert snapshot.object_revision == version and snapshot.base_server_cursor is None
+    assert (tombstone.base_server_cursor, tombstone.base_object_revision, tombstone.base_object_hash) == (
+        snapshot.server_cursor, version, snapshot.payload_hash,
     )
+    assert tombstone.object_revision == version + 1
     assert set(tombstone.payload) == {"deleted_at", "reason"}
     assert _state(sync_service, "notes.note", "legacy-note").deleted is True
     assert _blocker(sync_service) is None

@@ -710,6 +710,64 @@ async def test_cleanup_skips_generated_files_referenced_by_published_script_mani
     assert (outputs_dir / "vn_assets/fixture.png").exists()
 
 
+@pytest.mark.parametrize("reference", ["background", "depth", "sprite", "none"])
+def test_cleanup_checks_live_scene_state_for_the_pack_owner(
+    reference: str,
+    client: TestClient,
+    chacha_db: CharactersRAGDB,
+    character_id: int,
+    asset_with_generated_file: SimpleNamespace,
+    fake_generated_files_repo: FakeGeneratedFilesRepo,
+    outputs_dir: Path,
+) -> None:
+    asset = asset_with_generated_file
+    VNAssetPackService(chacha_db, owner_user_id=USER_ID).review_item(
+        asset.item_id, VNAssetReviewRequest(review_status="hidden"),
+    )
+    play = VNPlayRepository.initialized(chacha_db)
+    session_fields = {
+        "mode": "freeform",
+        "title": "Live scene",
+        "primary_character_id": character_id,
+        "vn_asset_pack_id": asset.pack_id,
+    }
+    other = play.create_session(owner_user_id=USER_ID + 1, **session_fields)
+    play.set_scene_state(
+        session_id=other["id"], owner_user_id=USER_ID + 1,
+        current_background_item_id=asset.item_id,
+    )
+    session = play.create_session(owner_user_id=USER_ID, **session_fields)
+    play.set_scene_state(
+        session_id=session["id"], owner_user_id=USER_ID,
+        current_background_item_id=asset.item_id if reference == "background" else None,
+        current_depth_item_id=asset.item_id if reference == "depth" else None,
+        active_sprite_items=[{"item_id": asset.item_id}] if reference == "sprite" else [],
+    )
+    expected_blockers = [] if reference == "none" else [{
+        "item_id": asset.item_id,
+        "file_id": asset.file_id,
+        "blockers": [{
+            "code": "vn_play_scene_state",
+            "message": f"File is referenced by VN play scene_state {session['id']}.",
+        }],
+    }]
+    url = f"/api/v1/vn/vn-assets/packs/{asset.pack_id}/cleanup"
+    preview = client.post(url, json={"dry_run": True, "statuses": ["hidden"]})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["cleanup_blocked"] == expected_blockers
+    assert preview.json()["files_would_delete"] == (1 if reference == "none" else 0)
+    assert (outputs_dir / "vn_assets/fixture.png").is_file()
+
+    cleanup = client.post(url, json={
+        "dry_run": False, "statuses": ["hidden"], "idempotency_key": "scene-state-cleanup",
+    })
+    assert cleanup.status_code == 200, cleanup.text
+    assert cleanup.json()["cleanup_blocked"] == expected_blockers
+    assert cleanup.json()["files_deleted"] == (1 if reference == "none" else 0)
+    assert fake_generated_files_repo.hard_deleted_ids == ([asset.file_id] if reference == "none" else [])
+    assert (outputs_dir / "vn_assets/fixture.png").is_file() == (reference != "none")
+
+
 def test_cleanup_endpoint_dry_run(
     client: TestClient,
     chacha_db: CharactersRAGDB,

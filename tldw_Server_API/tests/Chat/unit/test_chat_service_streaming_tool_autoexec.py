@@ -11,6 +11,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Chat.tool_auto_exec as _tool_auto_exec
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.llm_call_context as _llm_call_context
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_streaming_call
 from tldw_Server_API.app.core.Chat.tool_auto_exec import (
@@ -323,7 +329,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_before_queue_admissi
     fake_queue = _FakeActiveQueue()
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: fake_queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: fake_queue)
 
     response = await _run_execute_streaming_call(
         llm_call_func=llm_call_func,
@@ -365,7 +371,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_fallback_args_before
     primary_error.allow_non_stream_fallback = True
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fake_fallback_call)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fake_fallback_call)
 
     response = await _run_execute_streaming_call(
         llm_call_func=lambda: (_ for _ in ()).throw(primary_error),
@@ -441,8 +447,8 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_queued_fallback_args
     primary_error.allow_non_stream_fallback = True
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fake_fallback_call)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _FakeActiveQueue())
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fake_fallback_call)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _FakeActiveQueue())
 
     response = await _run_execute_streaming_call(
         llm_call_func=lambda: (_ for _ in ()).throw(primary_error),
@@ -535,8 +541,8 @@ async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
     monkeypatch.setattr(chat_service, "get_chat_max_tool_calls", lambda: 2)
     monkeypatch.setattr(chat_service, "get_chat_tool_timeout_ms", lambda: 4321)
@@ -564,7 +570,7 @@ async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_
             results=[rec],
         )
 
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
+    monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
 
     save_payloads: list[dict[str, Any]] = []
 
@@ -668,8 +674,8 @@ async def test_streaming_autoexec_disabled_does_not_emit_tool_results_event(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
 
     called = {"autoexec": 0}
@@ -678,7 +684,7 @@ async def test_streaming_autoexec_disabled_does_not_emit_tool_results_event(
         called["autoexec"] += 1
         return ToolExecutionBatchResult(0, 0, 0, 0, False, [])
 
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
+    monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
 
     save_payloads: list[dict[str, Any]] = []
 
@@ -777,8 +783,8 @@ async def test_streaming_autoexec_records_run_first_rollout_and_tool_path(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: False)
     monkeypatch.setattr(chat_service, "resolve_chat_run_first_rollout_mode", lambda raw_mode=None, default="off": "default_on")
     monkeypatch.setattr(
@@ -909,11 +915,11 @@ async def test_streaming_provider_fallback_refreshes_run_first_metric_context(
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "prepare_structured_response_request", lambda **_kwargs: None)
     monkeypatch.setattr(chat_service, "apply_structured_response_request", lambda **_kwargs: None)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **_kwargs: _run_then_notes_stream())
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", lambda **_kwargs: _run_then_notes_stream())
 
     metrics = _RunFirstMetrics()
     provider_manager = _ProviderManagerStub("anthropic")
@@ -1096,7 +1102,7 @@ def stream_usage_rows(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(usage_tracker, "get_db_pool", _none)
     monkeypatch.setattr(usage_tracker, "_get_tokens_daily_ledger", _none)
     monkeypatch.setattr(usage_tracker, "AuthnzUsageRepo", _Repo)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     reset_pricing_catalog()
     yield rows
     reset_pricing_catalog()
@@ -1315,7 +1321,7 @@ async def test_a_streamed_tool_call_reply_is_recorded_once_from_its_usage_chunk(
         return ToolExecutionBatchResult(0, 0, 0, 0, False, [])
 
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
+    monkeypatch.setattr(_tool_auto_exec, "execute_assistant_tool_calls", fake_autoexec)
     usage_chunk = {"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 40, "total_tokens": 340}}
 
     def llm_call_func() -> Any:
@@ -1565,7 +1571,7 @@ async def test_the_tokens_are_committed_even_when_the_row_write_fails(monkeypatc
         """Not one of the chat pipeline's non-critical exceptions."""
 
     committed: list[int] = []
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(side_effect=_DriverError("disk full")))
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(side_effect=_DriverError("disk full")))
 
     response = await _run_execute_streaming_call(
         llm_call_func=_reply_then(), save_message_fn=_save_nothing, rg_commit_cb=committed.append
@@ -1582,7 +1588,7 @@ async def test_a_dropped_stream_on_the_users_own_key_is_recorded_as_such(
     monkeypatch: pytest.MonkeyPatch, stream_usage_rows
 ) -> None:
     """The row carries credential_source 'user', which the limits skip, as a completed one does (ADR-083)."""
-    monkeypatch.setattr(chat_service, "call_credential_source", lambda _args: "user")
+    monkeypatch.setattr(_llm_call_context, "call_credential_source", lambda _args: "user")
 
     response = await _run_execute_streaming_call(llm_call_func=_content_then(), save_message_fn=_save_nothing)
     await _drop_after(response)

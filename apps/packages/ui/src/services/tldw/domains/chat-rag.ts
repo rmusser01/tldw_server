@@ -1,3 +1,4 @@
+import { readSavedChatFiles, verifySavedChatImages } from "@/services/saved-chat-files"
 import {
   parseRoleplayResumeAppendRequest,
   parseRoleplayResumeAppendReceipt,
@@ -111,6 +112,7 @@ const buildSanitizedRagSearchError = (
 }
 
 const RAG_REQUEST_ONLY_OPTION_KEYS = [
+  "answer_override",
   "chat_history",
   "clarification_timeout_sec",
   "classifier_model",
@@ -846,7 +848,7 @@ export const chatRagMethods = {
     this: TldwApiClientCore,
     chat_id: string | number,
     payload: Record<string, unknown>,
-    options?: ScopedRequestOptions & {onDispatch?: () => void}
+    options?: ScopedRequestOptions & { onDispatch?: () => void; onFreshCompletion?: () => void }
   ): Promise<Record<string, unknown>> {
     const cid = String(chat_id)
     const protectedResume = Object.prototype.hasOwnProperty.call(
@@ -864,6 +866,7 @@ export const chatRagMethods = {
       cid,
       async () => {
         // Feeds the model chip's readiness (CC-01).
+        let fresh = false
         const result = await trackChatModelRequestOutcome(chatModelOutcomeTarget(body), () => bgRequest<Record<string, unknown>>({
           ...fields,
           path: `/api/v1/chats/${encodeURIComponent(cid)}/complete-v2`,
@@ -871,15 +874,20 @@ export const chatRagMethods = {
           headers: { "Content-Type": "application/json", ...fields.headers },
           body,
           abortSignal: options?.signal,
-          onDispatch: options?.onDispatch
+          onDispatch: options?.onDispatch,
+          onResponseHeaders: (headers) => {
+            fresh = headers["idempotency-replayed"] === "false"
+          }
         }))
-        return protectedResume
-          ? parseRoleplayResumeCompletionReceipt(
-              cid,
-              parseRoleplayResumeCompletionRequest(body),
-              result
-            )
-          : result
+        if (!protectedResume) return result
+        const receipt = parseRoleplayResumeCompletionReceipt(
+          cid,
+          parseRoleplayResumeCompletionRequest(body),
+          result
+        )
+        // Freshness is transport evidence. Never persist it in a recovery journal.
+        if (fresh && receipt.saved) options?.onFreshCompletion?.()
+        return receipt
       },
       { isAcknowledgedResult: (result) => result?.saved === true }
     )
@@ -1417,6 +1425,7 @@ export const chatRagMethods = {
               : undefined,
           content: String(m.content ?? ""),
           parent_message_id: m.parent_message_id == null ? m.parent_message_id : String(m.parent_message_id),
+          ...(m.attachments != null ? { attachments: readSavedChatFiles(m.attachments) } : {}),
           ...(Object.prototype.hasOwnProperty.call(m, "images") ? { images: readCompleteMessageImages(m.images) } : {}),
           created_at,
           version:
@@ -1431,6 +1440,9 @@ export const chatRagMethods = {
           ...(m.has_image === true ? { has_image: true } : {})
         } as ServerChatMessage
       })
+      if ([true, "true"].includes(params?.include_images)) {
+        for (const message of normalized) await verifySavedChatImages(message)
+      }
       if (useSharedCache) {
         await this.getDomainCacheRevision()
         this.assertDomainCacheRevision(cacheRevision)

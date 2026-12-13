@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 17
+_SCHEMA_VERSION = 18
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS sessions (
@@ -81,6 +81,13 @@ CREATE TABLE IF NOT EXISTS session_messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_idx
     ON session_messages(session_id, message_index);
+
+CREATE TABLE IF NOT EXISTS admin_agent_configs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    settings TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
 
 CREATE TABLE IF NOT EXISTS agent_registry (
     agent_type TEXT PRIMARY KEY,
@@ -970,7 +977,7 @@ class ACPSessionsDB:
         where_sql = f" WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         # Safe dynamic SQL: column names are fixed above; values remain bound parameters.
         count_query = f"SELECT COUNT(*) FROM sessions{where_sql}"  # nosec B608
-        rows_query = f"SELECT * FROM sessions{where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"  # nosec B608
+        rows_query = f"SELECT * FROM sessions{where_sql} ORDER BY created_at DESC, session_id ASC LIMIT ? OFFSET ?"  # nosec B608
 
         count_row = conn.execute(count_query, filter_params).fetchone()
         total = count_row[0] if count_row else 0
@@ -1055,12 +1062,13 @@ class ACPSessionsDB:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_agent_usage_stats(self, *, since_iso: str) -> list[dict[str, Any]]:
+    def get_agent_usage_stats(self, *, since_iso: str, by_model: bool = False) -> list[dict[str, Any]]:
         """Aggregate per-agent token usage for sessions created on or after *since_iso*."""
         conn = self._get_conn()
         query = (
             "SELECT "
-            "  agent_type, "
+            "  agent_type, CASE WHEN :by_model THEN model END AS cost_model, "
+            "  MAX(total_tokens != prompt_tokens + completion_tokens) AS incomplete_tokens, "
             "  COUNT(*) AS invocation_count, "
             "  COALESCE(SUM(total_tokens), 0) AS total_tokens, "
             "  COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
@@ -1071,12 +1079,16 @@ class ACPSessionsDB:
             "    ELSE 0 "
             "  END AS avg_tokens_per_session "
             "FROM sessions "
-            "WHERE created_at >= ? "
-            "GROUP BY agent_type "
+            "WHERE created_at >= :since "
+            "GROUP BY agent_type, cost_model "
             "ORDER BY total_tokens DESC"
         )
-        rows = conn.execute(query, [since_iso]).fetchall()
-        return [dict(r) for r in rows]
+        rows = conn.execute(query, {"since": since_iso, "by_model": by_model}).fetchall()
+        result = [dict(row) for row in rows]
+        if not by_model:
+            for row in result:
+                del row["cost_model"], row["incomplete_tokens"]
+        return result
 
     # ------------------------------------------------------------------
     # Run history queries (date-filtered)
@@ -1921,6 +1933,63 @@ class ACPSessionsDB:
             (agent_type, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Admin editor agent configurations (separate from the runtime registry)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _admin_agent_config(row: sqlite3.Row) -> dict[str, Any]:
+        """Restore JSON settings along with their database-owned identity and timestamps."""
+        return {
+            **json.loads(row["settings"]),
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def create_admin_agent_config(self, settings: dict[str, Any], created_at: str) -> int:
+        """Allocate a stable ID in the shared database and persist the entire configuration."""
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                "INSERT INTO admin_agent_configs (settings, created_at) VALUES (?, ?)",
+                (json.dumps(settings), created_at),
+            )
+            return int(cursor.lastrowid)
+
+    def get_admin_agent_config(self, config_id: int) -> dict[str, Any] | None:
+        """Fetch one editor configuration with its original settings."""
+        row = self._get_conn().execute("SELECT * FROM admin_agent_configs WHERE id = ?", (config_id,)).fetchone()
+        return self._admin_agent_config(row) if row is not None else None
+
+    def update_admin_agent_config(self, config_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        """Atomically replace supplied top-level settings, including explicit JSON nulls."""
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            conn.executemany(
+                "UPDATE admin_agent_configs SET settings = json_set(settings, ?, json(?)), updated_at = ? WHERE id = ?",
+                [(f"$.{key}", json.dumps(value), now, config_id) for key, value in changes.items()],
+            )
+            return self.get_admin_agent_config(config_id)
+
+    def delete_admin_agent_config(self, config_id: int) -> bool:
+        """Remove an editor configuration without touching runtime registry entries."""
+        with self._transaction() as conn:
+            return conn.execute("DELETE FROM admin_agent_configs WHERE id = ?", (config_id,)).rowcount > 0
+
+    def list_admin_agent_configs(
+        self, org_id: int | None, team_id: int | None, enabled_only: bool,
+    ) -> list[dict[str, Any]]:
+        """Return configurations visible to the requested scope, including unscoped defaults."""
+        rows = self._get_conn().execute(
+            """SELECT * FROM admin_agent_configs
+               WHERE (? IS NULL OR json_extract(settings, '$.org_id') IS NULL OR json_extract(settings, '$.org_id') = ?)
+                 AND (? IS NULL OR json_extract(settings, '$.team_id') IS NULL OR json_extract(settings, '$.team_id') = ?)
+                 AND (NOT ? OR COALESCE(json_extract(settings, '$.enabled'), 1))
+               ORDER BY id""",
+            (org_id, org_id, team_id, team_id, enabled_only),
+        )
+        return [self._admin_agent_config(row) for row in rows]
 
     # ------------------------------------------------------------------
     # Permission Policy CRUD

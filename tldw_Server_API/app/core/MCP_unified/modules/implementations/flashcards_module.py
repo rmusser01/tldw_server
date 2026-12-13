@@ -18,12 +18,12 @@ from typing import Any
 from loguru import logger
 from mcp_unified.gateway.protocol_limits import GatewayLimits
 
+from tldw_Server_API.app.core.DB_Management.chacha.flashcard_export_formats import csv_chunks
 from tldw_Server_API.app.core.Flashcards import apkg_exporter
-from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks
 
 from ....DB_Management.backends.base import BackendType
+from ....DB_Management.chacha.flashcard_cloze import validate_cloze_front
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
-from ....Flashcards.cloze import validate_cloze_front
 from ....Utils.keyword_identity import dedupe_keywords
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb

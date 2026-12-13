@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
 from tldw_Server_API.app.core.Chat.persistence_service import (
@@ -235,8 +237,8 @@ async def _run_non_stream_content_test(
     async def fake_log_llm_usage(**kwargs):
         logged_usage.update(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     if save_calls is None:
         save_calls = []
@@ -324,8 +326,8 @@ async def test_execute_non_stream_call_redacts_list_content(monkeypatch):
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def llm_call_func():
         return {
@@ -401,8 +403,8 @@ async def test_execute_non_stream_call_normalizes_gemini_usage_for_logging(monke
     async def fake_log_llm_usage(**kwargs):
         logged_usage.update(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def llm_call_func():
         return {
@@ -489,8 +491,8 @@ async def test_execute_non_stream_call_records_the_service_tier_the_response_rep
     async def fake_log_llm_usage(**kwargs):
         logged_usage.update(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     usage = {"prompt_tokens": 80, "completion_tokens": 30, "total_tokens": 110}
     reply = {
         "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
@@ -553,8 +555,8 @@ async def test_execute_non_stream_call_rejects_invalid_structured_output_before_
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(
         chat_service,
         "validate_structured_response",
@@ -812,8 +814,8 @@ async def test_execute_non_stream_call_blocks_when_later_choice_violates(monkeyp
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     async def save_message_fn(_db, _conv_id, payload, use_transaction=True):
         save_calls.append(payload)

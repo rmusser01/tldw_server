@@ -10,6 +10,7 @@ Backed by the same DB backend factory used by the content DB
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from dataclasses import dataclass
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     jitter_sec INTEGER NOT NULL DEFAULT 0,
     -- ACP schedule config (when set, schedule fires acp_run instead of workflow_run)
     acp_config_json TEXT,
+    dispatch_cursor TEXT,
     -- History
     last_run_at TIMESTAMPTZ,
     next_run_at TIMESTAMPTZ,
@@ -85,6 +87,7 @@ CREATE TABLE IF NOT EXISTS workflow_schedules (
     jitter_sec INTEGER NOT NULL DEFAULT 0,
     -- ACP schedule config (when set, schedule fires acp_run instead of workflow_run)
     acp_config_json TEXT,
+    dispatch_cursor TEXT,
     -- History
     last_run_at TEXT,
     next_run_at TEXT,
@@ -107,6 +110,7 @@ class WorkflowSchedule:
     cron: str
     timezone: str | None
     inputs_json: str
+    dispatch_cursor: str | None = dataclasses.field(default=None, kw_only=True)
     run_mode: str
     validation_mode: str
     enabled: bool
@@ -125,89 +129,95 @@ class WorkflowSchedule:
 
 class WorkflowsSchedulerDB:
     def __init__(self, backend: DatabaseBackend | None = None, *, user_id: int | None = None) -> None:
-        if backend is not None:
-            self.backend = backend
-        else:
-            cfg = DatabaseConfig.from_env()
-            effective_user = user_id if user_id is not None else DatabasePaths.get_single_user_id()
-            default_path = DatabasePaths.get_workflows_scheduler_db_path(effective_user)
-
-            # Allow dedicated scheduler database URL override
-            custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
-            if custom_url:
-                parsed = urlparse(custom_url)
-                scheme = (parsed.scheme or "").lower()
-                if scheme in {"sqlite", ""}:
-                    cfg.backend_type = BackendType.SQLITE
-                    raw_path = parsed.path or ""
-                    if raw_path.startswith("/./"):
-                        raw_path = raw_path[1:]
-                    if raw_path.startswith("/") and raw_path != "/:memory:":
-                        candidate = Path(raw_path)
-                    else:
-                        candidate = Path(raw_path or default_path.name)
-                        candidate = default_path.parent / candidate
-                    cfg.sqlite_path = str(candidate)
-                elif scheme in {"postgres", "postgresql"}:
-                    cfg = DatabaseConfig(
-                        backend_type=BackendType.POSTGRESQL,
-                        connection_string=custom_url,
-                    )
-                    cfg.pg_host = parsed.hostname or "localhost"
-                    try:
-                        cfg.pg_port = int(parsed.port or 5432)
-                    except Exception:
-                        cfg.pg_port = 5432
-                    cfg.pg_database = (parsed.path or "/").lstrip("/") or None
-                    cfg.pg_user = parsed.username or None
-                    cfg.pg_password = parsed.password or None
-                # Other schemes fall back to default cfg
-
-            # Allow explicit sqlite path override
-            custom_path = os.getenv("WORKFLOWS_SCHEDULER_SQLITE_PATH")
-            if custom_path:
-                cfg.backend_type = BackendType.SQLITE
-                cfg.sqlite_path = custom_path
-
-            # Do not inherit arbitrary global SQLite DB paths (e.g. DATABASE_URL
-            # for AuthNZ/content). When scheduler-specific overrides are absent,
-            # default scheduler storage should use the dedicated per-user path.
-            if (
-                not custom_url
-                and not custom_path
-                and cfg.backend_type == BackendType.SQLITE
-            ):
-                cfg.sqlite_path = str(default_path)
-
-            if cfg.backend_type == BackendType.SQLITE:
-                sqlite_path_str = (cfg.sqlite_path or "").strip()
-                default_candidates = {
-                    "",
-                    "./Databases/workflows_scheduler.db",
-                    "Databases/workflows_scheduler.db",
-                    "workflows_scheduler.db",
-                    "./Databases/workflows.db",
-                    "Databases/workflows.db",
-                    "workflows.db",
-                }
-                if sqlite_path_str in default_candidates:
-                    sqlite_path = default_path
-                else:
-                    sqlite_path = Path(sqlite_path_str)
-                    if not sqlite_path.is_absolute():
-                        sqlite_path = (default_path.parent / sqlite_path).resolve()
+        if backend is None:
+            cfg = self.resolve_config(user_id)
+            if cfg.backend_type == BackendType.SQLITE and cfg.sqlite_path is not None:
+                parent = Path(cfg.sqlite_path).parent
                 try:
-                    sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+                    parent.mkdir(parents=True, exist_ok=True)
                 except OSError as e:
-                    logger.error(f"WorkflowsSchedulerDB: failed to create directory {sqlite_path.parent}: {e}")
+                    logger.error(f"WorkflowsSchedulerDB: failed to create directory {parent}: {e}")
                     raise
-                cfg.sqlite_path = str(sqlite_path)
-
-            self.backend = DatabaseBackendFactory.create_backend(cfg)
+            backend = DatabaseBackendFactory.create_backend(cfg)
+        self.backend = backend
         self._ensure_schema()
         sqlite_target = self._sqlite_target_for_logging()
         if sqlite_target is not None:
             logger.info("WorkflowsSchedulerDB using SQLite path: {}", sqlite_target)
+
+    @staticmethod
+    def resolve_config(user_id: int | None = None) -> DatabaseConfig:
+        """Resolve the scheduler database target without opening or initializing it."""
+        cfg = DatabaseConfig.from_env()
+        effective_user = user_id if user_id is not None else DatabasePaths.get_single_user_id()
+        default_path = DatabasePaths.resolve_workflows_scheduler_db_path(effective_user)
+
+        # Allow dedicated scheduler database URL override
+        custom_url = os.getenv("WORKFLOWS_SCHEDULER_DATABASE_URL")
+        if custom_url:
+            parsed = urlparse(custom_url)
+            scheme = (parsed.scheme or "").lower()
+            if scheme in {"sqlite", ""}:
+                cfg.backend_type = BackendType.SQLITE
+                raw_path = parsed.path or ""
+                if raw_path.startswith("/./"):
+                    raw_path = raw_path[1:]
+                if raw_path.startswith("/") and raw_path != "/:memory:":
+                    candidate = Path(raw_path)
+                else:
+                    candidate = Path(raw_path or default_path.name)
+                    candidate = default_path.parent / candidate
+                cfg.sqlite_path = str(candidate)
+            elif scheme in {"postgres", "postgresql"}:
+                cfg = DatabaseConfig(
+                    backend_type=BackendType.POSTGRESQL,
+                    connection_string=custom_url,
+                )
+                cfg.pg_host = parsed.hostname or "localhost"
+                try:
+                    cfg.pg_port = int(parsed.port or 5432)
+                except Exception:
+                    cfg.pg_port = 5432
+                cfg.pg_database = (parsed.path or "/").lstrip("/") or None
+                cfg.pg_user = parsed.username or None
+                cfg.pg_password = parsed.password or None
+            # Other schemes fall back to default cfg
+
+        # Allow explicit sqlite path override
+        custom_path = os.getenv("WORKFLOWS_SCHEDULER_SQLITE_PATH")
+        if custom_path:
+            cfg.backend_type = BackendType.SQLITE
+            cfg.sqlite_path = custom_path
+
+        # Do not inherit arbitrary global SQLite DB paths (e.g. DATABASE_URL
+        # for AuthNZ/content). When scheduler-specific overrides are absent,
+        # default scheduler storage should use the dedicated per-user path.
+        if (
+            not custom_url
+            and not custom_path
+            and cfg.backend_type == BackendType.SQLITE
+        ):
+            cfg.sqlite_path = str(default_path)
+
+        if cfg.backend_type == BackendType.SQLITE:
+            sqlite_path_str = (cfg.sqlite_path or "").strip()
+            default_candidates = {
+                "",
+                "./Databases/workflows_scheduler.db",
+                "Databases/workflows_scheduler.db",
+                "workflows_scheduler.db",
+                "./Databases/workflows.db",
+                "Databases/workflows.db",
+                "workflows.db",
+            }
+            if sqlite_path_str in default_candidates:
+                sqlite_path = default_path
+            else:
+                sqlite_path = Path(sqlite_path_str)
+                if not sqlite_path.is_absolute():
+                    sqlite_path = default_path.parent / sqlite_path
+            cfg.sqlite_path = str(sqlite_path.resolve())
+        return cfg
 
     def _sqlite_target_for_logging(self) -> str | None:
         cfg = getattr(self.backend, "config", None)
@@ -220,8 +230,16 @@ class WorkflowsSchedulerDB:
     def _ensure_schema(self) -> None:
         with self.backend.transaction() as conn:
             backend_type = getattr(getattr(self.backend, "config", None), "backend_type", None)
+            if backend_type == BackendType.POSTGRESQL:
+                self.backend.execute("SELECT pg_advisory_xact_lock(hashtext('tldw.workflow_schedule_schema'))", connection=conn)
             schema = SCHED_POSTGRES_SCHEMA if backend_type == BackendType.POSTGRESQL else SCHED_SQLITE_SCHEMA
             self.backend.create_tables(schema, connection=conn)
+            self.backend.execute(
+                """CREATE TABLE IF NOT EXISTS workflow_schedule_confirmed_batches (
+                       schedule_id TEXT NOT NULL REFERENCES workflow_schedules(id) ON DELETE CASCADE,
+                       first_slot TEXT NOT NULL, after_slot TEXT NOT NULL,
+                       PRIMARY KEY (schedule_id, first_slot))""", connection=conn,
+            )
 
             existing_columns = {
                 col.get("name")
@@ -254,6 +272,11 @@ class WorkflowsSchedulerDB:
                     "acp_config_json": "ALTER TABLE workflow_schedules ADD COLUMN acp_config_json TEXT",
                 }
 
+            column_sql["dispatch_cursor"] = (
+                "ALTER TABLE workflow_schedules ADD COLUMN IF NOT EXISTS dispatch_cursor TEXT"
+                if backend_type == BackendType.POSTGRESQL else
+                "ALTER TABLE workflow_schedules ADD COLUMN dispatch_cursor TEXT"
+            )
             for column, statement in column_sql.items():
                 if column not in existing_columns:
                     self.backend.execute(statement, connection=conn)
@@ -367,6 +390,8 @@ class WorkflowsSchedulerDB:
         sql = update_schedule_sql_template.format_map(locals())  # nosec B608
         with self.backend.transaction() as conn:
             res = self.backend.execute(sql, tuple(params), connection=conn)
+            if ("dispatch_cursor" in update and update["dispatch_cursor"] is None) or update.get("enabled") is False:
+                self.backend.execute("DELETE FROM workflow_schedule_confirmed_batches WHERE schedule_id = ?", (id,), connection=conn)
         return (getattr(res, "rowcount", 0) or 0) > 0
 
     def delete_schedule(self, id: str) -> bool:
@@ -383,7 +408,7 @@ class WorkflowsSchedulerDB:
         r = rows[0]
         return WorkflowSchedule(
             id=r["id"], tenant_id=r["tenant_id"], user_id=r["user_id"], workflow_id=r.get("workflow_id"), name=r.get("name"),
-            cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
+            dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
             validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
             require_online=bool(r.get("require_online") in (1, True, "1")),
             concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
@@ -400,14 +425,21 @@ class WorkflowsSchedulerDB:
         user_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        acp_only: bool = False,
     ) -> list[WorkflowSchedule]:
         params: list[Any] = [tenant_id]
         sql = "SELECT * FROM workflow_schedules WHERE tenant_id = ?"
         if user_id:
             sql += " AND user_id = ?"
             params.append(user_id)
-        sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
+        if acp_only:
+            # ACP is identified by nonempty stored text, including older non-JSON values.
+            sql += " AND acp_config_json <> '' ORDER BY created_at DESC, id"
+        else:
+            sql += " ORDER BY created_at DESC"
+        sql += " LIMIT ? OFFSET ?"
+        # Both drivers bind OFFSET as a signed 64-bit integer.
+        params.extend([limit, min(offset, 2**63 - 1)])
         with self.backend.transaction() as conn:
             res = self.backend.execute(sql, tuple(params), connection=conn)
         out: list[WorkflowSchedule] = []
@@ -415,7 +447,7 @@ class WorkflowsSchedulerDB:
             out.append(
                 WorkflowSchedule(
                     id=r["id"], tenant_id=r["tenant_id"], user_id=r["user_id"], workflow_id=r.get("workflow_id"), name=r.get("name"),
-                    cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
+                    dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
                     validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
                     require_online=bool(r.get("require_online") in (1, True, "1")),
                     concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
@@ -448,7 +480,7 @@ class WorkflowsSchedulerDB:
             out.append(
                 WorkflowSchedule(
                     id=r["id"], tenant_id=r["tenant_id"], user_id=r["user_id"], workflow_id=r.get("workflow_id"), name=r.get("name"),
-                    cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
+                    dispatch_cursor=r.get("dispatch_cursor"), cron=r["cron"], timezone=r.get("timezone"), inputs_json=r["inputs_json"], run_mode=r.get("run_mode") or "async",
                     validation_mode=r.get("validation_mode") or "block", enabled=bool(r.get("enabled") in (1, True, "1")),
                     require_online=bool(r.get("require_online") in (1, True, "1")),
                     concurrency_mode=(r.get("concurrency_mode") or "skip"), misfire_grace_sec=int(r.get("misfire_grace_sec") or 300),
@@ -460,6 +492,79 @@ class WorkflowsSchedulerDB:
         return out
 
     # Convenience helpers to mutate history
+    def advance_dispatch_cursor(
+        self, schedule: WorkflowSchedule, expected: str | None, following: str,
+    ) -> bool:
+        """Advance only this definition's persisted, unacknowledged batch."""
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(
+                """UPDATE workflow_schedules SET dispatch_cursor = ?
+                   WHERE id = ? AND tenant_id = ? AND user_id = ? AND cron = ? AND enabled
+                   AND COALESCE(timezone, '') = ? AND COALESCE(dispatch_cursor, '') = ?""",
+                (following, schedule.id, schedule.tenant_id, schedule.user_id, schedule.cron,
+                 schedule.timezone or "", expected or ""), connection=conn,
+            )
+            if result.rowcount != 1:
+                return False
+            self.backend.execute(
+                "DELETE FROM workflow_schedule_confirmed_batches WHERE schedule_id = ? AND after_slot <= ?",
+                (schedule.id, following), connection=conn,
+            )
+            return True
+
+    def dispatch_already_confirmed(self, schedule: WorkflowSchedule, slot: str) -> bool:
+        """Include decisions ahead of the cursor while an earlier dispatch is outstanding."""
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(
+                """SELECT 1 FROM workflow_schedules s
+                   WHERE s.id = ? AND s.tenant_id = ? AND s.user_id = ? AND s.enabled
+                   AND s.cron = ? AND COALESCE(s.timezone, '') = ?
+                   AND (s.dispatch_cursor IS NULL OR s.dispatch_cursor <= ?)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM workflow_schedule_confirmed_batches b
+                       WHERE b.schedule_id = s.id AND b.first_slot <= ? AND b.after_slot > ?)""",
+                (schedule.id, schedule.tenant_id, schedule.user_id, schedule.cron, schedule.timezone or "",
+                 slot, slot, slot), connection=conn,
+            )
+            return not result.rows
+
+    def confirm_dispatch_batch(self, schedule: WorkflowSchedule, first: str, after: str) -> None:
+        """Merge contiguous acknowledged batches, preserving holes for handoff retry."""
+        with self.backend.transaction() as conn:
+            query = """SELECT dispatch_cursor FROM workflow_schedules
+                       WHERE id = ? AND tenant_id = ? AND user_id = ? AND cron = ? AND enabled
+                       AND COALESCE(timezone, '') = ?"""
+            if self.backend.config.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            params = (schedule.id, schedule.tenant_id, schedule.user_id, schedule.cron, schedule.timezone or "")
+            rows = self._rows(self.backend.execute(query, params, connection=conn))
+            if not rows or not (cursor := rows[0]["dispatch_cursor"]) or after <= cursor:
+                return
+
+            # Ranges are disjoint and non-adjacent. Fold any adjacent/overlapping
+            # ranges into the new confirmation under the schedule row lock.
+            bounds = (schedule.id, after, first)
+            result = self.backend.execute(
+                """SELECT MIN(first_slot) AS earliest, MAX(after_slot) AS latest
+                   FROM workflow_schedule_confirmed_batches
+                   WHERE schedule_id = ? AND first_slot <= ? AND after_slot >= ?""", bounds, connection=conn,
+            )
+            overlap = self._rows(result)[0]
+            if overlap["earliest"] is not None:
+                self.backend.execute(
+                    """DELETE FROM workflow_schedule_confirmed_batches
+                       WHERE schedule_id = ? AND first_slot <= ? AND after_slot >= ?""", bounds, connection=conn,
+                )
+                first, after = min(first, overlap["earliest"]), max(after, overlap["latest"])
+            if first <= cursor:
+                self.backend.execute("UPDATE workflow_schedules SET dispatch_cursor = ? WHERE id = ?",
+                                     (after, schedule.id), connection=conn)
+            else:
+                self.backend.execute(
+                    "INSERT INTO workflow_schedule_confirmed_batches(schedule_id, first_slot, after_slot) VALUES (?, ?, ?)",
+                    (schedule.id, first, after), connection=conn,
+                )
+
     def set_history(self, id: str, *, last_run_at: str | None = None, next_run_at: str | None = None, last_status: str | None = None) -> None:
         update: dict[str, Any] = {}
         if last_run_at is not None:

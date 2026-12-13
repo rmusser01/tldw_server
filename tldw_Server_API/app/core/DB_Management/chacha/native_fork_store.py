@@ -346,7 +346,7 @@ class NativeForkStore:
         try:
             row = self._row(owner, kind, request.operation_id, conn=conn)
             if row is None:
-                now = self._db._get_current_utc_timestamp_iso()
+                now = self._db.ctx.utc_now_iso()
                 conn.execute(
                     "INSERT INTO native_chat_operations "
                     "(client_id,operation_kind,operation_id,owner_key,scope_type,workspace_id,request_digest,"
@@ -409,7 +409,7 @@ class NativeForkStore:
         if row is not None:
             self._check_identity(row, owner, request_digest, canonical_json)
             return self.resolve_operation(owner, kind, operation_id, request_digest, conn=conn)
-        now = self._db._get_current_utc_timestamp_iso()
+        now = self._db.ctx.utc_now_iso()
         inserted = conn.execute(
             "INSERT INTO native_chat_operations "
             "(client_id, operation_kind, operation_id, owner_key, scope_type, workspace_id, "
@@ -476,7 +476,7 @@ class NativeForkStore:
                     "UPDATE native_chat_operations SET state = 'gone', result_json = NULL, "
                     "terminal_reason = 'child_deleted', updated_at = ? "
                     "WHERE client_id = ? AND operation_kind = ? AND operation_id = ?",
-                    (self._db._get_current_utc_timestamp_iso(), owner.client_id, kind, operation_id),
+                    (self._db.ctx.utc_now_iso(), owner.client_id, kind, operation_id),
                 )
                 row["state"] = "gone"
                 row["result_json"] = None
@@ -835,7 +835,7 @@ class NativeForkStore:
                     request.source_conversation_id,
                     child_id,
                     receipt.model_dump_json(),
-                    self._db._get_current_utc_timestamp_iso(),
+                    self._db.ctx.utc_now_iso(),
                     owner.client_id,
                     request.operation_id,
                     attempt.generation,
@@ -952,9 +952,9 @@ class NativeForkStore:
             (item["id"], item["revision"]) for item in messages
         ] != [(member.id, member.revision) for member in selection.messages]:
             raise NativeForkStoreError("stale_retained_source")
-        child_id = self._db._generate_uuid()
-        message_map = {item["id"]: self._db._generate_uuid() for item in messages}
-        call_map = {call["id"]: self._db._generate_uuid() for item in messages for call in item["tool_calls"]}
+        child_id = self._db.ctx.new_uuid()
+        message_map = {item["id"]: self._db.ctx.new_uuid() for item in messages}
+        call_map = {call["id"]: self._db.ctx.new_uuid() for item in messages for call in item["tool_calls"]}
         fork_root_id = (
             (source["root_id"] or request.source_conversation_id)
             if allow_rich_fork
@@ -1043,7 +1043,7 @@ class NativeForkStore:
             "promoted_from_parent_id": row["parent_conversation_id"],
         }
         new_title = title.strip() if isinstance(title, str) and title.strip() else row["title"]
-        now_iso = self._db._get_current_utc_timestamp_iso()
+        now_iso = self._db.ctx.utc_now_iso()
         conn.execute(
             "UPDATE conversations SET root_id = ?, parent_conversation_id = NULL, "
             "forked_from_message_id = NULL, title = ?, native_bundle_json = ?, "
@@ -1088,7 +1088,7 @@ class NativeForkStore:
             raise NativeForkStoreError("conversation_not_found")
         if conv["scope_type"] != owner.scope.kind or conv["workspace_id"] != owner.scope.workspace_id:
             raise NativeForkStoreError("operation_owner_mismatch")
-        now_iso = self._db._get_current_utc_timestamp_iso()
+        now_iso = self._db.ctx.utc_now_iso()
         existing_ref = conn.execute(
             "SELECT owner_key FROM native_chat_asset_references "
             "WHERE client_id = ? AND conversation_id = ? AND reference_id = ?",
@@ -1152,5 +1152,5 @@ class NativeForkStore:
                 "UPDATE native_chat_operations SET state = 'gone', result_json = NULL, "
                 "terminal_reason = 'child_deleted', updated_at = ? "
                 "WHERE client_id = ? AND operation_kind = ? AND operation_id = ?",
-                (self._db._get_current_utc_timestamp_iso(), client_id, row["operation_kind"], row["operation_id"]),
+                (self._db.ctx.utc_now_iso(), client_id, row["operation_kind"], row["operation_id"]),
             )

@@ -9,7 +9,6 @@ import {
   Button,
   Segmented,
   Space,
-  Alert,
   Spin,
   Typography,
   Divider,
@@ -17,6 +16,7 @@ import {
   Col
 } from "antd"
 import { ScissorOutlined } from "@ant-design/icons"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 
 import {
@@ -63,7 +63,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
   onTextChange,
   capabilities
 }) => {
-  const { t } = useTranslation(["settings"])
+  const { t } = useTranslation(["settings", "common"])
   const message = useAntdMessage()
 
   // Config A state
@@ -250,10 +250,11 @@ export const CompareView: React.FC<CompareViewProps> = ({
       {/* Error */}
       {result.error && (
         <Alert
-          type="error"
+          variant="error"
           title={result.error}
-          closable
-          onClose={() => setResult((r) => ({ ...r, error: null }))}
+          dismissible
+          dismissLabel={t("common:close", "Close")}
+          onDismiss={() => setResult((r) => ({ ...r, error: null }))}
         />
       )}
 

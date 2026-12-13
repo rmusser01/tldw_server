@@ -53,12 +53,18 @@ def _set_huggingface_override(*, healthy: bool = True, **fields: Any) -> None:
 
 @pytest.fixture
 def engine_must_not_run(monkeypatch):
+    """Fail if a denied call embeds: the local engine (huggingface) or a provider adapter (openai and the rest)."""
     import tldw_Server_API.app.core.Embeddings.engine_execution as engine_execution
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
 
     async def _engine(*_args, **_kwargs):
         raise AssertionError("denied model ran")
 
+    async def _adapter(*_args, **_kwargs):
+        raise AssertionError("denied model reached a provider adapter")
+
     monkeypatch.setattr(engine_execution, "run_engine_embeddings", _engine)
+    monkeypatch.setattr(provider_runtime, "_embed_with_adapter", _adapter)
 
 
 def credential_runtime(source: str = "user", base_url: str | None = USER_URL, key: str = "key-user") -> ProviderCredentialRuntime:
@@ -90,3 +96,63 @@ def credential_runtime(source: str = "user", base_url: str | None = USER_URL, ke
 async def issue(provider: str = "openai", **kwargs: Any):
     runtime = credential_runtime(**kwargs)
     return await runtime.resolve(provider, model=MODEL)
+
+
+# Every denial the runtime answers: the three admin policies and the unreadable store.
+DENIAL_CASES = [*POLICY_CASES, UNREADABLE_STORE]
+STORE_DETAIL = {
+    "error_code": UNREADABLE_STORE,
+    "message": "Provider credential storage is temporarily unavailable.",
+}
+
+
+def deny(case: str, provider: str = "huggingface", model: str = DENIED_MODEL) -> tuple[int, dict[str, str]]:
+    """Apply one ``DENIAL_CASES`` entry to ``provider``; return the status and detail the runtime answers.
+
+    ``model`` is the one a caller embeds with: ``model_denied`` names it, and ``model_not_allowed`` allows another.
+    """
+    if case == UNREADABLE_STORE:
+        set_provider_override(provider, healthy=False)
+        return 503, STORE_DETAIL
+    fields, detail = POLICY_CASES[case]
+    if case == "model_denied":
+        fields = {"denied_models": [model]}
+    set_provider_override(provider, **fields)
+    return 403, detail
+
+
+def provider_503(monkeypatch) -> list[str]:
+    """Every adapter answers 503, as a provider outage or an open breaker does (not a refusal); returns the attempts."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    attempts: list[str] = []
+
+    async def unavailable(provider: str, _request: dict[str, Any]) -> Any:
+        attempts.append(provider)
+        raise HTTPException(503, f"Service temporarily unavailable for provider {provider}. Please try again later.")
+
+    monkeypatch.setattr(provider_runtime, "_embed_with_adapter", unavailable)
+    return attempts
+
+
+def record_runtime_calls(monkeypatch) -> list[dict[str, Any]]:
+    """Replace ``provider_runtime.create_embeddings_batch_async`` (the bridge runs whatever it holds).
+
+    Each call is recorded with its keyword arguments and the name of the thread it ran on; it answers ``[1.0, 0.0]``
+    per text.
+    """
+    import threading
+
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake(texts, provider, model_id=None, dimensions=None, **kwargs):
+        thread = threading.current_thread().name
+        calls.append({"texts": list(texts), "provider": provider, "model_id": model_id, "thread": thread, **kwargs})
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", fake)
+    return calls

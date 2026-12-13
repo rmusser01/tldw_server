@@ -326,6 +326,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
         "invalid_provider_credentials",
         "missing_provider_credentials",
         "provider_configuration_invalid",
+        "provider_request_invalid",
         "credential_store_unavailable",
         "credential_scope_revoked",
         "provider_unavailable",

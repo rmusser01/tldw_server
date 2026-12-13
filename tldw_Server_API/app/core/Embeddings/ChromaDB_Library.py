@@ -64,13 +64,19 @@ from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     GuardedClient,
     StorageSession,
 )
+from tldw_Server_API.app.core.Embeddings.chunk_metadata_backfill import first_chunk_offset
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 
-# Import embeddings creation lazily/safely to avoid hard dependency at import time
+# Import embeddings creation lazily/safely to avoid hard dependency at import time. The seams run on the embeddings
+# runtime's shared loop thread (TASK-13950.222). Bound by import alias, never by assignment: the call-graph scan
+# (Helper_Scripts/ci/embeddings_call_graph.py) resolves only the alias, and T/lint/test_embeddings_seam_bindings.py
+# pins it.
 try:
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embedding,
-        create_embeddings_batch,
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        create_embedding_for_config_blocking as create_embedding,
+    )
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        create_embeddings_batch_for_config_blocking as create_embeddings_batch,
     )
 
     _EMBEDDINGS_BACKEND_AVAILABLE = True
@@ -1341,24 +1347,15 @@ class ChromaDBManager:
                         elif "chunk_type" not in meta:
                             meta["chunk_type"] = "text"
 
-                        start_val = (
-                            meta.get("start_char")
-                            or chunk_meta.get("start_char")
-                            or chunk_meta.get("start_index")
-                            or chunk_meta.get("start_offset")
-                        )
-                        end_val = (
-                            meta.get("end_char")
-                            or chunk_meta.get("end_char")
-                            or chunk_meta.get("end_index")
-                            or chunk_meta.get("end_offset")
-                        )
-                        start_int = _coerce_int(start_val)
-                        if start_int is not None:
-                            meta["start_char"] = start_int
-                        end_int = _coerce_int(end_val)
-                        if end_int is not None:
-                            meta["end_char"] = end_int
+                        for side in ("start", "end"):
+                            canonical = f"{side}_char"
+                            offset = first_chunk_offset(
+                                chunk_meta.get(canonical),
+                                chunk_meta.get(f"{side}_index"),
+                                chunk_meta.get(f"{side}_offset"),
+                            )
+                            if offset is not None:
+                                meta[canonical] = offset
 
                         citation_payload = chunk_meta.get("citation")
                         if not isinstance(citation_payload, dict):
@@ -1618,9 +1615,13 @@ class ChromaDBManager:
                       embedding_model_id_override: Optional[str] = None,
                       where_filter: Optional[dict[str, Any]] = None,
                       # Use the Literal type for include_fields
-                      include_fields: Optional[list[ChromaIncludeLiteral]] = None
+                      include_fields: Optional[list[ChromaIncludeLiteral]] = None,
+                      embedding_timeout: Optional[float] = None,
                       ) -> list[dict[str, Any]]:
-        """Performs a vector search in the specified collection."""
+        """Performs a vector search in the specified collection.
+
+        ``embedding_timeout`` bounds the query embedding (the embeddings bridge's deadline); None keeps its default.
+        """
         target_collection = self.get_or_create_collection(collection_name)
 
         query_embedding_model_id = embedding_model_id_override or self.default_embedding_model_id
@@ -1643,11 +1644,12 @@ class ChromaDBManager:
                     f"using model_id '{query_embedding_model_id}'. k={k}, Filter: {where_filter is not None}."
                 )
 
-                # Corrected call to create_embedding (from a previous iteration)
+                embedding_kwargs = {} if embedding_timeout is None else {"timeout": embedding_timeout}
                 query_embedding_single: list[float] = create_embedding(
                     text=query,
                     user_app_config=self.user_embedding_config,  # Pass the main app_config
                     model_id_override=query_embedding_model_id,
+                    **embedding_kwargs,
                 )
 
                 if not query_embedding_single or not isinstance(query_embedding_single, list) or \

@@ -51,7 +51,7 @@ from tldw_Server_API.app.core.VN_Platform.errors import (
     ERROR_NOT_FOUND,
     vn_error_detail,
 )
-from tldw_Server_API.app.core.VN_Platform.generation_profiles import normalize_generation_profile_ids
+from tldw_Server_API.app.core.DB_Management.vn_generation_profiles import normalize_generation_profile_ids
 from tldw_Server_API.app.core.VN_Scripts.authoring_errors import VNScriptAuthoringError
 from tldw_Server_API.app.core.VN_Scripts.service import VNScriptService
 from tldw_Server_API.app.services.storage_quota_service import get_storage_service

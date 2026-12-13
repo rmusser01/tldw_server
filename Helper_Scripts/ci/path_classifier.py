@@ -24,6 +24,7 @@ BACKEND_GLOBS = [
     "apps/packages/api-types/**",
     "Helper_Scripts/export_openapi_schema.py",
     "tldw_Server_API/**",
+    "Helper_Scripts/ci/embeddings_call_graph*",
     "Helper_Scripts/ci/emit_ci_gate_flags.py",
     "Helper_Scripts/ci/merge_queue.py",
     "Helper_Scripts/ci/path_classifier.py",
@@ -186,6 +187,7 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_integration",
     "test_rag_request_contract_parity",
     "test_rag_retrieval_owner",
+    "test_rag_source_health_endpoint",
     "test_rag_stream_parity",
     "test_rag_strict_extractive_nli_api",
     "test_research_planner_outcomes",
@@ -337,12 +339,6 @@ CHAT_EXECUTORS_GATE_TESTS: tuple[str, ...] = (
 CHAT_EXECUTORS_GATE_DESELECT: dict[str, str] = {
     f"{_T}Chat/integration/test_chat_endpoint_simplified.py::test_chat_completion_streaming": (
         'static skip: "Streaming tests hang with TestClient"'
-    ),
-    f"{_T}DB_Management/test_chat_retry_system_messages.py::test_retry_context_does_not_expose_another_owners_instructions[postgres]": (
-        "fails at dev with NotFoundError 'Conversation not found' under postgres:18 (TASK-15643)"
-    ),
-    f"{_T}DB_Management/test_chat_queued_resume_history.py::test_foreign_conversation_is_not_used_as_history_evidence[postgres]": (
-        "fails at dev with NotFoundError 'Conversation not found' under postgres:18 (TASK-15643)"
     ),
 }
 # Chat test files the job does not run, with the reason.

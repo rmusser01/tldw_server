@@ -1,15 +1,11 @@
 import React from "react"
 import type { MessageInstance } from "antd/es/message/interface"
+import { AnnounceContext, type Announce, type AnnouncementPriority } from "@/hooks/useAnnounce"
 
-type Priority = "polite" | "assertive"
-export type Announce = (text: string, priority?: Priority) => void
+export { useAnnounce, type Announce } from "@/hooks/useAnnounce"
 
 type Announcement = { sequence: number; text: string }
 const CLEAR_AFTER_MS = 4_000
-
-const AnnounceContext = React.createContext<Announce>(() => {})
-
-export const useAnnounce = () => React.useContext(AnnounceContext)
 
 export function useLiveAnnouncement() {
   const [current, setCurrent] = React.useState<Announcement[]>([])
@@ -35,7 +31,7 @@ export function LiveRegion({
   priority = "polite",
   announcements
 }: {
-  priority?: Priority
+  priority?: AnnouncementPriority
   announcements: readonly Announcement[]
 }) {
   return (

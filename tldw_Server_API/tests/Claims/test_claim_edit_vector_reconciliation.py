@@ -11,8 +11,22 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_embeddings import claim_e
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as chroma
 from tldw_Server_API.tests.DB_Management.test_claim_cluster_rebuild_snapshot import seed
+from tldw_Server_API.tests.helpers.embedding_policy import (
+    DENIAL_CASES,
+    DENIED_MODEL,
+    deny,
+    engine_must_not_run,  # noqa: F401 - a pytest fixture, used by name
+    provider_503,
+    record_runtime_calls,
+)
 
 pytestmark = pytest.mark.integration
+
+HF_MODEL_ID = f"huggingface:{DENIED_MODEL}"
+HF_EMBEDDING_CONFIG = {
+    "default_model_id": HF_MODEL_ID,
+    "models": {HF_MODEL_ID: {"provider": "huggingface", "model_name_or_path": DENIED_MODEL}},
+}
 
 
 @pytest.fixture
@@ -478,3 +492,89 @@ async def test_foreign_workspace_defers_if_owner_has_the_same_local_media_id(sto
     await claim_vector_recovery.recover_once(asyncio.Event())
     assert indexed("17") == shared
     assert repair.work.pending_claims(db, "17") == [uuid]
+
+
+# ---- TASK-13950.222/.221 (R1, M10): the claim seam reaches the runtime; a refusal stays pending with its code ------
+
+
+@pytest.fixture
+def hf_storage(storage, monkeypatch):
+    """The storage fixture with a configured Hugging Face model, so the seam reaches the runtime's own resolution."""
+    monkeypatch.setitem(config.settings, "EMBEDDING_CONFIG", HF_EMBEDDING_CONFIG)
+    return storage
+
+
+async def _patch_item(db, cid: int, text: str):
+    from types import SimpleNamespace
+
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import claims
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    app = FastAPI()
+    app.include_router(claims.router, prefix="/api/v1")
+    app.dependency_overrides[claims.get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=42)
+    app.dependency_overrides[claims.get_request_user] = lambda: SimpleNamespace(id=42)
+    app.dependency_overrides[claims.get_media_db_for_user] = lambda: db
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        return await client.patch(f"/api/v1/claims/items/{cid}", json={"claim_text": text})
+
+
+@pytest.fixture
+def pending_warnings():
+    from loguru import logger
+
+    records: list[dict] = []
+    handler = logger.add(
+        lambda message: records.append(dict(message.record["extra"])),
+        level="WARNING",
+        filter=lambda record: record["message"] == "Claim vector reconciliation remains pending",
+    )
+    yield records
+    logger.remove(handler)
+
+
+async def test_claim_reconcile_reaches_the_batch_function(hf_storage, monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation as repair
+
+    _, db, media, cid, _uuid = hf_storage
+    runtime_calls = record_runtime_calls(monkeypatch)
+
+    response = await _patch_item(db, cid, "changed")
+
+    assert response.status_code == 200, response.text
+    assert [(c["texts"], c["provider"], c["model_id"], c["thread"]) for c in runtime_calls] == [
+        (["changed"], "huggingface", HF_MODEL_ID, "embeddings-sync-loop")
+    ]
+    assert indexed() == {claim_embedding_id(media, 0, "changed")}
+    assert repair.work.pending_claims(db, "42") == []
+
+
+async def test_claims_degrades_on_a_provider_503_as_before(hf_storage, monkeypatch, pending_warnings):
+    from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation as repair
+
+    _, db, _media, cid, uuid = hf_storage
+    provider_503(monkeypatch)
+
+    response = await _patch_item(db, cid, "changed")
+
+    assert response.status_code == 200, response.text
+    assert repair.work.pending_claims(db, "42") == [uuid]
+    assert [(r.get("error_type"), r.get("error_code")) for r in pending_warnings] == [("EmbeddingsBridgeError", None)]
+
+
+@pytest.mark.parametrize("case", DENIAL_CASES)
+@pytest.mark.usefixtures("engine_must_not_run")
+async def test_admin_denied_claim_embedding_stays_pending_and_logs_the_code(case, hf_storage, pending_warnings):
+    from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation as repair
+
+    _, db, _media, cid, uuid = hf_storage
+    deny(case)
+
+    response = await _patch_item(db, cid, "changed")
+
+    assert response.status_code == 200, response.text
+    assert [record.get("error_code") for record in pending_warnings] == [case]
+    assert repair.work.pending_claims(db, "42") == [uuid]

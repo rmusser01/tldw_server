@@ -520,6 +520,8 @@ const installFixture = async (page: Page, fixture: NotesGraphFixture) => {
 
 const openGraph = async (page: Page) => {
   await page.goto("/notes", { waitUntil: "domcontentloaded" })
+  // The views live in the View select (NL-12).
+  await page.getByTestId("notes-view-select").click()
   const graphEntry = page.getByTestId("notes-view-mode-graph")
   await expect(graphEntry).toBeVisible()
   await graphEntry.click()
@@ -1446,6 +1448,8 @@ test.describe("Notes graph suggestions", () => {
     expect(fixture.admissionCalls).toHaveLength(1)
 
     await page.reload({ waitUntil: "domcontentloaded" })
+    // The views live in the View select (NL-12).
+    await page.getByTestId("notes-view-select").click()
     const graphEntry = page.getByTestId("notes-view-mode-graph")
     await expect(graphEntry).toBeVisible()
     await graphEntry.click()
@@ -1685,6 +1689,8 @@ test.describe("Notes graph suggestions", () => {
     const authorized = new NotesGraphFixture()
     await installFixture(page, authorized)
     await page.reload({ waitUntil: "domcontentloaded" })
+    // The views live in the View select (NL-12).
+    await page.getByTestId("notes-view-select").click()
     const graphEntry = page.getByTestId("notes-view-mode-graph")
     await expect(graphEntry).toBeVisible()
     await graphEntry.click()

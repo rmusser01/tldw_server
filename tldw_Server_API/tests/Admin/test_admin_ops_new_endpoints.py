@@ -334,6 +334,47 @@ class TestIncidentNotifications:
         timeline_msgs = [e["message"] for e in updated["timeline"]]
         assert sum("requested for 3" in msg for msg in timeline_msgs) == 1
 
+    async def test_delivery_outcomes_survive_replay_and_only_failures_are_retried(self, monkeypatch, tmp_path):
+        service, _ = _configure_store(monkeypatch, tmp_path)
+        incident = await _create_incident(service)
+        mail = mock.MagicMock()
+        mail.send_email = mock.AsyncMock(side_effect=[True, False, RuntimeError("provider"), False, False])
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.email_service.get_email_service", lambda: mail)
+        request = {"incident_id": incident["id"], "actor_id": "user:7", "actor": "operator"}
+        recipients = ["a@example.test", "b@example.test", "c@example.test"]
+        original = {**request, "recipients": recipients, "idempotency_key": "stakeholder-outcome-00001"}
+        result = await service.notify_incident_stakeholders(**original)
+        await service.notify_incident_stakeholders(**original)
+        failed = [row["email"] for row in result["notifications"] if row["status"] == "failed"]
+        await service.notify_incident_stakeholders(
+            **request, recipients=failed, idempotency_key="stakeholder-outcome-00002",
+        )
+        assert [call.kwargs["to_email"] for call in mail.send_email.await_args_list] == recipients + recipients[1:]
+        timeline = service.get_incident(incident_id=incident["id"])["timeline"]
+        assert [event["message"] for event in timeline if event["message"].startswith("Stakeholder delivery")] == [
+            "Stakeholder delivery: 1 sent, 2 failed", "Stakeholder delivery: 0 sent, 2 failed",
+        ]
+
+    async def test_replay_repairs_interrupted_outcome_without_resending(self, monkeypatch, tmp_path):
+        service, _ = _configure_store(monkeypatch, tmp_path)
+        incident = await _create_incident(service)
+        mail = mock.MagicMock()
+        mail.send_email = mock.AsyncMock(return_value=True)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.email_service.get_email_service", lambda: mail)
+        request = {
+            "incident_id": incident["id"], "actor_id": 7, "recipients": ["ops@example.test"],
+            "idempotency_key": "stakeholder-interrupted-summary",
+        }
+        with monkeypatch.context() as context:
+            context.setattr(service, "_add_incident_event_prepared", mock.AsyncMock(side_effect=OSError("interrupted")))
+            with pytest.raises(OSError, match="interrupted"):
+                await service.notify_incident_stakeholders(**request)
+        replay = await service.notify_incident_stakeholders(**request)
+        assert replay["replayed"] is True
+        assert mail.send_email.await_count == 1
+        event = service.get_incident(incident_id=incident["id"])["timeline"][-1]
+        assert event["message"] == "Stakeholder delivery: 1 sent, 0 failed"
+
     async def test_notify_records_false_provider_result_as_failed(
         self,
         monkeypatch,
@@ -599,10 +640,12 @@ class TestIncidentNotifications:
             )
         assert mock_email_svc.send_email.await_count == 1
 
+    @pytest.mark.parametrize("uncertain_status", ["sending", "unknown"])
     async def test_notify_prunes_only_expired_terminal_commands_at_capacity(
         self,
         monkeypatch,
         tmp_path,
+        uncertain_status,
     ):
         """A completed command older than the replay window must not exhaust capacity."""
         service, store_path = _configure_store(monkeypatch, tmp_path)
@@ -627,7 +670,7 @@ class TestIncidentNotifications:
         expired = completed_command(1, fixed_now - timedelta(days=31))
         retained = completed_command(2, fixed_now - timedelta(days=1))
         unknown = completed_command(3, fixed_now - timedelta(days=31))
-        unknown["recipients"][0]["status"] = "sending"
+        unknown["recipients"][0]["status"] = uncertain_status
         stored = json.loads(store_path.read_text(encoding="utf-8"))
         stored["incident_stakeholder_notification_commands"] = [
             expired,
@@ -942,7 +985,28 @@ class TestCompliancePosture:
         assert result["keys_needing_rotation"] == 3
         # Overall: 60*0.4 + 62.5*0.4 + 20 = 24 + 25 + 20 = 69.0
         assert result["overall_score"] == 69.0
-        assert result["audit_logging_enabled"] is True
+        assert result["audit_logging_enabled"] is None
+        assert result["audit_basis"] == "assumed_baseline"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed", ["mfa_adoption", "api_key_rotation"])
+    async def test_each_compliance_source_has_independent_availability(self, monkeypatch, failed):
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+        monkeypatch.setattr(admin_ops, "_require_platform_admin", lambda _: None)
+        monkeypatch.setattr(admin_ops._database, "get_db_pool", mock.AsyncMock())
+        for query in ("mfa_adoption", "api_key_rotation"):
+            result = mock.AsyncMock(side_effect=OSError("offline")) if query == failed else mock.AsyncMock(return_value=(8, 0))
+            monkeypatch.setattr(admin_ops.compliance_stats, query, result)
+        result = await admin_ops.get_compliance_posture(principal=mock.MagicMock())
+        assert result["overall_score"] is None
+        assert result["mfa_adoption_pct"] == (None if failed == "mfa_adoption" else 0.0)
+        assert result["key_rotation_compliance_pct"] == (None if failed == "api_key_rotation" else 0.0)
+        from tldw_Server_API.app.services.compliance_reports import build_compliance_html_report
+
+        report = build_compliance_html_report(result)
+        assert "Incomplete" in report and "Unavailable" in report and "0%" in report
+        assert "assumed" in report.lower()
 
     @pytest.mark.asyncio
     async def test_compliance_posture_handles_no_users(self, monkeypatch):
@@ -982,11 +1046,11 @@ class TestCompliancePosture:
 
     @pytest.mark.asyncio
     async def test_compliance_posture_handles_db_error_gracefully(self, monkeypatch):
-        """DB errors yield zeroed metrics rather than an exception."""
+        """Unavailable source data has no measured grade or numeric counts."""
         from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
 
         logger_stub = _LoggerStub()
-        monkeypatch.setattr(admin_ops, "logger", logger_stub)
+        monkeypatch.setattr(admin_ops.compliance_stats, "logger", logger_stub)
         monkeypatch.setattr(
             "tldw_Server_API.app.api.v1.endpoints.admin.admin_ops._require_platform_admin",
             lambda _: None,
@@ -1008,11 +1072,10 @@ class TestCompliancePosture:
         mock_principal = mock.MagicMock()
         result = await admin_ops.get_compliance_posture(principal=mock_principal)
 
-        # Both queries fail, so all counts are zero
-        assert result["total_users"] == 0
-        assert result["mfa_adoption_pct"] == 0.0
-        assert result["key_rotation_compliance_pct"] == 0.0
-        assert result["overall_score"] == 20.0
+        assert result["total_users"] is None
+        assert result["mfa_adoption_pct"] is None
+        assert result["key_rotation_compliance_pct"] is None
+        assert result["overall_score"] is None
         assert logger_stub.warning_records == [
             ("compliance/posture: MFA query failed", (), {}),
             ("compliance/posture: API key rotation query failed", (), {}),
@@ -1056,6 +1119,33 @@ class TestAdminOpsErrorSanitization:
     """Direct endpoint tests for narrow admin_ops fallback sanitization."""
 
     @pytest.mark.asyncio
+    async def test_disabled_billing_analytics_is_unavailable(self, monkeypatch):
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+        monkeypatch.setattr(admin_ops, "_require_platform_admin", lambda _: None)
+        monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: False)
+        with pytest.raises(HTTPException) as error:
+            await admin_ops.get_billing_analytics(principal=mock.MagicMock())
+        assert error.value.status_code == 503
+        assert "unavailable" in error.value.detail.lower()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("rows, expected", [
+        ([], (0, 0)),
+        ([{"status": "active", "price_usd_monthly": 12.34, "plan_name": "pro"}], (1234, 1)),
+    ])
+    async def test_hosted_analytics_measures_the_ledger(self, monkeypatch, rows, expected):
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
+
+        monkeypatch.setattr(admin_ops, "_require_platform_admin", lambda _: None)
+        monkeypatch.setattr("tldw_Server_API.app.core.Billing.runtime_flags.is_billing_enabled", lambda: True)
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", mock.AsyncMock())
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.repos.billing_repo.AuthnzBillingRepo.list_all_subscriptions",
+                            mock.AsyncMock(return_value=rows))
+        result = await admin_ops.get_billing_analytics(principal=mock.MagicMock())
+        assert (result["mrr_cents"], result["subscriber_count"]) == expected
+
+    @pytest.mark.asyncio
     async def test_billing_analytics_sanitizes_backend_warning_log(self, monkeypatch):
         from tldw_Server_API.app.api.v1.endpoints.admin import admin_ops
 
@@ -1082,11 +1172,11 @@ class TestAdminOpsErrorSanitization:
         )
         monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", mock.AsyncMock(return_value=object()))
 
-        result = await admin_ops.get_billing_analytics(principal=mock.MagicMock())
-
-        assert result["mrr_cents"] == 0
-        assert result["subscriber_count"] == 0
-        assert result["plan_distribution"] == []
+        with pytest.raises(HTTPException) as error:
+            await admin_ops.get_billing_analytics(principal=mock.MagicMock())
+        assert error.value.status_code == 503
+        assert "unavailable" in error.value.detail.lower()
+        assert "/private/" not in error.value.detail
         assert logger_stub.warning_records == [("billing/analytics: failed to compute metrics", (), {})]
 
     @pytest.mark.asyncio

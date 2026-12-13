@@ -68,7 +68,7 @@ import {
 } from './notes-manager-utils'
 import { NOTES_TITLE_SUGGEST_STRATEGY_SETTING } from '@/services/settings/ui-settings'
 import { setSetting } from '@/services/settings/registry'
-import NotesServerUnavailableBanner from './NotesServerUnavailableBanner'
+import { RecoveryCallout } from '@/components/ui/state'
 
 // Headings and lists need the typography styles to be visible: Tailwind's
 // preflight resets <h2> to body text and removes list bullets. Matches the
@@ -177,6 +177,7 @@ export interface NotesEditorPaneProps {
   editorKeywords: string[]
   keywordOptions: string[]
   saveIndicator: SaveIndicatorState
+  announceSavedStatus: boolean
   /** The one save-problem surface: conflict, error, retrying or a newer server copy. */
   saveIssue: NotesSaveIssue | null
   /** Version, last save and server for the status pill's tooltip. */
@@ -322,6 +323,7 @@ export interface NotesEditorPaneProps {
   handleWysiwygInput: (event: React.FormEvent<HTMLDivElement>) => void
   handleWysiwygKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void
   handleWysiwygPaste: (event: React.ClipboardEvent<HTMLDivElement>) => void
+  handleMarkdownPaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void
   handleEditorChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => void
   handleEditorKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void
   handleEditorSelectionUpdate: (
@@ -413,6 +415,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   editorKeywords,
   keywordOptions,
   saveIndicator,
+  announceSavedStatus,
   saveIssue,
   saveStatusDetail,
   selectedLastSavedAt,
@@ -526,6 +529,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   handleWysiwygInput,
   handleWysiwygKeyDown,
   handleWysiwygPaste,
+  handleMarkdownPaste,
   handleEditorChange,
   handleEditorKeyDown,
   handleEditorSelectionUpdate,
@@ -810,7 +814,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       data-testid={testId}
     >
       <React.Suspense fallback={null}>
-        <LazyMarkdownPreview content={previewContent} size="sm" />
+        <LazyMarkdownPreview content={previewContent} size="sm" variant="document" />
       </React.Suspense>
     </div>
   )
@@ -865,6 +869,13 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
     content.trim().length === 0 &&
     editorKeywords.length === 0
   const hideBlankDraftChrome = showEmptyState || isBlankUnsavedDraft
+  const notesUnavailableTitle = t('option:notesSearch.serverUnavailableTitle', {
+    defaultValue: 'Notes server unavailable'
+  })
+  const notesUnavailableMessage = t('option:notesSearch.serverUnavailableDescription', {
+    defaultValue:
+      'You can keep writing. Your edits are kept on this device and saved when the server is back.'
+  })
 
   return (
     <section
@@ -931,6 +942,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canDelete={!editorDisabled && isOnline && selectedId != null}
         isDirty={isDirty}
         saveIndicator={saveIndicator}
+        announceSavedStatus={announceSavedStatus}
         hideSecondaryActions={hideBlankDraftChrome}
         lastSavedAt={selectedLastSavedAt}
         saveStatusDetail={saveStatusDetail}
@@ -981,10 +993,35 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       />
       <div className="flex-1 flex flex-col xl:flex-row gap-4 px-4 py-3 overflow-auto" data-testid="notes-editor-body">
         <div className="flex min-w-0 flex-1 flex-col">
-        <NotesServerUnavailableBanner
-          unavailable={notesServerUnavailable}
-          onRetry={onRetryServerUnavailable}
-        />
+        {/* Keep the live region mounted so updates are announced after an outage starts. */}
+        <span
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="notes-server-unavailable-announcement"
+        >
+          {notesServerUnavailable ? `${notesUnavailableTitle}. ${notesUnavailableMessage}` : ''}
+        </span>
+        {notesServerUnavailable && (
+          <RecoveryCallout
+            state="degraded"
+            className="mb-3 border-border p-3"
+            data-testid="notes-server-unavailable-banner"
+            title={notesUnavailableTitle}
+            message={notesUnavailableMessage}
+            primaryAction={
+              onRetryServerUnavailable
+                ? {
+                    label: t('option:notesSearch.retryConnection', {
+                      defaultValue: 'Retry connection'
+                    }),
+                    onClick: onRetryServerUnavailable
+                  }
+                : undefined
+            }
+          />
+        )}
         {saveUnavailableReason ? (
           <div
             className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-warn/50 bg-warn/10 px-3 py-2 text-xs text-warn"
@@ -1706,6 +1743,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                       className="w-full min-h-[220px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
                       value={content}
                       onChange={handleEditorChange}
+                      onPaste={handleMarkdownPaste}
                       onKeyDown={handleEditorKeyDown}
                       onScroll={syncSplitScroll}
                       onSelect={handleEditorSelectionUpdate}
@@ -1862,6 +1900,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
                     className="w-full min-h-[280px] flex-1 text-sm p-4 rounded-lg border border-border bg-surface2 text-text resize-none leading-relaxed focus:outline-none focus:ring-2 focus:ring-focus"
                     value={content}
                     onChange={handleEditorChange}
+                    onPaste={handleMarkdownPaste}
                     onKeyDown={handleEditorKeyDown}
                     onSelect={handleEditorSelectionUpdate}
                     onClick={handleEditorSelectionUpdate}

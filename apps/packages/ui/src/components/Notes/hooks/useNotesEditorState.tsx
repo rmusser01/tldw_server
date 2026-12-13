@@ -110,6 +110,15 @@ export type NotesOwnedRequestOptions = {
   headers: Record<string, string>
 }
 
+// Sending keywords requests an organization write, including an explicit clear.
+function keywordWriteFields(current: string[], previous: string[]) {
+  const selected = new Set(current)
+  const saved = new Set(previous)
+  return selected.size === saved.size && [...selected].every(word => saved.has(word))
+    ? {}
+    : { keywords: current }
+}
+
 export interface UseNotesEditorStateDeps {
   authorityScope?: string | null
   connectionConfig?: TldwConfig | null
@@ -332,6 +341,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   // and the status pill. Async code reads the ref; renders read the state.
   const [saveState, setSaveStateValue] =
     useNotesAuthorityState<NoteSaveState>(authorityScope, INITIAL_NOTE_SAVE_STATE)
+  const [announceSavedStatus, setAnnounceSavedStatus] = useNotesAuthorityState(authorityScope, true)
   const saveStateRef = React.useRef(saveState)
   saveStateRef.current = saveState
   const dispatchSave = React.useCallback((event: NoteSaveEvent) => {
@@ -920,6 +930,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const documentContent = stripKnowledgeNoteProvenance(String(d?.content || ''))
       const documentKeywords = extractKeywords(d)
       savedTitleRef.current = { noteId: String(id), title: String(d?.title || '') }
+      if (String(selectedIdRef.current) !== String(id)) setAnnounceSavedStatus(true)
       selectedIdRef.current = id
       setSelectedId(id)
       setTitle(documentTitle)
@@ -929,7 +940,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       setSelectedLastSavedAt(toNoteLastModified(d))
       const rawMeta = d && typeof d === "object" ? (d as any).metadata : null
       const head = knowledgeNoteHead(d, String(d?.content || ''))
-      setOriginalMetadata({ ...(rawMeta && typeof rawMeta === 'object' ? rawMeta : {}), ...head, ...(head.knowledge_provenance || {}) })
+      setOriginalMetadata({ ...(rawMeta && typeof rawMeta === 'object' ? rawMeta : {}), ...head, ...(head.knowledge_provenance || {}), keywords: documentKeywords })
       const rawStudio = d && typeof d === 'object' ? (d as any).studio : null
       setSelectedStudioSummary(
         rawStudio && typeof rawStudio === 'object'
@@ -978,7 +989,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (pendingSelectionEpochRef.current === noteEpoch) pendingSelectionEpochRef.current = null
       if (isCurrent()) setLoadingDetail(false)
     }
-  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
+  }, [applyOfflineDraftToEditor, assignSelectedVersion, authorityScope, clearAssistUndoState, clearTaskState, dispatchSave, isOnline, message, refreshTaskStateForNote, rememberRecentNote, replaceWysiwygHtml, setAnnounceSavedStatus, setDirtyFlag, setEditorKeywords, setLoadingDetail, setMonitoringNotice, setOriginalMetadata])
 
   const dismissTaskActivity = React.useCallback(async (eventId: string) => {
     const normalizedEventId = String(eventId || '').trim()
@@ -1449,6 +1460,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             : t('option:notesSearch.loadedTheirVersion', { defaultValue: 'Loaded the latest version from the server.' }),
           duration: 8
         })
+      } else {
+        setAnnounceSavedStatus(true)
       }
       return true
     } catch {
@@ -1457,7 +1470,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (authorityEpochRef.current === requestEpoch && authorityScopeRef.current === requestAuthorityScope && noteSelectionEpochRef.current === selectionEpoch) setLoadingDetail(false)
       authorityRequestsRef.current.delete(controller)
     }
-  }, [authorityScope, clearAutosaveTimeout, confirmDanger, connectionConfig, dropOfflineDraftNow, loadDetail, message, refetch, setLoadingDetail, t])
+  }, [authorityScope, clearAutosaveTimeout, confirmDanger, connectionConfig, dropOfflineDraftNow, loadDetail, message, refetch, setAnnounceSavedStatus, setLoadingDetail, t])
 
   const reloadSelectedNoteAfterConflict = takeTheirVersion
 
@@ -1833,13 +1846,16 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const controller = new AbortController()
       activeSaveRef.current = controller
       authorityRequestsRef.current.add(controller)
-      const acknowledge = () => {
+      const acknowledge = (content: string) => {
         const newer = hasNewerEdits()
         setDirtyFlag(newer)
         if (newer) dirtySinceRef.current = Date.now()
         setRemoteVersionInfo(null)
+        // A toast can announce the result even after the editor is gone.
+        setAnnounceSavedStatus(!showSuccessMessage)
         dispatchSave({ type: 'save-succeeded', hasNewerEdits: newer })
         settled = true
+        if (showSuccessMessage) message.success(content)
       }
       let result = false
       let ownedSaveRequest: NotesOwnedRequestOptions | undefined
@@ -1924,6 +1940,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           assignSelectedVersion(Math.max(selectedVersionRef.current || 0, toNoteVersion(restored) || 0))
           setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(restored) }))
           acknowledgeOfflineDraft(noteId, toNoteVersion(restored), knowledgeNoteHead(restored))
+          setAnnounceSavedStatus(!showSuccessMessage)
           dispatchSave({ type: 'save-succeeded', hasNewerEdits: isDirtyRef.current || hasNewerEdits() })
           settled = true
           result = true
@@ -1941,7 +1958,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           content: retainKnowledgeNoteProvenance(snapshot.content, snapshot.originalMetadata),
           ...knowledgeNoteWriteFields(snapshot.content, snapshot.originalMetadata, { create: noteId == null }),
           metadata,
-          keywords: snapshot.editorKeywords
+          ...keywordWriteFields(snapshot.editorKeywords, noteId == null ? [] : extractKeywords({ metadata: snapshot.originalMetadata }))
         }
         if (snapshot.backlinkConversationId) payload.conversation_id = snapshot.backlinkConversationId
         if (snapshot.backlinkMessageId) payload.message_id = snapshot.backlinkMessageId
@@ -1957,7 +1974,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             headers: { 'Content-Type': 'application/json' },
             body: payload
           })
-          setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(created) }))
+          setOriginalMetadata(current => ({ ...current, ...knowledgeNoteHead(created), keywords: extractKeywords(created) }))
           const createdKeywordWarning = toKeywordSyncWarning(created)
           const createdVersion = toNoteVersion(created)
           const createdLastSaved = toNoteLastModified(created)
@@ -1969,10 +1986,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           }
           if (createdVersion != null) assignSelectedVersion(createdVersion)
           if (createdLastSaved) setSelectedLastSavedAt(createdLastSaved)
-          acknowledge()
-          if (showSuccessMessage) {
-            message.success('Note created')
-          }
+          acknowledge('Note created')
           if (createdKeywordWarning) {
             showKeywordSyncWarning(createdKeywordWarning, 'created')
           }
@@ -2032,7 +2046,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
                 requestAuthorityScope
               )
           )
-          setOriginalMetadata(current => (updated.knowledge_provenance_version || 0) >= (current?.knowledge_provenance_version || 0) ? { ...current, ...knowledgeNoteHead(updated) } : current)
+          setOriginalMetadata(current => (updated.knowledge_provenance_version || 0) >= (current?.knowledge_provenance_version || 0) ? { ...current, ...knowledgeNoteHead(updated), keywords: extractKeywords(updated) } : current)
           const updatedKeywordWarning = toKeywordSyncWarning(updated)
           const updatedVersion = toNoteVersion(updated)
           const updatedLastSaved = toNoteLastModified(updated)
@@ -2040,10 +2054,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           if (updatedVersion != null) assignSelectedVersion(updatedVersion)
           setSelectedLastSavedAt(updatedLastSaved || new Date().toISOString())
           acknowledgeOfflineDraft(noteId, updatedVersion, knowledgeNoteHead(updated))
-          acknowledge()
-          if (showSuccessMessage) {
-            message.success('Note updated')
-          }
+          acknowledge('Note updated')
           if (updatedKeywordWarning) {
             showKeywordSyncWarning(updatedKeywordWarning, 'updated')
           }
@@ -2161,6 +2172,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       refreshTaskStateForNote,
       remoteVersionInfo,
       syncSavedNoteToList,
+      setAnnounceSavedStatus,
       setDirtyFlag,
       setMonitoringNotice,
       setOfflineDraftQueue,
@@ -2194,7 +2206,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         content: retainKnowledgeNoteProvenance(draft.content, draft.metadata),
         ...knowledgeNoteWriteFields(draft.content, draft.metadata, { create: !draft.noteId }),
         metadata,
-        keywords: draft.keywords
+        ...keywordWriteFields(draft.keywords, [])
       }
       if (draft.backlinkConversationId) payload.conversation_id = draft.backlinkConversationId
       if (draft.backlinkMessageId) payload.message_id = draft.backlinkMessageId
@@ -2233,6 +2245,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           if (draft.noteId) {
             const remote = await bgRequest<NotesWriteResponse>({ ...requestScopeOptions, headers: ownerHeader, path: noteResourcePath(draft.noteId), method: 'GET' })
             if (authorityChanged() || controller.signal.aborted) return cancelledResult
+            delete payload.keywords
+            Object.assign(payload, keywordWriteFields(draft.keywords, extractKeywords(remote)))
             previousTitle = toNoteTitle(remote)
             const remoteVersion = toNoteVersion(remote)
             if (draft.baseVersion != null && remoteVersion != null && remoteVersion > draft.baseVersion)
@@ -2271,9 +2285,15 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
         if (onlinePending?.authority === requestEpoch && onlinePending.request.headers?.['Idempotency-Key'] === pending.key) pendingWriteRef.current = null
         const savedId = String(saved?.id || draft.noteId || '').trim()
         if (!savedId) throw new Error('Queued save did not return its note identity.')
+        const savedKeywords = extractKeywords(saved)
+        const acknowledgedMetadata = { ...knowledgeNoteHead(saved), keywords: savedKeywords }
+        // The wire omits unchanged keywords. Compare the full editor snapshot after
+        // acknowledgement without changing the persisted idempotent request.
+        const submittedBody = pending.operation === 'restore'
+          ? { title: toNoteTitle(saved) || '', content: saved.content || '', keywords: savedKeywords }
+          : { ...pending.body, keywords: pending.body.keywords ?? extractKeywords(pending.body) }
         return { status: 'synced', key: draft.key, noteId: savedId, version: toNoteVersion(saved), savedTitle: toNoteTitle(saved),
-          lastSavedAt: toNoteLastModified(saved), head: knowledgeNoteHead(saved), submittedBody: pending.operation === 'restore'
-            ? { title: toNoteTitle(saved) || '', content: saved.content || '', keywords: extractKeywords(saved) } : pending.body,
+          lastSavedAt: toNoteLastModified(saved), head: acknowledgedMetadata, submittedBody,
         }
       } catch (error: any) {
         if (authorityChanged() || controller.signal.aborted) return cancelledResult
@@ -2365,6 +2385,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
             setOriginalMetadata(current => ({ ...current, ...syncResult.head }))
             setSelectedLastSavedAt(syncResult.lastSavedAt || new Date().toISOString())
             setDirtyFlag(dirty)
+            setAnnounceSavedStatus(false)
             dispatchSave({ type: 'save-succeeded', hasNewerEdits: dirty })
             let loaded = false
             let readbackSelectionEpoch = editorSelectionEpoch
@@ -2447,6 +2468,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     dispatchSave,
     dropOfflineDraftNow,
     offlineDraftQueueHydrated,
+    setAnnounceSavedStatus,
     setDirtyFlag,
     setOfflineDraftQueue,
     isOnline,
@@ -3369,6 +3391,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     loadingSelection: loadingDetail && pendingSelectionEpochRef.current != null,
     saving,
     saveIndicator, setSaveIndicator,
+    announceSavedStatus,
     saveStatus: saveState.status,
     saveIssue,
     saveStatusDetail,
@@ -3424,6 +3447,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     attachmentInputRef,
     markdownBeforeWysiwygRef,
     saveNoteRef,
+    contentRef,
+    selectedIdRef,
     // callbacks
     clearAutosaveTimeout,
     markManualEdit,

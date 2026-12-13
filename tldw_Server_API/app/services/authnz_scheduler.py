@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 from tldw_Server_API.app.core.Metrics import set_gauge
 from tldw_Server_API.app.core.PrivilegeMaps.snapshot_retention import prune_privilege_snapshots
 from tldw_Server_API.app.core.Provider_Credentials.repos.byok_oauth_state_repo import AuthnzByokOAuthStateRepo
+from tldw_Server_API.app.services.compliance_reports import dispatch_due_reports
 
 _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -116,6 +117,16 @@ class AuthNZScheduler:
             self._register_llm_usage_daily_cleanup()
             # Privilege snapshot retention housekeeping
             self._register_privilege_snapshot_retention()
+
+            self.scheduler.add_job(
+                dispatch_due_reports,
+                trigger=IntervalTrigger(minutes=1),
+                id="compliance_report_delivery",
+                name="Deliver due compliance reports",
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+            )
 
             # Start the scheduler
             self.scheduler.start()
@@ -421,10 +432,11 @@ class AuthNZScheduler:
         """Prune usage_log rows older than retention period."""
         try:
             db_pool = await get_db_pool()
-            cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.USAGE_LOG_RETENTION_DAYS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=self.settings.USAGE_LOG_RETENTION_DAYS)
 
             repo = AuthnzUsageRepo(db_pool)
-            count = await repo.prune_usage_log_before(cutoff)
+            count = await repo.prune_usage_log_before(cutoff, today=now.date())
             if count:
                 logger.info(f"Pruned {count} usage_log rows older than {self.settings.USAGE_LOG_RETENTION_DAYS} days")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:
@@ -434,10 +446,11 @@ class AuthNZScheduler:
         """Prune llm_usage_log rows older than retention period."""
         try:
             db_pool = await get_db_pool()
-            cutoff = datetime.now(timezone.utc) - timedelta(days=self.settings.LLM_USAGE_LOG_RETENTION_DAYS)
+            now = datetime.now(timezone.utc)
+            cutoff = now - timedelta(days=self.settings.LLM_USAGE_LOG_RETENTION_DAYS)
 
             repo = AuthnzUsageRepo(db_pool)
-            count = await repo.prune_llm_usage_log_before(cutoff)
+            count = await repo.prune_llm_usage_log_before(cutoff, today=now.date())
             if count:
                 logger.info(f"Pruned {count} llm_usage_log rows older than {self.settings.LLM_USAGE_LOG_RETENTION_DAYS} days")
         except _AUTHNZ_SCHEDULER_NONCRITICAL_EXCEPTIONS as e:

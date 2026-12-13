@@ -1,7 +1,7 @@
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import React from "react"
 import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
-import { moveMenuFocus } from "@/utils/menu-keyboard"
+import { dismissMenuOnKeyDown, moveMenuFocus } from "@/utils/menu-keyboard"
 import type { TFunction } from "i18next"
 import { Popover, Tooltip } from "antd"
 import {
@@ -733,10 +733,7 @@ export function MessageActionsBar({
                     event.preventDefault()
                     return
                   }
-                  if (event.key !== "Escape" && event.key !== "Tab") return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  changeActionMenu(false)
+                  dismissMenuOnKeyDown(event, () => changeActionMenu(false))
                 }}>
                 {overflowItems}
               </div>

@@ -15,7 +15,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
       <p
         class="sr-only"
       >
-        Dashboard metrics updated. 12 total users, 9 active users, 4 organizations, 4 enabled providers, 25 percent storage used, error rate 1.52 percent, queue depth 16. 7 active sessions, 167.0K tokens consumed.
+        Dashboard metrics updated. 12 total users, 9 active users, 4 organizations, 4 enabled providers, 25 percent storage used, error rate 1.52 percent, queue depth 16 (ready and scheduled). Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable. 7 active sessions, 167.0K tokens consumed.
       </p>
       <div
         class="rounded-lg border bg-card text-card-foreground shadow-sm"
@@ -268,7 +268,7 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
             class="mt-2"
           >
             <div
-              aria-label="Storage usage"
+              aria-label="Storage usage: 25%"
               aria-valuemax="100"
               aria-valuemin="0"
               aria-valuenow="25"
@@ -665,12 +665,17 @@ exports[`StatsGrid > matches snapshot at viewport width 375 1`] = `
           <div
             class="text-2xl font-bold"
           >
-            5 / 13 / 3
+            Queue depth 16
           </div>
           <p
             class="text-xs text-muted-foreground"
           >
-            active / queued / failed
+            Ready and scheduled jobs
+          </p>
+          <p
+            class="text-xs text-muted-foreground"
+          >
+            Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable
           </p>
           <p
             class="inline-flex items-center gap-1 text-xs text-emerald-600"
@@ -823,7 +828,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
       <p
         class="sr-only"
       >
-        Dashboard metrics updated. 12 total users, 9 active users, 4 organizations, 4 enabled providers, 25 percent storage used, error rate 1.52 percent, queue depth 16. 7 active sessions, 167.0K tokens consumed.
+        Dashboard metrics updated. 12 total users, 9 active users, 4 organizations, 4 enabled providers, 25 percent storage used, error rate 1.52 percent, queue depth 16 (ready and scheduled). Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable. 7 active sessions, 167.0K tokens consumed.
       </p>
       <div
         class="rounded-lg border bg-card text-card-foreground shadow-sm"
@@ -1076,7 +1081,7 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
             class="mt-2"
           >
             <div
-              aria-label="Storage usage"
+              aria-label="Storage usage: 25%"
               aria-valuemax="100"
               aria-valuemin="0"
               aria-valuenow="25"
@@ -1473,12 +1478,17 @@ exports[`StatsGrid > matches snapshot at viewport width 768 1`] = `
           <div
             class="text-2xl font-bold"
           >
-            5 / 13 / 3
+            Queue depth 16
           </div>
           <p
             class="text-xs text-muted-foreground"
           >
-            active / queued / failed
+            Ready and scheduled jobs
+          </p>
+          <p
+            class="text-xs text-muted-foreground"
+          >
+            Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable
           </p>
           <p
             class="inline-flex items-center gap-1 text-xs text-emerald-600"
@@ -1631,7 +1641,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
       <p
         class="sr-only"
       >
-        Dashboard metrics updated. 12 total users, 9 active users, 4 organizations, 4 enabled providers, 25 percent storage used, error rate 1.52 percent, queue depth 16. 7 active sessions, 167.0K tokens consumed.
+        Dashboard metrics updated. 12 total users, 9 active users, 4 organizations, 4 enabled providers, 25 percent storage used, error rate 1.52 percent, queue depth 16 (ready and scheduled). Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable. 7 active sessions, 167.0K tokens consumed.
       </p>
       <div
         class="rounded-lg border bg-card text-card-foreground shadow-sm"
@@ -1884,7 +1894,7 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
             class="mt-2"
           >
             <div
-              aria-label="Storage usage"
+              aria-label="Storage usage: 25%"
               aria-valuemax="100"
               aria-valuemin="0"
               aria-valuenow="25"
@@ -2281,12 +2291,17 @@ exports[`StatsGrid > matches snapshot at viewport width 1280 1`] = `
           <div
             class="text-2xl font-bold"
           >
-            5 / 13 / 3
+            Queue depth 16
           </div>
           <p
             class="text-xs text-muted-foreground"
           >
-            active / queued / failed
+            Ready and scheduled jobs
+          </p>
+          <p
+            class="text-xs text-muted-foreground"
+          >
+            Ready 13, scheduled 3, processing 5, quarantined 4, failed unavailable
           </p>
           <p
             class="inline-flex items-center gap-1 text-xs text-emerald-600"

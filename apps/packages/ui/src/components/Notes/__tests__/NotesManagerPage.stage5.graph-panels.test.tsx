@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDesignSystemState } from '@/design-system'
 import type { NotesGraphEdge, NotesGraphNode } from '@/services/note-graph-suggestions'
 import NotesManagerPage from '../NotesManagerPage'
+import { openNotesViewSelect } from './notes-view-select-test-utils'
 
 const notesConnectionConfig = {
   serverUrl: 'https://notes.example.test',
@@ -699,8 +700,10 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
     await seedAndSaveNote()
     await screen.findByTestId('notes-related-list')
 
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId('notes-view-mode-graph'))
     await screen.findByTestId('notes-graph-workspace')
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId('notes-view-mode-list'))
 
     await waitFor(() => {
@@ -737,6 +740,7 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
 
     renderPage()
     await seedAndSaveNote()
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId('notes-view-mode-graph'))
     await screen.findByTestId('notes-graph-workspace')
 
@@ -756,7 +760,7 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
       expect(screen.queryByTestId('notes-graph-workspace')).not.toBeInTheDocument()
     })
     expect(screen.getByPlaceholderText('Title')).toHaveValue('Graph seed note')
-    expect(screen.getByTestId('notes-view-mode-list')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('notes-view-select')).toHaveTextContent('List')
     // Keyboard focus follows the reader into the editor (NL-11 review).
     await waitFor(() => {
       expect(

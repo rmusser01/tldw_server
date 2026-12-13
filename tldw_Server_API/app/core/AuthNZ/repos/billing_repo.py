@@ -603,6 +603,7 @@ class AuthnzBillingRepo:
         self,
         *,
         status: str | None = None,
+        plan_id: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -610,6 +611,7 @@ class AuthnzBillingRepo:
 
         Args:
             status: Only return subscriptions with this status (case-insensitive).
+            plan_id: Only return subscriptions for this plan identifier.
             limit: Page size.
             offset: Page offset.
 
@@ -637,15 +639,17 @@ class AuthnzBillingRepo:
                         JOIN subscription_plans sp ON os.plan_id = sp.id
                         LEFT JOIN organizations o ON os.org_id = o.id
                         WHERE ($1::text IS NULL OR lower(os.status) = lower($1))
-                        ORDER BY os.created_at DESC
+                          AND ($4::text IS NULL OR CAST(os.plan_id AS text) = $4)
+                        ORDER BY os.created_at DESC, os.id DESC
                         LIMIT $2 OFFSET $3
                         """,
-                        status, limit, offset,
+                        status, limit, offset, plan_id,
                     )
                     total = await conn.fetchval(
                         "SELECT COUNT(*) FROM org_subscriptions os"
-                        " WHERE ($1::text IS NULL OR lower(os.status) = lower($1))",
-                        status,
+                        " WHERE ($1::text IS NULL OR lower(os.status) = lower($1))"
+                        " AND ($2::text IS NULL OR CAST(os.plan_id AS text) = $2)",
+                        status, plan_id,
                     )
                     return (
                         [self._subscription_row_to_dict(dict(r)) for r in rows],
@@ -668,16 +672,18 @@ class AuthnzBillingRepo:
                         JOIN subscription_plans sp ON os.plan_id = sp.id
                         LEFT JOIN organizations o ON os.org_id = o.id
                         WHERE (? IS NULL OR lower(os.status) = lower(?))
-                        ORDER BY os.created_at DESC
+                          AND (? IS NULL OR CAST(os.plan_id AS TEXT) = ?)
+                        ORDER BY os.created_at DESC, os.id DESC
                         LIMIT ? OFFSET ?
                         """,
-                        (status, status, limit, offset),
+                        (status, status, plan_id, plan_id, limit, offset),
                     )
                     rows = await cur.fetchall()
                     cur2 = await conn.execute(
                         "SELECT COUNT(*) FROM org_subscriptions os"
-                        " WHERE (? IS NULL OR lower(os.status) = lower(?))",
-                        (status, status),
+                        " WHERE (? IS NULL OR lower(os.status) = lower(?))"
+                        " AND (? IS NULL OR CAST(os.plan_id AS TEXT) = ?)",
+                        (status, status, plan_id, plan_id),
                     )
                     total_row = await cur2.fetchone()
                     return (

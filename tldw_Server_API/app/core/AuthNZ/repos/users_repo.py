@@ -260,6 +260,7 @@ class AuthnzUsersRepo:
         role: str | None = None,
         admin_capable: bool = False,
         is_active: bool | None = None,
+        is_verified: bool | None = None,
         mfa_enabled: bool | None = None,
         search: str | None = None,
         org_ids: list[int] | None = None,
@@ -339,6 +340,11 @@ class AuthnzUsersRepo:
             conditions.append(f"is_active = ${param_count}" if is_pg else "is_active = ?")
             params.append(is_active)
 
+        if is_verified is not None:
+            param_count += 1
+            conditions.append(f"users.is_verified = ${param_count}" if is_pg else "users.is_verified = ?")
+            params.append(is_verified)
+
         if search:
             param_count += 1
             search_pattern = f"%{search}%"
@@ -379,7 +385,7 @@ class AuthnzUsersRepo:
                            users.two_factor_enabled, created_at, last_login, storage_quota_mb, storage_used_mb,
                            users.security_locked_at
                     FROM users{join_clause}{where_clause}
-                    ORDER BY users.created_at DESC
+                    ORDER BY users.created_at DESC, users.id DESC
                     LIMIT ${limit_pos} OFFSET ${offset_pos}
                 """
                 query = query_template.format_map(locals())  # nosec B608
@@ -391,7 +397,7 @@ class AuthnzUsersRepo:
                            users.two_factor_enabled, created_at, last_login, storage_quota_mb, storage_used_mb,
                            users.security_locked_at
                     FROM users{join_clause}{where_clause}
-                    ORDER BY users.created_at DESC
+                    ORDER BY users.created_at DESC, users.id DESC
                     LIMIT ? OFFSET ?
                 """
                 query = query_template.format_map(locals())  # nosec B608

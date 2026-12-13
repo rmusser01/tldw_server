@@ -4,6 +4,8 @@ Each caller gets one test that it calls the shared batch function with the resol
 admin-denied model is refused (403) before any engine call.
 """
 
+import threading
+
 import pytest
 from fastapi import HTTPException
 
@@ -14,6 +16,7 @@ from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import
     LLMProviderOverride,
     set_llm_provider_overrides_cache_for_tests,
 )
+from tldw_Server_API.tests.helpers.embedding_policy import provider_503, record_runtime_calls
 
 pytestmark = pytest.mark.unit
 
@@ -153,3 +156,56 @@ async def test_workflow_embed_adapter_defaults_to_the_configured_provider(calls,
 async def test_tree_segmenter_defaults_to_the_configured_provider(calls, configured_local_api):
     await _segmenter()._default_embedder(["a"])
     assert [(c["provider"], c["model_id"]) for c in calls] == [("local_api", "nomic-embed-text")]
+
+
+# ---- TASK-13950.222 (R6, M13): the synchronous constructor embeds on the shared loop thread ----------------------
+
+
+def test_sync_tree_segmenter_embeds_on_the_shared_loop_thread(monkeypatch):
+    import asyncio
+
+    from tldw_Server_API.app.core.Embeddings import sync_loop_thread
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation import TreeSegmenter
+
+    runtime_calls = record_runtime_calls(monkeypatch)
+    sync_loop_thread.get_bridge()  # started first: the bridge builds its own loop on the caller's thread
+    created: list[str] = []
+    new_event_loop = asyncio.new_event_loop
+
+    def recording_new_event_loop():
+        created.append(threading.current_thread().name)
+        return new_event_loop()
+
+    monkeypatch.setattr(asyncio, "new_event_loop", recording_new_event_loop)
+
+    segmenter = TreeSegmenter(configs={}, entries=[{"composite": "x", "speaker": "A"}, {"composite": "y", "speaker": "B"}])
+
+    assert [block["embedding"] for block in segmenter.blocks] == [[1.0, 0.0], [1.0, 0.0]]
+    assert [(c["provider"], c["model_id"], c["thread"]) for c in runtime_calls] == [
+        ("huggingface", MODEL, "embeddings-sync-loop")
+    ]
+    assert created == []  # no throwaway loop in the caller
+
+
+def test_tree_segmenter_degrades_on_a_provider_503_as_before(monkeypatch):
+    from tldw_Server_API.app.core.Embeddings.sync_loop_thread import EmbeddingsBridgeError
+
+    attempts = provider_503(monkeypatch)
+
+    with pytest.raises(EmbeddingsBridgeError) as failed:
+        _segmenter_embedding()
+
+    assert (failed.value.code, failed.value.status_code) == ("upstream", 503)
+    assert attempts == ["huggingface", "huggingface"]  # the existing two attempts
+
+
+def test_sync_tree_segmenter_refuses_an_admin_denied_model(denied_model):
+    with pytest.raises(HTTPException) as exc:
+        _segmenter_embedding()
+    assert (exc.value.status_code, exc.value.detail) == (403, DENIED)
+
+
+def _segmenter_embedding():
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Transcript_TreeSegmentation import TreeSegmenter
+
+    return TreeSegmenter(configs={}, entries=[{"composite": "x", "speaker": "A"}])

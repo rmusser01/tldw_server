@@ -16,6 +16,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 import yaml
 
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 from tldw_Server_API.app.core.Watchlists.source_validation import SourceValidationError, validate_http_url
 from tldw_Server_API.app.core.config_sections.watchlists import get_watchlists_starter_lists_file
@@ -395,10 +396,11 @@ def _safe_normalize_urls(urls: Iterable[str]) -> set[str]:
 
 
 def _pack_matches_query(pack: StarterListPack, query_lower: str) -> bool:
+    query_identity = normalize_keyword_identity(query_lower)
     if (
         query_lower in pack.name.lower()
         or query_lower in pack.description.lower()
-        or any(query_lower in tag.lower() for tag in pack.tags)
+        or any(query_identity in normalize_keyword_identity(tag) for tag in pack.tags)
     ):
         return True
     for feed in pack.feeds:
@@ -406,7 +408,7 @@ def _pack_matches_query(pack: StarterListPack, query_lower: str) -> bool:
             query_lower in feed.name.lower()
             or query_lower in feed.description.lower()
             or (feed.region is not None and query_lower in feed.region.lower())
-            or any(query_lower in tag.lower() for tag in feed.tags)
+            or any(query_identity in normalize_keyword_identity(tag) for tag in feed.tags)
         ):
             return True
     return False

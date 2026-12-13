@@ -6,6 +6,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.schemas.admin_schemas import KeyTargetBudgetResponse
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+from tldw_Server_API.app.core.AuthNZ.repos.api_keys_repo import AuthnzApiKeysRepo
+from tldw_Server_API.app.services.admin_scope_service import enforce_admin_user_scope
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 import tldw_Server_API.app.core.AuthNZ.key_resolution as _key_resolution
@@ -150,3 +154,24 @@ async def debug_budget_summary(
         "over_budget": decision.get("over"),
         "reasons": decision.get("reasons"),
     }
+
+
+@router.get("/authnz/debug/users/{user_id}/keys/{key_id}/budget", response_model=KeyTargetBudgetResponse)
+async def debug_key_target_budget(
+    user_id: int,
+    key_id: int,
+    principal: AuthPrincipal = Depends(require_debug_roles),
+) -> KeyTargetBudgetResponse:
+    """Inspect a specified key record under the operator's existing authorization."""
+    await enforce_admin_user_scope(principal, user_id, require_hierarchy=False)
+    repo = AuthnzApiKeysRepo(await get_db_pool())
+    record = await repo.fetch_key_for_user(key_id, user_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Key not found for this user")
+    decision = await _virtual_keys.is_key_over_budget(key_id)
+    day = decision["day"] or await _virtual_keys.summarize_usage_for_key_day(key_id)
+    month = decision["month"] or await _virtual_keys.summarize_usage_for_key_month(key_id)
+    return KeyTargetBudgetResponse(
+        api_key_id=key_id, user_id=user_id, name=record.get("name"), limits=decision["limits"],
+        day=day, month=month, over_budget=decision["over"],
+    )

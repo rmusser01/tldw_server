@@ -60,7 +60,7 @@ async def _issue_access_token(
     )
 
 
-async def _setup_byok_sqlite(tmp_path, monkeypatch):
+async def _setup_byok_sqlite(tmp_path, monkeypatch, *, admin_password: str | None = None):
     db_path = tmp_path / "users.db"
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
@@ -119,10 +119,12 @@ async def _setup_byok_sqlite(tmp_path, monkeypatch):
     users_db = UsersDB(pool)
     await users_db.initialize()
 
+    from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
+
     admin = await users_db.create_user(
         username="byok-admin",
         email="byok-admin@example.com",
-        password_hash="hashed-admin",
+        password_hash=hash_password(admin_password) if admin_password else "hashed-admin",
         role="admin",
         is_active=True,
         is_verified=True,
@@ -230,7 +232,10 @@ async def _insert_raw_shared_key(
 
 @pytest.mark.asyncio
 async def test_byok_endpoints_sqlite(tmp_path, monkeypatch):
-    state = await _setup_byok_sqlite(tmp_path, monkeypatch)
+    from tldw_Server_API.app.core.AuthNZ.password_service import generate_secure_password
+
+    admin_password = generate_secure_password()
+    state = await _setup_byok_sqlite(tmp_path, monkeypatch, admin_password=admin_password)
     user_id = int(state["user"]["id"])
     org_id = int(state["org"]["id"])
     team_id = int(state["team"]["id"])
@@ -438,8 +443,22 @@ async def test_byok_endpoints_sqlite(tmp_path, monkeypatch):
         shared_items = {item["provider"]: item for item in r.json()["items"]}
         assert "groq" in shared_items
 
-        r = client.delete(f"/api/v1/admin/keys/shared/org/{org_id}/groq", headers=admin_headers)
+        shared_url = f"/api/v1/admin/keys/shared/org/{org_id}/groq"
+        reason = "Retire disposable organization credential"
+        denied = client.request("DELETE", shared_url, headers=admin_headers, json={
+            "reason": reason, "admin_password": uuid.uuid4().hex,
+        })
+        assert denied.status_code == 403
+        r = client.request("DELETE", shared_url, headers=admin_headers, json={
+            "reason": reason, "admin_password": admin_password,
+        })
         assert r.status_code == 204
+        audit = await state["pool"].fetchone(
+            "SELECT user_id, resource_id, details FROM audit_logs WHERE action = ?",
+            "admin_byok_shared_key_revoked",
+        )
+        assert audit and audit["user_id"] == state["admin"]["id"] and audit["resource_id"] == org_id
+        assert json.loads(audit["details"]) == {"scope_type": "org", "provider": "groq", "reason": reason}
 
         r = client.delete(f"/api/v1/admin/keys/users/{user_id}/openai", headers=admin_headers)
         assert r.status_code == 204
