@@ -729,6 +729,12 @@ class NoteStore:
                             and witness["message_id"] == normalized_message_id
                         ):
                             return False
+                        # An insert-only API command cannot adopt another writer's Note.
+                        # Peers without a matching receipt still need first-link review.
+                        if create_envelope_id is not None:
+                            raise NoteAlreadyExistsError(
+                                "Note already exists.", entity="notes", entity_id=normalized_note_id
+                            )
                         raise NoteAdoptionRequired("An existing Note requires first-link review", entity="notes")
                     transaction_conn.execute(
                         """INSERT INTO notes_sync_first_create_receipts(note_id, owner_user_id, receipt)
