@@ -475,7 +475,7 @@ def _single_update_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str,
             "  ",
             candidate_sql,
             ") ",
-            "UPDATE jobs SET status='processing', "
+            "UPDATE jobs SET status='processing', claim_count = claim_count + 1, "
             "retry_count = CASE WHEN status='processing' THEN retry_count + 1 ELSE retry_count END, "
             "started_at = COALESCE(started_at, NOW()), acquired_at = COALESCE(acquired_at, NOW()), "
             "leased_until = NOW() + (%s || ' seconds')::interval, worker_id = %s, lease_id = %s, "
@@ -500,7 +500,7 @@ def _two_step_acquire(cur: Any, *, command: AcquireJobCommand) -> dict[str, Any]
     job_id = int(candidate["id"] if isinstance(candidate, dict) else candidate[0])
     cur.execute(
         (
-            "UPDATE jobs SET status = 'processing', "
+            "UPDATE jobs SET status = 'processing', claim_count = claim_count + 1, "
             "retry_count = CASE WHEN status = 'processing' THEN retry_count + 1 ELSE retry_count END, "
             "started_at = COALESCE(started_at, NOW()), acquired_at = COALESCE(acquired_at, NOW()), "
             "leased_until = NOW() + (%s || ' seconds')::interval, "

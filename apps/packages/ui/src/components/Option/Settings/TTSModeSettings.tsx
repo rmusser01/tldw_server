@@ -33,7 +33,8 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { normalizeTtsProviderKey, toServerTtsProviderKey } from "@/services/tldw/tts-provider-keys"
 import { listCustomVoices, type TldwCustomVoice } from "@/services/tldw/voice-cloning"
 import { useWebUI } from "@/store/webui"
-import { Alert, Button, Input, InputNumber, Select, Skeleton, Switch, Space, Tag } from "antd"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { Button, Input, InputNumber, Select, Skeleton, Switch, Space, Tag } from "antd"
 import {
   CheckCircleOutlined,
   ExclamationCircleOutlined,
@@ -1149,12 +1150,15 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
   if (status === "error") {
     return (
       <Alert
-        type="warning"
-        showIcon
+        variant="warning"
         title={t("generalSettings.tts.loadError", "Unable to load TTS settings")}
-        description={t("generalSettings.tts.loadErrorDesc", "Check your server connection and try again.")}
-        action={<Button size="small" onClick={() => refetch()}>{t("common:retry", "Retry")}</Button>}
-      />
+        action={{
+          label: t("common:retry", "Retry"),
+          onClick: () => void refetch()
+        }}
+      >
+        {t("generalSettings.tts.loadErrorDesc", "Check your server connection and try again.")}
+      </Alert>
     )
   }
 
@@ -1307,23 +1311,23 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
             </div>
             {elevenLabsTestResult && (
               <Alert
-                type={elevenLabsTestResult.ok ? "success" : "error"}
+                variant={elevenLabsTestResult.ok ? "success" : "error"}
                 title={elevenLabsTestResult.message}
-                showIcon
-                closable
-                onClose={() => setElevenLabsTestResult(null)}
+                dismissible
+                dismissLabel={t("common:dismiss", "Dismiss")}
+                onDismiss={() => setElevenLabsTestResult(null)}
                 className="mt-2"
               />
             )}
 
             {elevenLabsError && (
               <Alert
-                type="error"
+                variant="error"
                 title={t("generalSettings.tts.elevenLabs.fetchError", "Failed to fetch voices and models")}
-                description={t("generalSettings.tts.elevenLabs.fetchErrorHelp", "Check your API key and internet connection, then try again.")}
-                showIcon
                 className="mt-2"
-              />
+              >
+                {t("generalSettings.tts.elevenLabs.fetchErrorHelp", "Check your API key and internet connection, then try again.")}
+              </Alert>
             )}
 
             {elevenLabsData && (
@@ -1455,18 +1459,13 @@ export const TTSModeSettings = ({ hideBorder }: { hideBorder?: boolean }) => {
           <>
             {tldwCatalogError && (
               <Alert
-                type="warning"
-                showIcon
+                variant="warning"
                 title={tldwCatalogError}
-                action={
-                  <Button
-                    size="small"
-                    onClick={retryTldwCatalog}
-                    disabled={tldwVoicesLoading || tldwProvidersLoading}
-                  >
-                    {t("common:retry", "Retry")}
-                  </Button>
-                }
+                action={{
+                  label: t("common:retry", "Retry"),
+                  onClick: retryTldwCatalog,
+                  disabled: tldwVoicesLoading || tldwProvidersLoading
+                }}
               />
             )}
             {explicitBackendSupported && (

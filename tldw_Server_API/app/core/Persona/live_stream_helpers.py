@@ -21,6 +21,9 @@ from typing import Any
 from loguru import logger
 
 import tldw_Server_API.app.core.Metrics as _Metrics
+from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import (
+    PERSONA_STATE_FIELD_TO_MEMORY_TYPE as _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -30,9 +33,6 @@ from tldw_Server_API.app.core.Persona.policy_evaluator import (
     default_allow_rules,
     evaluate_canonical_policy,
     normalize_policy_rules,
-)
-from tldw_Server_API.app.core.Persona.state_documents import (
-    PERSONA_STATE_FIELD_TO_MEMORY_TYPE as _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
 )
 from tldw_Server_API.app.core.Persona.visuals import (
     MAX_TRIGGER_DURATION_MS,

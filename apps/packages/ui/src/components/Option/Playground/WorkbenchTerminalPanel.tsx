@@ -128,32 +128,34 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
   return (
     <div
       data-testid="workbench-terminal-panel"
-      className="flex h-full min-h-0 flex-col gap-2 p-3 text-xs text-text"
+      className="flex h-full min-h-0 min-w-0 flex-col gap-2 p-3 text-caption text-text"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-        <div className="flex items-center gap-2">
-          <TerminalIcon className="size-4 text-primary" aria-hidden="true" />
-          <span className="font-semibold text-text">Persistent Terminal</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-2 text-body font-semibold">
+            <TerminalIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            Persistent Terminal
+          </span>
           {activeTerminal ? (
             <span
               data-testid="workbench-terminal-authority-badge"
-              className="inline-flex items-center gap-1 rounded border border-border bg-surface2 px-1.5 py-0.5 text-[10px] font-medium text-text"
+              className="inline-flex items-center gap-1 rounded border border-border bg-surface2 px-1.5 py-0.5 font-medium"
             >
-              <ShieldCheck className="size-3 text-primary" aria-hidden="true" />
+              <ShieldCheck className="size-3 shrink-0 text-primary" aria-hidden="true" />
               {activeTerminal.authorityLane === "user_cli"
                 ? "User CLI (owner-only)"
                 : "Agent Shell (read-only)"}
             </span>
           ) : null}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {workspaceId && onCreateTerminal ? (
             <button
               type="button"
               onClick={() => void onCreateTerminal(workspaceId)}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 text-[11px] font-medium text-text hover:bg-surface"
+              className="inline-flex min-h-7 items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 font-medium hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
-              <Plus className="size-3" aria-hidden="true" />
+              <Plus className="size-3 shrink-0" aria-hidden="true" />
               New Terminal
             </button>
           ) : null}
@@ -164,17 +166,17 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
                 onClick={() =>
                   browserExecutionHost.sendTerminalSignal(activeTerminal.terminalId, "SIGINT")
                 }
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-muted hover:bg-surface2 hover:text-text"
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-border px-2 py-1 text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
-                <Zap className="size-3" aria-hidden="true" />
+                <Zap className="size-3 shrink-0" aria-hidden="true" />
                 SIGINT
               </button>
               <button
                 type="button"
                 onClick={() => void handleExplicitClose()}
-                className="inline-flex items-center gap-1 rounded-md border border-danger/40 px-2 py-1 text-[11px] font-medium text-danger hover:bg-surface2"
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
               >
-                <XCircle className="size-3" aria-hidden="true" />
+                <XCircle className="size-3 shrink-0" aria-hidden="true" />
                 Close Terminal
               </button>
             </>
@@ -186,10 +188,10 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
         <div
           role="alert"
           data-testid="workbench-terminal-cleanup-warning"
-          className="flex items-start gap-2 rounded-md border border-warn/60 bg-surface2 p-2 text-xs text-warn"
+          className="flex items-start gap-2 rounded-md border border-warn/60 bg-surface2 p-2 text-warn"
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>{cleanupWarning || activeTerminal?.cleanupWarning}</span>
+          <span className="min-w-0 break-words">{cleanupWarning || activeTerminal?.cleanupWarning}</span>
         </div>
       ) : null}
 
@@ -201,7 +203,7 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
               type="button"
               onClick={() => setSelectedTerminalId(term.terminalId)}
               className={cn(
-                "rounded border px-2 py-0.5 font-mono text-[11px]",
+                "min-h-7 rounded border px-2 py-0.5 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                 activeTerminal?.terminalId === term.terminalId
                   ? "border-primary bg-surface2 text-text"
                   : "border-border bg-surface text-text-muted"
@@ -219,7 +221,7 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
           className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-border bg-surface2/50 p-6 text-center text-text-muted"
         >
           <TerminalIcon className="size-6" aria-hidden="true" />
-          <p className="font-medium text-text">No active terminal in this workspace</p>
+          <p className="text-body font-medium text-text">No active terminal in this workspace</p>
           <p>
             {workspaceId
               ? "Start a persistent User CLI session; switching tabs keeps it running."
@@ -231,7 +233,7 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
           <div
             ref={containerRef}
             data-testid="workbench-terminal-output"
-            className="min-h-[200px] flex-1 overflow-auto rounded-lg border border-border bg-surface2 p-2.5 font-mono text-[11px] leading-relaxed text-text"
+            className="min-h-[200px] min-w-0 flex-1 overflow-auto rounded-lg border border-border bg-surface2 p-2.5 font-mono leading-normal text-text"
           >
             {activeTerminal.scrollback.length === 0 ? (
               <span className="text-text-muted">
@@ -245,7 +247,7 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
           </div>
 
           {activeTerminal.authorityLane === "user_cli" ? (
-            <form onSubmit={handleSendInput} className="flex items-center gap-1.5">
+            <form onSubmit={handleSendInput} className="flex flex-wrap items-center gap-1.5">
               <input
                 type="text"
                 value={commandInput}
@@ -253,18 +255,18 @@ export const WorkbenchTerminalPanel: React.FC<WorkbenchTerminalPanelProps> = ({
                 onChange={(e) => setCommandInput(e.target.value)}
                 placeholder="Type command and press Enter (owner User CLI)..."
                 aria-label="Terminal command input"
-                className="min-w-0 flex-1 rounded-md border border-border bg-surface2 px-2.5 py-1.5 font-mono text-xs text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
+                className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2.5 py-1.5 font-mono text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
               />
               <button
                 type="submit"
                 disabled={!activeTerminal.running || !commandInput}
-                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
+                className="min-h-8 rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
               >
                 Run
               </button>
             </form>
           ) : (
-            <p className="text-[11px] text-text-muted">
+            <p className="text-text-muted">
               Agent Shell streams are read-only here; open a User CLI terminal to run owner commands.
             </p>
           )}

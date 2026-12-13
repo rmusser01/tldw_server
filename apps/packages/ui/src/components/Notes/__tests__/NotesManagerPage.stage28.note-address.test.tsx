@@ -6,10 +6,11 @@
  */
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import OptionNotes from "@/routes/option-notes"
+import { tldwAuth, type UserInfo } from "@/services/tldw/TldwAuth"
 
 // The web build's Next shim keys each location by router.asPath (pathname +
 // search), so two visits to the same address share a key. Tests opt in.
@@ -45,7 +46,8 @@ const {
   mockGetCurrentUser: vi.fn(async () => ({ id: 7, is_active: true })),
   canonicalBoundary: {
     storage: {} as Record<string, unknown>,
-    getConfig: vi.fn()
+    getConfig: vi.fn(),
+    useRealNotesList: false
   }
 }))
 
@@ -125,16 +127,19 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
   }
 }))
 
-vi.mock("@/components/Notes/NotesListPanel", () => ({
-  default: ({ onSelectNote }: { onSelectNote: (id: string) => void }) => (
+vi.mock("@/components/Notes/NotesListPanel", async (importOriginal) => {
+  const { default: NotesListPanel } = await importOriginal<typeof import("@/components/Notes/NotesListPanel")>()
+  return { default: (props: React.ComponentProps<typeof NotesListPanel>) => canonicalBoundary.useRealNotesList ? (
+    <NotesListPanel {...props} />
+  ) : (
     <>
-      <button type="button" data-testid="notes-list-panel" onClick={() => onSelectNote("11")}>
+      <button type="button" data-testid="notes-list-panel" onClick={() => props.onSelectNote("11")}>
         Open Alpha
       </button>
-      <button type="button" onClick={() => onSelectNote("12")}>Open Beta</button>
+      <button type="button" onClick={() => props.onSelectNote("12")}>Open Beta</button>
     </>
-  )
-}))
+  ) }
+})
 
 // Canonical config, Notes owner and editor hooks are real; only I/O or confirmation completion is held.
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -161,6 +166,8 @@ vi.mock("@/components/Notes/hooks/useNotesEditorState", async (importOriginal) =
 
 const token = (id: number, revision: number) =>
   `test.${btoa(JSON.stringify({ sub: String(id), revision }))}.signature`
+
+const activeUser = (id: number): UserInfo => ({ id, username: `user-${id}`, is_active: true })
 
 const NOTES: Record<string, { title: string; content: string }> = {
   "11": { title: "Alpha note", content: "Alpha body" },
@@ -192,7 +199,7 @@ const BrowserChrome = () => {
 
 const renderNotesRoute = (initialEntries: string[]) => {
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } }
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } }
   })
   return render(
     <QueryClientProvider client={queryClient}>
@@ -224,7 +231,8 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks()
     draftPreparation.confirm = null
-    mockGetCurrentUser.mockReset().mockResolvedValue({ id: 7, is_active: true })
+    mockGetCurrentUser.mockReset().mockResolvedValue(activeUser(7))
+    canonicalBoundary.useRealNotesList = false
     localStorage.clear()
     document.title = "Options | tldw"
     canonicalBoundary.storage = {
@@ -263,6 +271,86 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
       return {}
     })
   })
+
+  it.each(["same account", "expired session", "different account"] as const)(
+    "handles tab return when the result is %s",
+    async (outcome) => {
+      canonicalBoundary.useRealNotesList = true
+      canonicalBoundary.storage = {
+        serverUrl: "https://notes.test",
+        authMode: "single-user",
+        tldwConfig: { serverUrl: "https://notes.test", authMode: "single-user", authSource: "cookie-session" }
+      }
+      const originalRequest = mockBgRequest.getMockImplementation()!
+      let accountId = 7
+      const browseRequests = () => mockBgRequest.mock.calls.filter(([request]) =>
+        String(request?.path).startsWith("/api/v1/notes/?")
+      )
+      mockBgRequest.mockImplementation(async (request) => {
+        if (String(request.path).startsWith("/api/v1/notes/?") && accountId === 7) {
+          return { items: [{ id: 11, ...NOTES["11"] }], pagination: { total_items: 1, total_pages: 1 } }
+        }
+        return originalRequest(request)
+      })
+      renderNotesRoute(["/notes?note=11"])
+      const scroll = await screen.findByTestId("notes-results-scroll")
+      const row = await within(scroll).findByText("Alpha note")
+      await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+      const openEditor = editor()
+      scroll.scrollTop = 125
+      fireEvent.change(openEditor, { target: { value: "Alpha draft" } })
+      const initialBrowseCount = browseRequests().length
+
+      let finishCheck!: () => void
+      const sessionCheck = new Promise<UserInfo>((resolve, reject) => {
+        finishCheck = () => {
+          if (outcome === "expired session") {
+            reject(Object.assign(new Error("Session expired"), { status: 401 }))
+            return
+          }
+          if (outcome === "different account") accountId = 8
+          resolve(activeUser(accountId))
+        }
+      })
+      const revalidate = vi.fn(() => sessionCheck)
+      vi.mocked(tldwAuth.getCurrentUser).mockImplementation(async (options) =>
+        options?.reuseRecentVerification === false
+          ? revalidate()
+          : activeUser(accountId)
+      )
+      if (outcome === "same account") {
+        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+        act(() => document.dispatchEvent(new Event("visibilitychange")))
+        visibility.mockReturnValue("visible")
+        act(() => document.dispatchEvent(new Event("visibilitychange")))
+        visibility.mockRestore()
+      } else {
+        act(() => window.dispatchEvent(new Event("focus")))
+      }
+      await waitFor(() => expect(revalidate).toHaveBeenCalledTimes(1))
+
+      if (outcome === "same account") {
+        expect(row).toBeInTheDocument()
+        expect(editor()).toBe(openEditor)
+      }
+      await act(async () => finishCheck())
+
+      if (outcome === "same account") {
+        expect(within(scroll).getByText("Alpha note")).toBe(row)
+        expect(screen.getByTestId("notes-results-scroll")).toBe(scroll)
+        expect(scroll.scrollTop).toBe(125)
+        expect(editor()).toBe(openEditor)
+        expect(editor()).toHaveValue("Alpha draft")
+        expect(address()).toBe("/notes?note=11")
+        expect(browseRequests()).toHaveLength(initialBrowseCount)
+      } else {
+        await waitFor(() => expect(row).not.toBeInTheDocument())
+        expect(screen.queryByDisplayValue("Alpha draft")).not.toBeInTheDocument()
+        expect(screen.queryByDisplayValue("Alpha note")).not.toBeInTheDocument()
+        expect(address()).toBe("/notes")
+      }
+    }
+  )
 
   it("records each opened note in the address so Back and Forward move between them", async () => {
     renderNotesRoute(["/chat", "/notes"])

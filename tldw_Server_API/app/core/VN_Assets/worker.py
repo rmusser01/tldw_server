@@ -17,6 +17,13 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import SOURCE_FEATURE_VN_ASSETS
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
+    DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
+    DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
+    ERROR_ITEM_LIMIT_EXCEEDED,
+    SLOT_STATUS_FAILED,
+    SLOT_STATUS_REVIEWING,
+)
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository, legacy_generation_controls
 from tldw_Server_API.app.core.exceptions import LegacyDisplayReconciliationError, VNAssetGenerationError
 from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
@@ -27,13 +34,6 @@ from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes
 from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
 from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
 from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
-from tldw_Server_API.app.core.VN_Assets.constants import (
-    DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
-    DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
-    ERROR_ITEM_LIMIT_EXCEEDED,
-    SLOT_STATUS_FAILED,
-    SLOT_STATUS_REVIEWING,
-)
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSET_ENQUEUE_BATCH_JOB_TYPE,
     VN_ASSET_GENERATE_VARIANT_JOB_TYPE,

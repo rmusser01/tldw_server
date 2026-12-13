@@ -13,7 +13,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.postgres_fts import postgres_fts_catalog_is_current
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_sql, sqlite_schema
-from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps, sqlite_steps, study_pack_jobs
 from tldw_Server_API.app.core.DB_Management.chacha.postgres_note_schema_contracts import (
     POSTGRES_CORE_INDEX_STATEMENTS,
     require_moodboard_migration_complete,
@@ -149,7 +149,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
                     sqlite_schema._ensure_quiz_remediation_conversion_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_flashcard_fts_triggers_sqlite(ctx, conn)
                     sqlite_schema._ensure_character_cards_fts_triggers_sqlite(ctx, conn)
-                    sqlite_schema._ensure_notes_fts_triggers_sqlite(ctx, conn)
+                    sqlite_schema._ensure_notes_fts_sqlite(ctx, conn)
                     sqlite_schema._ensure_messages_fts_triggers_sqlite(ctx, conn)
                     sqlite_schema._ensure_recent_persona_schema_sqlite(ctx, conn)
                     sqlite_schema._ensure_recent_voice_command_schema_sqlite(ctx, conn)
@@ -944,7 +944,7 @@ def _initialize_schema_sqlite_legacy(ctx, *, target_version: int) -> None:
             sqlite_schema._ensure_web_clipper_schema_sqlite(ctx, conn)
             sqlite_schema._ensure_flashcard_fts_triggers_sqlite(ctx, conn)
             sqlite_schema._ensure_character_cards_fts_triggers_sqlite(ctx, conn)
-            sqlite_schema._ensure_notes_fts_triggers_sqlite(ctx, conn)
+            sqlite_schema._ensure_notes_fts_sqlite(ctx, conn)
             sqlite_schema._ensure_messages_fts_triggers_sqlite(ctx, conn)
             # Seed/heal character_cards_fts before request traffic. Schema V4
             # inserts "Default Assistant" before FTS triggers are created.
@@ -1071,7 +1071,7 @@ def _postgres_schema_is_current(
     *,
     repair_fts: bool = False,
     repair_flashcard_sessions: bool = False,
-    repair_ingestion_receipts: bool = False,
+    repair_receipts: bool = False,
 ) -> bool:
     """Verify the current completed schema without replaying migration writes.
 
@@ -1089,7 +1089,11 @@ def _postgres_schema_is_current(
         )
     if current_version < 71 or current_version != ctx.postgres_schema_version:
         return False
-    if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_ingestion_receipts):
+    if current_version >= 97 and not study_pack_jobs.postgres_study_pack_job_receipts_ready(
+        ctx, conn, repair=repair_receipts,
+    ):
+        return False
+    if not _ingestion_receipt_table_ready_postgres(ctx, conn, repair=repair_receipts):
         return False
     postgres_schema._verify_note_attachment_schema_postgres(ctx, conn, runtime=True)
     postgres_schema._verify_note_task_schema_postgres(ctx, conn, runtime=True)
@@ -1106,6 +1110,13 @@ def _postgres_schema_is_current(
             raise SchemaError("Notes PostgreSQL runtime migration-version authority is unsafe.")  # noqa: TRY003
     else:
         require_moodboard_migration_complete(postgres_schema._postgres_v61_progress_row(ctx, conn, "migration"))
+    if not ctx.backend.execute(
+        "SELECT to_regclass(format('%I.idx_suggestion_latest_active', current_schema())) IS NOT NULL",
+        connection=conn,
+    ).scalar:
+        if not has_owner_authority:
+            raise SchemaError("The study snapshot lookup index requires schema-owner repair")
+        ctx.backend.execute(postgres_schema.STUDY_LATEST_ACTIVE_INDEX, connection=conn)
     for alias, source_table, columns in schema_sql._FTS_CONFIG:
         table = ctx.map_table(source_table)
         if not postgres_fts_catalog_is_current(ctx.backend, conn, alias, table, columns):
@@ -1150,6 +1161,8 @@ def _finalize_schema_postgres(ctx, conn, current_version: int) -> None:
     """Apply post-step PostgreSQL schema repairs after versioned migrations."""
     postgres_schema._ensure_note_semantic_schema_postgres(ctx, conn)
     _ensure_ingestion_receipt_table_postgres(ctx.backend, conn)
+    if current_version >= 97:
+        study_pack_jobs.postgres_study_pack_job_receipts_ready(ctx, conn, repair=True)
     if current_version >= 92:
         from .migrations.flashcard_sessions import postgres_review_session_scope_ready
 
@@ -1172,7 +1185,10 @@ def _initialize_schema_postgres(ctx):
 
     with postgres_schema_migration(backend, _POSTGRES_SCHEMA_BOOTSTRAP_LOCK_TIMEOUT) as conn:
         postgres_schema._configure_notes_moodboard_studio_v61_postgres_transaction(ctx, conn)
-        if _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True):
+        if _postgres_schema_is_current(
+            ctx, conn, repair_fts=True, repair_flashcard_sessions=True,
+            repair_receipts=True,
+        ):
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
             return
@@ -1237,7 +1253,9 @@ def _initialize_schema_postgres(ctx):
                     current_version = source + 1
             if target_version >= 74:
                 ctx.db.repair_conversation_assistant_identity(BackendConnectionWrapper(ctx.db, conn, backend, operation_owned=False))
-            _postgres_schema_is_current(ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_ingestion_receipts=True)
+            _postgres_schema_is_current(
+                ctx, conn, repair_fts=True, repair_flashcard_sessions=True, repair_receipts=True,
+            )
             return
 
         if current_version == 59:

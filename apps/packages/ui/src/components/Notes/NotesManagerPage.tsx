@@ -259,6 +259,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
   const notesGraphAuthorityScope = useNotesGraphAuthorityScope({
     config: canonicalConnectionConfig,
     loading: canonicalAuthorityLoading ?? canonicalConnectionLoading,
+    preserveScopeOnCookieResume: true,
   })
   const message = useAntdMessage()
   const modal = useAntdModal()
@@ -433,11 +434,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     selectedAuthorityEvidenceRef.current.noteId === renderedSelectedId
       ? ed.selectedId
       : null
-  const lastVerifiedAuthorityScopeRef = React.useRef<string | null>(null)
-  React.useEffect(() => {
-    if (!notesGraphAuthorityScope) return
-    const previousAuthority = lastVerifiedAuthorityScopeRef.current
-    lastVerifiedAuthorityScopeRef.current = notesGraphAuthorityScope
+  const previousAuthorityScopeRef = React.useRef<string | null>(null)
+  React.useLayoutEffect(() => {
+    const previousAuthority = previousAuthorityScopeRef.current
+    previousAuthorityScopeRef.current = notesGraphAuthorityScope
     if (!previousAuthority || previousAuthority === notesGraphAuthorityScope) {
       return
     }
@@ -449,7 +449,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       retireDraftTransition()
       if ((event as CustomEvent).detail?.kind !== 'logout') return
       selectedAuthorityEvidenceRef.current = null
-      lastVerifiedAuthorityScopeRef.current = null
+      previousAuthorityScopeRef.current = null
       resetEditorToEmptyState()
     }
     const retireOnConfigChange = (event: Event) => {

@@ -256,6 +256,44 @@ describe("TTSModeSettings", () => {
     vi.unstubAllGlobals()
   })
 
+  it("uses the shared settings load alert and retries the settings query", async () => {
+    getTTSSettingsMock.mockRejectedValueOnce(new Error("Settings unavailable"))
+    renderSettings()
+
+    const notice = await screen.findByRole("alert")
+    expect(notice).toHaveAttribute("data-ds-component", "Alert")
+    expect(notice).toHaveTextContent("Unable to load TTS settings")
+    expect(notice).toHaveTextContent("Check your server connection and try again.")
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+
+    expect(await screen.findByRole("button", { name: "Test" })).toBeInTheDocument()
+    expect(getTTSSettingsMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("uses the shared alert when ElevenLabs voices cannot be loaded", async () => {
+    getVoicesMock.mockRejectedValueOnce(new Error("Voice catalog unavailable"))
+    renderSettings()
+
+    const notice = await screen.findByRole("alert")
+    expect(notice).toHaveAttribute("data-ds-component", "Alert")
+    expect(notice).toHaveTextContent("Failed to fetch voices and models")
+    expect(notice).toHaveTextContent("Check your API key and internet connection, then try again.")
+  })
+
+  it("uses the shared voice catalog alert and retries tldw provider discovery", async () => {
+    getTTSSettingsMock.mockResolvedValue(buildTtsSettings({ ttsProvider: "tldw" }))
+    fetchTtsProvidersMock.mockRejectedValueOnce(new Error("Provider discovery unavailable"))
+    renderSettings()
+
+    const notice = await screen.findByRole("alert")
+    expect(notice).toHaveAttribute("data-ds-component", "Alert")
+    expect(notice).toHaveTextContent("Unable to load tldw voices/models.")
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+
+    await waitFor(() => expect(notice).not.toBeInTheDocument())
+    expect(fetchTtsProvidersMock).toHaveBeenCalledTimes(2)
+  })
+
   it("shows persisted ElevenLabs validation status and last tested timestamp", async () => {
     getTTSSettingsMock.mockResolvedValue(
       buildTtsSettings({
@@ -294,6 +332,11 @@ describe("TTSModeSettings", () => {
     })
     expect(setTTSSettingsMock).not.toHaveBeenCalled()
     expect(await screen.findByText("Valid")).toBeInTheDocument()
+    const result = await screen.findByRole("status")
+    expect(result).toHaveAttribute("data-ds-component", "Alert")
+    expect(result).toHaveTextContent("API key valid!")
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(result).not.toBeInTheDocument()
   })
 
   it("auto-revalidates a saved ElevenLabs key without saving unrelated settings", async () => {

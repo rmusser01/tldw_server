@@ -7,15 +7,16 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, NoteAlreadyExistsError
 
-from ..errors import SyncMaterializationContractError
+from ..errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError
 from ..models import (
     NotesNoteUpsertPayload,
     SyncDomain,
     SyncEnvelope,
     SyncEnvelopeCreate,
     SyncObjectState,
+    is_server_note_create_command,
     validate_notes_note_upsert_payload,
 )
 from ..store import SyncV2Store
@@ -182,6 +183,12 @@ class NotesMaterializer:
                 envelope.server_cursor,
                 apply_status="applied",
             )
+        except SyncNoteAlreadyExistsError as exc:
+            store.mark_envelope_apply_status(
+                envelope.server_cursor, apply_status="conflict",
+                apply_error_code=exc.error_code, apply_error_message="Note already exists.",
+            )
+            return MaterializationResult(status="conflict", error_code=exc.error_code, message="Note already exists.")
         except Exception as exc:  # noqa: BLE001 - projection failures are persisted for replay
             logger.warning(
                 "Failed to materialize notes.note envelope {} for object {}: {}",
@@ -284,10 +291,10 @@ class NotesMaterializer:
         object_hash = envelope.payload_hash or ""
         if envelope.operation == "upsert":
             payload = _note_payload(envelope.payload)
-            expected_product_version = _trusted_ingestion_expected_version(
-                envelope,
-                self.note_db,
-            )
+            create_only = is_server_note_create_command(envelope)
+            if create_only and envelope.routing_metadata.get("server_owner_user_id") != self.note_db.owner_user_id:
+                raise SyncMaterializationContractError()
+            expected_product_version = 0 if create_only else _trusted_ingestion_expected_version(envelope, self.note_db)
             projection_timestamp = None
             if expected_product_version is not None:
                 if object_revision != expected_product_version + 1:
@@ -301,20 +308,26 @@ class NotesMaterializer:
                     raise ValueError(
                         "Trusted ingestion envelope is missing a server timestamp"
                     )
-            self.note_db.upsert_note_from_sync(
-                note_id=object_id,
-                title=payload["title"],
-                content=payload["content"],
-                conversation_id=payload.get("conversation_id"),
-                message_id=payload.get("message_id"),
-                sync_client_id=_projection_client_id(self.note_db),
-                object_revision=object_revision,
-                object_hash=object_hash,
-                expected_product_version=expected_product_version,
-                projection_timestamp=projection_timestamp,
-                semantic_dataset_id=envelope.dataset_id,
-                conn=conn,
-            )
+            try:
+                self.note_db.upsert_note_from_sync(
+                    note_id=object_id,
+                    title=payload["title"],
+                    content=payload["content"],
+                    conversation_id=payload.get("conversation_id"),
+                    message_id=payload.get("message_id"),
+                    sync_client_id=_projection_client_id(self.note_db),
+                    object_revision=object_revision,
+                    object_hash=object_hash,
+                    expected_product_version=expected_product_version,
+                    projection_timestamp=projection_timestamp,
+                    semantic_dataset_id=envelope.dataset_id,
+                    create_envelope_id=envelope.client_envelope_id if create_only else None,
+                    conn=conn,
+                )
+            except NoteAlreadyExistsError as exc:
+                if create_only:
+                    raise SyncNoteAlreadyExistsError() from exc
+                raise
 
         elif envelope.operation == "tombstone":
             self.note_db.tombstone_note_from_sync(

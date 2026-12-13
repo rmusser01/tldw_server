@@ -13,11 +13,20 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Agent_Client_Protocol.rpc_client import ACPResponseError, ACPTransportError
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_creation import create_runner_session
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.Scheduler.base.exceptions import PermanentTaskError
 from tldw_Server_API.app.core.Scheduler.base.registry import task
 
 
 @task(name="acp_run", max_retries=1, timeout=7200, queue="acp")
+async def _scheduled_acp_run(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise PermanentTaskError("Invalid ACP task payload")
+    return await _run(payload, scheduled=True)
+
+
 async def acp_run(payload: dict[str, Any]) -> dict[str, Any]:
     """Execute an ACP agent prompt as a scheduled task.
 
@@ -46,11 +55,17 @@ async def acp_run(payload: dict[str, Any]) -> dict[str, Any]:
         ``{"session_id": str|None, "result": Any, "usage": dict,
         "duration_ms": int, "error": str|None}``
     """
+    return await _run(payload, scheduled=False)
+
+
+async def _run(payload: dict[str, Any], *, scheduled: bool) -> dict[str, Any]:
     start = time.monotonic()
     user_id = payload.get("user_id")
     prompt = payload.get("prompt", "")
 
     if not user_id:
+        if scheduled:
+            raise PermanentTaskError("Missing user_id")
         return {
             "session_id": None,
             "result": None,
@@ -74,33 +89,15 @@ async def acp_run(payload: dict[str, Any]) -> dict[str, Any]:
             get_runner_client,
         )
 
+        owner_id = int(user_id)
+        if not isinstance(prompt, list) or any(not isinstance(part, dict) for part in prompt):
+            raise ValueError("Invalid ACP prompt")
         runner = await get_runner_client()
-
-        # Create session -- use the same compatibility shim as the
-        # workflow ACP stage adapter (_create_session) so both sandbox
-        # and non-sandbox runners are supported.
-        create_kwargs: dict[str, Any] = {
-            "cwd": payload.get("cwd", "/workspace"),
-            "user_id": int(user_id),
-        }
-        if payload.get("agent_type"):
-            create_kwargs["agent_type"] = payload["agent_type"]
-
-        # The sandbox runner's create_session may accept extra kwargs
-        # (persona_id, workspace_id, etc.).  Pass them when present,
-        # falling back to the narrower signature on TypeError -- the
-        # same strategy used in the workflow adapter.
-        extra_session_keys = (
-            "persona_id",
-            "workspace_id",
-            "workspace_group_id",
-            "scope_snapshot_id",
+        session_id = await create_runner_session(
+            runner, cwd=payload.get("cwd", "/workspace"), user_id=owner_id, agent_type=payload.get("agent_type"),
+            persona_id=payload.get("persona_id"), workspace_id=payload.get("workspace_id"),
+            workspace_group_id=payload.get("workspace_group_id"), scope_snapshot_id=payload.get("scope_snapshot_id"),
         )
-        extras = {k: payload[k] for k in extra_session_keys if payload.get(k) is not None}
-        try:
-            session_id = await runner.create_session(**create_kwargs, **extras)
-        except TypeError:
-            session_id = await runner.create_session(**create_kwargs)
 
         # Send the prompt
         result = await runner.prompt(session_id, prompt)
@@ -117,6 +114,14 @@ async def acp_run(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     except Exception as exc:
+        if scheduled:
+            if isinstance(exc, (ValueError, TypeError, PermissionError, FileNotFoundError)) or (
+                isinstance(exc, ACPResponseError)
+                and not isinstance(exc, ACPTransportError)
+                and not isinstance(exc.__cause__, (ConnectionError, TimeoutError))
+            ):
+                raise PermanentTaskError("ACP task rejected") from exc
+            raise RuntimeError("ACP runner failed") from exc
         logger.error("acp_run failed: {}", exc)
         duration_ms = int((time.monotonic() - start) * 1000)
         return {

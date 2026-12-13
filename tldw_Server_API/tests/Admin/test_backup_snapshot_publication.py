@@ -130,11 +130,15 @@ def test_same_second_postgres_snapshots_keep_distinct_contents_and_legacy_lookup
     def tool(command, **kwargs):
         if command[0].endswith("pg_dump"):
             Path(command[command.index("-f") + 1]).write_bytes(next(versions))
+        elif "--list" in command:
+            return SimpleNamespace(returncode=0, stdout="1; 1259 1 TABLE public marker owner\n")
+        elif command[0].endswith("psql"):
+            return SimpleNamespace(returncode=0, stdout="f\n")
         else:
             restored.append(Path(command[-1]).read_bytes())
         return SimpleNamespace(returncode=0, stderr="")
 
-    monkeypatch.setattr(backups.subprocess, "run", tool)
+    monkeypatch.setattr(backups, "_run_postgres_tool", tool)
     first = backups.create_postgres_backup(backend, str(directory), label="authnz")
     second = backups.create_postgres_backup(backend, str(directory), label="authnz")
     assert first != second

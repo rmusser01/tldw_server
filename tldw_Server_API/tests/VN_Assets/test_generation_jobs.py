@@ -35,11 +35,11 @@ from tldw_Server_API.app.core.DB_Management._vn_asset_corruption_test_support im
     delete_recipe_rows,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import ERROR_ITEM_LIMIT_EXCEEDED
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenResult
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.VN_Assets.concurrency import BackendGenerationGate, BackendGenerationLease
-from tldw_Server_API.app.core.VN_Assets.constants import ERROR_ITEM_LIMIT_EXCEEDED
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     enqueue_batch_idempotency_key,
     generate_variant_idempotency_key,
