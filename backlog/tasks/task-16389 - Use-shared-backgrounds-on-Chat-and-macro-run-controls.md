@@ -1,5 +1,5 @@
 ---
-id: TASK-16012
+id: TASK-16389
 title: Use shared backgrounds on Chat and macro run controls
 status: Done
 labels:
@@ -29,6 +29,7 @@ Replace the unresolved background token on Chat research status rows, inactive p
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. This applies current shared background tokens to existing Chat controls. Related load-failure and workspace shell replacements are already in the overlapping drafts. Plan: reproduce missing classes in focused tests, correct the tokens, and verify generated CSS and component behavior.
 Verification: 68 focused component tests passed. Tailwind generated the background utilities in both app bundles. Chromium checked the base, tinted base, drawer surface and hover colors in the light and dark themes. Scoped ESLint reported no issues and shared typecheck matched the dev baseline. Bandit found no Python in the touched scope.
+Rebased #4227 onto fefbdfe348. Renumbered from TASK-16012 because dev uses that ID for another task. New ID TASK-16389. Checked semantic backgrounds for research, character selection, macro status and details. 15 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
