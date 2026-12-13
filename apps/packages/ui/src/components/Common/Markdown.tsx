@@ -30,7 +30,7 @@ import {
 } from "@/types/chat-settings"
 import { normalizeLanguage, resolveTheme, safeLanguage } from "@/utils/code-theme"
 import {
-  nestedChatHeadingTag,
+  createChatHeadingOutline,
   normalizeChatRichTextMode,
   renderStCompatMarkdownToHtml
 } from "@/utils/chat-rich-text"
@@ -56,7 +56,29 @@ const MANAGED_ASSET_MARKER = "flashcard-asset://"
 // re-parses the message on every render, whatever these identities are. The
 // `Markdown` export is wrapped in React.memo so unchanged messages skip that.
 const REMARK_PLUGINS = [remarkGfm, remarkMath]
+type MarkdownParent = Pick<NonNullable<ExtraProps["node"]>, "children">
+
+// Compute the outline in document order before React renders any headings.
+const rehypeChatHeadings = () => (tree: MarkdownParent) => {
+  const nextHeading = createChatHeadingOutline()
+  const visit = (parent: MarkdownParent) => {
+    for (const child of parent.children) {
+      if (child.type !== "element") continue
+      if (/^h[1-6]$/.test(child.tagName)) {
+        const original = child.tagName
+        child.tagName = nextHeading(original)
+        if (original !== child.tagName) {
+          child.properties["data-chat-markdown-heading"] = original
+        }
+      }
+      visit(child)
+    }
+  }
+  visit(tree)
+}
+
 const REHYPE_PLUGINS = [rehypeKatex]
+const CHAT_REHYPE_PLUGINS = [rehypeChatHeadings, rehypeKatex]
 const SAFE_URL_PROTOCOL = /^(https?:|mailto:|tel:|blob:)/i
 const DATA_IMAGE_URL_PROTOCOL = /^data:image\//i
 const FENCE_START = /^(\s*)(`{3,}|~{3,})([^\n]*)$/
@@ -353,7 +375,6 @@ function MarkdownContent({
       enableMermaidDiagrams,
       headingAnchorIds,
       headingIndexRef,
-      nestHeadings,
       searchQuery
     }),
     [
@@ -366,7 +387,6 @@ function MarkdownContent({
       enableMermaidArtifactActions,
       enableMermaidDiagrams,
       headingAnchorIds,
-      nestHeadings,
       resolvedAllowExternalImages,
       searchQuery
     ]
@@ -396,7 +416,7 @@ function MarkdownContent({
       <MarkdownRenderContext.Provider value={renderContext}>
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={nestHeadings ? CHAT_REHYPE_PLUGINS : REHYPE_PLUGINS}
           urlTransform={transformMarkdownUrl}
           components={MARKDOWN_COMPONENTS}
         >
@@ -426,7 +446,6 @@ type MarkdownRenderContextValue = {
   enableMermaidDiagrams: boolean
   headingAnchorIds?: string[]
   headingIndexRef: React.MutableRefObject<number>
-  nestHeadings: boolean
   searchQuery?: string
 }
 
@@ -495,24 +514,21 @@ const renderHighlightedChildren = (
 
 const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
   function MarkdownHeading({
+    node: _node,
     children,
     ...props
   }: React.ComponentProps<"h1"> & ExtraProps) {
-    const { headingAnchorIds, headingIndexRef, nestHeadings, searchQuery } =
+    const { headingAnchorIds, headingIndexRef, searchQuery } =
       useMarkdownRenderContext()
     const anchorId = headingAnchorIds?.[headingIndexRef.current]
     headingIndexRef.current += 1
     const anchorProps = anchorId
       ? { "data-section-anchor": anchorId, id: anchorId }
       : {}
-    const Heading = nestHeadings ? nestedChatHeadingTag(Tag) : Tag
     return (
-      <Heading
-        {...props}
-        {...anchorProps}
-        data-chat-markdown-heading={Tag === Heading ? undefined : Tag}>
+      <Tag {...props} {...anchorProps}>
         {renderHighlightedChildren(children, searchQuery)}
-      </Heading>
+      </Tag>
     )
   }
 

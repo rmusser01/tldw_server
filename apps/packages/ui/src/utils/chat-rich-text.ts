@@ -147,17 +147,15 @@ export const sanitizeChatRichHtml = (html: string): string => {
   })
 }
 
-// Transcript content starts one level below the turn's h2 and is capped at h6.
-export const nestedChatHeadingTag = (tagName: string) => {
-  switch (tagName) {
-    case "h1":
-      return "h3"
-    case "h2":
-      return "h4"
-    case "h3":
-      return "h5"
-    default:
-      return "h6"
+// Each turn has an h2. Keep the authored hierarchy without skipping levels
+// when a reply starts at ## or jumps from, for example, # to ####.
+export const createChatHeadingOutline = () => {
+  const ranks: number[] = []
+  return (tag: string) => {
+    const rank = Number(tag[1])
+    while (ranks.length && ranks[ranks.length - 1] >= rank) ranks.pop()
+    ranks.push(rank)
+    return `h${Math.min(6, 2 + ranks.length)}`
   }
 }
 
@@ -212,10 +210,11 @@ export const prepareChatRichHtmlForDisplay = (
   }
 
   if (nestHeadings) {
+    const nextHeading = createChatHeadingOutline()
     for (const heading of doc.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
       heading.removeAttribute("aria-level")
       const tag = heading.localName
-      const nestedTag = nestedChatHeadingTag(tag)
+      const nestedTag = nextHeading(tag)
       if (nestedTag === tag) continue
 
       const nested = doc.createElement(nestedTag)

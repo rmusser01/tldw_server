@@ -9,7 +9,7 @@ vi.mock("@plasmohq/storage/hook", () => ({
   useStorage: (_key: string, defaultValue: unknown) => [defaultValue]
 }))
 
-const markdown = "# Reply summary\n\nSection details\n---------------\n\n##### Caveat\n\n###### Footnote"
+const markdown = "# Reply summary\n\nSection details\n---------------\n\n### Context\n\n#### Detail\n\n##### Caveat\n\n###### Footnote"
 const richTextModes = ["safe_markdown", "st_compat"] as const
 
 describe.each(richTextModes)("Markdown heading outline in %s mode", (richTextModeOverride) => {
@@ -25,6 +25,24 @@ describe.each(richTextModes)("Markdown heading outline in %s mode", (richTextMod
     expect(reply.getByRole("heading", { name: "Section details", level: 4 }).tagName).toBe("H4")
     expect(reply.getByRole("heading", { name: "Caveat", level: 6 })).toBeInTheDocument()
     expect(reply.getByRole("heading", { name: "Footnote", level: 6 })).toBeInTheDocument()
+  })
+
+  it("starts at h3 and closes skipped ranks independently for each reply", () => {
+    const reply = (message: string) => (
+      <Markdown message={message} richTextModeOverride={richTextModeOverride} nestHeadings />
+    )
+    const { container, rerender } = render(
+      reply("## Evidence\n\n##### Source\n\n### Details\n\n## Next\n\n# End")
+    )
+    const headings = () => within(container).getAllByRole("heading")
+    expect(headings().map(element => element.tagName)).toEqual([
+      "H3", "H4", "H4", "H3", "H3"
+    ])
+    expect(headings()[0]).toHaveAttribute("data-chat-markdown-heading", "h2")
+    expect(headings()[1]).toHaveAttribute("data-chat-markdown-heading", "h5")
+
+    rerender(reply("###### New reply"))
+    expect(headings()[0].tagName).toBe("H3")
   })
 
   it("keeps the original levels in a standalone document", () => {
@@ -48,8 +66,8 @@ it("nests HTML headings in compatibility mode while keeping safe attributes and 
     />
   )
 
-  const heading = within(container).getByRole("heading", { name: "Raw topic", level: 4 })
+  const heading = within(container).getByRole("heading", { name: "Raw topic", level: 3 })
   expect(heading).toHaveAttribute("id", "topic")
   expect(heading.querySelector("em")).toHaveTextContent("topic")
-  expect(within(container).getByRole("heading", { name: "Raw detail", level: 6 })).toBeInTheDocument()
+  expect(within(container).getByRole("heading", { name: "Raw detail", level: 4 })).toBeInTheDocument()
 })
