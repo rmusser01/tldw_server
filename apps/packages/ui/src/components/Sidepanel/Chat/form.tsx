@@ -27,8 +27,6 @@ import React from "react"
 import useDynamicTextareaSize from "~/hooks/useDynamicTextareaSize"
 import { useMessage } from "~/hooks/useMessage"
 import {
-  Checkbox,
-  Dropdown,
   Input,
   InputNumber,
   Modal,
@@ -40,6 +38,8 @@ import {
   Tooltip,
   message
 } from "antd"
+import { MenuButton } from "@/components/a11y/MenuButton"
+import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { SidepanelPersistenceSwitch } from "./SidepanelPersistenceSwitch"
 import { useWebUI } from "~/store/webui"
 import { defaultEmbeddingModelForRag } from "~/services/tldw-server"
@@ -3483,6 +3483,10 @@ export const SidepanelForm = ({
   const primaryActionLabel = primaryAction.label
   const primaryActionTitle = primaryAction.title
   const primaryActionAriaLabel = primaryAction.ariaLabel
+  const deliveryOptionsLabel = t(
+    "playground:composer.sendOptions",
+    "Open message delivery options"
+  )
   const v5DocumentProcessingFacet = React.useMemo(() => {
     if (contextFiles.length === 0) return null
 
@@ -4243,9 +4247,9 @@ export const SidepanelForm = ({
                                     ) : null}
                                     {primaryActionLabel}
                                   </button>
-                                  <Dropdown
-                                    trigger={["click"]}
+                                  <MenuButton
                                     menu={{
+                                      "aria-label": deliveryOptionsLabel,
                                       items: [
                                         {
                                           key: "send-section",
@@ -4255,18 +4259,12 @@ export const SidepanelForm = ({
                                             "Send options"
                                           ),
                                           children: [
-                                            {
-                                              key: 1,
-                                              label: (
-                                                <Checkbox
-                                                  checked={sendWhenEnter}
-                                                  onChange={(e) =>
-                                                    setSendWhenEnter(e.target.checked)
-                                                  }>
-                                                  {t("sendWhenEnter")}
-                                                </Checkbox>
-                                              )
-                                            }
+                                            menuCheckboxItem(
+                                              "send-when-enter",
+                                              t("sendWhenEnter"),
+                                              sendWhenEnter,
+                                              setSendWhenEnter
+                                            )
                                           ]
                                         },
                                         {
@@ -4281,71 +4279,48 @@ export const SidepanelForm = ({
                                             "Conversation options"
                                           ),
                                           children: [
-                                            {
-                                              key: 2,
-                                              label: (
-                                                <Checkbox
-                                                  checked={chatMode === "rag"}
-                                                  onChange={(e) => {
-                                                    setChatMode(
-                                                      e.target.checked
-                                                        ? "rag"
-                                                        : "normal"
-                                                    )
-                                                  }}>
-                                                  {t("common:chatWithCurrentPage")}
-                                                </Checkbox>
-                                              )
-                                            },
-                                            {
-                                              key: 3,
-                                              label: (
-                                                <Checkbox
-                                                  checked={useOCR}
-                                                  onChange={(e) =>
-                                                    setUseOCR(e.target.checked)
-                                                  }>
-                                                  {t("useOCR")}
-                                                </Checkbox>
-                                              )
-                                            }
+                                            menuCheckboxItem(
+                                              "search-context",
+                                              t("common:chatWithCurrentPage"),
+                                              chatMode === "rag",
+                                              (checked) => setChatMode(checked ? "rag" : "normal")
+                                            ),
+                                            menuCheckboxItem(
+                                              "ocr",
+                                              t("useOCR"),
+                                              useOCR,
+                                              setUseOCR
+                                            )
                                           ]
                                         }
                                       ]
                                     }}
                                   >
-                                    <button
-                                      type="button"
-                                      aria-label={
-                                        t(
-                                          "playground:composer.sendOptions",
-                                          "Open message delivery options"
-                                        ) as string
-                                      }
-                                      title={
-                                        t(
-                                          "playground:composer.sendOptions",
-                                          "Open message delivery options"
-                                        ) as string
-                                      }
-                                      className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
-                                    >
-                                      <svg
-                                        xmlns="http://www.w3.org/2000/svg"
-                                        fill="none"
-                                        viewBox="0 0 24 24"
-                                        strokeWidth={1.5}
-                                        stroke="currentColor"
-                                        className="w-4 h-4"
+                                    {(triggerProps) => (
+                                      <button
+                                        {...triggerProps}
+                                        type="button"
+                                        aria-label={deliveryOptionsLabel}
+                                        title={deliveryOptionsLabel}
+                                        className="inline-flex min-h-8 [@media(pointer:coarse)]:min-h-11 items-center rounded-r-md border border-l-0 border-border bg-surface px-2 text-text transition-colors hover:bg-surface2"
                                       >
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          d="m19.5 8.25-7.5 7.5-7.5-7.5"
-                                        />
-                                      </svg>
-                                    </button>
-                                  </Dropdown>
+                                        <svg
+                                          xmlns="http://www.w3.org/2000/svg"
+                                          fill="none"
+                                          viewBox="0 0 24 24"
+                                          strokeWidth={1.5}
+                                          stroke="currentColor"
+                                          className="w-4 h-4"
+                                        >
+                                          <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            d="m19.5 8.25-7.5 7.5-7.5-7.5"
+                                          />
+                                        </svg>
+                                      </button>
+                                    )}
+                                  </MenuButton>
                                   </Space.Compact>
                                 </SidepanelComposerControlArea>
                                 <Tooltip
