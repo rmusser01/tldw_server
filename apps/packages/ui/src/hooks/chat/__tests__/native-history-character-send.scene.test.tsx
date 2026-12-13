@@ -14,7 +14,6 @@ import {
   captureCurrentActorSceneTarget,
   captureActorSceneSend
 } from "../actor-scene-source"
-import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { sendNativeHistoryCharacter } from "../native-history-character-send"
 import {
   useHistorySelection,

@@ -1374,6 +1374,39 @@ def test_player_pin_creation_replay_change_and_reset(client, db, monkeypatch):
     assert [m["extra_metadata"]["roleplayPlayerName"] for m in captured["selected_content"]] == expected
 
 
+def test_chat_history_keeps_original_files_and_the_stamped_player(client: TestClient, db: CharactersRAGDB) -> None:
+    """Switching player must preserve both the attachment and the speaker of an earlier turn."""
+    import hashlib
+
+    card = db.add_character_card({"name": "Ari"})
+    setup = {"provider": "local-llm", "model": "local-test", "player_name": "Original"}
+    created = client.post(PATH, json=_simple(character_id=card, roleplay_setup=setup))
+    assert created.status_code == 201, created.text
+    pin = {"roleplayPlayerName": "Kit", "roleplayPlayerId": CHAT_ID, "roleplayPlayerDescription": ""}
+    assert client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": pin}).status_code == 200
+    captured = _capture(client, {"kind": "after_message", "message_id": "pa_a1"})
+    selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "client-only")["selection"]
+    sent = client.post(
+        f"{CHATS}{CHAT_ID}/messages",
+        json={
+            "id": "pa_q2", "role": "user", "content": "Read this.", "tldw_history_selection_v1": selection,
+            "attachments": [{"display_name": "note.txt", "mime_type": "text/plain", "data_base64": "SGVsbG8="}],
+        },
+    )
+    assert sent.status_code == 201, sent.text
+    replacement = {**pin, "roleplayPlayerName": "New"}
+    assert client.put(f"{CHATS}{CHAT_ID}/settings", json={"settings": replacement}).status_code == 200
+    for render in ("true", "false"):
+        response = client.get(f"{CHATS}{CHAT_ID}/messages?include_metadata=true&render_placeholders={render}")
+        assert response.status_code == 200, response.text
+        turn = next(row for row in response.json()["messages"] if row["id"] == "pa_q2")
+        assert turn["metadata_extra"]["roleplayPlayerName"] == "Kit"
+        assert turn["attachments"] == [{
+            "position": 0, "display_name": "note.txt", "mime_type": "text/plain",
+            "size_bytes": 5, "sha256": hashlib.sha256(b"Hello").hexdigest(),
+        }]
+
+
 @pytest.mark.parametrize("name", [None, "Original"])
 def test_first_player_pin_preserves_unstamped_transcript_labels(client, db, name):
     card = db.add_character_card({"name": "Ari"})
