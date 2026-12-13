@@ -105,12 +105,12 @@ async def test_research_resume_bridge_reports_store_failure_without_opening_loca
     monkeypatch.setattr(bridge.logger, "exception", failure_log)
     assert (
         await bridge.resume_workflows_waiting_on_research_checkpoint(
-            research_run_id="research", checkpoint_id="checkpoint"
+            research_run_id="research", checkpoint_id="checkpoint", owner_user_id="41"
         )
         == 0
     )
     assert failure_log.call_count == 1
-    assert "Failed to resume workflows" in failure_log.call_args.args[0]
+    assert "Failed to deliver research checkpoint" in failure_log.call_args.args[0]
     assert not (tmp_path / "workflow.db").exists()
 
 
@@ -195,6 +195,16 @@ async def test_recovery_reopens_the_original_postgres_state(routing, monkeypatch
     assert list(tmp_path.rglob("*.db")) == []
 
 
+@pytest.mark.parametrize("read_only", [True, False])
+def test_audio_purge_requires_existing_catalog(routing, read_only: bool) -> None:
+    """Opening the Audio Studio purge catalog must not create missing storage."""
+    routing("sqlite")
+    with pytest.raises(KeyError, match="audio_studio_project_not_found"):
+        with Collections_DB.CollectionsDatabase.existing_for_audio_studio_purge(41, read_only=read_only):
+            pytest.fail("Opened an absent catalog")
+    assert not Collections_DB.DatabasePaths.get_media_db_path(41).exists()
+
+
 async def test_sqlite_routes_and_explicit_handles_survive_unavailable_shared_configuration(
     routing, monkeypatch, tmp_path
 ):
@@ -239,7 +249,13 @@ def test_http_watchlist_and_file_writes_fail_during_connection_loss(routing, mon
 
     from tldw_Server_API.app.api.v1.endpoints import files, watchlists
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+    from tldw_Server_API.app.core.Watchlists import feed_validation
 
+    async def read_feed(url: str, tenant_id: str) -> tuple[bytes, str]:
+        """Keep RSS validation real without contacting a publisher during the outage."""
+        return b'<rss version="2.0"><channel><title>Original</title></channel></rss>', "application/rss+xml"
+
+    monkeypatch.setattr(feed_validation, "_read_feed_document", read_feed)
     routing("postgresql", source)
     monkeypatch.setenv("TLDW_CONTENT_PG_DSN", pg_temp_db["dsn"])
     app = FastAPI()
