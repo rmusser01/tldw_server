@@ -9,7 +9,7 @@ and values are stored by identity (nothing is copied or coerced).
 This module imports nothing from ``unified_pipeline``, so any module may import its names.
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import Any, Callable, Literal, Optional
@@ -55,6 +55,7 @@ class RuntimeHandles:
     notes_db_path: Optional[str] = None
     character_db_path: Optional[str] = None
     kanban_db_path: Optional[str] = None
+    evaluation_query_embedder: Callable[[str], Awaitable[list[float]]] | None = None
     evaluation_fixed_base: bool = False
     evaluation_corpus_index: Any = None  # Internal, owned by one background recipe attempt.
     sql_retriever: Any = None

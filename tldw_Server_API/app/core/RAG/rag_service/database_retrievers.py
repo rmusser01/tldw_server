@@ -784,6 +784,7 @@ class RetrievalConfig:
     chunk_language: Optional[str] = None
     require_existing_index: bool = False
     hybrid_alpha: float = 0.7
+    query_vector: list[float] | None = None
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -2611,11 +2612,12 @@ class MediaDBRetriever(BaseRetriever):
         Returns:
             List of documents from vector search
         """
+        allow_fts_fallback = kwargs.pop("allow_fts_fallback", True)
         vector_store = self.vector_store
         if vector_store is None:
             self.vector_warnings.add("unavailable")
             logger.warning("Vector store not initialized, falling back to FTS")
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
         def _finalize_docs(documents: list[Document]) -> list[Document]:
             for doc in documents:
@@ -2625,7 +2627,7 @@ class MediaDBRetriever(BaseRetriever):
 
         try:
             # Allow callers to provide a precomputed query vector (e.g., HyDE)
-            provided_vector = kwargs.get("query_vector")
+            provided_vector = kwargs.get("query_vector", self.config.query_vector)
             # Initialize vector store if needed
             if not vector_store._initialized:
                 await vector_store.initialize()
@@ -3001,14 +3003,14 @@ class MediaDBRetriever(BaseRetriever):
                 raise
             self.vector_warnings.add("unavailable")
             logger.error("Vector search failed")
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
             if self.config.require_existing_index:
                 raise
             self.vector_warnings.add("unavailable")
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
-            return await self._retrieve_fts(query, media_type, **kwargs)
+            return await self._retrieve_fts(query, media_type, **kwargs) if allow_fts_fallback else []
 
     async def retrieve_hybrid(
         self, query: str, media_type: Optional[str] = None, alpha: float = 0.7, **kwargs
@@ -3024,6 +3026,12 @@ class MediaDBRetriever(BaseRetriever):
         Returns:
             Merged and re-ranked documents
         """
+        if alpha == 0:
+            return self._reciprocal_rank_fusion(await self._retrieve_fts(query, media_type, **kwargs), [], alpha)
+        if alpha == 1:
+            vector_docs = await self._retrieve_vector(query, media_type, allow_fts_fallback=False, **kwargs)
+            return self._reciprocal_rank_fusion([], vector_docs, alpha)
+
         async def _read_component(
             search: Awaitable[list[Document]],
         ) -> list[Document] | RAGDatabaseError:
