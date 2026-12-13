@@ -29,6 +29,7 @@ Continue N25 in GitHub #3132 by applying shared type roles to the role-play setu
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR assessment. This change reuses shared type roles in the existing drawer and preview. No new ADR is needed.
 Verification on remote dev cf7fd6027c. Three regression assertions failed against the original roles. Chromium reproduced horizontal overflow from the behavior button, long scene aspect names, and generation labels. All 92 focused Vitest tests and 48 Chromium layout cases at 240, 320, and 768 px passed. WebUI typecheck and extension compilation passed. Scoped ESLint matched the existing test warnings. Shared UI typechecking and the product-state guard matched the 12 diagnostics and 27 findings on dev. Bandit found zero Python lines in the touched scope.
+Rebased #4116 onto the current Instructions flow. Kept the behavior summary and Edit in Instructions action, allowing both to wrap. All 95 tests in the five role-play setup suites passed, including scene ownership and saved setups. The four UI files passed scoped ESLint. Browser layout checks were not rerun on this revision.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
