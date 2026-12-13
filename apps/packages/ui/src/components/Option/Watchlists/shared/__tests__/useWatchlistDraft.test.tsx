@@ -67,8 +67,10 @@ it("refuses credentials and reports storage failures", async () => {
   await save()
   expect(sessionStorage.length).toBe(0)
   view.rerender(<Editor />)
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Quota") })
+  const write = vi.spyOn(Object.getPrototypeOf(window.sessionStorage) as Storage, "setItem").mockImplementation(() => { throw new Error("Quota") })
   await save()
+  expect(write).toHaveBeenCalledOnce()
+  expect(sessionStorage.length).toBe(0)
   expect(screen.getByText(/Draft storage unavailable/)).toBeInTheDocument()
 })
 

@@ -1,11 +1,11 @@
-# ADR-155: Watchlists draft ownership and report provenance
+# ADR-307: Watchlists draft ownership and report provenance
 
 **Status:** Proposed
 **Date:** 2026-12-11
 **Backfilled from:** not backfilled
 **Decision owner:** Watchlists maintainers (review pending)
 **Related task:** TASK-16348
-**Related spec/plan:** [Watchlists creation review](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md)
+**Related spec/plan:** [Watchlists creation review](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md)
 
 The [ADR-141 Watchlists navigation and ownership boundaries](141-watchlists-cadence-ia-and-ecosystem-boundaries.md) continue to apply.
 

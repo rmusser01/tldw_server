@@ -68,7 +68,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, ScrapedItemRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
@@ -6987,6 +6987,28 @@ def _validate_report_runs(
         raise HTTPException(status_code=400, detail="invalid_report_selection") from None
 
 
+def _select_output_items(
+    db: WatchlistsDatabase, payload: WatchlistOutputCreateRequest
+) -> list[ScrapedItemRow]:
+    """Resolve explicit items in scope or use the primary run's ingested items."""
+    if payload.item_ids is not None:
+        items = db.get_items_by_ids(payload.item_ids) if payload.item_ids else []
+        if not items or {item.id for item in items} != set(payload.item_ids):
+            raise HTTPException(status_code=400, detail="items_not_found")
+        if payload.selection_watchlist_id is not None:
+            _validate_report_runs(db, items, payload.run_id, payload.selection_watchlist_id)
+            by_id = {item.id: item for item in items}
+            items = [by_id[item_id] for item_id in payload.item_ids]
+        elif any(it.run_id != payload.run_id for it in items):
+            raise HTTPException(status_code=400, detail="items_must_belong_to_run")
+    else:
+        items, _ = db.list_items(run_id=payload.run_id, status="ingested", limit=1000, offset=0)
+
+    if not items:
+        raise HTTPException(status_code=400, detail="no_items_available")
+    return items
+
+
 @router.post("/outputs", response_model=WatchlistOutput, summary="Generate an output from scraped items")
 async def create_output(
     payload: WatchlistOutputCreateRequest,
@@ -7049,23 +7071,7 @@ async def create_output(
     elif isinstance(job_prefs.get("audio_brief"), dict):
         tts_brief_defaults = job_prefs.get("audio_brief") or {}
 
-    items: list[Any]
-    if payload.item_ids is not None:
-        items = db.get_items_by_ids(payload.item_ids) if payload.item_ids else []
-        if not items or {item.id for item in items} != set(payload.item_ids):
-            raise HTTPException(status_code=400, detail="items_not_found")
-        if combined:
-            _validate_report_runs(db, items, payload.run_id, int(watchlist_id))
-            by_id = {item.id: item for item in items}
-            items = [by_id[item_id] for item_id in payload.item_ids]
-        elif any(it.run_id != payload.run_id for it in items):
-            raise HTTPException(status_code=400, detail="items_must_belong_to_run")
-    else:
-        items, _ = db.list_items(run_id=payload.run_id, status="ingested", limit=1000, offset=0)
-
-    if not items:
-        raise HTTPException(status_code=400, detail="no_items_available")
-
+    items = _select_output_items(db, payload)
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
