@@ -1,5 +1,5 @@
 ---
-id: TASK-16011
+id: TASK-16388
 title: Report colors from another app theme in the drift scan
 status: Done
 labels:
@@ -29,6 +29,7 @@ Report color utilities whose named token belongs to another product surface and 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. ADR-098 governs the existing static advisory report. Plan: confirm the compiler difference, verify fixtures for missing and locally declared palette entries, then run the report on the current repository.
 Verification: 182 verifier tests passed. The full advisory scan located 261 references across seven names. Actual Tailwind output confirmed the names are absent in the WebUI and extension themes and available in admin. Lint and typecheck matched dev. Bandit found no Python in the touched scope.
+Rebased #4226 onto fefbdfe348. Renumbered from TASK-16011 because dev uses that ID for another task. New ID TASK-16388. Reviewed the surface palette, classification and design-system drift rules. 85 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
