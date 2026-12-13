@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
+import { CompareToggle } from "../CompareToggle"
 import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
@@ -86,6 +87,23 @@ describe("composer toolbar size tokens", () => {
       screen.getByTestId("model-selector"),
       COMPOSER_TOOLBAR_TOKENS.textControl
     )
+  })
+
+  it("sizes the compact Compare pill with the text-control token", () => {
+    render(
+      <CompareToggle
+        featureEnabled
+        active
+        compact
+        onToggle={vi.fn()}
+        selectedModels={["a", "b"]}
+        availableModels={[{ model: "a" }, { model: "b" }]}
+        maxModels={3}
+        onAddModel={vi.fn()}
+        onRemoveModel={vi.fn()}
+      />
+    )
+    expectTokens(screen.getByTestId("compare-compact-pill"), COMPOSER_TOOLBAR_TOKENS.textControl)
   })
 
   it("sizes the Modes and More tools triggers with the tokens", () => {

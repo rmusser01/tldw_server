@@ -3367,6 +3367,24 @@ export const PlaygroundForm = ({
     />
   );
 
+  // Compare starts from the model picker; while it is on, its control sits beside the picker.
+  const [compareAutoOpen, setCompareAutoOpen] = React.useState(false);
+  React.useEffect(() => { if (!compareModeActive) setCompareAutoOpen(false); }, [compareModeActive]);
+  const compareBlocked = isSavedRoleplayConversation(historySelection);
+  const renderCompareControl = (extra?: { compact?: boolean; autoOpenAddModels?: boolean }) => (
+    <CompareToggle
+      featureEnabled={compareFeatureEnabled}
+      active={compareModeActive}
+      onToggle={toggleCompareMode}
+      selectedModels={compareSelectedModels}
+      availableModels={availableCompareModels}
+      maxModels={compareMaxModels}
+      onAddModel={handleAddCompareModel}
+      onRemoveModel={handleRemoveCompareModel}
+      onOpenSettings={() => setOpenModelSettings(true)}
+      {...extra}
+    />
+  );
   const modelSelectButton = (
     <>
     <SelectedModelSaveFeedback failed={selectedModelSaveFailed} onRetry={retrySelectedModelSave} />
@@ -3393,7 +3411,20 @@ export const PlaygroundForm = ({
       setModelDropdownOpen={setModelDropdownOpenWithFocusRestore}
       setModelSearchQuery={setModelSearchQuery}
       setModelSortMode={setModelSortMode}
+      footerAction={compareFeatureEnabled ? {
+        label: toText(t("playground:compare.withAnotherModel", "Compare with another model…")),
+        // A saved role-play chat refuses Compare at Send; an option already on can still be managed.
+        disabled: compareBlocked && !compareModeActive,
+        reason: compareBlocked ? toText(t("playground:composer.tools.savedRoleplayBlocked",
+          "A saved role-play chat can't send this. Start a new chat to use it.")) : undefined,
+        onClick: () => {
+          if (!compareModeActive) toggleCompareMode();
+          setCompareAutoOpen(true);
+          setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled.")));
+        },
+      } : undefined}
     />
+    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, autoOpenAddModels: compareAutoOpen }) : null}
     </>
   );
 
@@ -3408,19 +3439,7 @@ export const PlaygroundForm = ({
       onClick={openContextWindowModal}
     />,
   );
-  const compareControl = (
-    <CompareToggle
-      featureEnabled={compareFeatureEnabled}
-      active={compareModeActive}
-      onToggle={toggleCompareMode}
-      selectedModels={compareSelectedModels}
-      availableModels={availableCompareModels}
-      maxModels={compareMaxModels}
-      onAddModel={handleAddCompareModel}
-      onRemoveModel={handleRemoveCompareModel}
-      onOpenSettings={() => setOpenModelSettings(true)}
-    />
-  );
+  const compareControl = renderCompareControl();
   const imageProviderControl = (
     <Dropdown
       menu={{
