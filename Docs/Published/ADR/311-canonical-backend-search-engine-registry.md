@@ -1,4 +1,4 @@
-# ADR-152: Canonical backend search-engine capability registry and validation boundary
+# ADR-311: Canonical backend search-engine capability registry and validation boundary
 
 **Status:** Proposed
 **Date:** 2026-12-09

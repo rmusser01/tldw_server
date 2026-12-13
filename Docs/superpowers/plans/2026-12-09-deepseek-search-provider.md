@@ -20,7 +20,7 @@
 - **Fail-fast validation:** Assembled DeepSeek query must be 1–128 Unicode characters (no silent truncation or operator dropping); `count` must be a strict `int` (not `bool`) in `1..50`; explicit `ori_question` must be 1–128 Unicode characters (auto-omitted by `generate_and_search` when longer); explicit `localization` must be a valid IPv4/IPv6 address (never mapped from `content_country`/`geolocation`). Missing API key raises `ValueError` (server config error, NOT `WebSearchValidationError`).
 - **Response bounds & parsing:** Default `need_content=False` (strict boolean parsing so `"False"` from `config.txt` never evaluates truthy); `timeout=30.0` / `max_bytes=10 MiB` when `need_content=True` else `20.0` / `2 MiB`; primary `content = full_content or summary or snippet`; `metadata.relevance_score` is finite `float` (rejecting `bool`/`NaN`/`inf`) or `None`.
 - **Out of scope:** DeepSeek Fetch API (`v1/tools/fetch`), frontend WebUI/extension (`apps/packages/ui/`), legacy `tldw_Server_API/app/core/WebSearch/Web_Search.py`, and changing unrelated engines' surface membership.
-- **Required gates:** Regenerate `Docs/Design/web_scraping_refactor_import_inventory.{json,md}`, regenerate `apps/packages/api-types/openapi.fingerprint.json` (and verify `paths.d.ts`), mirror `Docs/ADR/152-canonical-backend-search-engine-registry.md` + `Docs/ADR/README.md` into `Docs/Published/ADR/`, and run Bandit touched-scope check (`ADR-006`).
+- **Required gates:** Regenerate `Docs/Design/web_scraping_refactor_import_inventory.{json,md}`, regenerate `apps/packages/api-types/openapi.fingerprint.json` (and verify `paths.d.ts`), mirror `Docs/ADR/311-canonical-backend-search-engine-registry.md` + `Docs/ADR/README.md` into `Docs/Published/ADR/`, and run Bandit touched-scope check (`ADR-006`).
 
 ---
 
@@ -46,7 +46,7 @@
 | `tldw_Server_API/app/core/Workflows/adapters/rag/_config.py` | Modify | Validate `WebSearchConfig.engine` via `registry.py`, add `deepseek_need_content: bool \| None` |
 | `tldw_Server_API/app/core/Workflows/adapters/rag/search.py` | Modify | Use `registry.py`, forward `deepseek_need_content` without clobbering `None`, validate DeepSeek query after render/rewrite & before `is_test_mode()` |
 | `tldw_Server_API/app/core/Web_Scraping/README.md` | Modify | Document `search/registry.py` in Web Search Ownership and Extension Points |
-| `Docs/ADR/152-canonical-backend-search-engine-registry.md` + `Docs/ADR/README.md` + `Docs/Published/ADR/` | Create/Modify | Record ADR-152 and mirror to Published ADRs |
+| `Docs/ADR/311-canonical-backend-search-engine-registry.md` + `Docs/ADR/README.md` + `Docs/Published/ADR/` | Create/Modify | Record ADR-311 and mirror to Published ADRs |
 | `Docs/Design/web_scraping_refactor_import_inventory.{json,md}` | Regenerate | Refresh compatibility import inventory |
 | `apps/packages/api-types/openapi.fingerprint.json` | Regenerate | Refresh OpenAPI schema fingerprint after `WebSearchRequest` update |
 | Tests (`test_search_engine_registry.py`, `test_deepseek_provider.py`, `test_parsers_extended.py`, `test_phase6_compatibility.py`, `test_request_schema.py`, `test_websearch_engines_endpoint.py`, `test_web_search_module.py`, `test_research_provider_config.py`, `test_research_provider_adapters.py`, `test_rag_adapters.py`) | Create/Modify | Unit, Hypothesis property-based, integration, compatibility, and contract tests |
@@ -1971,11 +1971,11 @@ git commit -m "feat(websearch): wire DeepSeek validation and options into Deep R
 
 ---
 
-### Task 7: ADR-152 (+ Published Mirror), Module Docs, Contract Artifacts, Security Gate & Backlog Update
+### Task 7: ADR-311 (+ Published Mirror), Module Docs, Contract Artifacts, Security Gate & Backlog Update
 
 **Files:**
-- Create: `Docs/ADR/152-canonical-backend-search-engine-registry.md`
-- Create: `Docs/Published/ADR/152-canonical-backend-search-engine-registry.md`
+- Create: `Docs/ADR/311-canonical-backend-search-engine-registry.md`
+- Create: `Docs/Published/ADR/311-canonical-backend-search-engine-registry.md`
 - Modify: `Docs/ADR/README.md`
 - Modify: `Docs/Published/ADR/README.md`
 - Modify: `tldw_Server_API/app/core/Web_Scraping/README.md:65-86,178-188`
@@ -1986,14 +1986,14 @@ git commit -m "feat(websearch): wire DeepSeek validation and options into Deep R
 
 **Interfaces:**
 - Consumes: All modules and schemas from Tasks 1–6.
-- Produces: Synchronized ADR-152, updated module docs, refreshed import inventory and OpenAPI fingerprint, clean Bandit scan, and updated `TASK-16360`.
+- Produces: Synchronized ADR-311, updated module docs, refreshed import inventory and OpenAPI fingerprint, clean Bandit scan, and updated `TASK-16360`.
 
-- [ ] **Step 1: Create `Docs/ADR/152-canonical-backend-search-engine-registry.md` and mirror to `Docs/Published/ADR/`**
+- [ ] **Step 1: Create `Docs/ADR/311-canonical-backend-search-engine-registry.md` and mirror to `Docs/Published/ADR/`**
 
-Write `Docs/ADR/152-canonical-backend-search-engine-registry.md`:
+Write `Docs/ADR/311-canonical-backend-search-engine-registry.md`:
 
 ```markdown
-# ADR-152: Canonical backend search-engine capability registry and validation boundary
+# ADR-311: Canonical backend search-engine capability registry and validation boundary
 
 **Status:** Proposed
 **Date:** 2026-12-09
@@ -2031,10 +2031,10 @@ The ADR number is local to this unpublished branch and must be checked against `
 Add this row to the `## Index` table in `Docs/ADR/README.md`:
 
 ```markdown
-| [ADR-152](152-canonical-backend-search-engine-registry.md) | Proposed | Use `Web_Scraping/search/registry.py` as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
+| [ADR-311](311-canonical-backend-search-engine-registry.md) | Proposed | Use `Web_Scraping/search/registry.py` as the canonical stdlib-only owner of backend search-engine capabilities/allowlists and separate `WebSearchValidationError` from server credential errors. |
 ```
 
-Then copy `Docs/ADR/152-canonical-backend-search-engine-registry.md` and `Docs/ADR/README.md` to `Docs/Published/ADR/` identically.
+Then copy `Docs/ADR/311-canonical-backend-search-engine-registry.md` and `Docs/ADR/README.md` to `Docs/Published/ADR/` identically.
 
 - [ ] **Step 2: Update `tldw_Server_API/app/core/Web_Scraping/README.md`**
 
@@ -2108,20 +2108,20 @@ PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . task edit TASK-1636
   -s "Done" --check-ac 1 --check-ac 2 --check-ac 3 --check-ac 4 \
   --ref Docs/superpowers/specs/2026-12-09-deepseek-search-provider-design.md \
   --ref Docs/superpowers/plans/2026-12-09-deepseek-search-provider.md \
-  --ref Docs/ADR/152-canonical-backend-search-engine-registry.md \
-  --final-summary "Implemented DeepSeek Search API provider (search_providers/deepseek.py) and canonical backend search-engine capability registry (search/registry.py) across REST, MCP, Deep Research, Workflows, and Utils, with fail-fast 128-char validation, ADR-152 (+ Published mirror), refreshed import/OpenAPI artifacts, offline unit/property/integration tests, and clean Bandit check."
+  --ref Docs/ADR/311-canonical-backend-search-engine-registry.md \
+  --final-summary "Implemented DeepSeek Search API provider (search_providers/deepseek.py) and canonical backend search-engine capability registry (search/registry.py) across REST, MCP, Deep Research, Workflows, and Utils, with fail-fast 128-char validation, ADR-311 (+ Published mirror), refreshed import/OpenAPI artifacts, offline unit/property/integration tests, and clean Bandit check."
 ```
 Then commit:
 ```bash
 git add \
-  Docs/ADR/152-canonical-backend-search-engine-registry.md \
+  Docs/ADR/311-canonical-backend-search-engine-registry.md \
   Docs/ADR/README.md \
-  Docs/Published/ADR/152-canonical-backend-search-engine-registry.md \
+  Docs/Published/ADR/311-canonical-backend-search-engine-registry.md \
   Docs/Published/ADR/README.md \
   tldw_Server_API/app/core/Web_Scraping/README.md \
   Docs/Design/web_scraping_refactor_import_inventory.json \
   Docs/Design/WebScraping_Refactor_Import_Inventory.md \
   apps/packages/api-types/openapi.fingerprint.json \
   "backlog/tasks/task-16360 - Add-DeepSeek-web-search-provider-and-canonical-backend-search-engine-registry.md"
-git commit -m "docs(websearch): add ADR-152, refresh contract artifacts, and complete TASK-16360"
+git commit -m "docs(websearch): add ADR-311, refresh contract artifacts, and complete TASK-16360"
 ```

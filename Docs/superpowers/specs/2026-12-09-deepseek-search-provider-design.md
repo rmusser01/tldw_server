@@ -3,7 +3,7 @@
 - **Status:** Approved for implementation planning on 2026-12-09
 - **Backlog:** `TASK-16360`
 - **Baseline:** `origin/dev` at `7298ce5032`
-- **ADR Check:** **ADR required: yes** — proposed `Docs/ADR/152-canonical-backend-search-engine-registry.md` (branch-local number verified against `origin/dev` and open PRs; verify again before merge). This change introduces a single canonical backend search-engine capability registry shared across REST, MCP, Deep Research, Workflows, and `Utils`, and establishes the `WebSearchValidationError` vs server-config error boundary, while following [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) and [ADR-090](../../ADR/090-configured-searx-egress-policy.md) unchanged (and staying compatible with proposed [ADR-148](../../ADR/148-reviewed-outbound-destinations-and-privacy-modes.md)).
+- **ADR Check:** **ADR required: yes** — proposed `Docs/ADR/311-canonical-backend-search-engine-registry.md` (branch-local number verified against `origin/dev` and open PRs; verify again before merge). This change introduces a single canonical backend search-engine capability registry shared across REST, MCP, Deep Research, Workflows, and `Utils`, and establishes the `WebSearchValidationError` vs server-config error boundary, while following [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) and [ADR-090](../../ADR/090-configured-searx-egress-policy.md) unchanged (and staying compatible with proposed [ADR-148](../../ADR/148-reviewed-outbound-destinations-and-privacy-modes.md)).
 
 ## Intent
 
@@ -269,5 +269,5 @@ New unit tests import from canonical internal modules (`search_providers.deepsee
    - Update `tldw_Server_API/app/core/Web_Scraping/README.md` (`Web Search Ownership` and `Extension Points`) to document `search/registry.py`.
    - Regenerate `Docs/Design/web_scraping_refactor_import_inventory.{json,md}` with `Helper_Scripts/web_scraping_refactor_inventory.py` and pass `tldw_Server_API/tests/WebScraping/test_refactor_import_inventory.py`.
    - Regenerate and verify OpenAPI contract artifacts (`apps/packages/api-types/openapi.fingerprint.json` and `apps/packages/api-types/paths.d.ts`) via `Helper_Scripts/export_openapi_schema.py` and pass `tldw_Server_API/tests/CI/test_openapi_contract_artifacts.py`.
-   - Draft `Docs/ADR/152-canonical-backend-search-engine-registry.md`, update `Docs/ADR/README.md`, mirror both to `Docs/Published/ADR/`, and pass `tldw_Server_API/tests/Docs/test_published_onboarding_parity.py`.
+   - Draft `Docs/ADR/311-canonical-backend-search-engine-registry.md`, update `Docs/ADR/README.md`, mirror both to `Docs/Published/ADR/`, and pass `tldw_Server_API/tests/Docs/test_published_onboarding_parity.py`.
    - Run Bandit touched-scope security gate (`ADR-006`) on all touched Python files.
