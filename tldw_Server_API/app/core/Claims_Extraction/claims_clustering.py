@@ -35,6 +35,9 @@ def _cosine_similarity(
 ) -> float:
     if not vec_a or not vec_b or norm_a <= 0 or norm_b <= 0:
         return 0.0
+    # Preserve the exact upper boundary without relaxing nearby thresholds.
+    if vec_a == vec_b:
+        return 1.0
     dot = 0.0
     for a, b in zip(vec_a, vec_b):
         dot += a * b

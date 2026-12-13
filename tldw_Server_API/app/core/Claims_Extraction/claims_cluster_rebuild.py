@@ -146,6 +146,9 @@ def calculate_claim_cluster_rebuild(
         comparisons += len(a)
         if comparisons > limits.similarity_component_comparisons:
             raise _failure("resource_limit")
+        # A rounded norm squared can exceed the dot product for identical vectors.
+        if not legacy and a == b:
+            return 1.0
         dot = 0.0
         for x, y in zip(a, b, strict=True):
             dot += x * y

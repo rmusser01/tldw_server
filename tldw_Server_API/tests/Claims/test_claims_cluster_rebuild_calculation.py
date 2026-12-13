@@ -145,6 +145,7 @@ def test_vector_access_error_is_not_missing_embeddings():
     ("vectors", "threshold", "expected"),
     [
         ([[1, 0], [1, 0]], 1.0, [[1, 2]]),
+        ([[1, 1], [1, 1]], 1.0, [[1, 2]]),
         ([[1, 0], [3, 4]], 0.6, [[1, 2]]),
         ([[1, 0], [3, 4]], math.nextafter(0.6, 1.0), []),
         ([[3, 4], [3, -4], [1, 0]], 0.6, [[1, 3]]),
