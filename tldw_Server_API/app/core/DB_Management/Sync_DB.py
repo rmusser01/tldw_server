@@ -1577,7 +1577,7 @@ def _bool_from_storage(value: Any) -> bool:
     return bool(value)
 
 
-def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
+def _reject_shared_sync_store_in_multi_user_mode() -> None:
     """Refuse a sync store that every account would share.
 
     Sync v2 isolates accounts by storage location: each user gets their own
@@ -1609,7 +1609,7 @@ def _reject_shared_sync_store_in_multi_user_mode(target: str) -> None:
         return
     raise SyncStoreConfigurationError(
         "Sync v2 is configured with a shared store "
-        f"({target!r}) while running in multi-user mode. Sync isolates accounts "
+        "while running in multi-user mode. Sync isolates accounts "
         "by storage location and its core tables carry no owner column, so a "
         "shared store would commingle every account's synced content with no "
         "way to separate it. Unset SYNC_V2_DATABASE_URL and SYNC_V2_SQLITE_PATH "
@@ -2505,7 +2505,7 @@ class SyncDatabase:
         else:
             target = storage_target or sync_storage_target_for_user(user_id, sqlite_path)
             if user_id is not None and target.configured:
-                _reject_shared_sync_store_in_multi_user_mode(target.location)
+                _reject_shared_sync_store_in_multi_user_mode()
             self.backend = target.open_backend()
         if initialize:
             self.ensure_schema()
