@@ -1232,10 +1232,8 @@ export const PlaygroundForm = ({
     };
   }, []);
 
-  const [contextToolsOpen, setContextToolsOpen] = useStorage(
-    "playgroundKnowledgeSearchOpen",
-    false,
-  );
+  // Search & Context opens closed in every chat; its open state isn't stored.
+  const [contextToolsOpen, setContextToolsOpen] = React.useState(false);
   const [simpleInternetSearch, setSimpleInternetSearch] = useStorage(
     "isSimpleInternetSearch",
     true,
