@@ -25,6 +25,8 @@ from tldw_Server_API.app.api.v1.schemas.research_workspace_capabilities import (
 )
 from tldw_Server_API.app.api.v1.schemas.research_workspace_citations import (
     CitationSupportReport,
+    ResearchWorkspaceCitationContextRequest,
+    ResearchWorkspaceCitationContextResponse,
     ResearchWorkspaceCitationVerifyRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_READ
@@ -175,10 +177,40 @@ async def get_citation_analyzer(
         await runtime.close()
 
 
-@router.post(
-    "/citations/verify", response_model=CitationSupportReport,
-    dependencies=[Depends(RequirePermission(MEDIA_READ)), Depends(rbac_rate_limit("research_workspace.citations.verify"))],
-)
+_CITATION_DEPENDENCIES = [
+    Depends(RequirePermission(MEDIA_READ)), Depends(rbac_rate_limit("research_workspace.citations.verify")),
+]
+
+
+async def _owned_evidence(
+    body: ResearchWorkspaceCitationContextRequest, workspace_db: Any, media_db: Any, *, heading_only: bool = False,
+) -> dict[str, Any]:
+    """Resolve only the authenticated user's enrolled and unchanged passages."""
+    from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import resolve_workspace_citations
+
+    try:
+        return await resolve_workspace_citations(
+            body.workspace_id, [item.model_dump() for item in body.evidence],
+            workspace_db=workspace_db, media_db=media_db, heading_only=heading_only,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Workspace not found") from exc
+
+
+@router.post("/citations/context", dependencies=_CITATION_DEPENDENCIES)
+async def research_workspace_citation_context(
+    body: ResearchWorkspaceCitationContextRequest,
+    workspace_db: Any = Depends(get_chacha_db_for_user),
+    media_db: Any = Depends(get_media_db_for_user),
+) -> ResearchWorkspaceCitationContextResponse:
+    """Bind contributor headings before generation without calling a provider."""
+    from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import render_answer_headings
+
+    evidence = await _owned_evidence(body, workspace_db, media_db, heading_only=True)
+    return ResearchWorkspaceCitationContextResponse(context=render_answer_headings(evidence))
+
+
+@router.post("/citations/verify", response_model=CitationSupportReport, dependencies=_CITATION_DEPENDENCIES)
 async def verify_research_workspace_citations(
     body: ResearchWorkspaceCitationVerifyRequest,
     workspace_db: Any = Depends(get_chacha_db_for_user),
@@ -187,13 +219,8 @@ async def verify_research_workspace_citations(
 ) -> CitationSupportReport:
     """Assess complete answer units using only their owned, exact cited passages."""
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import verify_cited_text
-    from tldw_Server_API.app.core.Claims_Extraction.workspace_citations import resolve_workspace_citations
 
-    try:
-        evidence = await resolve_workspace_citations(body.workspace_id,
-            [item.model_dump() for item in body.evidence], workspace_db=workspace_db, media_db=media_db)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Workspace not found") from exc
+    evidence = await _owned_evidence(body, workspace_db, media_db)
     report = await verify_cited_text(body.text, evidence, provider=body.api_provider, model=body.model,
         analyze_fn=analyze, context={"workspace_id": body.workspace_id})
     return CitationSupportReport.model_validate(report)

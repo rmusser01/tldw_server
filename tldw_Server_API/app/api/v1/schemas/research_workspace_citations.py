@@ -31,19 +31,32 @@ class WorkspaceCitationLocator(BaseModel):
         return self
 
 
-class ResearchWorkspaceCitationVerifyRequest(BaseModel):
+class ResearchWorkspaceCitationContextRequest(BaseModel):
+    """Owned passage locators shared by generation and verification."""
+
     model_config = ConfigDict(extra="forbid")
     workspace_id: str = Field(min_length=1, max_length=256)
-    text: str = Field(max_length=100_000)
-    api_provider: str = Field(min_length=1, max_length=128)
-    model: str = Field(min_length=1, max_length=256)
     evidence: list[WorkspaceCitationLocator] = Field(default_factory=list, max_length=256)
 
     @model_validator(mode="after")
-    def validate_evidence(self) -> "ResearchWorkspaceCitationVerifyRequest":
+    def validate_evidence(self) -> "ResearchWorkspaceCitationContextRequest":
         ids = [item.id for item in self.evidence]
         if len(set(ids)) != len(ids):
             raise ValueError("Citation IDs must be unique")
         if sum(len(item.quote) for item in self.evidence) > 100_000:
             raise ValueError("Total citation locator text exceeds 100000 characters")
         return self
+
+
+class ResearchWorkspaceCitationVerifyRequest(ResearchWorkspaceCitationContextRequest):
+    """An answer and its chosen verifier."""
+
+    text: str = Field(max_length=100_000)
+    api_provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=256)
+
+
+class ResearchWorkspaceCitationContextResponse(BaseModel):
+    """Prompt context scoped exclusively to the resolved passage IDs."""
+
+    context: str = Field(max_length=16_000)

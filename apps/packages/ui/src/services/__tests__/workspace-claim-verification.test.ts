@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ServicePromptSnapshot } from "../service-prompts"
 import { claimTextHash } from "@/utils/claim-verification"
-import { verifyWorkspaceAnswer } from "../workspace-claim-verification"
+import { verifyWorkspaceAnswer, workspaceAnswerContext } from "../workspace-claim-verification"
 const mocks = vi.hoisted(() => ({ sources: vi.fn(), request: vi.fn() }))
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: { getWorkspaceSources: mocks.sources } }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.request }))
@@ -23,6 +23,20 @@ describe("final workspace answer citation check", () => {
     mocks.sources.mockResolvedValue([{ id: "foreign", workspace_id: "other", media_id: 7 }])
     await verifyWorkspaceAnswer(input())
     expect(mocks.request.mock.calls[0][0].body.evidence).toEqual([])
+  })
+  it("requests scoped heading context without submitting an answer or model", async () => {
+    mocks.request.mockResolvedValue({ context: "Source 1 heading: Ada" })
+    expect(await workspaceAnswerContext(input())).toBe("Source 1 heading: Ada")
+    expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({
+      path: "/api/v1/research-workspace/citations/context", method: "POST",
+      body: { workspace_id: "owned", evidence: [{ id: "1", source_id: "source-1", quote: "Exact source text", start_char: 10, end_char: 27 }] }
+    }))
+  })
+  it("does not expose a heading response after scope invalidation", async () => {
+    const owner = new AbortController(), args = input()
+    args.scope.scopeInvalidatedSignal = owner.signal
+    mocks.request.mockImplementation(async () => { owner.abort(); return { context: "Other user" } })
+    await expect(workspaceAnswerContext(args)).rejects.toThrow()
   })
   it.each(["provider", "malformed", "stale", "identity"]) ("retains an explicit unchecked report after %s failure", async failure => {
     if (failure === "provider") mocks.request.mockRejectedValue(new Error("private-provider-message"))

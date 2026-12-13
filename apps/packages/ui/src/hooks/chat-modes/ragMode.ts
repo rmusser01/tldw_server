@@ -13,6 +13,7 @@ import { pageAssistModel } from "@/models"
 import { humanMessageFormatter } from "@/utils/human-message"
 import { removeReasoning } from "@/libs/reasoning"
 import { formatDocs } from "@/utils/format-docs"
+import { workspaceAnswerContext } from "@/services/workspace-claim-verification"
 import { getNoOfRetrievedDocs } from "@/services/app"
 import { DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag"
 import { coerceBooleanOrNull } from "@/services/settings/registry"
@@ -230,6 +231,7 @@ type RagSourceEntry = {
 }
 
 type RagModeParams = HistoryChatModeParams & {
+  claimVerificationWorkspaceId?: string
   ragQuery?: string
   selectedModel: string
   useOCR: boolean
@@ -499,6 +501,7 @@ const prepareRagRetrieval = async (
     const rawDoc = doc as unknown as Record<string, unknown>
     const docMeta: Record<string, unknown> = {
       ...(doc.metadata || {}),
+      ...(rawDoc.media_id != null ? { media_id: rawDoc.media_id } : {}),
       citation_index: index + 1,
       ...(rawDoc.id != null ? { id: rawDoc.id } : {}),
       ...(rawDoc.source_id != null ? { source_id: rawDoc.source_id } : {}),
@@ -651,6 +654,14 @@ const ragModeDefinition: ChatModeDefinition<RagModeParams> = {
       rawRagResponse = null
     }
 
+    if (ctx.claimVerificationWorkspaceId && source.length) {
+      const headings = await workspaceAnswerContext({
+        workspaceId: ctx.claimVerificationWorkspaceId, sources: source,
+        scope: ctx.servicePromptSnapshot, signal: ctx.signal
+      })
+      ctx.assertPreparationCurrent?.()
+      if (headings) context = headings + "\n\n" + context
+    }
     const renderedSystemPrompt = renderServicePromptPart(
       answerPrompt.definition,
       "template",

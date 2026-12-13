@@ -3,6 +3,7 @@ import type { ServicePromptSnapshot } from "@/services/service-prompts"
 import type { ChatHistory, Message } from "~/store/option"
 
 const mocks = vi.hoisted(() => ({
+  workspaceAnswerContext: vi.fn(),
   loadServicePromptSnapshot: vi.fn(),
   runChatPipeline: vi.fn(),
   getAllDefaultModelSettings: vi.fn(),
@@ -80,6 +81,10 @@ vi.mock("@/utils/generate-history", () => ({
 
 vi.mock("@/libs/reasoning", () => ({
   removeReasoning: (...args: unknown[]) => mocks.removeReasoning(...args)
+}))
+
+vi.mock("@/services/workspace-claim-verification", () => ({
+  workspaceAnswerContext: mocks.workspaceAnswerContext
 }))
 
 vi.mock("@/utils/format-docs", () => ({
@@ -1242,6 +1247,24 @@ describe("Service Prompt mode definitions", () => {
       handled: true,
       fullText: expect.stringContaining("couldn't retrieve evidence")
     })
+  })
+
+  it("adds verified source headings before workspace answer generation without changing quotes", async () => {
+    useDefinitionPipeline()
+    mocks.workspaceAnswerContext.mockResolvedValue("Source 1 byline: Ada")
+    mocks.formatDocs.mockReturnValue("Retrieved passage")
+    mocks.ragSearch.mockResolvedValue({ results: [{ content: "Exact quote", metadata: { media_id: 7 } }] })
+    const resolved = snapshot(["chat.rag.answer", "chat.rag.question_rewrite"], {
+      "chat.rag.answer": "{context} {question}",
+      "chat.rag.question_rewrite": "{chat_history} {question}"
+    })
+    const prepared = await ragMode("Who proposed it?", "", false, [], [], new AbortController().signal,
+      { ...ragParams(resolved), claimVerificationWorkspaceId: "owned" }) as unknown as PreparedPrompt
+    expect(promptText(prepared)).toContain("Source 1 byline: Ada")
+    expect(promptText(prepared)).toContain("Retrieved passage")
+    expect(mocks.workspaceAnswerContext).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: "owned", sources: [expect.objectContaining({ pageContent: "Exact quote" })]
+    }))
   })
 
   it("sends packaged citation instructions through the ordinary RAG provider request", async () => {

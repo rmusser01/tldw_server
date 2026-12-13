@@ -22,6 +22,8 @@ describe("B09 scoped analysis versions", () => {
 describe("Service Prompt scope policy", () => {
   it.each([
     ["/api/v1/research-workspace/citations/verify", "POST", true],
+    ["/api/v1/research-workspace/citations/context", "POST", true],
+    ["/api/v1/research-workspace/citations/context", "GET", false],
     ["/api/v1/research-workspace/citations/verify", "GET", false],
     ["/api/v1/research-workspace/citations/verify", "PUT", false],
     ["/api/v1/research-workspace/citations/verify/extra", "POST", false],

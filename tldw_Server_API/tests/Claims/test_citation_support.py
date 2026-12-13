@@ -1050,3 +1050,33 @@ async def test_document_format_is_not_an_institutional_speaker(subject: str, exp
         provider="openai", model="test-judge", analyze_fn=lambda *args, **kwargs: response(),
     )
     assert report["verdict"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("passage_chars", "heading_chars", "checked"), [
+    (7_640, 8_748, True),
+    (1_899, 14_633, True),
+    (16_000, 1_000, True),
+    (16_001, 0, False),
+    (16_000, 16_001, False),
+])
+async def test_attribution_space_preserves_whole_passages_and_limits(
+    passage_chars: int, heading_chars: int, checked: bool,
+) -> None:
+    """Large heading bindings must not displace, truncate or silently skip the quoted body."""
+    seen = []
+    passage = "p" * passage_chars
+    heading = "h" * heading_chars
+
+    async def analyze(*args, **kwargs):
+        seen.append(args[2])
+        return response()
+
+    report = await verify_cited_text(
+        "Policy [P1].", {"P1": {"text": passage, "attribution_context": heading}},
+        provider="openai", model="binding-test", analyze_fn=analyze,
+    )
+    if checked:
+        assert len(seen) == 1 and passage in seen[0] and heading in seen[0]
+    else:
+        assert not seen and report["findings"][0]["reason"] == "cited_evidence_limit"

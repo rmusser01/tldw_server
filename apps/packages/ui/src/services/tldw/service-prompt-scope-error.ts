@@ -118,6 +118,7 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/chat\/completions\/media\/[1-9][0-9]*$/.test(pathname)) return requestMethod === "POST"
   if (requestMethod === "POST" && [
     "/api/v1/research-workspace/citations/verify",
+    "/api/v1/research-workspace/citations/context",
     "/api/v1/research-workspace/artifacts/generate", "/api/v1/quizzes/generate",
     "/api/v1/slides/generate/from-media", "/api/v1/audio/speech", "/api/v1/translate",
     "/api/v1/buddies/import-preview", "/api/v1/buddies/import",

@@ -636,6 +636,12 @@ class Runner:
                     "end_char": start + passage["end_char"], "source_id": snapshot["source_id"], "navigation_version": snapshot["navigation_version"]})
         return passages, pages
 
+    def answer_locators(self, passages: list[dict]) -> dict:
+        """Use identical enrolled source ranges for generation context and verification."""
+        return {"workspace_id": self.config["workspace_id"],
+            "evidence": [{"id": row["id"], "quote": row["text"], **{key: row[key] for key in
+                ("source_id", "start_char", "end_char", "navigation_version")}} for row in passages]}
+
     def verify_answer(self, answer: dict, model: dict) -> dict:
         """Check the retained answer against its actual owned canonical P passages."""
         from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
@@ -648,9 +654,8 @@ class Runner:
         claims = [{**row, "id": identifier} for row in parsed["evidence"] for identifier in row["source_span_ids"]]
         text = parsed["summary"] + "\n\n" + batch_claim_text({"evidence": claims})
         config = self.config.get("verification", {})
-        body = {"workspace_id": self.config["workspace_id"], "text": text,
-            "api_provider": config.get("provider", model["provider"]), "model": config.get("model", model["model"]),
-            "evidence": [{"id": row["id"], "quote": row["text"], **{key: row[key] for key in ("source_id", "start_char", "end_char", "navigation_version")}} for row in passages]}
+        body = {**self.answer_locators(passages), "text": text,
+            "api_provider": config.get("provider", model["provider"]), "model": config.get("model", model["model"])}
         def checks(report):
             metrics = verification_metrics(report, text, {row["id"]: row["text"] for row in passages}, expected_identity=(body["api_provider"], body["model"]))
             return {"strict_verification": metrics, "passed": metrics["all_claims_supported"], "semantic_review": "pending"}
@@ -726,6 +731,15 @@ class Runner:
             raise ValueError("QA context exceeds the production extraction budget; no paid request submitted")
         instruction = "Answer this question using only the supplied evidence: " + case["question"]
         if strict:
+            heading_event = self.request(
+                f"qa-headings:{case['id']}:{context}", "qa_source", "POST",
+                "/api/v1/research-workspace/citations/context", body=self.answer_locators(passages),
+                checks=lambda data: {"passed": isinstance(data, dict) and isinstance(data.get("context"), str)
+                                     and len(data["context"]) <= 16_000},
+            )
+            if heading_event["outcome"] != "completed":
+                raise UnsafeResume("Could not resolve canonical answer headings. No generation request submitted.")
+            headings = self.body(heading_event)["context"]
             prompt, _ = build_section_extraction_prompt(
                 case["id"],
                 instruction + " Return valid JSON only. Cite every summary sentence, including limitations, with the specific "
@@ -735,6 +749,8 @@ class Runner:
                 "",
                 focused_qa=True,
             )
+            if headings:
+                prompt += headings + "\n\n"
             prompt += "\n\n".join(f"[{row['id']}] source characters [{row['start_char']}, {row['end_char']})\n{row['text']}" for row in passages)
         else:
             prompt, passages = build_section_extraction_prompt(case["id"], instruction, source, focused_qa=True)

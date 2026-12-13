@@ -593,8 +593,13 @@ def test_strict_qa_uses_canonical_owned_ranges_and_retains_real_verifier_receipt
         if path == "/api/v1/rag/search":
             return httpx.Response(200, json={"results": [{"content": canonical,
                 "metadata": {"media_id": 7, "page_number": 1, "start_char": 0, "end_char": len(canonical)}}], "errors": []})
+        if path == "/api/v1/research-workspace/citations/context":
+            assert body == {"workspace_id": "ws", "evidence": [{"id": "P1", "source_id": "source-7",
+                "quote": canonical, "start_char": 0, "end_char": len(canonical), "navigation_version": "v1"}]}
+            return httpx.Response(200, json={"context": "Verified heading for P1: Ada"})
         if path == "/api/v1/chat/completions":
             prompt = body["messages"][0]["content"]
+            assert "Verified heading for P1: Ada" in prompt
             assert canonical in prompt
             assert "The commission proposes keeping" not in prompt
             assert "cite" in prompt.lower()

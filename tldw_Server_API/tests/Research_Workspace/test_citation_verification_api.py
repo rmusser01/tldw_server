@@ -364,3 +364,29 @@ def test_shared_reference_api_keeps_owned_quote_and_invalidates_changed_link_con
             json={**request, "evidence": [{**locator, **change}]}).json()
         assert response["coverage"]["evaluated"] == 0
     assert len(loads) == before[0] + 1 and len(calls) == before[1]
+
+
+def test_answer_headings_bind_only_exact_owned_passages(client, monkeypatch):
+    """The model gets a literal byline tied to each passage before generation, without a judge call."""
+    http, _, calls, _, _ = client
+    snapshot = _nested_source_context_fixture()
+
+    async def load(media_id, db):
+        assert media_id == 1
+        return snapshot
+
+    monkeypatch.setattr(workspace_citations, "load_navigation_sections", load)
+    locator = {"id": "P1", "source_id": "source", "quote": "Second policy.", "navigation_version": "version"}
+    body = {"workspace_id": "workspace", "evidence": [
+        locator, {**locator, "id": "P2", "quote": "First policy.", "navigation_version": "old"},
+        {**locator, "id": "P3", "source_id": "foreign"}, {**locator, "id": "P4", "quote": "Invented"},
+    ]}
+    path = "/api/v1/research-workspace/citations/context"
+    response = http.post(path, json=body)
+    assert response.status_code == 200
+    context = response.json()["context"]
+    assert "Bea Example" in context and "P1" in context and "Ada Example" not in context
+    assert not any(key in context for key in ("P2", "P3", "P4"))
+    assert calls == []
+    assert http.post(path, json={**body, "workspace_id": "missing"}).status_code == 404
+    assert http.post(path, json={**body, "evidence": [locator, locator]}).status_code == 422

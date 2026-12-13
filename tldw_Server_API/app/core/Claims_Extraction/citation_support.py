@@ -35,7 +35,7 @@ def verification_options(provider: str, model: str | None, max_tokens: int) -> d
     return {"max_tokens": max_tokens}
 
 
-LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_evidence_chars": 16_000,
+LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_passage_chars": 16_000, "max_evidence_chars": 32_000,
           "concurrency": 4, "timeout_seconds": 120, "total_timeout_seconds": 120}
 _PARAGRAPH = re.compile(r"\S[\s\S]*?(?=\n[ \t]*\n|\n[ \t]*(?:[-*+] |\d+[.)] )|\Z)")
 _CITATIONS = CITATION_RUN
@@ -125,7 +125,10 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
         + json.dumps(bindings, ensure_ascii=False, separators=(",", ":")) + "\n" + context
         for context, bindings in contexts.items()
     )
-    if sum(len(document.content) for document in documents) + len(context_text) > LIMITS["max_evidence_chars"]:
+    # Allow room for the server's heading and endnote bindings without expanding
+    # the client's passage budget. Never truncate a quote or detach its context.
+    passage_chars = sum(len(document.content) for document in documents)
+    if passage_chars > LIMITS["max_passage_chars"] or passage_chars + len(context_text) > LIMITS["max_evidence_chars"]:
         return [], "", "cited_evidence_limit"
     return documents, context_text, None
 
