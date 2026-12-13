@@ -66,11 +66,25 @@ class ResolvedServicePrompt:
     revision: str | None
 
 
+ANSWER_QUALIFICATIONS = (
+    "Keep prerequisites in the sentence describing the action, including any required review, "
+    "permission or exception. Preserve 'similar' versus 'same'. When the speaker changes or is "
+    "unclear, describe the point separately without guessing who said it. "
+)
+
+FOCUSED_QA_COVERAGE = (
+    "Review every numbered passage but include only points needed to answer the question. "
+    "Use one assertion per sentence and cite it locally. Split different speakers or proposals "
+    "into separate sentences. Omit unrelated background and unsupported interpretations. "
+)
+
 _RAG_ANSWER_DEFAULT = (
     "You are a helpful AI assistant. Use the following pieces of context to answer the question at the end. "
     "If you don't know the answer, just say you don't know. DO NOT try to make up an answer. If the question "
     "is not related to the context, politely respond that you are tuned to only answer questions that are related "
     "to the context. Cite supported claims inline using the supplied source numbers, for example [1]. "
+    f"{FOCUSED_QA_COVERAGE}{ANSWER_QUALIFICATIONS}"
+    "Separate proposals from enacted policy and stated actions from inferred effects. "
     "When page locations are supplied, include the physical PDF page and printed page label for the supporting "
     "passage; distinguish them and use only supplied locations. Do not invent source numbers, page locations, "
     "or support for a claim.  {context}  Question: {question} Helpful answer:"

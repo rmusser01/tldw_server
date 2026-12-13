@@ -733,10 +733,11 @@ class Runner:
                 "for example [P1][P2]. Do not use ranges or parentheses. Keep source_span_ids "
                 "in the evidence list as well. Never invent IDs or cite unrelated passages.",
                 "",
+                focused_qa=True,
             )
             prompt += "\n\n".join(f"[{row['id']}] source characters [{row['start_char']}, {row['end_char']})\n{row['text']}" for row in passages)
         else:
-            prompt, passages = build_section_extraction_prompt(case["id"], instruction, source)
+            prompt, passages = build_section_extraction_prompt(case["id"], instruction, source, focused_qa=True)
         body = {"api_provider": model["provider"], "model": model["model"], "messages": [{"role": "user", "content": prompt}], "stream": False, "save_to_db": False,
                 **{key: model[key] for key in ("max_tokens", "temperature", "top_p") if key in model}}
         if strict and model["provider"].lower() in {"openai", "deepseek"}:

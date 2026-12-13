@@ -1186,7 +1186,11 @@ class HybridClaimVerifier:
                 "A topic description need not enumerate subtypes, methods, alternatives, safeguards or "
                 "background. Do not infer 'all', 'only', or an unconditional commitment from silence. "
                 "Reject a missing detail only when the assertion as written changes the actor, applicability "
-                "or meaning. Use context to resolve shorthand. "
+                "or meaning. Use context to resolve shorthand. Before rejecting a concise paraphrase, "
+                "identify a concrete case it would permit that the source excludes. Resolve comparative "
+                "terms across the complete sentence, including the stated benchmark. A timeline summary "
+                "may omit intervening steps unless it asserts an earlier trigger or drops a requirement "
+                "for the stated authority. Never substitute identity for similarity. "
                 "Check the relationship itself, not just its terms. Identify which actor or policy caused "
                 "each outcome. A nearby sentence about another measure cannot supply that link. "
                 "Separate criticism from an explicit proposal, greater precision from a narrower scope, "
@@ -1234,6 +1238,9 @@ class HybridClaimVerifier:
                     "supporting excerpts with || in evidence. If missing, use evidence 'missing' and "
                     "supported false. Do not count "
                     "the likely goal or consequence of another listed action as a separate measure. "
+                    "Use the shortest distinct clause stating each action. For a claimed change, "
+                    "identify an explicit direction and object in that clause. If removing the other "
+                    "listed measures leaves no instruction to make that change, mark it unsupported. "
                     "A paraphrase of the action itself is fine. Check the rest of the claim too.\n"
                     + json.dumps(measures, ensure_ascii=False)
                 )

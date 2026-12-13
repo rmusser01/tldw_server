@@ -887,6 +887,7 @@ async def test_plural_states_are_not_a_reporting_verb() -> None:
     ("chapter", "report", "needs_revision"),
     ("chapter", None, "needs_revision"),
     ("document", None, "needs_revision"),
+    ("PDF", None, "needs_revision"),
     ("report", "report", "supported"),
     ("passage", None, "supported"),
 ])
@@ -994,3 +995,58 @@ def test_causal_relative_clause_requires_the_correct_antecedent() -> None:
         "The program funds libraries, which the author says can increase traffic.", "Other programs increase traffic."
     )
     assert "antecedent" in prompt
+
+
+@pytest.mark.parametrize(("item", "quote", "expected"), [
+    ("reduced emissions", "Pay for bus routes", "nei"),
+    ("reduced emissions", "bus routes", "nei"),
+    ("reduced emissions", "Cut pollution", "supported"),
+    ("rail links", "Pay for bus routes and rail links", "supported"),
+    ("cleaner air", "Pay for bus routes and rail links", "nei"),
+    ("mass transit", "Fund public transport", "supported"),
+])
+def test_distinct_measures_cannot_reuse_an_action_as_its_outcome(item, quote, expected) -> None:
+    """Distinguish multiple named objects from a second implied benefit."""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    raw = response()
+    message = raw["choices"][0]["message"]
+    data = json.loads(message["content"])
+    data["propositions"] = [
+        {"claim": "buses", "evidence": "Pay for bus routes and rail links", "supported": True},
+        {"claim": item, "evidence": quote, "supported": True},
+        {"claim": "trees", "evidence": "Plant trees", "supported": True},
+    ]
+    message["content"] = json.dumps(data)
+    docs = [Document(id="P1", content="Pay for bus routes and rail links. Cut pollution. "
+                     "Fund public transport. Plant trees.", metadata={}, score=0.0)]
+    result = _strict_response(raw, f"The package includes buses, {item}, and trees.", docs)
+    assert result["label"] == expected
+
+
+def test_focused_question_does_not_require_exhaustive_chapter_coverage() -> None:
+    """Answer the requested question while preserving material conditions."""
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import build_section_extraction_prompt
+
+    source = "The city should act only after review."
+    prompt, _ = build_section_extraction_prompt("Fees", "When?", source, focused_qa=True)
+    assert "only points needed to answer" in prompt
+    assert "include each major supported point" not in prompt
+    assert "each major supported point" in build_section_extraction_prompt("Fees", "", source)[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("subject", "expected"), [
+    ("The PDF", "supported"),
+    ("The CFPB", "needs_revision"),
+    ("The PDF says the CFPB", "needs_revision"),
+])
+async def test_document_format_is_not_an_institutional_speaker(subject: str, expected: str) -> None:
+    """A source can describe a recommendation without its subject endorsing it."""
+    report = await verify_cited_text(
+        f"{subject} says Congress should abolish the CFPB. [P1]",
+        {"P1": {"text": "Congress should abolish the CFPB."}},
+        provider="openai", model="test-judge", analyze_fn=lambda *args, **kwargs: response(),
+    )
+    assert report["verdict"] == expected

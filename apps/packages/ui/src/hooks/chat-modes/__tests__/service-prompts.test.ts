@@ -1308,6 +1308,8 @@ describe("Service Prompt mode definitions", () => {
       ]
     })
     expect(promptText(prepared)).toContain("Cite supported claims inline using the supplied source numbers, for example [1].")
+    expect(promptText(prepared)).toContain("Keep prerequisites in the sentence")
+    expect(promptText(prepared)).toContain("only points needed to answer")
     expect(promptText(prepared)).toBe(
       LEGACY_SERVICE_PROMPT_DEFAULTS["chat.rag.answer"].template
         .replace("{context}", context)

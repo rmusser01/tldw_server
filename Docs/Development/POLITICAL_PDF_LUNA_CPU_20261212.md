@@ -72,3 +72,33 @@ The v9 verifier and strict Q&A runner were evaluated using fresh model calls aga
 The unavailable endnote case was contradicted on an isolated repeat. Keep that repeat separate. The [new fixture](../../Helper_Scripts/Evals/configs/political_pdf_scope.v1.json) caught four of the five original disputed approvals on the final pass. The remaining question is whether an onshoring incentive supports listing reduced supply-chain reliance as an additional measure. The model accepted that inference in v7 and v9. The v8 single-quote requirement rejected both the disputed list and its supported repair. V9 allows multiple exact spans per list item. Leave this example open for human adjudication. Do not silently relabel it or treat tuned probes as a holdout.
 
 The final 98 answer findings comprised 86 supported, nine unsupported, two contradicted and one above the cited evidence limit. None were uncited. The 15 fully supported answers compare with 16 on the earlier run. Fresh generation changes the claims being assessed. These results do not establish better overall accuracy. The mandatory review gate remains in place.
+
+## December 12 follow-up on independent measures and qualifications
+
+TASK-15505.6, PR [#3480](https://github.com/rmusser01/tldw_server/pull/3480). ADR assessment — no new ADR. This follows the proposed [ADR-152](../ADR/152-research-citation-bound-claims-verification.md) and preserves the separate human decision. See [repeat instructions](POLITICAL_PDF_MODEL_EVALS.md#verifying-distinct-measures-and-reviewer-corrections).
+
+Fresh Luna calls used the stored, hash-checked 922-page PDF. The run repeated retrieval, generation and verification. It did not repeat upload, indexing, chapter generation or browser export. These are agent-audited development labels and a historical document split. No human acceptance is implied.
+
+| First attempt | Unsupported claims approved | Supported claims rejected | Other |
+| --- | ---: | ---: | --- |
+| Original 50 | 0/23 | 2/26 | One uncited case caught |
+| Scope pairs | 0/8 | 0/8 | Includes the disputed policy list |
+| Additional targeted pairs | 0/3 | 0/3 | Contribution, timing, standard of proof |
+| Historical two-document split | 0/9 | 1/7 | Previously exercised, provisionally labeled |
+
+In v9 four of the original positives were rejected and one negative could not be checked. All checks completed in this run. The two original disagreements involve the FTC. One paraphrase broadens a comparison restricted to efficiencies justifying challenged practices. The other turns a similar standard into an identical one. Keep both prior labels for comparability pending human review. The historical manual excerpt establishes unpaid lunch but does not name the employer asserted in the claim. Its source identity needs adjudication.
+
+The onshoring list and its repair both matched expectations in three trials. Twice the judge failed to bind exact evidence for some items, including legitimate items. Only once did the rationale explicitly distinguish a presumed effect from an enumerated policy. This shows a conservative outcome, with variability in the reasoning.
+
+### Fresh answers and disputed findings
+
+All 26 answers parsed. Nine of 13 reference-page answers and five of 13 retrieved answers passed every check, compared with nine and six in v9. Of 92 findings, 78 were supported, ten unsupported, one contradicted and three over the evidence limit. None lacked citations. Only one finding in this run referred to the PDF by its format. After correcting the speaker rule, a separate identical-text replay of H08 retrieved passed all three checks. Do not count the replay as a new full run.
+
+- R04 retrieved used Kent Lassman’s passage to attribute an argument to Veronique de Rugy. The verifier can resolve the heading. The generation input had the passage without that heading. The additional attribution pair tests that distinction.
+- R02 and R05 retrieved cited enough text and heading context to exceed the 16,000-character budget. These three findings remain unchecked.
+- H06 reference pages warrants a second reviewer. The source first states a general board-representation goal and then limits a specific mechanism to large public companies. The verifier may have applied that limit too broadly.
+- Keep the reviewer gate. Zero false approvals on fixed negative controls does not establish a zero error rate for generated answers. The changed answer mix also prevents inferring an improvement in answer quality.
+
+### Usability follow-up
+
+The editable passage preview supports recognition and user control. Hash checks and duplicate protection help prevent accidental insertion. Component tests cover overview and section edits, stale and imported evidence, keyboard focus, explicit save and separate export. This interaction has not had a new uncoached VIP session.

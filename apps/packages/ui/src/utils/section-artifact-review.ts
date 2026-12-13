@@ -1,6 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type { ArtifactReviewStatus, GeneratedArtifact } from "@/types/workspace"
+import { claimTextHash, readClaimVerification } from "./claim-verification"
 
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value)
@@ -26,8 +27,7 @@ export interface SectionReviewEntry {
 }
 export interface SectionReviewDraft { status: ArtifactReviewStatus; correction: string; reason: string }
 
-/** Bind an editorial overlay to the original target without rewriting generated evidence. */
-export const getSectionReviewTarget = (artifact: GeneratedArtifact, selection: string): SectionReviewTarget | null => {
+const reviewSource = (artifact: GeneratedArtifact, selection: string) => {
   const client = artifact.versionMetadata?.workspaceClient
   const restored = record(client) && record(client.data) ? client.data : undefined
   const analysis = artifact.data?.sectionAnalysis ?? restored?.sectionAnalysis
@@ -40,11 +40,47 @@ export const getSectionReviewTarget = (artifact: GeneratedArtifact, selection: s
   if (!originalText) return null
   const title = section ? text(section.title) : "Overview"
   const id = section ? `section:${index}` : "overview"
-  const evidenceIds = (section ? [section] : sections).flatMap(item => Array.isArray(item.batches)
+  const evidence = (section ? [section] : sections).flatMap(item => Array.isArray(item.batches)
     ? item.batches.filter(record).flatMap(batch => Array.isArray(batch.evidence)
-      ? batch.evidence.filter(record).map(evidence => text(evidence.id)).filter(Boolean) : []) : [])
+      ? batch.evidence.filter(record) : []) : [])
+  return { id, title, originalText, analysis, section, evidence }
+}
+
+/** Bind an editorial overlay to the original target without rewriting generated evidence. */
+export const getSectionReviewTarget = (artifact: GeneratedArtifact, selection: string): SectionReviewTarget | null => {
+  const source = reviewSource(artifact, selection)
+  if (!source) return null
+  const { id, title, originalText, analysis, section, evidence } = source
+  const evidenceIds = evidence.map(item => text(item.id)).filter(Boolean)
   const fingerprint = bytesToHex(sha256(utf8ToBytes(JSON.stringify([analysis.fingerprint, id, section?.node_id, section?.navigation_version, originalText]))))
   return { id, title, originalText, fingerprint, evidenceIds: [...new Set(evidenceIds)] }
+}
+
+/** Offer only exact cited passages from the check of this version of the draft. */
+export const sectionCorrectionSuggestions = (artifact: GeneratedArtifact, target: SectionReviewTarget) => {
+  const source = reviewSource(artifact, target.id.replace(/^section:/, ""))
+  if (!source || source.originalText !== target.originalText) return []
+  const { section, analysis, evidence, originalText } = source
+  const report = readClaimVerification(section ? section.claim_verification : analysis.synthesis_verification, originalText)
+  if (!report || report.verdict !== "needs_revision") return []
+  const quotes = new Map<string, string>()
+  for (const item of evidence) {
+    const id = text(item.id)
+    if (/^E\d+\.\d+\.\d+$/.test(id)) quotes.set(id, quotes.has(id) ? "" : text(item.quote))
+  }
+  const suggestions: Array<{ id: string; claim: string; quote: string }> = []
+  const offered = new Set<string>()
+  for (const finding of report.findings) {
+    if (finding.status !== "unsupported" && finding.status !== "contradicted") continue
+    for (const id of finding.evidence_ids) {
+      const quote = quotes.get(id)
+      if (!quote?.trim() || quote.length > 19950 || offered.has(id) ||
+          claimTextHash(quote) !== report.evidence[id]?.text_sha256) continue
+      offered.add(id)
+      suggestions.push({ id, claim: finding.text, quote })
+    }
+  }
+  return suggestions
 }
 
 const entries = (artifact: GeneratedArtifact): SectionReviewEntry[] => {

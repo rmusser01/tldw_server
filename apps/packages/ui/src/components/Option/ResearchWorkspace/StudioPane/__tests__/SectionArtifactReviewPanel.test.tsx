@@ -2,7 +2,8 @@ import React from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { GeneratedArtifact } from "@/types/workspace"
-import { getSectionReviewTarget } from "@/utils/section-artifact-review"
+import { getSectionReviewTarget, renderSectionReviewExport } from "@/utils/section-artifact-review"
+import { claimTextHash } from "@/utils/claim-verification"
 import { SectionArtifactReviewPanel } from "../SectionArtifactReviewPanel"
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }))
@@ -11,6 +12,49 @@ const artifact: GeneratedArtifact = { id: "a", workspaceArtifactId: "saved", typ
   data: { sectionAnalysis: { fingerprint: "source", synthesis: "Original overview [E1.1.1]", sections: [{ title: "Chapter", content: "Chapter text", batches: [{ evidence: [{ id: "E1.1.1" }] }] }] } } }
 
 describe("section review controls", () => {
+  const source = "The agency should act only after review."
+  const original = "The agency must act [E1.1.1]."
+  const flagged = (quote = source, content = original): GeneratedArtifact => {
+    const report = {
+      version: 1, text_sha256: claimTextHash(original), provider: "openai", model: "test",
+      verdict: "needs_revision", limits: {}, context: {},
+      coverage: { total: 1, evaluated: 1, supported: 0, uncovered: 0, complete: true },
+      evidence: { "E1.1.1": { text_sha256: claimTextHash(source) } },
+      findings: [{ id: "1", text: original, start: 0, end: original.length, status: "unsupported",
+        evidence_ids: ["E1.1.1"], reason: "Missing condition" }]
+    }
+    return { ...artifact, data: { sectionAnalysis: { fingerprint: "source", synthesis: content, synthesis_verification: report,
+      sections: [{ title: "Fees", content, claim_verification: report, batches: [{ evidence: [{ id: "E1.1.1", quote }] }] }] } } }
+  }
+  it.each(["overview", "0"])("offers a receipt-matched draft in %s and exports only saved edits", async selection => {
+    const item = flagged()
+    const persist = vi.fn(async (original, patch) => ({ ...original, ...patch }))
+    const saved = vi.fn()
+    render(<SectionArtifactReviewPanel artifact={item} target={getSectionReviewTarget(item, selection)!} onSave={persist} onSaved={saved} />)
+    fireEvent.change(screen.getByLabelText("Correction for this section"), { target: { value: "My notes" } })
+    fireEvent.click(screen.getByText(/Suggested quotes for flagged claims/))
+    const insert = screen.getByRole("button", { name: "Insert quote [E1.1.1]" })
+    fireEvent.click(insert)
+    expect(insert).toBeDisabled()
+    expect(screen.getByLabelText("Correction for this section")).toHaveFocus()
+    expect(screen.getByLabelText("Correction for this section")).toHaveValue(`My notes\n\n“${source}” [E1.1.1]`)
+    expect(persist).not.toHaveBeenCalled()
+    expect(renderSectionReviewExport(item)).not.toContain(source)
+    fireEvent.click(screen.getByRole("button", { name: "Save review" }))
+    await waitFor(() => expect(saved).toHaveBeenCalledOnce())
+    expect(saved.mock.calls[0][0].reviewStatus).toBe("draft")
+    expect(renderSectionReviewExport(saved.mock.calls[0][0])).toContain(`“${source}” [E1.1.1]`)
+  })
+  it.each([["Changed quote", original], [source, "Changed summary"]])("withholds stale suggestions for %s", (quote, content) => {
+    const item = flagged(quote, content)
+    render(<SectionArtifactReviewPanel artifact={item} target={getSectionReviewTarget(item, "overview")!} onSave={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.queryByText("Insert quote [E1.1.1]")).toBeNull()
+  })
+  it("does not turn imported historical checks into fresh suggestions", () => {
+    const item = { ...flagged(), producerMetadata: { origin: "research_pack_import" } }
+    render(<SectionArtifactReviewPanel artifact={item} target={getSectionReviewTarget(item, "overview")!} onSave={vi.fn()} onSaved={vi.fn()} />)
+    expect(screen.queryByText(/Suggested quotes for flagged claims/)).toBeNull()
+  })
   it("keeps the correction draft and surfaces a failed save without changing the original", async () => {
     const save = vi.fn().mockRejectedValue(new Error("The saved version changed"))
     render(<SectionArtifactReviewPanel artifact={artifact} target={getSectionReviewTarget(artifact, "overview")!} onSave={save} onSaved={vi.fn()} />)

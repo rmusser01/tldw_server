@@ -2,7 +2,8 @@ import React from "react"
 import { useTranslation } from "react-i18next"
 import type { GeneratedArtifact } from "@/types/workspace"
 import { downloadBlob } from "@/utils/download-blob"
-import { buildSectionReviewPatch, getSectionReviewEntry, renderSectionReviewExport, type SectionReviewDraft, type SectionReviewTarget } from "@/utils/section-artifact-review"
+import { buildSectionReviewPatch, getSectionReviewEntry, renderSectionReviewExport, sectionCorrectionSuggestions, type SectionReviewDraft, type SectionReviewTarget } from "@/utils/section-artifact-review"
+import { getArtifactRunIdentity } from "./output-identity"
 
 export type SaveSectionArtifactReview = (artifact: GeneratedArtifact, patch: Pick<GeneratedArtifact, "reviewStatus" | "reviewMetadata">) => Promise<GeneratedArtifact>
 
@@ -15,6 +16,9 @@ export const SectionArtifactReviewPanel: React.FC<{
 }> = ({ artifact, target, onSave, onSaved }) => {
   const { t } = useTranslation("playground")
   const fieldId = React.useId()
+  const correctionField = React.useRef<HTMLTextAreaElement>(null)
+  const suggestions = React.useMemo(() => onSave && !getArtifactRunIdentity(artifact).imported
+    ? sectionCorrectionSuggestions(artifact, target) : [], [artifact, target, onSave])
   const [drafts, setDrafts] = React.useState<Record<string, SectionReviewDraft>>({})
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<{ targetId: string; message: string } | null>(null)
@@ -53,8 +57,27 @@ export const SectionArtifactReviewPanel: React.FC<{
       <option value="accepted">{t("studio.sectionReview.accepted", "Accepted by reviewer")}</option>
       <option value="rejected">{t("studio.sectionReview.rejected", "Rejected")}</option>
     </select>
+    {suggestions.length > 0 && <details key={target.id} className="text-sm">
+      <summary className="min-h-10 cursor-pointer py-2 font-medium text-primary">{t("studio.sectionReview.suggestions", "Suggested quotes for flagged claims")} ({suggestions.length})</summary>
+      <p className="text-text-muted">{t("studio.sectionReview.preview", "Check the wording and context first. Inserting a quote adds it to your draft for editing. You decide what to save.")}</p>
+      {suggestions.map(({ id, claim, quote }) => {
+        const excerpt = `“${quote}” [${id}]`
+        const next = draft.correction ? `${draft.correction}\n\n${excerpt}` : excerpt
+        const tooLong = next.length > 20000
+        return <div key={id} className="space-y-2 border-b border-border py-3">
+          <p className="font-medium">{claim}</p>
+          <blockquote className="max-h-52 overflow-auto whitespace-pre-wrap break-words rounded bg-surface2 p-3" tabIndex={0}>{quote}</blockquote>
+          <button type="button" className="min-h-10 text-primary underline disabled:text-text-muted"
+            disabled={saving || tooLong || draft.correction.includes(excerpt)}
+            onClick={() => { change({ correction: next }); correctionField.current?.focus() }}>
+            {t("studio.sectionReview.insert", "Insert quote")} [{id}]
+          </button>
+          {tooLong && <p>{t("studio.sectionReview.tooLong", "This quote would exceed the correction limit. Copy the relevant lines instead.")}</p>}
+        </div>
+      })}
+    </details>}
     <label htmlFor={`${fieldId}-correction`} className="block text-sm font-medium">{t("studio.sectionReview.correction", "Correction for this section")}</label>
-    <textarea id={`${fieldId}-correction`} value={draft.correction} rows={5} maxLength={20000} disabled={saving || !onSave} onChange={event => change({ correction: event.target.value })} className={fieldClass} />
+    <textarea ref={correctionField} id={`${fieldId}-correction`} value={draft.correction} rows={5} maxLength={20000} disabled={saving || !onSave} onChange={event => change({ correction: event.target.value })} className={fieldClass} />
     <p className="text-xs text-text-muted">{t("studio.sectionReview.citations", "Keep supporting evidence IDs, such as [E1.1.1], when correcting a claim. This form checks IDs, not whether the claim is supported.")}</p>
     <label htmlFor={`${fieldId}-reason`} className="block text-sm font-medium">{t("studio.sectionReview.reason", "Reason or review note")}</label>
     <textarea id={`${fieldId}-reason`} value={draft.reason} rows={2} maxLength={4000} disabled={saving || !onSave} onChange={event => change({ reason: event.target.value })} className={fieldClass} />

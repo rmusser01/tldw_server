@@ -131,14 +131,16 @@ def _evidence_for_unit(unit: dict[str, Any], evidence: Mapping[str, Any]) -> tup
 
 
 _WHOLE_SOURCE_ABSENCE = re.compile(
-    r"\b(?P<scope>chapter|document|report|book)\s+(?:does\s+not|doesn['’]t|never)\s+"
+    r"\b(?P<scope>chapter|document|report|book|PDF)\s+(?:does\s+not|doesn['’]t|never)\s+"
     r"(?:mention|describe|address|discuss|identify|state|say|specify|establish|include|name)\b",
     re.IGNORECASE,
 )
 
 
+# A document format can introduce a paraphrase without being a named speaker.
+# Keep scanning for actual agency attributions nested in that paraphrase.
 _SPEAKER = re.compile(
-    r"\b([A-Z]{2,10})\s+(?i:(?:itself\s+)?(?:has\s+)?"
+    r"\b(?!PDF\b)([A-Z]{2,10})\s+(?i:(?:itself\s+)?(?:has\s+)?"
     r"(?:warns|warned|(?:states|reports) that|stated|reported|says|said|concludes|concluded))\b"
 )
 
@@ -155,6 +157,43 @@ def _speaker_supported(actor: str, comparisons: list[dict[str, Any]], documents:
         if any(quote in " ".join(doc.content.split()) for doc in documents):
             return True
     return False
+
+
+def _measure_failures(
+    measures: list[str], comparisons: list[dict[str, Any]], documents: list[Document],
+) -> list[str]:
+    """Require independent evidence for list items, allowing shared enumerations."""
+    passages = [" ".join(doc.content.split()) for doc in documents]
+    proofs: dict[str, set[str]] = {measure: set() for measure in measures}
+    for item in comparisons:
+        measure = item["claim"].strip()
+        if measure not in proofs:
+            continue
+        quotes = [" ".join(part.split()) for part in item["evidence"].split("||")]
+        if all(q and q.casefold() != "missing" and any(q in p for p in passages) for q in quotes):
+            proofs[measure].update(quotes)
+
+    def terms(text: str) -> set[str]:
+        """Allow small inflections such as bus/buses in coordinated objects."""
+        return {re.sub(r"(?<=s)es$|(?<!s)(?<!u)s$", "", word) for word in re.findall(r"\b\w{3,}\b", text.casefold())
+                if word not in {"the", "and", "for", "from", "with", "into", "that", "its"}}
+
+    failures = []
+    for measure, quotes in proofs.items():
+        if not quotes:
+            failures.append(f"No separate cited evidence for listed measure: {measure}")
+            continue
+        for other, alternatives in proofs.items():
+            if other == measure or not alternatives:
+                continue
+            # A shorter excerpt of the same action is not independent proof.
+            # A shared sentence can, however, name both objects explicitly.
+            if all(any(q in alt or alt in q for alt in alternatives) for q in quotes):
+                distinct = terms(measure) - terms(other)
+                if not distinct.intersection(terms(" ".join(quotes))):
+                    failures.append(f"Separate the inferred effect from the cited action: {measure}")
+                    break
+    return failures
 
 
 def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] | None = None) -> dict[str, Any]:
@@ -196,17 +235,7 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
         measures = policy_list_items(claim_text)
         if measures:
-            passages = [" ".join(doc.content.split()) for doc in documents or []]
-        for measure in measures:
-            if not any(
-                item["claim"].strip() == measure
-                and all(
-                    quote and quote.casefold() != "missing" and any(quote in text for text in passages)
-                    for quote in (" ".join(part.split()) for part in item["evidence"].split("||"))
-                )
-                for item in comparisons
-            ):
-                failed.append(f"No separate cited evidence for listed measure: {measure}")
+            failed.extend(_measure_failures(measures, comparisons, documents or []))
         # The verifier sees selected excerpts only. Silence in those excerpts
         # cannot establish a negative about the whole chapter or document.
         for absence in _WHOLE_SOURCE_ABSENCE.finditer(claim_text):
