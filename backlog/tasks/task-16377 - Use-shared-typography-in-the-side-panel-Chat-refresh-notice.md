@@ -1,5 +1,5 @@
 ---
-id: TASK-16002
+id: TASK-16377
 title: Use shared typography in the side panel Chat refresh notice
 status: Done
 labels:
@@ -32,6 +32,7 @@ Verification. The updated route test failed on the previous notice typography. C
 The WebUI typecheck passed. No documentation changes were needed for the existing refresh flow.
 Opened draft PR #4184 against dev. Publication verification repeated 30 focused Vitest tests and 128 Chromium layout cases successfully.
 Give the refresh-notice task its own ID after the concurrent PR #4200 also assigned TASK-15980.
+Rebased #4184 onto dd0e3bb636. Renumbered from TASK-16002 because dev uses that ID for another task. The rebase matched the clean three-way result. Reviewed wrapping, accessible labels and click behavior, passed 10 side panel freshness tests and scoped ESLint. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
