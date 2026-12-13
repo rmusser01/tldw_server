@@ -272,6 +272,7 @@ Branch `feat/notes-ux-round2`, PR #4728 against `dev` (auto-merge not armed). Sl
 | 34 | R2-SAF-05 (P3) | TASK-16207 | `31cc1ec997` | 1 Vitest | Unit only: deleting an attachment offers Undo. |
 | 35 | R2-VIS-04 (P3) | TASK-16207 | `8db0716d3e` | 1 class test | Dark list checkboxes: white → surface colour. Light is unchanged (`p31`). |
 | 36 | R2-WRI-08 (P3) | TASK-16207 | `6e345d251f` | 1 class test | 390 px touch: Code cut off → all 11 controls visible, toolbar 48 → 76 px. The shortcuts button is hidden on touch (`p32`). |
+| 37 | R2-ORG-01/02 merged with NL-12 | TASK-16202 | merge of `dev` | 2 NL-12 sidebar test files updated; 1 new case | NL-12 (PR #4765) reached `dev` first and replaced the sidebar buttons with a Notes/Trash switch and a "View" select. Owner decision 2026-12-13: combine them. The switch is now Notes · Inbox · Trash, with Inbox's description as its accessible description. The View select lists List, Timeline, Collection, Graph and Tasks. Picking Collection or Tasks from the Inbox returns to Notes, because the Inbox filters only List, Timeline and Graph. The header reads "Inbox · List". The Scope / View / Go to button groups from slice 23 are gone. Unit tests only; not checked live. |
 
 All paths above are relative to `ux-audit/notes-round2/out/` (gitignored). `e2e/ux-regression/notes-round2.spec.ts` now holds 9 tests, all passing against the audit stack.
 
@@ -291,7 +292,7 @@ All paths above are relative to `ux-audit/notes-round2/out/` (gitignored). `e2e/
 
 | # | Claim | Before | After | What changed / what remains |
 |---|---|---|---|---|
-| 1 | 4-concept organization | Partial | **Delivered** | Scope / View / Go to groups (R2-ORG-02), Inbox as a scope (R2-ORG-01), and one name per concept (R2-ORG-03). |
+| 1 | 4-concept organization | Partial | **Delivered** | A Notes · Inbox · Trash switch with a View select (NL-12, merged with R2-ORG-01/02 in slice 37), Inbox as a scope (R2-ORG-01), and one name per concept (R2-ORG-03). |
 | 2a | Zero-click blank draft | Partial | Partial | Typing during a slow `?new=1` is no longer lost (R2-WRI-10). R2-WRI-07 is fixed. A cold load still leaves focus on `<body>`. |
 | 2b | Canvas not squeezed | Not delivered at 1024 | Partial | R2-WRI-02: the Edit canvas at 1024 went from 36.5% to 42.6% of the viewport. |
 | 2c | Collapsible Inspector, a11y kept | Partial | **Delivered** | Focus loss is fixed. Closed by default, it remembers the choice, and Reconcile shows only with tasks (R2-WRI-04). |
@@ -312,6 +313,7 @@ On 2026-12-11 the owner approved the four recommended defaults:
   - Saved filters stay out of the tag menu. They are already hidden in a collapsed section, so the move would save only that section's heading and help icon, and would mix tags with saved filters in one list (`p23`). The section is named "Saved filters" instead. The move can still be built if wanted.
 - **Chrome after first save** (R2-WRI-03): not taken as written. Measurement showed the shift came only from the header wrapping at 1280. Revealing after the first save would have moved that shift to the save, and hidden Study, Generate title and the outline from drafts that cannot save yet. The breakpoint fix removed the shift at every measured width. The after-save reveal is still available if wanted.
 
+- **Sidebar after NL-12** (2026-12-13): NL-12's switch and View select replace the Scope / View / Go to groups, and Inbox joins the switch as a scope (slice 37).
 - **R2-WRI-06** (TASK-16208): the owner kept the AX-03 contract, so Escape in the editor still returns to the notes list. Closed with no code change.
 
 Still open:

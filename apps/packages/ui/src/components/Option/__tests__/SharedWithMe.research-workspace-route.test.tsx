@@ -43,6 +43,10 @@ vi.mock("react-router-dom", () => ({
   useNavigate: () => sharingMocks.navigate
 }))
 
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (_key: string, fallback: string) => fallback })
+}))
+
 describe("SharedWithMe Research Workspace route", () => {
   beforeEach(() => {
     sharingMocks.navigate.mockReset()

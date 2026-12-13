@@ -58,6 +58,18 @@ label `nei`. Document-only verification without evidence returns `citation_not_f
 - Notification list and digest pages show the newest visible workspace notifications first. Higher IDs come first when timestamps tie. Reviewers see notifications addressed to them or to one of their review groups. Platform administrators can see every notification in the selected workspace. Digest counts and acknowledgments cover the returned page.
 - Embeddings/Chroma support semantic claim clustering and refresh flows.
 
+## Scheduled rebuilds
+
+Each interval queues up to 25 eligible media items for the configured default user.
+The scan advances by media ID and wraps after its last page. Restarting the
+scheduler starts a fresh sweep. A scheduled scan skips items already queued or
+running in the same process. An explicit rebuild can still request a follow-up
+pass during extraction.
+
+The service persists one health snapshot per accepted scheduled batch. Workers
+also flush health on failure, when the queue drains, and on exit. Configure
+`CLAIMS_MONITORING_SYSTEM_USER_ID` with a positive user ID for persisted health.
+
 ## Provider execution
 
 APS extraction admits each sentence window against the shared provider pool,
@@ -122,3 +134,9 @@ tail replaces queued work. At EOF the stream allows 0.4 seconds for the final
 overlay and reports `claims_timeout` when that opportunity expires.
 Unavailable judgments remain unverified. The response releases credentials
 after any admitted provider work and its usage marking settle.
+
+### Source visibility
+
+Ordinary claim search, detail, lists and review queues require both an active claim and a source outside Trash. Restoring the source makes its active claims visible again, with the same IDs and review state. Cluster member lists, evidence and member counts follow the same rule. An ordinary cluster response hides the copied canonical label and representative ID while the representative is hidden. Labels with no representative and historical review records retain their own lifecycle.
+
+An explicit `include_deleted=true` on a supported Claims endpoint includes historical rows within the caller's existing scope. PostgreSQL row-level security still applies to a soft-deleted source. A physical media purge removes the source and its claims. Search always operates on active sources, including its substring fallback.

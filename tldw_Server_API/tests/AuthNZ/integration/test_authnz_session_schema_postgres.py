@@ -237,8 +237,10 @@ async def test_postgres_auth_times_use_utc_with_a_non_utc_database_default(
         await pool.initialize()
         assert await ensure_authnz_core_tables_pg(pool)  # nosec B101
         user_id = await ensure_test_user(pool, "utc-timestamp-test")
-        now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(minutes=30)
+        # Compare database-generated timestamps against the same clock.
+        utc_clock = "SELECT clock_timestamp() AT TIME ZONE 'UTC'"
+        started_at = await pool.fetchval(utc_clock)
+        expires_at = started_at.replace(tzinfo=timezone.utc) + timedelta(minutes=30)
         offset_expiry = expires_at.astimezone(timezone(timedelta(hours=4)))
         fixture_ciphertext = "fixture-value"
         sessions = AuthnzSessionsRepo(pool)
@@ -275,7 +277,7 @@ async def test_postgres_auth_times_use_utc_with_a_non_utc_database_default(
         )
         api_key = await keys.fetch_key_for_user(key_id, user_id)
         current_sessions = await sessions.get_active_sessions_for_user(user_id)
-        timeline = (now.replace(tzinfo=None), datetime.now(timezone.utc).replace(tzinfo=None))
+        timeline = (started_at, await pool.fetchval(utc_clock))
 
         assert api_key is not None  # nosec B101
         assert timeline[0] <= api_key["created_at"] <= timeline[1]  # nosec B101
@@ -288,5 +290,13 @@ async def test_postgres_auth_times_use_utc_with_a_non_utc_database_default(
         assert await pool.fetchval(timezone_query) == "UTC"  # nosec B101
         async with pool.acquire_openai_credential_lock_connection() as connection:
             assert await connection.fetchval(timezone_query) == "UTC"  # nosec B101
+
+        inspection_pool = DatabasePool(pool.settings)
+        try:
+            await inspection_pool.initialize(read_only=True)
+            assert await inspection_pool.fetchval(timezone_query) == "UTC"  # nosec B101
+            assert await inspection_pool.fetchval("SELECT current_setting('transaction_read_only')") == "on"  # nosec B101
+        finally:
+            await inspection_pool.close()
     finally:
         await pool.close()

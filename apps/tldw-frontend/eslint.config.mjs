@@ -131,7 +131,9 @@ export default [
       "node_modules/**",
       "public/**",
       // Vendored, minified assets (pdf.worker.min.mjs, theme-bootstrap.js).
-      `${ui}/public/**`
+      `${ui}/public/**`,
+      // Keep the imported AudioMass sources in upstream style.
+      "**/vendor/audiomass/{app,contextmenu,multitrack,oneup,state}.js"
     ]
   },
   {

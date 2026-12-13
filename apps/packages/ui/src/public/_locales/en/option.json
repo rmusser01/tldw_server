@@ -7223,6 +7223,42 @@
   "notesSearch_viewModeInboxDescription": {
     "message": "Notes saved from browser capture."
   },
+  "notesSearch_viewModeListDescription": {
+    "message": "All your notes in a list you can sort and filter."
+  },
+  "notesSearch_viewModeTimelineDescription": {
+    "message": "Notes grouped by the day they last changed."
+  },
+  "notesSearch_viewModeMoodboardDescription": {
+    "message": "Groups of notes you pick by hand."
+  },
+  "notesSearch_viewModeGraphDescription": {
+    "message": "A map of how your notes link to each other."
+  },
+  "notesSearch_viewModeTasksDescription": {
+    "message": "Checklist items from all your notes."
+  },
+  "notesSearch_viewSelectLabel": {
+    "message": "View"
+  },
+  "notesSearch_listModeGroupLabel": {
+    "message": "Notes or Trash"
+  },
+  "notesSearch_headerLabelWithView": {
+    "message": "Notes · {{view}}"
+  },
+  "notesSearch_tagLimitReached": {
+    "message": "Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. Remove a tag to pick another."
+  },
+  "notesSearch_tagLimitOmitted": {
+    "message": "Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. Not applied: {{tags}}."
+  },
+  "notesSearch_tagLimitFilledBySavedFilter": {
+    "message": "Up to {{max}} tags can filter the list at once, counting Inbox and the saved filter. The saved filter leaves no room for more, so clear it to pick tags."
+  },
+  "notesSearch_notebookTrimmedNotice": {
+    "message": "This saved filter had {{total}} tags. Notes search takes at most {{max}}, so it uses the first {{max}}. Left out: {{tags}}."
+  },
   "notesSearch_sortRelevance": {
     "message": "Best match"
   },

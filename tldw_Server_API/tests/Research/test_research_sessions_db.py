@@ -26,6 +26,9 @@ def test_create_session_and_checkpoint_round_trip(tmp_path):
         checkpoint_type="plan_review",
         proposed_payload={"focus_areas": ["background", "primary sources"]},
     )
+    with pytest.raises(ValueError, match="checkpoint_approval_not_allowed"):
+        db.resolve_checkpoint(checkpoint.id, resolution="approved")
+    db.update_phase(session.id, phase="awaiting_plan_review", status="waiting_human")
     resolved = db.resolve_checkpoint(
         checkpoint.id,
         resolution="patched",
@@ -34,6 +37,13 @@ def test_create_session_and_checkpoint_round_trip(tmp_path):
 
     assert resolved.status == "resolved"
     assert resolved.user_patch_payload["focus_areas"][1] == "contradictions"
+    assert (
+        db.resolve_checkpoint(checkpoint.id, resolution="patched", user_patch_payload=resolved.user_patch_payload)
+        == resolved
+    )
+    with pytest.raises(ValueError, match="checkpoint_decision_conflict"):
+        db.resolve_checkpoint(checkpoint.id, resolution="approved")
+    assert db.get_checkpoint(checkpoint.id) == resolved
 
 
 def test_research_run_events_round_trip_with_owner_scoped_cursor_reads(tmp_path):

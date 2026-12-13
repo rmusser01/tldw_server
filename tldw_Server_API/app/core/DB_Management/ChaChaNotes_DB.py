@@ -321,6 +321,10 @@ class ConflictError(CharactersRAGDBError):
         return f"{base} ({', '.join(details)})" if details else base
 
 
+class NoteAlreadyExistsError(ConflictError):
+    """An insert encountered an existing note with the requested ID."""
+
+
 class OwnerScopeRequiredError(CharactersRAGDBError):
     """A PostgreSQL owner-scoped helper was called with no owner and no opt-out."""
 
@@ -1298,6 +1302,7 @@ class CharactersRAGDB:
             object_hash: str,
             expected_product_version: int | None = None,
             projection_timestamp: str | None = None,
+            create_envelope_id: str | None = None,
             conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
@@ -3218,6 +3223,10 @@ class CharactersRAGDB:
         from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import SINK_RECEIPT_DDL
 
         conn.execute(SINK_RECEIPT_DDL)
+        if target_version >= 91:
+            from .chacha.migrations.study_pack_jobs import ensure_sqlite_study_pack_job_receipts
+
+            ensure_sqlite_study_pack_job_receipts(conn)
         self.ensure_message_metadata_table()
         self._ensure_persona_live_voice_session_summaries_table()
         self._ensure_conversation_settings_table()
@@ -5016,11 +5025,27 @@ class CharactersRAGDB:
     # Note CRUD/search methods are delegated to NoteStore at module bottom.
 
     def count_notes_matching(self, search_term: str) -> int:
-        """Returns the total number of active notes matching the FTS query."""
-        if self.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(search_term, 'postgresql')
-            if not tsquery:
-                return 0
+        """Returns the total number of active notes ``search_notes`` finds for ``search_term``."""
+        from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
+            note_search_substring_filter,
+            postgres_note_search_tsquery,
+            sqlite_note_search_match,
+        )
+
+        is_postgres = self.backend_type == BackendType.POSTGRESQL
+        if not self.note_store.note_text_indexed(search_term):
+            # search_notes matches every word as a substring when the index matches nothing; so does its total.
+            substring_match, substring_params = note_search_substring_filter(
+                search_term, "n", "ILIKE" if is_postgres else "LIKE"
+            )
+            owner_sql, owner_params = (" AND n.client_id = ?", [self.client_id]) if is_postgres else ("", [])
+            deleted = "FALSE" if is_postgres else "0"
+            query = f"SELECT COUNT(*) AS cnt FROM notes n WHERE n.deleted = {deleted}{owner_sql} AND ({substring_match})"  # nosec B608
+            row = self.execute_query(query, (*owner_params, *substring_params)).fetchone()
+            return int(row["cnt"]) if row else 0
+
+        if is_postgres:
+            tsquery = postgres_note_search_tsquery(search_term)
             query = """
                 SELECT COUNT(*) AS cnt
                 FROM notes n
@@ -5035,8 +5060,7 @@ class CharactersRAGDB:
                 logger.error("PostgreSQL FTS count failed for notes term '{}': {}", search_term, exc)
                 raise
 
-        safe_literal = search_term.replace('"', '""')
-        safe_search_term = f'"{safe_literal}"'
+        safe_search_term = sqlite_note_search_match(search_term)
         query = """
                 SELECT COUNT(*) AS cnt
                 FROM notes_fts
@@ -6073,21 +6097,25 @@ class CharactersRAGDB:
         params.append(owner_user_id)
 
         if query_text:
-            # FTS match instead of a LOWER(...) LIKE scan over every note row.
-            # Backend split mirrors count_notes_matching: PostgreSQL has no
-            # notes_fts table/rowid — it matches the notes_fts_tsv column.
+            # FTS match instead of a LOWER(...) LIKE scan over every note row, with the
+            # notes search box rules. PostgreSQL has no notes_fts table/rowid — it
+            # matches the notes_fts_tsv column.
+            from tldw_Server_API.app.core.DB_Management.chacha.note_store import (
+                postgres_note_search_tsquery,
+                sqlite_note_search_match,
+            )
+
             if self.backend_type == BackendType.POSTGRESQL:
-                tsquery = FTSQueryTranslator.normalize_query(query_text, 'postgresql')
+                tsquery = postgres_note_search_tsquery(query_text)
                 if not tsquery:
                     where_clauses.append("1 = 0")
                 else:
                     where_clauses.append(f"{note_alias}.notes_fts_tsv @@ to_tsquery('english', ?)")
                     params.append(tsquery)
             else:
-                safe_literal = query_text.replace('"', '""')
                 joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
                 where_clauses.append("notes_fts MATCH ?")
-                params.append(f'"{safe_literal}"')
+                params.append(sqlite_note_search_match(query_text))
 
         if sources:
             joins.append(f"JOIN conversations c ON c.id = {note_alias}.conversation_id")

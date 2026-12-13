@@ -14,6 +14,7 @@ AUDIO_STUDIO_QUEUE = "default"
 JOB_TYPE_GENERATE = "audio_studio_generate"
 JOB_TYPE_RENDER = "audio_studio_render"
 JOB_TYPE_EXPORT = "audio_studio_export"
+JOB_TYPE_READY_EXPORT = "audio_studio_ready_export"
 JOB_TYPE_MIGRATE = "audio_studio_migrate"
 
 _REPLAYABLE_JOB_STATUSES = {

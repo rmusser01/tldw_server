@@ -9,6 +9,7 @@ vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
 }))
 
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 const {
   mockBgRequest,
@@ -399,6 +400,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
   it("renders timeline view groups for date-based browsing", async () => {
     renderPage()
 
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-timeline"))
 
     await waitFor(() => {
@@ -441,6 +443,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     })
 
     renderPage()
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-timeline"))
 
     await waitFor(() => {
@@ -466,6 +469,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     })
 
     expect(screen.queryByRole("button", { name: "Captured" })).not.toBeInTheDocument()
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-inbox"))
 
     await waitFor(() => {

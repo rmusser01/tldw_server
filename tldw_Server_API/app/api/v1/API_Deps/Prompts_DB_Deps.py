@@ -3,6 +3,7 @@
 # Imports
 import asyncio
 import uuid as _uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
@@ -172,18 +173,25 @@ def _ensure_pending_close_worker() -> bool:
     return True
 
 
-def start_prompts_pending_close_worker() -> bool:
+def start_prompts_pending_close_worker(
+    *, on_started: Callable[[asyncio.Task], None] | None = None,
+) -> bool:
     """Start the async close worker when called from an active event loop."""
+    previous = _pending_close_task
     started = _ensure_pending_close_worker()
+    if on_started is not None and _pending_close_task is not None and _pending_close_task is not previous:
+        on_started(_pending_close_task)
     if not started:
         logger.debug("Prompts close worker startup deferred: no running event loop.")
     return started
 
 
-async def stop_prompts_pending_close_worker() -> None:
+async def stop_prompts_pending_close_worker(*, expected_task: asyncio.Task | None = None) -> None:
     """Cancel the async close worker and clear the task reference."""
     global _pending_close_loop, _pending_close_queue, _pending_close_task
     task = _pending_close_task
+    if expected_task is not None and task is not expected_task:
+        return
     if task is None:
         _pending_close_queue = None
         _pending_close_loop = None
@@ -195,8 +203,9 @@ async def stop_prompts_pending_close_worker() -> None:
     except asyncio.CancelledError:
         pass
     finally:
-        _pending_close_queue = None
-        _pending_close_loop = None
+        if _pending_close_task is None:
+            _pending_close_queue = None
+            _pending_close_loop = None
 
 
 def _on_prompts_db_eviction(cache_key: tuple[int, str], db_instance: PromptsDatabase) -> None:

@@ -383,6 +383,7 @@ async def _write_tts_audio_file(
     tts_voice: str | None,
     tts_speed: float | None,
     template_row=None,
+    user_id: int | None = None,
 ) -> None:
     try:
         from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
@@ -408,7 +409,7 @@ async def _write_tts_audio_file(
         req.speed = tpl_speed
     total = 0
     with open(path, "wb") as fh:
-        async for chunk in tts.generate_speech(req):
+        async for chunk in tts.generate_speech(req, user_id=user_id):
             if isinstance(chunk, (bytes, bytearray)):
                 fh.write(chunk)
                 total += len(chunk)

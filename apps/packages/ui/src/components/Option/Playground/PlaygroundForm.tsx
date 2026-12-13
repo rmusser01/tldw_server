@@ -18,6 +18,7 @@ import {
   useComposerVariantPreference,
 } from "@/components/Chat/composer/ChatComposer";
 import { PromptAssistComposerAction } from "@/components/Chat/composer/PromptAssistComposerAction";
+import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import { useComposerEnabledPreference } from "@/components/Chat/composer/hooks/useComposerEnabledPreference";
 import { AudioSourcePicker } from "@/components/Common/AudioSourcePicker";
 import { BetaTag } from "@/components/Common/Beta";
@@ -82,6 +83,7 @@ import {
 } from "@/hooks/playground";
 // TldwButton moved to extracted sub-components
 import { useAntdNotification } from "@/hooks/useAntdNotification";
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events";
 import { startSavedChat } from "@/hooks/chat/start-saved-chat";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
 import { usePlaygroundSessionStore } from "@/store/playground-session";
@@ -1367,6 +1369,21 @@ export const PlaygroundForm = ({
       window.removeEventListener(OPEN_ACTOR_SETTINGS_EVENT, handler);
     };
   }, []);
+
+  // A failed web search must not pass for one that ran (bug 3).
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () =>
+      notificationApi.warning({
+        message: t("playground:composer.webSearchFailedTitle", "Web search failed"),
+        description: t(
+          "playground:composer.webSearchFailedBody",
+          "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer.",
+        ),
+      });
+    window.addEventListener(WEB_SEARCH_FAILED_EVENT, handler);
+    return () => window.removeEventListener(WEB_SEARCH_FAILED_EVENT, handler);
+  }, [notificationApi, t]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2988,7 +3005,8 @@ export const PlaygroundForm = ({
   }, [updateChatModelSetting]);
   const setSelectedSystemPromptForComposer = React.useCallback(
     (id: string | undefined) => {
-      if (id === selectedSystemPrompt) return;
+      // The store starts at null and callers clear with undefined: both mean none.
+      if ((id ?? null) === (selectedSystemPrompt ?? null)) return;
       clearBehaviorTemplateIdentity();
       updateChatModelSetting("systemPrompt", undefined);
       setSelectedSystemPrompt(id);
@@ -5446,6 +5464,7 @@ export const PlaygroundForm = ({
         identity: rolePlayIdentity,
         systemPrompt,
         selectedSystemPrompt,
+        selectedSystemPromptTitle: selectedSystemPromptRecord?.title,
         selectedQuickPrompt,
         behaviorTemplate: behaviorTemplateMetadata,
         scene: rolePlayScenePreview.active
@@ -5489,6 +5508,7 @@ export const PlaygroundForm = ({
       selectedDocuments.length,
       selectedQuickPrompt,
       selectedSystemPrompt,
+      selectedSystemPromptRecord?.title,
       systemPrompt,
       t,
       uploadedFiles.length,
@@ -5923,7 +5943,7 @@ export const PlaygroundForm = ({
       title={
         t(
           "playground:composer.openuiModeTooltip",
-          "Answer with an OpenUI interface for the next message.",
+          "Answer the next message with an interactive interface (OpenUI).",
         ) as string
       }
     >
@@ -5932,16 +5952,15 @@ export const PlaygroundForm = ({
         onClick={() => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); }}
         disabled={isSending}
         aria-pressed={openUIRequestMode}
-        aria-label={t("playground:composer.openuiMode", "OpenUI") as string}
         data-testid="openui-request-mode-toggle"
-        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`${COMPOSER_TOOLBAR_TOKENS.textControl} transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
           openUIRequestMode
             ? "bg-primary/10 text-primaryStrong"
             : "text-text-muted"
         }`}
       >
-        <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />
-        <span>{t("playground:composer.openuiMode", "OpenUI")}</span>
+        <LayoutTemplate className="h-4 w-4" aria-hidden="true" />
+        <span>{t("playground:composer.openuiMode", "Interactive response")}</span>
       </button>
     </Tooltip>
   );
@@ -6074,6 +6093,7 @@ export const PlaygroundForm = ({
       promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
       sending={isSending}
       surfaceOpen
+      showLabel
       narrow={isMobileViewport}
       onSelectModel={() =>
         openModelSelector({

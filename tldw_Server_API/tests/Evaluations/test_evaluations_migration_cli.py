@@ -213,3 +213,50 @@ def test_skipped_table_keeps_its_destination_rows(source, cli_args, target):
         conn.execute("CREATE TABLE rate_limit_tracking(id INTEGER PRIMARY KEY)")
     assert migration_main([*cli_args, "--skip-table", "rate_limit_tracking", "--skip-table", "user_rate_limits"]) == 0  # nosec B101
     assert target.execute("SELECT tier FROM user_rate_limits").scalar == "destination tier"  # nosec B101
+
+
+def test_core_create_receipts_migrate_with_parent_key(source, cli_args, target):
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("INSERT INTO embedding_abtests (test_id, name, config_json) VALUES ('test','fixture','{}')")
+        conn.execute("INSERT INTO embedding_abtest_score_runs VALUES ('test', 'score', 1, 1)")
+        scope = ("owner", "run", "request")
+        conn.execute(
+            "INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id) VALUES (?,?,?,?)",
+            (*scope, "run_fixture"),
+        )
+        conn.execute("INSERT INTO evaluation_create_receipts VALUES (?,?,?,?,?)", (*scope, "fingerprint", 1))
+    assert migration_main(cli_args) == 0
+    assert target.execute("SELECT request_digest, dispatch_pending FROM evaluation_create_receipts").rows == [
+        {"request_digest": "fingerprint", "dispatch_pending": True}
+    ]
+    assert target.execute("SELECT completed FROM embedding_abtest_score_runs WHERE run_key='score'").scalar is True
+    target.execute("DELETE FROM idempotency_keys WHERE idempotency_key = 'request'")
+    assert target.execute("SELECT COUNT(*) FROM evaluation_create_receipts").scalar == 0
+
+
+def test_restricted_import_preserves_all_owners_without_weakening_rls(source, cli_args, pg_restricted_backend):
+    backend = pg_restricted_backend
+    args = list(cli_args)
+    for flag, value in (("--pg-user", backend.config.pg_user), ("--pg-password", backend.config.pg_password)):
+        args[args.index(flag) + 1] = value
+    with closing(sqlite3.connect(source)) as conn, conn:
+        for owner in ("17", "23"):
+            scope = (owner, "run", "same")
+            conn.execute(
+                "INSERT INTO idempotency_keys (user_id, entity_type, idempotency_key, entity_id) VALUES (?,?,?,?)",
+                (*scope, "run_" + owner),
+            )
+            conn.execute("INSERT INTO evaluation_create_receipts VALUES (?,?,?,?,?)", (*scope, "request-" + owner, 1))
+    for _ in range(2):
+        assert migration_main(args) == 0
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("UPDATE evaluation_create_receipts SET request_digest='changed in source'")
+    for table in ("idempotency_keys", "evaluation_create_receipts"):
+        assert migration_main([*args, "--skip-table", table]) == 0
+    with backend.transaction() as native:
+        assert backend.execute("SELECT COUNT(*) FROM evaluation_create_receipts", connection=native).scalar == 0
+        for owner in ("17", "23"):
+            backend.execute("SELECT set_config('app.current_user_id', %s, true)", (owner,), connection=native)
+            assert backend.execute("SELECT request_digest FROM evaluation_create_receipts", connection=native).rows == [
+                {"request_digest": "request-" + owner}
+            ]

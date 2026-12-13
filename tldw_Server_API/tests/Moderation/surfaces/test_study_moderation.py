@@ -125,10 +125,11 @@ def pack_job(pack_db, monkeypatch):
     from tldw_Server_API.app.core.StudyPacks import generation_service
     from tldw_Server_API.app.services import study_pack_jobs_worker as worker
 
-    async def databases(_user_id: str):
-        return pack_db, SimpleNamespace()
+    async def get_notes(_user_id: int):
+        return pack_db
 
-    monkeypatch.setattr(worker, "_get_databases_for_user", databases)
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", get_notes)
+    monkeypatch.setattr(worker, "get_media_db_for_owner", lambda _: SimpleNamespace())
 
     async def run(evidence: str):
         monkeypatch.setattr(generation_service.StudySourceResolver, "resolve", lambda self, selections: _bundle(evidence))
