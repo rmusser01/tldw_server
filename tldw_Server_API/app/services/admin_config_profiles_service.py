@@ -15,9 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core import config as runtime_config
 from tldw_Server_API.app.core.config_paths import resolve_config_file
+from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
+from tldw_Server_API.app.core.Setup import setup_manager
 from tldw_Server_API.app.services.admin_system_ops_service import publish_admin_file
 
 _PROFILES_FILE = os.getenv("TLDW_CONFIG_PROFILES_FILE", "Databases/config_profiles.json")
@@ -105,6 +106,11 @@ def _publish(path: Path, payload: bytes, *, mode: int | None = None) -> None:
             mode=mode,
             protect_staged_file=(lambda _p, fd: _protect_posix_descriptor(fd)) if mode is None else None,
         )
+
+
+def _publish_ini(path: Path, text: str) -> None:
+    """Retain the protected staging directory on Windows and directory sync on POSIX."""
+    _publish(path, text.encode("utf-8"), mode=stat.S_IMODE(path.stat().st_mode))
 
 
 def _protect_posix_descriptor(fd: int) -> None:
@@ -211,7 +217,7 @@ def _locked_profiles() -> Iterator[tuple[Path, dict[str, dict[str, Any]]]]:
     try:
         with FileLock(path.with_name(path.name + ".lock"), timeout=5):
             yield path, _read_profiles(path)
-    except (OSError, ValueError, configparser.Error, LockAcquisitionError, RecursionError):
+    except (OSError, ValueError, configparser.Error, LockAcquisitionError, SetupLockTimeoutError, RecursionError):
         # Parser and filesystem exceptions can include raw input. Only the
         # sanitized operation error belongs in HTTP responses and server logs.
         raise ConfigProfileError("Configuration profile operation failed") from None
@@ -309,10 +315,13 @@ class ConfigProfileStore:
         restore: str | None = None,
         section: str | None = None,
     ) -> dict[str, Any]:
-        with _locked_profiles() as (path, profiles):
+        # Always lock the profile store before the INI. Setup takes only the latter.
+        with (
+            _locked_profiles() as (path, profiles),
+            setup_manager.locked_config_path(resolve_config_file()) as ini_path,
+        ):
             if restore is not None and restore not in profiles:
                 raise _MissingProfile
-            ini_path = resolve_config_file().resolve(strict=True)
             current = _read_ini(ini_path)
             before = _sections(current)
             if restore is not None:
@@ -336,25 +345,30 @@ class ConfigProfileStore:
                 # The edit/import API accepts normal ConfigParser.set syntax.
                 # Validate only supplied values; raw snapshots may contain older syntax.
                 _validate_ini_changes(changes)
-            current.read_dict(changes)
-            output = _serialize(current)
+                output = setup_manager.render_config_changes(ini_path, changes)
+            else:
+                current.read_dict(changes)
+                output = _serialize(current)
             response = {"updated_sections": list(changes), "imported_at": datetime.now(timezone.utc).isoformat()}
-            if restore is None:
-                try:
-                    effective = configparser.ConfigParser()
-                    effective.read_file(io.StringIO(output, newline=None))
+            remote_access = None
+            try:
+                effective = configparser.ConfigParser()
+                effective.read_file(io.StringIO(output, newline=None))
+                if restore is None:
                     for section_name, options in changes.items():
                         for key in options:
                             effective.get(section_name, key)
                     if section is not None:
                         response = dict(effective.items(section))
-                except (ValueError, configparser.Error):
-                    raise ConfigProfileInputError("Invalid INI section or value") from None
+                field = setup_manager.REMOTE_ACCESS_FIELD
+                if restore is not None or any(k.lower() == field for k in changes.get(setup_manager.SETUP_SECTION, {})):
+                    remote_access = effective.getboolean(setup_manager.SETUP_SECTION, field, fallback=False)
+            except (ValueError, configparser.Error):
+                raise ConfigProfileInputError("Invalid INI section or value") from None
 
             profiles[name] = _new_profile(name, before, description, raw=True)
             _save_profiles(path, profiles)
-            _publish(ini_path, output.encode("utf-8"), mode=stat.S_IMODE(ini_path.stat().st_mode))
-            runtime_config.clear_config_cache()
+            setup_manager.commit_config(ini_path, output, publisher=_publish_ini, remote_access=remote_access)
             return response
 
     async def update_config_section(self, section: str, values: dict[str, str]) -> dict[str, Any]:

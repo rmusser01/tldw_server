@@ -74,6 +74,10 @@ What to back up
 
 ### Admin configuration profiles
 
+Setup and admin edits share a native file lock beside the resolved INI file (usually `config.txt.lock`). Leave the lock file in place between saves. The service account needs permission to create files in this directory and replace the INI. Mount the containing directory when deploying with editable configuration. Section updates and imports preserve unrelated lines, key spelling and comments. An inline annotation on a changed value moves above the setting so the parser reads the new value correctly.
+
+When a setup save requests a backup, it creates a separate `config.txt.pre-setup-<UTC timestamp>-<unique suffix>.bak` file containing the exact previous bytes. Protect these backups like the live configuration. Multiple saves within one second have distinct backups.
+
 The admin configuration API keeps named rollback snapshots in `Databases/config_profiles.json`. Set `TLDW_CONFIG_PROFILES_FILE` to choose another path. All workers editing the same configuration must share the profile store and its lock file on a filesystem that supports file locks and atomic renames. Back up this store with the same confidentiality controls as the INI file. It contains the original values of file-backed credentials needed for rollback.
 
 The service publishes snapshots with owner-only permissions on POSIX and a protected owner and Local System ACL on Windows. On first access it tightens existing store permissions. Unreadable, malformed or unprotectable stores block administrative changes until repaired. Profile listings contain metadata. Explicit privileged profile detail and configuration export can include secret values.
