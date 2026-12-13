@@ -24,6 +24,7 @@ import {
   copyChatToolState
 } from "@/db/dexie/helpers"
 import type { HistoryEditAndSendBoundary } from "@/types/chat-modes"
+import { chatToolStateOwned } from "@/utils/chat-tool-state"
 import { loadHistoryTurnRecoveries } from "@/db/dexie/history-selection"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import type { ActorSceneSend } from "@/hooks/chat/actor-scene-source"
@@ -962,6 +963,13 @@ export const createBranchMessage =
           options.setHistory(formatToChatHistory(local.messages))
           options.setMessages(formatToMessage(local.messages))
           options.setContext?.(local.files?.files ?? [])
+          // /chat applies the fork's copied record; the side panel keeps its own prompt reset.
+          if (!chatToolStateOwned()) {
+            options.setSelectedSystemPrompt?.("")
+            options.setSystemPrompt?.(
+              local.history.last_used_prompt?.prompt_content ?? ""
+            )
+          }
           options.setHistoryId(result.child_id)
           options.onOpened?.(result.child_id)
         }

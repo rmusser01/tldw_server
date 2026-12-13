@@ -264,6 +264,7 @@ import { PlaygroundKnowledgeSection } from "./PlaygroundKnowledgeSection";
 import { SHORT_VIEWPORT_COMPOSER_ROW, SHORT_VIEWPORT_INPUT, SHORT_VIEWPORT_TOOLBAR_SLOT } from "./composer-short-viewport";
 import { PlaygroundModelCatalogControls } from "./PlaygroundModelCatalogControls";
 import { ComposerToolsPanel, useOpenToolsRow } from "./ComposerToolsPanel";
+import { matchStylePreset, STYLE_PRESET_SETTINGS } from "@/utils/style-presets";
 import { useComposerToolsRows } from "./hooks/useComposerToolsRows";
 import {
   PlaygroundAttachmentButton,
@@ -1943,6 +1944,22 @@ export const PlaygroundForm = ({
             activeChat.streaming
           )
             throw new Error("native_history_response_pending")
+          // A Style preset sets top-k and repeat penalty, which a character chat can't send: drop the
+          // preset's own values (as the character Style does) rather than refuse. Other values still refuse.
+          const styleState = useStoreChatModelSettings.getState()
+          const stylePreset = matchStylePreset({ temperature: styleState.temperature, topP: styleState.topP, topK: styleState.topK })
+          if (stylePreset) {
+            const preset = STYLE_PRESET_SETTINGS[stylePreset]
+            const dropped = {
+              ...(styleState.topK === preset.topK ? { topK: undefined } : {}),
+              ...(styleState.repeatPenalty === preset.repeatPenalty ? { repeatPenalty: undefined } : {})
+            }
+            if (
+              Object.keys(dropped).length > 0 &&
+              !settingsOperation.write(() => useStoreChatModelSettings.getState().updateSettings(dropped))
+            )
+              return false
+          }
           const settingsState = useStoreChatModelSettings.getState()
           const capturedInputs = readAssistantPreparationInputs()
           const sourceAssistantRevision = getSelectedAssistantOperationRevision()
@@ -5807,7 +5824,6 @@ export const PlaygroundForm = ({
     rolePlayState,
     rolePlayCompatibility: rawPreview.rolePlayCompatibility,
     onClearRolePlayIdentity: clearRolePlayIdentity,
-    onClearRolePlayBehavior: () => { clearPromptContext(); },
     onDisableCompareMode: compareModeActive ? toggleCompareMode : undefined,
     onOpenRolePlaySetup: openRolePlaySetup,
     t,

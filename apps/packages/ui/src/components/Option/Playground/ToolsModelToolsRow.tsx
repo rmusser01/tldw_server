@@ -40,6 +40,7 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
 }) => {
   const { t } = useTranslation(["playground"])
   const menuId = React.useId()
+  const triggerRef = React.useRef<HTMLButtonElement>(null)
   const name = t("playground:composer.tools.modelTools", "Model tools")
   const labels: Record<ToolChoice, string> = {
     none: t("playground:composer.toolChoiceNone", "Off"),
@@ -61,6 +62,8 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation()
+          // The focused choice unmounts with the menu; keep the keyboard user on the row's button.
+          triggerRef.current?.focus()
           onOpenChange(false)
         }
       }}>
@@ -79,7 +82,7 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
           </button>
         ))}
       </div>
-      {characterChat ? <p className="text-xs text-warn">{characterReason}</p> : null}
+      {characterChat && choice === "none" ? <p className="text-xs text-warn">{characterReason}</p> : null}
       {toolRunStatus ? (
         <p className="text-[11px] text-text-muted">{`${t("playground:composer.toolRunStatus", "Tool run")}: ${toolRunStatus}`}</p>
       ) : null}
@@ -94,8 +97,11 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
       icon={Wrench}
       name={name}
       value={value}
+      // A choice carried into a character chat can't be sent; the row says so, as Web search does.
+      reason={characterChat && choice !== "none" ? characterReason : null}
       control={
         <button
+          ref={triggerRef}
           type="button"
           data-testid="mcp-tools-toggle"
           aria-expanded={open}
@@ -103,6 +109,13 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
           aria-label={`${name}: ${labels[choice]}`}
           disabled={Boolean(unavailableReason)}
           onClick={() => onOpenChange(!open)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && open) {
+              event.preventDefault()
+              event.stopPropagation()
+              onOpenChange(false)
+            }
+          }}
           className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border px-2 text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50">
           {labels[choice]}
           <ChevronDown className="h-3 w-3" aria-hidden="true" />

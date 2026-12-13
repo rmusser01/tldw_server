@@ -102,6 +102,8 @@ export function useChatStyle(input: {
             repetition_penalty: preset.repeatPenalty
           }
         })
+        // The send falls back to the store's values; clear them so the override is all that is sent.
+        updateSettings(Object.fromEntries(CHAT_STYLE_KEYS.map((name) => [name, undefined])))
         return
       }
       const keys = target === "characterStore" ? CHARACTER_STYLE_KEYS : CHAT_STYLE_KEYS
@@ -113,22 +115,28 @@ export function useChatStyle(input: {
   )
 
   const reset = React.useCallback(() => {
-    if (target === "override") {
+    if (target === "override")
       void record.updateSettings({ chatGenerationOverride: { ...(override ?? {}), enabled: false } })
-      return
-    }
     updateSettings(Object.fromEntries(CHAT_STYLE_KEYS.map((name) => [name, undefined])))
   }, [override, record, target, updateSettings])
 
   return React.useMemo(() => {
-    if (target === "override") {
-      if (!override?.enabled)
-        return { preset: null, isSet: false, valueLine: t("playground:composer.tools.styleCharacterDefault", "Character default"), ready: record.isReady, choose, reset }
+    if (target !== "store") {
+      // What a character send carries (native-history-character-send): the override's temperature and
+      // top-p while it is on, otherwise the store's; the penalties always come from the store.
+      const ready = target === "override" ? record.isReady : true
+      const overrideOn = target === "override" && override != null && override.enabled !== false
       const own: ChatStyleValues = {}
-      if (typeof override.temperature === "number") own.temperature = override.temperature
-      if (typeof override.top_p === "number") own.topP = override.top_p
+      const temperature = overrideOn && typeof override.temperature === "number" ? override.temperature : chat.temperature
+      const topP = overrideOn && typeof override.top_p === "number" ? override.top_p : chat.topP
+      if (typeof temperature === "number") own.temperature = temperature
+      if (typeof topP === "number") own.topP = topP
+      for (const key of ["frequencyPenalty", "presencePenalty"] as const)
+        if (typeof chat[key] === "number") own[key] = chat[key]
+      if (!chatStyleIsSet(own))
+        return { preset: null, isSet: false, valueLine: t("playground:composer.tools.styleCharacterDefault", "Character default"), ready, choose, reset }
       const sent = resolveInheritedSampling(saved.device, { chat: own })
-      return { preset: matchStylePreset(own), isSet: true, valueLine: styleValueLine(own, sent, t), ready: record.isReady, choose, reset }
+      return { preset: matchStylePreset(own), isSet: true, valueLine: styleValueLine(own, sent, t), ready, choose, reset }
     }
     const sent = resolveInheritedSampling(saved.device, { chat, perModel: saved.perModel })
     return { preset: matchStylePreset(chat), isSet: chatStyleIsSet(chat), valueLine: styleValueLine(chat, sent, t), ready: true, choose, reset }

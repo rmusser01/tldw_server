@@ -6398,6 +6398,40 @@ describe("PlaygroundForm role-play starter", () => {
     }
   )
 
+  // Final review, Important 3: a Style preset sets top-k and repeat penalty, which a character chat
+  // can't send; applying a character drops them instead of refusing. A top-k set outside Style still
+  // refuses (the "topK" case above).
+  it("drops a Style's top-k and repeat penalty when a character is applied", async () => {
+    const { reset } = prepareNativeSource()
+    nativeSetupFixture.realSettings = true
+    const modelStore = nativeSetupFixture.actualSettingsStore!
+    // /chat keeps Style chat-level (Playground sets these keys on mount).
+    modelStore.getState().setChatLevelKeys(["temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "repeatPenalty", "systemPrompt", "systemPromptTemplateId"])
+    modelStore.getState().updateSettings({
+      apiProvider: "openai",
+      temperature: 1.2,
+      topP: 0.95,
+      topK: 100,
+      frequencyPenalty: 0.3,
+      presencePenalty: 0.3,
+      repeatPenalty: 1.05
+    })
+    try {
+      const user = userEvent.setup()
+      render(<PlaygroundForm droppedFiles={[]} />)
+      await user.click(screen.getByTestId("composer-role-play-setup"))
+      await user.click(await screen.findByRole("button", { name: "Apply Character setup" }))
+      await screen.findByText("Applied")
+      expect(reset).toHaveBeenCalledOnce()
+      expect(modelStore.getState().topK).toBeUndefined()
+      expect(modelStore.getState().repeatPenalty).toBeUndefined()
+      expect(modelStore.getState().temperature).toBe(1.2)
+    } finally {
+      modelStore.getState().setChatLevelKeys([])
+      modelStore.getState().reset()
+    }
+  })
+
   it.each([
     "option during preparation",
     "settings during identity",

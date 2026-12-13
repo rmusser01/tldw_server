@@ -1,4 +1,5 @@
 import { QueryObserver } from "@tanstack/react-query"
+import { CHAT_LEVEL_SETTING_KEYS, useStoreChatModelSettings } from "@/store/model";
 import i18n from 'i18next';
 import ICUWithInterpolation from '@/i18n/icu-format';
 import enPlayground from '@/assets/locale/en/playground.json';
@@ -106,7 +107,13 @@ describe("typed fork handler", () => {
 
   it("copies the source chat's values to a fork without changing the source", async () => {
     const options = setup({ setSelectedSystemPrompt: vi.fn() })
-    await createBranchMessage(options)(request)
+    // /chat owns each chat's values while its chat-level keys are set.
+    useStoreChatModelSettings.getState().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    try {
+      await createBranchMessage(options)(request)
+    } finally {
+      useStoreChatModelSettings.getState().setChatLevelKeys([])
+    }
     expect(toolState.copy).toHaveBeenCalledExactlyOnceWith("source", "child")
     expect(toolState.copy.mock.invocationCallOrder[0]).toBeLessThan(
       options.setHistoryId.mock.invocationCallOrder[0]
@@ -114,6 +121,13 @@ describe("typed fork handler", () => {
     // The fork's instructions come from the copied record, not from writes to the live chat.
     expect(options.setSystemPrompt).not.toHaveBeenCalled()
     expect(options.setSelectedSystemPrompt).not.toHaveBeenCalled()
+  })
+  // Final review: the side panel (no chat-level keys) keeps its fork prompt reset unchanged.
+  it("keeps the side panel's fork prompt reset", async () => {
+    const options = setup({ setSelectedSystemPrompt: vi.fn() })
+    await createBranchMessage(options)(request)
+    expect(options.setSelectedSystemPrompt).toHaveBeenCalledWith("")
+    expect(options.setSystemPrompt).toHaveBeenCalledWith("literal")
   })
   it("retains a committed result after navigation without replacing the new view", async () => {
     let current = true

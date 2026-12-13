@@ -26,6 +26,35 @@ const props = (overrides: Partial<React.ComponentProps<typeof ToolsModelToolsRow
 })
 
 describe("ToolsModelToolsRow", () => {
+  // Final review: keyboard users keep their place, and a carried-over choice says why it can't be sent.
+  const OpenableRow = (overrides: Partial<React.ComponentProps<typeof ToolsModelToolsRow>> = {}) => {
+    const [open, setOpen] = React.useState(true)
+    return <ToolsModelToolsRow {...props({ open, onOpenChange: setOpen, ...overrides })} />
+  }
+
+  it("returns focus to its button when Escape closes the menu", () => {
+    render(<OpenableRow />)
+    const option = screen.getByRole("button", { name: "Auto" })
+    option.focus()
+    fireEvent.keyDown(option, { key: "Escape" })
+    expect(screen.queryByRole("group", { name: "Model tools" })).toBeNull()
+    expect(screen.getByTestId("mcp-tools-toggle")).toHaveFocus()
+  })
+
+  it("closes the menu on Escape from its button", () => {
+    render(<OpenableRow />)
+    const trigger = screen.getByTestId("mcp-tools-toggle")
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: "Escape" })
+    expect(screen.queryByRole("group", { name: "Model tools" })).toBeNull()
+    expect(trigger).toHaveFocus()
+  })
+
+  it("says on the row why a carried-over choice can't be sent in a character chat", () => {
+    render(<ToolsModelToolsRow {...props({ open: false, choice: "auto", characterChat: true })} />)
+    expect(screen.getByText("Character chats can't use model tools")).toBeInTheDocument()
+  })
+
   // The old MCP popover's "Tool run" line (pending approval, running, done) moved here with the menu (Stage 4).
   it("shows the current tool run in its menu", () => {
     const view = render(<ToolsModelToolsRow {...props({ toolRunStatus: "Pending approval" })} />)

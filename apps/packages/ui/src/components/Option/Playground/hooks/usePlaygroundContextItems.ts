@@ -49,7 +49,6 @@ export type UsePlaygroundContextItemsDeps = {
   rolePlayState?: RolePlayState | null;
   rolePlayCompatibility?: RolePlayCompatibility | null;
   onClearRolePlayIdentity?: () => void;
-  onClearRolePlayBehavior?: () => void;
   onDisableCompareMode?: () => void;
   onOpenRolePlaySetup?: () => void;
   t: (key: string, defaultValueOrOptions?: any, options?: any) => string;
@@ -97,7 +96,6 @@ export function usePlaygroundContextItems(
     rolePlayState,
     rolePlayCompatibility,
     onClearRolePlayIdentity,
-    onClearRolePlayBehavior,
     onDisableCompareMode,
     onOpenRolePlaySetup,
     t,
@@ -227,7 +225,8 @@ export function usePlaygroundContextItems(
       const actionByReason: Partial<
         Record<RolePlayCompatibility["reasonCode"], () => void>
       > = {
-        custom_prompt: onClearRolePlayBehavior,
+        // Opens the row like every chip body; editing happens there (no one-click loss of instructions).
+        custom_prompt: () => onFocusToolsRow("instructions"),
         rag_sources: () => openKnowledgePanel("search"),
         compare_mode:
           onDisableCompareMode ?? (() => setOpenModelSettings(true)),
@@ -407,7 +406,6 @@ export function usePlaygroundContextItems(
     jsonMode,
     modelSummaryLabel,
     nonMessageContextPercent,
-    onClearRolePlayBehavior,
     onClearRolePlayIdentity,
     onDisableCompareMode,
     onFocusToolsRow,

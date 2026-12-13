@@ -95,6 +95,39 @@ describe("useChatStyle", () => {
     expect(record.updateSettings).toHaveBeenCalledWith({ chatGenerationOverride: { enabled: false, temperature: 0.4 } })
   })
 
+  // Final review, Important 1: a character chat's line must say what its send carries
+  // (native-history-character-send: the override's temperature and top-p, else the store's).
+  it("keeps a Style picked before the first send on the line once the character chat is saved", () => {
+    const record = { settings: null, updateSettings: vi.fn(), isReady: true }
+    const { result, rerender } = renderHook((props: Parameters<typeof useChatStyle>[0]) => useChatStyle(props), {
+      initialProps: input({ trackedCharacter: true, record })
+    })
+    act(() => result.current.choose("creative"))
+    rerender(input({ trackedCharacter: true, serverChatId: "c1", record }))
+    expect(result.current.isSet).toBe(true)
+    expect(result.current.preset).toBe("creative")
+    expect(result.current.valueLine).toBe("Temperature 1.2 · top-p 0.95")
+    act(() => result.current.reset())
+    expect(record.updateSettings).toHaveBeenCalledWith({ chatGenerationOverride: { enabled: false } })
+    for (const key of ["temperature", "topP", "frequencyPenalty", "presencePenalty"] as const)
+      expect(model()[key]).toBeUndefined()
+  })
+
+  it("clears the store's values when a Style is picked in a saved character chat", () => {
+    model().updateSettings({ temperature: 1.2, topP: 0.95, frequencyPenalty: 0.3, presencePenalty: 0.3 })
+    const record = { settings: null, updateSettings: vi.fn(), isReady: true }
+    const { result } = renderHook(() => useChatStyle(input({ trackedCharacter: true, serverChatId: "c1", record })))
+    act(() => result.current.choose("precise"))
+    for (const key of ["temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "repeatPenalty"] as const)
+      expect(model()[key]).toBeUndefined()
+  })
+
+  it("reads Character default in an unsaved character chat with nothing set", () => {
+    const { result } = renderHook(() => useChatStyle(input({ trackedCharacter: true })))
+    expect(result.current.valueLine).toBe("Character default")
+    expect(result.current.isSet).toBe(false)
+  })
+
   it("isn't ready until the chat's settings load", () => {
     const record = { settings: null, updateSettings: vi.fn(), isReady: false }
     const { result } = renderHook(() => useChatStyle(input({ savedRoleplay: true, serverChatId: "c1", record })))

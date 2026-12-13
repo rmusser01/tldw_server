@@ -197,12 +197,13 @@ describe("usePlaygroundContextItems role-play state", () => {
     expect(openKnowledgePanel).toHaveBeenCalledWith("search");
   });
 
-  it("shows a warning and cleanup action when custom prompt may override character behavior", () => {
-    const onClearRolePlayBehavior = vi.fn();
+  // Final review, Important 2: a chip body opens its row; this warning must not delete instructions.
+  it("opens Instructions from the prompt-override warning instead of clearing the prompt", () => {
+    const onFocusToolsRow = vi.fn();
     const { result } = renderHook(() =>
       usePlaygroundContextItems(
         createDeps({
-          onClearRolePlayBehavior,
+          onFocusToolsRow,
           rolePlayCompatibility: {
             status: "override-risk",
             reasonCode: "custom_prompt",
@@ -236,7 +237,7 @@ describe("usePlaygroundContextItems role-play state", () => {
       chip?.onClick?.();
     });
 
-    expect(onClearRolePlayBehavior).toHaveBeenCalledTimes(1);
+    expect(onFocusToolsRow).toHaveBeenCalledExactlyOnceWith("instructions");
   });
 
   it("shows excluded character context with a compare-mode action", () => {

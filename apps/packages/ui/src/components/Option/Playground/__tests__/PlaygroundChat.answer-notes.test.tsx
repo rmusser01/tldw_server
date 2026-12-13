@@ -52,7 +52,8 @@ const useMessageOptionState = vi.hoisted(() => ({
     setCompareSplitChat: vi.fn(),
     compareMaxModels: 3,
     selectedAssistant: null as unknown,
-    webSearch: false
+    webSearch: false,
+    chatMode: "normal"
   }
 }))
 
@@ -129,6 +130,7 @@ const renderChat = (overrides: Record<string, unknown> = {}) => {
     streaming: false,
     isProcessing: false,
     webSearch: false,
+    chatMode: "normal",
     messages: [
       { id: "u1", role: "user", isBot: false, name: "You", message: "Earlier question" },
       { id: "a1", role: "assistant", isBot: true, name: "Assistant", message: "Earlier answer", metadataExtra: failed },
@@ -165,6 +167,25 @@ describe("PlaygroundChat answer notes", () => {
         requestOverrides: expect.objectContaining({ webSearch: true })
       })
     )
+  })
+
+  // Final review: a retry must ask the same question, image included, and only where it can search.
+  it("retries an image question with its image", () => {
+    renderChat({
+      messages: [
+        { id: "u1", role: "user", isBot: false, name: "You", message: "What is in this photo?", images: ["data:image/png;base64,AAAA"] },
+        { id: "a1", role: "assistant", isBot: true, name: "Assistant", message: "An answer", metadataExtra: failed }
+      ]
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Retry with search" }))
+    expect(useMessageOptionState.value.onSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "What is in this photo?", image: "data:image/png;base64,AAAA" })
+    )
+  })
+
+  it("offers no retry while answers come only from sources", () => {
+    renderChat({ chatMode: "rag" })
+    expect(screen.queryByRole("button", { name: "Retry with search" })).toBeNull()
   })
 
   it("says why Regenerate is unavailable while web search is on", () => {

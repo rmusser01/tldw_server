@@ -234,7 +234,8 @@ export const PlaygroundChat = ({
     compareMaxModels,
     selectedAssistant: resolvedAssistantSelection,
     effectiveAssistantState,
-    webSearch
+    webSearch,
+    chatMode
   } = useMessageOption({
     visualIdentityManualExpressionOverride: visualManualExpressionKey,
     setVisualIdentityManualExpressionOverride: setVisualManualExpressionKey
@@ -1625,18 +1626,24 @@ export const PlaygroundChat = ({
                 sources={message.sources}
                 showAnswerNotes
                 onRetryWithWebSearch={
-                  // Retry with search (call 14): the last answer whose search failed asks its question again, as a new message.
+                  // Retry with search (call 14): the last answer whose search failed asks its question again,
+                  // image included, as a new message. Answers only from sources can't search, so no retry there.
                   rowIsBot &&
+                  chatMode !== "rag" &&
                   block.index === messages.length - 1 &&
                   message.metadataExtra?.webSearchFailed === true &&
                   previousUserMessage?.message
-                    ? internRowHandler(`retry-web:${rowIndex}`, [previousUserMessage.message], () => () => {
-                        void latestRowActions.current.submit({
-                          message: previousUserMessage.message,
-                          image: "",
-                          requestOverrides: { webSearch: true }
-                        })
-                      })
+                    ? internRowHandler(
+                        `retry-web:${rowIndex}`,
+                        [previousUserMessage.message, previousUserMessage.images?.[0] ?? ""],
+                        () => () => {
+                          void latestRowActions.current.submit({
+                            message: previousUserMessage.message,
+                            image: previousUserMessage.images?.[0] ?? "",
+                            requestOverrides: { webSearch: true }
+                          })
+                        }
+                      )
                     : undefined
                 }
                 onEditFormSubmit={internRowHandler(`edit:${rowIndex}`, [rowIsBot], () =>
