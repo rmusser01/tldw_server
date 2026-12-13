@@ -493,7 +493,9 @@
     "ingestHint": "Upload URLs or files with advanced options.",
     "ingestSub": "Use URLs/files; download or store.",
     "streamErrorTitle": "Live captions unavailable",
-    "workspacePlayground": "Multi-model compare"
+    "workspacePlayground": "Multi-model compare",
+    "insertSavedPrompt": "Insert saved prompt…",
+    "insertSavedPromptHint": "/prompt"
   },
   "composer": {
     "webSearchFailedTitle": "Web search failed",
@@ -547,8 +549,8 @@
     "slashModelDesc": "Choose the model for this chat",
     "slashNew": "New chat",
     "slashNewDesc": "Start a new saved chat",
-    "slashPrompt": "Use a prompt",
-    "slashPromptDesc": "Pick a saved prompt for this chat",
+    "slashPrompt": "Insert saved prompt",
+    "slashPromptDesc": "Add a saved prompt to your message",
     "captureTools": "Capture and assist tools",
     "actions": "Send options",
     "moreTools": "More tools",
@@ -723,7 +725,8 @@
     "rolePlayRestoreError": "Settings could not be applied, and the previous scene could not be restored. Keep this drawer open and retry Apply.",
     "rolePlayPreview": "Role-play preview",
     "rolePlayLayers": "Role-play layers",
-    "chooseBehaviorTemplate": "Choose behavior template",
+    "behaviorDefault": "Default",
+    "editInInstructions": "Edit in Instructions",
     "clearIdentity": "Clear identity",
     "clearBehavior": "Clear behavior",
     "resetGeneration": "Reset generation",
@@ -815,7 +818,8 @@
     "responseAndTools": "Response & tools",
     "toolsPreferenceUnavailable": "Display preference unavailable. Tools still work for this visit.",
     "slashNote": "Attach a note",
-    "slashNoteDesc": "Search your notes and attach one to this message"
+    "slashNoteDesc": "Search your notes and attach one to this message",
+    "instructions": "Instructions"
   },
   "tour": {
     "modelTitle": "Choose a Model",
@@ -993,6 +997,8 @@
     "ffmpegWarningTitle": "ffmpeg not detected",
     "ffmpegWarningBody": "Some audio processing features require ffmpeg. Install it for full functionality.",
     "noProviderTitle": "No TTS provider detected on your server",
+    "providersLoadFailed": "Could not load speech providers",
+    "retryProviders": "Retry speech catalog",
     "noProviderDescription": "Your tldw server doesn't have a TTS engine configured yet. <settingsLink>Open Speech Settings</settingsLink> to configure one, or switch to <strong>Browser</strong> TTS which works without any setup.",
     "progressSegments": "{{completed}}/{{total}} segments",
     "mixer": {
@@ -1024,6 +1030,42 @@
       "saveAsNew": "Save as new",
       "starters": "Starter mixes",
       "mine": "My mixes"
+    },
+    "voice": {
+      "backend": "Speech TTS backend",
+      "legacyBackend": "Automatic (legacy model inference)",
+      "modelUnavailable": "This model is not available on the selected speech backend."
+    },
+    "preferences": {
+      "saveFailed": "Could not save speech choices",
+      "sessionOnly": "Speech selections are saved only for this session.",
+      "temporary": "These choices are temporary. Switch backends to restore remembered choices."
+    },
+    "pricing": {
+      "heading": "Speech pricing comparison",
+      "refresh": "Refresh speech catalog",
+      "explainer": "Current character rates are sorted lowest first. Estimates cover one attempt; routing, fallback, and provider billing can change the actual cost.",
+      "model": "Backend / model",
+      "rate": "Published rate",
+      "estimate": "Single-attempt estimate",
+      "noEstimate": "Not estimated",
+      "source": "Source and freshness",
+      "unknown": "Price unknown",
+      "unavailable": "Unavailable",
+      "unconfirmed": "Price unknown: billing unit unconfirmed",
+      "additionalCharge": "Not comparable: additional or conditional charges",
+      "zero": "Published zero rate: {{rate}}",
+      "characters": "{{amount}} per {{quantity}} characters",
+      "audioSecond": "{{amount}} per audio second",
+      "audioSeconds": "{{amount}} per {{quantity}} audio seconds",
+      "inputToken": "{{amount}} per input token",
+      "inputTokens": "{{amount}} per {{quantity}} input tokens",
+      "admin": "Administrator configuration",
+      "openrouter": "OpenRouter published top-provider rate",
+      "configured": "Configured",
+      "fresh": "Fresh",
+      "staleAge": "Stale · {{age}} min old",
+      "showMore": "Show more rates"
     }
   },
   "tldwState": {
@@ -1328,7 +1370,7 @@
     "searchSourcesDetail": "Manage web, files, knowledge, media, and research context.",
     "promptContext": "Prompt context",
     "promptManagement": "Prompt management",
-    "prompt": "Prompt",
+    "prompt": "Instructions",
     "prompts": "Prompts",
     "customPrompt": "Custom prompt",
     "inlineSystemPromptActive": "Inline system prompt active",
@@ -1337,9 +1379,9 @@
     "noPromptSelected": "No prompt selected",
     "promptDetailsUnavailable": "Prompt details unavailable",
     "quickPrompt": "Quick prompt",
-    "selectPrompt": "Select prompt",
+    "selectPrompt": "Edit instructions",
     "systemPrompt": "System prompt",
-    "clearPrompt": "Clear prompt",
+    "clearPrompt": "Clear instructions",
     "conversationSession": "Conversation session",
     "session": "Session",
     "historyLinked": "History linked",
@@ -1966,5 +2008,34 @@
   },
   "tools": {
     "images": "Images"
+  },
+  "instructions": {
+    "title": "Instructions",
+    "inUse": "In use",
+    "sourceTemplate": "Template · {{title}}",
+    "sourceLibrary": "Library · {{title}}",
+    "sourceTyped": "Typed",
+    "sourceDefault": "Default",
+    "sourceNone": "None",
+    "edited": "(edited)",
+    "revertTemplate": "Revert to template",
+    "revertLibrary": "Revert to library prompt",
+    "textLabel": "Instructions text",
+    "placeholder": "Tell the model how to answer.",
+    "alsoSentDefault": "Also sent first: your default instructions",
+    "alsoSentFormatting": "Also sent: Markdown formatting guide · set in Tools",
+    "search": "Search instructions",
+    "tabTemplates": "Templates · {{n}}",
+    "tabLibrary": "My library · {{n}}",
+    "use": "Use",
+    "libraryEmpty": "No saved instructions yet. Save a system prompt on the Prompts page.",
+    "noMatches": "No instructions match your search.",
+    "improve": "Improve instructions",
+    "onServer": "On the server",
+    "serverNoInstructions": "This prompt has no instructions text",
+    "serverLoadFailed": "Couldn't load this prompt from the server.",
+    "readFailed": "Couldn't load the selected prompt. Reopen Instructions to try again.",
+    "serverChanged": "The server prompt changed. Select it again to review the latest text before saving.",
+    "saveFailed": "Couldn't save the instructions. Try again."
   }
 }

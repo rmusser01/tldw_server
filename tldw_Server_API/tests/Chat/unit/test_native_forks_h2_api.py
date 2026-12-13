@@ -526,8 +526,14 @@ def test_character_fork_projects_history_context_and_supports_second_fork(tmp_pa
         body = exec_resp.json()
         return body["child_conversation_id"], body["receipt"]["message_map"]
 
+    emotes = {"mood_label": "calm", "emote_events": [{"state": "calm", "at_char": 0}]}
+    db.add_message_metadata(m2, extra=emotes)
+
     # 1. Fork character conversation -> child
     child_id, child_map = _capture_and_fork(conv_id, m2, "Character Fork 1")
+    copied = db.get_message_metadata(child_map[m2])["extra"]
+    assert copied["mood_label"] == emotes["mood_label"]
+    assert copied["emote_events"] == emotes["emote_events"]
     child_row = db.get_conversation_by_id(child_id)
     assert child_row is not None
     assert child_row["assistant_kind"] == "character"

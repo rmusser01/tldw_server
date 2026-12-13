@@ -29,12 +29,7 @@ import { RolePlaySetupPreview, playerRoleGuidance } from "./RolePlaySetupPreview
 import type { RolePlayState } from "./role-play-state"
 import { getDefaultRolePlayGenerationStyle } from "./role-play-state"
 import { SavedRolePlaySetupsPanel } from "./SavedRolePlaySetupsPanel"
-import {
-  PRESETS,
-  SystemPromptTemplatesModal,
-  type PresetKey,
-  type PromptTemplate
-} from "./playground-features"
+import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
   resetRolePlayScene,
@@ -48,12 +43,7 @@ import type {
 export type RolePlaySetupApplyPayload = {
   identitySelection?: AssistantSelection
   clearIdentity?: boolean
-  clearBehavior?: boolean
   resetGenerationStyle?: boolean
-  behaviorTemplate?: Pick<
-    PromptTemplate,
-    "id" | "title" | "content" | "category"
-  >
   generationPresetKey?: PresetKey
   sceneSettings?: ActorSettings
 }
@@ -97,6 +87,8 @@ type RolePlaySetupDrawerProps = {
   savedSetupDraftName?: string
   savedSetupNameFallback?: string
   onClose: () => void
+  /** Behavior is this chat's instructions: edited in the Instructions sheet. */
+  onEditInstructions?: () => void
   onApply: (payload: RolePlaySetupApplyPayload, context?: RolePlayApplyContext) => boolean | void | Promise<boolean | void>
   /** Retain the initiating action; admit only its exact synchronous producer receipts. */
   captureApplyGuard?: () => RolePlayApplyGuard
@@ -140,6 +132,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   savedSetupDraftName = "",
   savedSetupNameFallback = "New role-play setup",
   onClose,
+  onEditInstructions,
   onApply,
   captureApplyGuard,
   onSavedSetupDraftNameChange,
@@ -207,9 +200,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     React.useState<AssistantSelection | null>(null)
   const [applyError, setApplyError] = React.useState<string | null>(null)
   const [clearIdentity, setClearIdentity] = React.useState(false)
-  const [clearBehavior, setClearBehavior] = React.useState(false)
   const [resetGenerationStyle, setResetGenerationStyle] = React.useState(false)
-  const [templatesOpen, setTemplatesOpen] = React.useState(false)
   const [sceneLoadError, setSceneLoadError] = React.useState<string | null>(null)
   const [sceneReadRevision, setSceneReadRevision] = React.useState(0)
   const readSourceRef = React.useRef<(() => boolean) | null>(null)
@@ -253,8 +244,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     sceneViewRef.current = sceneView
   const renderedSceneView = sceneViewRef.current
 
-  const [stagedBehaviorTemplate, setStagedBehaviorTemplate] =
-    React.useState<RolePlaySetupApplyPayload["behaviorTemplate"]>(null)
   const [stagedGenerationKey, setStagedGenerationKey] =
     React.useState<PresetKey | null>(null)
 
@@ -290,9 +279,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     const dirty =
       stagedIdentity !== null ||
       clearIdentity ||
-      clearBehavior ||
       resetGenerationStyle ||
-      stagedBehaviorTemplate !== null ||
       stagedGenerationKey !== null ||
       (baselineSceneRef.current !== undefined &&
         JSON.stringify(sceneDraft) !== baselineSceneRef.current)
@@ -324,7 +311,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       }
     })
   }, [
-    clearBehavior,
     clearIdentity,
     closeAndReturnFocus,
     dismissalSource,
@@ -332,14 +318,13 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     renderedSceneView,
     resetGenerationStyle,
     sceneDraft,
-    stagedBehaviorTemplate,
     stagedGenerationKey,
     stagedIdentity,
     t
   ])
 
   React.useEffect(() => {
-    if (!open || saving || templatesOpen) return
+    if (!open || saving) return
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return
       const content = contentRef.current
@@ -355,7 +340,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     }
     window.addEventListener("keydown", handleEscape, true)
     return () => window.removeEventListener("keydown", handleEscape, true)
-  }, [open, saving, templatesOpen, requestClose])
+  }, [open, saving, requestClose])
 
   React.useEffect(() => {
     if (!open) return
@@ -461,11 +446,8 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     setSceneDraft(null)
     setStagedIdentity(null)
     setClearIdentity(false)
-    setClearBehavior(false)
     setResetGenerationStyle(false)
-    setStagedBehaviorTemplate(null)
     setStagedGenerationKey(null)
-    setTemplatesOpen(false)
     setSceneLoadError(null)
 
     const load = async () => {
@@ -528,16 +510,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       : null
     const next = {
       identity: clearIdentity ? null : stagedIdentity ?? beforeState.identity,
-      behavior: clearBehavior
-        ? null
-        : stagedBehaviorTemplate
-          ? {
-              source: "template" as const,
-              templateId: stagedBehaviorTemplate.id,
-              title: stagedBehaviorTemplate.title,
-              modified: false
-            }
-          : beforeState.behavior,
+      behavior: beforeState.behavior,
       scene: scenePreview.active
         ? {
             active: true,
@@ -565,12 +538,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     beforeState.context,
     beforeState.generationStyle,
     beforeState.identity,
-    clearBehavior,
     clearIdentity,
     resetGenerationStyle,
     scenePreview.active,
     scenePreview.summary,
-    stagedBehaviorTemplate,
     stagedGenerationKey,
     stagedIdentity,
     t
@@ -892,10 +863,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     const payload: RolePlaySetupApplyPayload = {}
     if (clearIdentity) payload.clearIdentity = true
     else if (stagedIdentity) payload.identitySelection = stagedIdentity
-    if (clearBehavior) payload.clearBehavior = true
-    if (!clearBehavior && stagedBehaviorTemplate) {
-      payload.behaviorTemplate = stagedBehaviorTemplate
-    }
     if (resetGenerationStyle) payload.resetGenerationStyle = true
     if (!resetGenerationStyle && stagedGenerationKey) {
       payload.generationPresetKey = stagedGenerationKey
@@ -910,13 +877,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       clearIdentity || stagedIdentity?.kind === "persona" ? null : stagedIdentity?.id)
   }, [
     applyWithScene,
-    clearBehavior,
     clearIdentity,
     onApply,
     personaIdentityUnavailable,
     resetGenerationStyle,
     sceneDraft,
-    stagedBehaviorTemplate,
     stagedGenerationKey,
     stagedIdentity
   ])
@@ -1002,19 +967,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     }
   }, [isDraftCurrent, modal, reviewingScene, t])
 
-  const handleBehaviorTemplateSelect = React.useCallback((template: PromptTemplate) => {
-    stage(() => {
-    setStagedBehaviorTemplate({
-      id: template.id,
-      title: template.title,
-      content: template.content,
-      category: template.category
-    })
-    setClearBehavior(false)
-    setTemplatesOpen(false)
-    })
-  }, [stage])
-
   const selectGenerationPreset = React.useCallback((presetKey: PresetKey) => {
     stage(() => {
       setStagedGenerationKey(presetKey)
@@ -1036,9 +988,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               name: afterState.identity.name
             }
           : null
-      const behaviorPrompt =
-        stagedBehaviorTemplate?.content ??
-        String(currentSystemPrompt || "").trim()
+      const behaviorPrompt = String(currentSystemPrompt || "").trim()
       // A library prompt alone has no text here to save; saving its name
       // would label a setup that restores nothing.
       const behavior =
@@ -1048,7 +998,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               source: afterState.behavior.source,
               templateId: afterState.behavior.templateId ?? null,
               templateTitle: afterState.behavior.title ?? null,
-              templateCategory: stagedBehaviorTemplate?.category ?? null,
+              templateCategory: null,
               systemPrompt: behaviorPrompt,
               modified: afterState.behavior.modified
             }
@@ -1094,8 +1044,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       savedSetupDraftName,
       savedSetupNameFallback,
       sceneDraft,
-      scenePreview.active,
-      stagedBehaviorTemplate
+      scenePreview.active
     ])
 
   const handleSaveCurrentRolePlaySetup = React.useCallback(() => {
@@ -1176,7 +1125,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       }}
       open={open}
       onClose={requestClose}
-      keyboard={!saving && !templatesOpen}
+      keyboard={!saving}
       afterOpenChange={(isOpen) => {
         if (!isOpen) returnFocusRef?.current?.focus()
       }}
@@ -1291,18 +1240,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 placeholder={t("playground:composer.playerRoleHint", "Your role in this scene")} />
               <span className="block text-text-muted">{playerRoleHint}</span>
             </label>}
-            <div className="space-y-1">
+            <div className="space-y-1" data-testid="role-play-behavior">
               <div className="text-xs font-medium text-text">
                 {t("playground:composer.context.behavior", "Behavior")}
               </div>
-              <Button block onClick={() => { if (isDraftCurrent()) setTemplatesOpen(true) }}>
-                {stagedBehaviorTemplate
-                  ? stagedBehaviorTemplate.title
-                  : t(
-                      "playground:composer.chooseBehaviorTemplate",
-                      "Choose behavior template"
-                    )}
-              </Button>
+              <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
+                <span className="truncate text-sm text-text">
+                  {beforeState.behavior?.title ?? t("playground:composer.behaviorDefault", "Default")}
+                </span>
+                {onEditInstructions ? (
+                  <Button size="small" onClick={onEditInstructions}>
+                    {t("playground:composer.editInInstructions", "Edit in Instructions")}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           </div>
         </section>
@@ -1423,11 +1374,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               {t("playground:composer.clearIdentity", "Clear identity")}
             </Button>
             <Button
-              disabled={!beforeState.behavior}
-              onClick={() => stage(() => setClearBehavior(true))}>
-              {t("playground:composer.clearBehavior", "Clear behavior")}
-            </Button>
-            <Button
               disabled={!beforeState.generationStyle}
               onClick={() => stage(() => setResetGenerationStyle(true))}>
               {t("playground:composer.resetGeneration", "Reset generation")}
@@ -1467,11 +1413,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           </details>
         ) : null}
       </fieldset>
-      <SystemPromptTemplatesModal
-        open={templatesOpen}
-        onClose={() => { if (isDraftCurrent()) setTemplatesOpen(false) }}
-        onSelect={handleBehaviorTemplateSelect}
-      />
     </Drawer>
   )
 }

@@ -292,6 +292,8 @@ def project_history_context(
     except ValueError as exc:
         raise HistorySelectionError("unsupported_history_context_player_name") from exc
     card = render_saved_character_prompt(participant, values, user_name=player_name or "User")
+    # Use only the owned snapshot for emote suggestions, never the mutable live card.
+    card["extensions"] = deepcopy(card_extensions)
     effective = values.get("effective_completion", state.get("effective_completion"))
     if not effective and any(key in settings for key in ("chatGenerationOverride", "generationOverrides")):
         _unsupported("unbound_sampling")

@@ -37,6 +37,12 @@ Open **Avatar options** and choose **Expressions → Static** or **Dynamic**. Yo
 
 Drag the movement handle below the avatar with your pointer, or focus it and use the arrow keys. Hold **Shift** for larger keyboard steps. **Home**, or **Reset position** in Avatar options, returns it to the upper-right starting position below the navigation, clear of the bottom composer. Previously saved placements are preserved. The position stays within the application viewport.
 
+### Character expressions
+
+In WebUI and extension Options, attach an avatar to a specific character conversation to see it react to that character’s replies. The portrait can change while the reply streams. After a successful save, the avatar can show the last matching expression for up to two seconds. It skips the reaction if it stays busy for a second, if you stop the reply, or if you reopen a saved turn.
+
+For example, a character’s standalone `Emote: sad smile` line requests `sad-smile`. The avatar needs that exact custom state in its sprite pack. An asset named `sad_smile` won’t match. Static mode and reduced motion require a still PNG. Animated PNGs are skipped. Speaking, thinking and other built-in states stay under app control. Workspace attachments and Persona Live keep their usual behavior.
+
 ## Take a guided tour
 
 On a page with a tour, press **?**, choose **Tutorials**, and select **Start**

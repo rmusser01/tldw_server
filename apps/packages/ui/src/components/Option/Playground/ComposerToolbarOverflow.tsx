@@ -3,7 +3,6 @@ import { useBuddyManagementStore } from "@/store/buddy-management"
 import { useTranslation } from "react-i18next"
 import { Popover } from "antd"
 import {
-  BookText,
   Globe,
   MicIcon,
   Search,
@@ -14,7 +13,6 @@ import {
 } from "lucide-react"
 
 export type ComposerToolbarRolePlayActions = {
-  onOpenSystemPrompts?: () => void
   onOpenGenerationStyle?: () => void
   onOpenRolePlaySetup?: () => void
 }
@@ -129,16 +127,6 @@ export const ComposerToolbarOverflow = React.memo(function ComposerToolbarOverfl
         active={contextToolsOpen}
       />
     )
-    if (rolePlayActions?.onOpenSystemPrompts) {
-      items.push(
-        <OverflowItem
-          key="system-prompts"
-          icon={<BookText className="w-3.5 h-3.5" />}
-          label={t("playground:templates.button", "System prompts") as string}
-          onClick={rolePlayActions.onOpenSystemPrompts}
-        />
-      )
-    }
     if (rolePlayActions?.onOpenGenerationStyle) {
       items.push(
         <OverflowItem

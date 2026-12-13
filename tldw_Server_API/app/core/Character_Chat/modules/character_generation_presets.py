@@ -16,28 +16,34 @@ from .character_validation import portable_character_book
 
 
 def supports_saved_character_extensions(extensions: Any) -> bool:
-    """Accept supported settings and inert embedded book metadata in saved context.
+    """Accept saved presets, mood maps, inert embedded books and generation metadata.
 
     Generation values are carried for provenance; normalized snapshot sampling
     remains authoritative and is never recomputed from this metadata.
 
     Args:
-        extensions: Saved character extension dictionary. Top-level prompt
-            presets and a ``tldw`` dictionary containing prompt presets or a
-            generation dictionary with recognized sampling keys are supported.
+        extensions: Saved character extension dictionary. Prompt presets and
+            mood image maps may be top-level or under ``tldw``. Only ``tldw``
+            may carry a generation dictionary with recognized sampling keys.
+            An embedded character book is allowed only at the top level.
 
     Returns:
         True when all extension carriers and keys are supported; False for
         unknown keys or invalid carrier types. Generation values are not
         normalized or used to replace authoritative snapshot sampling.
     """
-    if not isinstance(extensions, dict) or set(extensions) - {"prompt_preset", "promptPreset", "tldw", "character_book"}:
+    mood_keys = {"mood_images", "moodImages"}
+    shared_keys = {"prompt_preset", "promptPreset"} | mood_keys
+    if not isinstance(extensions, dict) or set(extensions) - shared_keys - {"tldw", "character_book"}:
         return False
     if "character_book" in extensions and portable_character_book(extensions["character_book"]) is None:
         return False
     tldw = extensions.get("tldw", {})
-    if not isinstance(tldw, dict) or set(tldw) - {"prompt_preset", "promptPreset", "generation"}:
+    if not isinstance(tldw, dict) or set(tldw) - shared_keys - {"generation"}:
         return False
+    for carrier in (extensions, tldw):
+        if any(not isinstance(carrier[key], dict) for key in mood_keys & carrier.keys()):
+            return False
     if "generation" not in tldw:
         return True
     generation = tldw["generation"]

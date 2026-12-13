@@ -1,3 +1,7 @@
+import { researchQuickNotesPath, researchQuickNoteTagBase, type ResearchQuickNoteLinkFields } from "@/services/research-quick-notes"
+import { requestScopeFields, servicePromptAuthorityKey } from "@/services/tldw/domains/service-prompts"
+import { knowledgeNoteHead, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
+import type { SourceLayoutWitness } from "./source-layout";
 import { bindWorkspaceArtifactOrigin, hasWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec";
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts";
 import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence";
@@ -376,7 +380,7 @@ type WorkspaceNoteKeywordLike =
       name?: string
     }
 
-type WorkspaceNoteSearchItem = {
+type WorkspaceNoteSearchItem = ResearchQuickNoteLinkFields & {
   id?: string | number
   title?: string
   content?: string
@@ -394,6 +398,11 @@ type WorkspaceNotesSearchResponse =
       results?: WorkspaceNoteSearchItem[]
       items?: WorkspaceNoteSearchItem[]
     }
+
+type SearchableWorkspaceNote = WorkspaceGlobalSearchNoteDocument & {
+  workspaceTagBase?: ReturnType<typeof researchQuickNoteTagBase>
+  readScope?: { authority: string; signal: AbortSignal }
+}
 
 type WorkspaceStorageUsageState = {
   usedBytes: number
@@ -1206,7 +1215,7 @@ const ResearchWorkspaceBody: React.FC = () => {
   const [transferSourcesRequest, setTransferSourcesRequest] =
     React.useState<TransferSourcesModalLaunchRequest | null>(null)
   const [workspaceSearchNotes, setWorkspaceSearchNotes] = React.useState<
-    WorkspaceGlobalSearchNoteDocument[]
+    SearchableWorkspaceNote[]
   >([])
   const globalSearchInputRef = React.useRef<InputRef | null>(null)
 
@@ -1356,11 +1365,16 @@ const ResearchWorkspaceBody: React.FC = () => {
   const sourceStatusFailureRef = React.useRef<Record<number, number>>({})
   const workspaceStatusRequestSeqRef = React.useRef(0)
   const workspaceStatusInFlightRef = React.useRef(false)
+  const sourceLayoutWitness = React.useRef<SourceLayoutWitness | null>(null)
   const workspaceServerReconcileRequestSeqRef = React.useRef(0)
   const workspaceServerReconcileSignatureRef = React.useRef<string | null>(null)
   const workspaceServerReconcileQueueRef = React.useRef<Map<string, Promise<void>>>(new Map())
   const [serverWorkspaceIdentity, setServerWorkspaceIdentity] =
     React.useState<string | null>(null)
+  const linkedQuickNotesWorkspaceId =
+    workspaceId && serverWorkspaceIdentity === workspaceId &&
+    workspaceCapabilities?.workspace_id === workspaceId && workspaceCapabilities.versioned_quick_note_unlink
+      ? workspaceId : null
   const isMountedRef = React.useRef(false)
   const deepResearchBundleImportRequestSeqRef = React.useRef(0)
   const [deepResearchBundleImportState, setDeepResearchBundleImportState] =
@@ -1437,6 +1451,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceServerReconcileRequestSeqRef.current += 1
     workspaceServerReconcileSignatureRef.current = null
     setServerWorkspaceIdentity(null)
+    sourceLayoutWitness.current = null
   }, [workspaceId])
 
   React.useEffect(() => {
@@ -1478,43 +1493,63 @@ const ResearchWorkspaceBody: React.FC = () => {
         if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) {
           return
         }
-        const reconcileResult = await reconcileResearchWorkspaceServerState({
-          client: tldwClient,
-          workspaceId: activeWorkspaceId,
-          workspaceName,
-          sources: workspaceServerSourcesRef.current,
-          selectedSourceIds,
-          onWorkspaceReady: () => {
+        const scope = typeof tldwClient.applyWorkspaceSourceLayout === "function"
+          ? await loadServicePromptSnapshot([]) : null
+        try {
+          if (cancelled || requestSeq !== workspaceServerReconcileRequestSeqRef.current) return
+          const reconcileResult = await reconcileResearchWorkspaceServerState({
+            layout: scope ? {
+              scopeKey: scope.scopeKey,
+              options: { requestScope: scope.requestScope, signal: AbortSignal.any([scope.scopeSignal, scope.scopeInvalidatedSignal]) },
+              restored: hasCanonicalArtifactWorkspace(activeWorkspaceId, scope.scopeKey),
+              previous: sourceLayoutWitness.current,
+              remember: witness => {
+                if (useWorkspaceStore.getState().workspaceId === activeWorkspaceId && !scope.scopeInvalidatedSignal.aborted)
+                  sourceLayoutWitness.current = witness
+              }
+            } : undefined,
+            client: tldwClient,
+            workspaceId: activeWorkspaceId,
+            workspaceName,
+            sources: workspaceServerSourcesRef.current,
+            selectedSourceIds,
+            onWorkspaceReady: () => {
+              if (
+                !cancelled &&
+                requestSeq === workspaceServerReconcileRequestSeqRef.current
+              ) {
+                setServerWorkspaceIdentity(activeWorkspaceId)
+              }
+            }
+          })
+          if (
+            cancelled ||
+            requestSeq !== workspaceServerReconcileRequestSeqRef.current
+          ) {
+            return
+          }
+          if (reconcileResult.errors.length === 0 && reconcileResult.workspaceReady) {
+            workspaceServerReconcileSignatureRef.current = reconcileSignature
+            // The initial context can arrive before source rows and selection are saved.
             if (
-              !cancelled &&
-              requestSeq === workspaceServerReconcileRequestSeqRef.current
+              statusGuardrailsEnabled &&
+              (reconcileResult.sourceSelectionChanged || previousReconcile !== null)
             ) {
-              setServerWorkspaceIdentity(activeWorkspaceId)
+              setWorkspaceSourceReconcileVersion((version) => version + 1)
+            }
+            return
+          }
+          if (scope && reconcileResult.errors.length) {
+            message.warning("Workspace sources could not be saved. Reopen the workspace and check your changes.")
+          }
+          if (statusGuardrailsEnabled) {
+            setWorkspaceStatusProjectionError("Workspace server sync unavailable")
+            if (!reconcileResult.workspaceReady) {
+              setWorkspaceStatusProjectionLoading(false)
             }
           }
-        })
-        if (
-          cancelled ||
-          requestSeq !== workspaceServerReconcileRequestSeqRef.current
-        ) {
-          return
-        }
-        if (reconcileResult.errors.length === 0 && reconcileResult.workspaceReady) {
-          workspaceServerReconcileSignatureRef.current = reconcileSignature
-          // The initial context can arrive before source rows and selection are saved.
-          if (
-            statusGuardrailsEnabled &&
-            (reconcileResult.sourceSelectionChanged || previousReconcile !== null)
-          ) {
-            setWorkspaceSourceReconcileVersion((version) => version + 1)
-          }
-          return
-        }
-        if (statusGuardrailsEnabled) {
-          setWorkspaceStatusProjectionError("Workspace server sync unavailable")
-          if (!reconcileResult.workspaceReady) {
-            setWorkspaceStatusProjectionLoading(false)
-          }
+        } finally {
+          scope?.release()
         }
       })
       .catch(() => {
@@ -2420,17 +2455,22 @@ const ResearchWorkspaceBody: React.FC = () => {
       return
     }
 
-    let cancelled = false
-
+    const controller = new AbortController()
     const loadWorkspaceSearchNotes = async () => {
+      let scope: ServicePromptSnapshot | undefined
       try {
+        if (linkedQuickNotesWorkspaceId) scope = await loadServicePromptSnapshot([], { signal: controller.signal })
         const response = await bgRequest<WorkspaceNotesSearchResponse>({
-          path: buildWorkspaceNotesSearchPath(normalizedWorkspaceTag),
+          ...(scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}),
+          path: linkedQuickNotesWorkspaceId
+            ? researchQuickNotesPath(linkedQuickNotesWorkspaceId, normalizedWorkspaceTag, WORKSPACE_NOTE_SEARCH_LIMIT)
+            : buildWorkspaceNotesSearchPath(normalizedWorkspaceTag),
           method: "GET"
         })
-        if (cancelled) return
+        if (controller.signal.aborted || scope?.scopeInvalidatedSignal.aborted) return
 
-        const noteById = new Map<string | number, WorkspaceGlobalSearchNoteDocument>()
+        const noteById = new Map<string | number, SearchableWorkspaceNote>()
+        const readScope = scope && { authority: servicePromptAuthorityKey(scope.requestScope), signal: controller.signal }
         for (const note of pickNotesArray(response)) {
           if (
             !(typeof note.id === "string" && note.id.trim()) &&
@@ -2438,29 +2478,40 @@ const ResearchWorkspaceBody: React.FC = () => {
           ) {
             continue
           }
+          const workspaceTagBase = linkedQuickNotesWorkspaceId
+            ? researchQuickNoteTagBase(linkedQuickNotesWorkspaceId, note, readScope?.authority) : undefined
           noteById.set(note.id, {
             id: note.id,
             title: note.title || "",
             content: note.content || "",
-            keywords: extractNoteKeywords(note),
+            keywords: workspaceTagBase?.tags ?? extractNoteKeywords(note),
+            workspaceTagBase,
+            readScope,
             isDraft: false
           })
         }
 
         setWorkspaceSearchNotes(Array.from(noteById.values()))
       } catch {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setWorkspaceSearchNotes([])
         }
+      } finally {
+        scope?.release()
       }
     }
 
+    const refresh = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === workspaceId) void loadWorkspaceSearchNotes()
+    }
+    window.addEventListener("research-quick-notes-changed", refresh)
     void loadWorkspaceSearchNotes()
 
     return () => {
-      cancelled = true
+      window.removeEventListener("research-quick-notes-changed", refresh)
+      controller.abort()
     }
-  }, [workspaceId, workspaceTag])
+  }, [workspaceId, workspaceTag, linkedQuickNotesWorkspaceId])
 
   const hydrateAndFocusNote = React.useCallback(
     async (result: WorkspaceGlobalSearchResult) => {
@@ -2469,16 +2520,28 @@ const ResearchWorkspaceBody: React.FC = () => {
         (typeof result.noteId === "string" || Number.isFinite(result.noteId)) &&
         currentNote?.id !== result.noteId
       ) {
+        const listed = workspaceSearchNotes.find(item => item.id === result.noteId)
+        let scope: ServicePromptSnapshot | undefined
         try {
+          if (listed?.readScope) {
+            scope = await loadServicePromptSnapshot([], { signal: listed.readScope.signal })
+            if (servicePromptAuthorityKey(scope.requestScope) !== listed.readScope.authority) return
+          }
           const note = await bgRequest<WorkspaceNoteSearchItem>({
+            ...(scope ? { ...requestScopeFields(scope.requestScope), abortSignal: scope.scopeSignal } : {}),
             path: buildWorkspaceNotePath(result.noteId),
             method: "GET"
           })
+          if (!isMountedRef.current || scope?.scopeInvalidatedSignal.aborted ||
+              useWorkspaceStore.getState().workspaceId !== workspaceId || String(note.id) !== String(result.noteId)) return
+          const workspaceTagBase = listed?.workspaceTagBase
           loadNote({
             id: result.noteId,
             title: note.title || "",
-            content: note.content || "",
-            keywords: extractNoteKeywords(note),
+            content: retainKnowledgeNoteProvenance(note.content || "", note),
+            ...knowledgeNoteHead(note),
+            keywords: workspaceTagBase?.tags ?? extractNoteKeywords(note),
+            workspaceTagBase,
             version:
               typeof note.version === "number" && Number.isFinite(note.version)
                 ? note.version
@@ -2486,12 +2549,14 @@ const ResearchWorkspaceBody: React.FC = () => {
           })
         } catch {
           // Keep focus behavior even when loading the target note fails.
+        } finally {
+          scope?.release()
         }
       }
 
       focusWorkspaceNote(result.noteField || "content")
     },
-    [currentNote?.id, focusWorkspaceNote, loadNote]
+    [currentNote?.id, focusWorkspaceNote, loadNote, workspaceId, workspaceSearchNotes]
   )
 
   const focusWorkspacePane = React.useCallback(
@@ -3718,6 +3783,8 @@ const ResearchWorkspaceBody: React.FC = () => {
         fallback={<WorkspacePaneFallback testId="workspace-studio-pane" />}
       >
         <StudioPane
+          serverWorkspaceId={linkedQuickNotesWorkspaceId}
+          noteWriteWorkspaceId={serverWorkspaceIdentity === workspaceId ? workspaceId : null}
           onHide={options?.onHide}
           onRequestSources={() => focusWorkspacePane("sources")}
           researchWorkspaceCapabilities={researchWorkspaceCapabilities}

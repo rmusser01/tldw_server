@@ -6,11 +6,26 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..models import SyncDomain
+from ..models import SyncDomain, SyncEnvelope
 
 GuardBefore = Callable[[Any], None]
 GuardAfter = Callable[[Any, str], None]
 GUARD_REQUIRED_ROUTING_KEY = "_sync_guard_required_v1"
+
+
+RESEARCH_PLACEMENT_ROUTING_KEY = "_research_note_placement_v1"
+RESEARCH_MEMBERSHIP_CHANGED = "research_note_membership_changed"
+
+
+def unpublished_research_step(envelope: SyncEnvelope) -> bool:
+    """A native placement must pass its product fence before publishing any step."""
+    return (
+        envelope.apply_status not in {"applied", "superseded"}
+        and envelope.device_id == "server-origin"
+        and envelope.mutation_group_id is not None
+        and envelope.routing_metadata.get(RESEARCH_PLACEMENT_ROUTING_KEY) is True
+        and envelope.routing_metadata.get("source") in {"notes-api", "research-workspace-note-edit"}
+    )
 
 
 def has_guard_required_routing_key(
@@ -19,6 +34,10 @@ def has_guard_required_routing_key(
     """Return whether routing contains the reserved process-local guard marker."""
 
     return GUARD_REQUIRED_ROUTING_KEY in routing_metadata
+
+
+class ResearchNoteMembershipConflict(ValueError):
+    """The membership observed by a guarded workspace Note save is stale."""
 
 
 class GuardedProductMutationIdentityError(ValueError):
@@ -33,6 +52,7 @@ class GuardedProductMutation:
     expected_object_id: str
     before: GuardBefore
     after: GuardAfter | None
+    committed_receipt: Callable[[Any], bool] | None = None
 
     def __post_init__(self) -> None:
         if not self.supports_domain(self.expected_domain):
@@ -41,6 +61,8 @@ class GuardedProductMutation:
             raise GuardedProductMutationIdentityError("Guarded product mutation object identity is empty")
         if not callable(self.before):
             raise TypeError("Guarded product mutation callbacks must be callable")
+        if self.committed_receipt is not None and self.expected_domain != "notes.note":
+            raise TypeError("A Research receipt can only checkpoint a Note")
         if self.expected_domain == "notes.keyword":
             if self.after is not None:
                 raise TypeError("Guarded keyword mutation must be before-only")
@@ -55,9 +77,13 @@ class GuardedProductMutation:
 
     @classmethod
     def supports_step(cls, domain: SyncDomain, operation: str, routing: Mapping[str, object]) -> bool:
-        """Core note guards bind the Web Clipper's local sidecar to its canonical upsert."""
+        """Core Note guards require a trusted authoring path with a native sidecar."""
         return cls.supports_domain(domain) and (
-            domain != "notes.note" or (operation == "upsert" and routing.get("source") == "web-clipper-enrichment")
+            domain != "notes.note" or (
+                operation == "upsert" and routing.get("source") in {
+                    "web-clipper-enrichment", "research-workspace-note-edit", "notes-api",
+                }
+            )
         )
 
     def matches(self, domain: SyncDomain, object_id: str) -> bool:

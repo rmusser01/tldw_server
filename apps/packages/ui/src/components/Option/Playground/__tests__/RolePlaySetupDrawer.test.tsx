@@ -118,35 +118,7 @@ vi.mock("../playground-features", () => ({
       icon: null,
       settings: {}
     }
-  ],
-  SystemPromptTemplatesModal: ({
-    open,
-    onSelect
-  }: {
-    open: boolean
-    onSelect: (template: {
-      id: string
-      title: string
-      content: string
-      category: string
-    }) => void
-  }) =>
-    open ? (
-      <div role="dialog" aria-label="System prompts">
-        <button
-          type="button"
-          onClick={() =>
-            onSelect({
-              id: "detective",
-              title: "Detective",
-              content: "Observe everything.",
-              category: "roleplay"
-            })
-          }>
-          Use Detective
-        </button>
-      </div>
-    ) : null
+  ]
 }))
 
 vi.mock("antd", async (importOriginal) => {
@@ -570,9 +542,7 @@ describe("RolePlaySetupDrawer", () => {
     expect(screen.getAllByText("Behavior").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Character Actor").length).toBeGreaterThan(0)
     expect(screen.getByTestId("role-play-identity-select")).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Choose behavior template" })
-    ).toBeInTheDocument()
+    expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Character Actor")
     expect(screen.getAllByText("Generation style").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Creative").length).toBeGreaterThan(0)
     expect(screen.getByText(/1 detail/)).toBeInTheDocument()
@@ -822,13 +792,32 @@ describe("RolePlaySetupDrawer", () => {
     expect(actorSettingsMocks.saveActorSettingsForChat).not.toHaveBeenCalled()
   })
 
+  it("sends behavior edits to Instructions", async () => {
+    const onEditInstructions = vi.fn()
+    renderDrawer({ onEditInstructions })
+    await screen.findByText(/1 detail/)
+    const behavior = screen.getByTestId("role-play-behavior")
+
+    expect(behavior).toHaveTextContent("Character Actor")
+    expect(screen.queryByRole("button", { name: "Choose behavior template" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Clear behavior" })).toBeNull()
+    fireEvent.click(within(behavior).getByRole("button", { name: "Edit in Instructions" }))
+
+    expect(onEditInstructions).toHaveBeenCalledTimes(1)
+  })
+
+  it("names the default behavior when none is set", async () => {
+    renderDrawer({ beforeState: { ...beforeState, behavior: null }, onEditInstructions: vi.fn() })
+    await screen.findByText(/1 detail/)
+    expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Default")
+  })
+
   it("applies all staged changes with one apply callback", async () => {
     const onApply = vi.fn()
     renderDrawer({ onApply })
 
     await screen.findByText(/1 detail/)
     fireEvent.click(screen.getByRole("button", { name: "Clear identity" }))
-    fireEvent.click(screen.getByRole("button", { name: "Clear behavior" }))
     fireEvent.click(screen.getByRole("button", { name: "Reset generation" }))
     fireEvent.click(screen.getByRole("button", { name: "Clear scene" }))
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -837,7 +826,6 @@ describe("RolePlaySetupDrawer", () => {
     expect(onApply).toHaveBeenCalledWith(
       expect.objectContaining({
         clearIdentity: true,
-        clearBehavior: true,
         resetGenerationStyle: true,
         sceneSettings: expect.objectContaining({
           isEnabled: false,
@@ -862,29 +850,21 @@ describe("RolePlaySetupDrawer", () => {
     })
   })
 
-  it("stages behavior templates and generation style before applying", async () => {
+  it("stages the generation style before applying", async () => {
     const onApply = vi.fn()
     renderDrawer({ onApply })
 
     await screen.findByText(/1 detail/)
-    fireEvent.click(screen.getByRole("button", { name: "Choose behavior template" }))
-    fireEvent.click(screen.getByRole("button", { name: "Use Detective" }))
     fireEvent.click(screen.getByRole("radio", { name: "Precise" }))
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
 
     await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1))
     expect(onApply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        behaviorTemplate: {
-          id: "detective",
-          title: "Detective",
-          content: "Observe everything.",
-          category: "roleplay"
-        },
-        generationPresetKey: "precise"
-      }),
+      expect.objectContaining({ generationPresetKey: "precise" }),
       expect.objectContaining({ isCurrent: expect.any(Function), onDestination: expect.any(Function) })
     )
+    // Behavior is edited in Instructions: Apply carries no instruction change.
+    expect(Object.keys(onApply.mock.calls[0][0]).sort()).toEqual(["generationPresetKey", "sceneSettings"])
   })
 
   it("resets scene draft to default actor settings", async () => {
@@ -1165,8 +1145,6 @@ describe("RolePlaySetupDrawer", () => {
     })
 
     await screen.findByText(/1 detail/)
-    fireEvent.click(screen.getByRole("button", { name: "Choose behavior template" }))
-    fireEvent.click(screen.getByRole("button", { name: "Use Detective" }))
     fireEvent.click(screen.getByRole("radio", { name: "Precise" }))
     fireEvent.click(screen.getByRole("button", { name: "Save setup" }))
 
@@ -1182,9 +1160,9 @@ describe("RolePlaySetupDrawer", () => {
           },
           behavior: expect.objectContaining({
             source: "template",
-            templateId: "detective",
-            templateTitle: "Detective",
-            templateCategory: "roleplay",
+            templateId: "character-actor",
+            templateTitle: "Character Actor",
+            templateCategory: null,
             systemPrompt: "Observe everything."
           }),
           generation: expect.objectContaining({
