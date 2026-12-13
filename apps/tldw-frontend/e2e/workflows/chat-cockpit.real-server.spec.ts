@@ -923,13 +923,13 @@ const assertCoreComposerControls = async (
   await expect(page.getByTestId('model-selector').first()).toBeVisible();
   await expect(page.getByTestId('attachment-button')).toBeVisible();
   const tools = page.getByTestId('composer-options-panel');
-  const context = tools.getByRole('region', { name: 'Context setup', exact: true });
-  const prompts = tools.getByRole('region', { name: 'Prompts & people', exact: true });
-  const response = tools.getByRole('region', { name: 'Response & tools', exact: true });
-  for (const group of [context, prompts, response]) await expect(group).toBeVisible();
-  await expect(prompts.getByTestId('character-select')).toBeVisible();
-  await expect(prompts.getByTestId('composer-instructions-button')).toBeVisible();
-  await expect(context.getByTestId('mcp-tools-toggle')).toBeVisible();
+  // Stage 4: two groups by how long a value lasts; the character picker lives in Character & scene.
+  const thisChat = tools.getByRole('group', { name: 'This chat', exact: true });
+  const nextMessage = tools.getByRole('group', { name: 'Next message only', exact: true });
+  for (const group of [thisChat, nextMessage]) await expect(group).toBeVisible();
+  await expect(thisChat.getByTestId('composer-role-play-setup')).toBeVisible();
+  await expect(thisChat.getByTestId('composer-instructions-button')).toBeVisible();
+  await expect(thisChat.getByTestId('mcp-tools-toggle')).toBeVisible();
   await expect(page.getByTestId('composer-bottom-bar').getByTestId('tools-button')).toBeVisible();
 };
 
@@ -1953,41 +1953,39 @@ test.describe('/chat cockpit real-server parity', () => {
     ).toBeVisible();
     await assertRuntimeMcpRailState(runtimeInspector);
     const webSearchControl = await openTrayWebSearchToggle(page);
-    const initialWebSearchState = await webSearchControl.getAttribute('aria-pressed');
+    const initialWebSearchState = await webSearchControl.getAttribute('aria-checked');
     expect(['true', 'false']).toContain(initialWebSearchState);
 
     await webSearchControl.click();
     const toggledWebSearchState = initialWebSearchState === 'true' ? 'false' : 'true';
-    await expect(webSearchControl).toHaveAttribute('aria-pressed', toggledWebSearchState);
+    await expect(webSearchControl).toHaveAttribute('aria-checked', toggledWebSearchState);
     if (toggledWebSearchState !== 'true') {
       await webSearchControl.click();
-      await expect(webSearchControl).toHaveAttribute('aria-pressed', 'true');
+      await expect(webSearchControl).toHaveAttribute('aria-checked', 'true');
     }
     await closeToolsTray(page);
     const sourceInventory = contextRail.getByRole('list', { name: 'Context sources' });
     await expect(sourceInventory).toBeVisible();
     await expect(
       sourceInventory.getByRole('listitem').filter({ hasText: 'Web search' })
-    ).toContainText('On until you turn it off.');
+    ).toContainText('On for this chat.');
 
     await closeSearchContextIfOpen(page);
     await contextRail.getByRole('button', { name: 'Add sources from Search & Context' }).click();
     await expect(page.getByRole('heading', { name: 'Search & Context', exact: true })).toBeVisible();
 
-    // The MCP control lives in the Tools tray, which closeToolsTray shut above.
+    // Model tools lives in the Tools tray, which closeToolsTray shut above.
     await ensureComposerOptionsVisible(page);
     const mcpToggle = page.getByTestId('mcp-tools-toggle');
-    await expect(mcpToggle).toHaveAccessibleName(
-      /MCP tools|MCP tools unavailable|MCP tools are offline|MCP tools: None|Not checked yet/i
-    );
+    await expect(mcpToggle).toHaveAccessibleName(/^Model tools: (Off|Auto|Always)$/);
     if (await mcpToggle.isEnabled()) {
       await mcpToggle.click();
-      await expect(page.getByText(/Tool choice/i)).toBeVisible();
+      await expect(page.getByRole('group', { name: 'Model tools', exact: true })).toBeVisible();
       await page.keyboard.press('Escape');
     }
 
     await ensureComposerOptionsVisible(page);
-    await expect(page.getByRole('region', { name: 'Response & tools', exact: true })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Next message only', exact: true })).toBeVisible();
 
     const modelSelector = page.getByTestId('model-selector').first();
     await modelSelector.focus();
@@ -2035,7 +2033,7 @@ test.describe('/chat cockpit real-server parity', () => {
 
     await runtimeInspector.getByRole('button', { name: 'Open model settings' }).click();
     const modelSettingsDialog = page.getByRole('dialog', {
-      name: 'Current Chat Model Settings',
+      name: 'Advanced model settings',
     });
     await expect(modelSettingsDialog).toBeVisible();
     await expect(modelSettingsDialog.getByText(/API \/ model/i).first()).toBeVisible();
@@ -2084,13 +2082,13 @@ test.describe('/chat cockpit real-server parity', () => {
     await assertNoHorizontalOverflow(page);
 
     const sendWebSearchControl = await openTrayWebSearchToggle(page);
-    if ((await sendWebSearchControl.getAttribute('aria-pressed')) !== 'true') {
+    if ((await sendWebSearchControl.getAttribute('aria-checked')) !== 'true') {
       await sendWebSearchControl.click();
     }
-    await expect(sendWebSearchControl).toHaveAttribute('aria-pressed', 'true');
-    if ((await sendWebSearchControl.getAttribute('aria-pressed')) === 'true') {
+    await expect(sendWebSearchControl).toHaveAttribute('aria-checked', 'true');
+    if ((await sendWebSearchControl.getAttribute('aria-checked')) === 'true') {
       await sendWebSearchControl.click();
-      await expect(sendWebSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(sendWebSearchControl).toHaveAttribute('aria-checked', 'false');
     }
     await closeToolsTray(page);
 
@@ -2244,7 +2242,7 @@ test.describe('/chat cockpit real-server parity', () => {
         .poll(async () => (await modelSettingsOpenDetail).settingsScope || '')
         .toMatch(/^[^:]+:.+/);
       const modelSettingsDialog = page.getByRole('dialog', {
-        name: 'Current Chat Model Settings',
+        name: 'Advanced model settings',
       });
       await expect(modelSettingsDialog).toBeVisible();
       const temperatureInput = await getTemperatureInput(modelSettingsDialog);
@@ -2464,20 +2462,20 @@ test.describe('/chat cockpit real-server parity', () => {
       contextPanel.getByRole('button', { name: 'Add sources from Search & Context' })
     ).toBeVisible();
     const mobileWebSearchControl = await openTrayWebSearchToggle(page);
-    const initialMobileWebSearchState = await mobileWebSearchControl.getAttribute('aria-pressed');
+    const initialMobileWebSearchState = await mobileWebSearchControl.getAttribute('aria-checked');
     await mobileWebSearchControl.click();
     await expect(mobileWebSearchControl).toHaveAttribute(
-      'aria-pressed',
+      'aria-checked',
       initialMobileWebSearchState === 'true' ? 'false' : 'true'
     );
     await mobileWebSearchControl.click();
     await expect(mobileWebSearchControl).toHaveAttribute(
-      'aria-pressed',
+      'aria-checked',
       initialMobileWebSearchState || 'false'
     );
-    if ((await mobileWebSearchControl.getAttribute('aria-pressed')) === 'true') {
+    if ((await mobileWebSearchControl.getAttribute('aria-checked')) === 'true') {
       await mobileWebSearchControl.click();
-      await expect(mobileWebSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(mobileWebSearchControl).toHaveAttribute('aria-checked', 'false');
     }
     await closeToolsTray(page);
     await expectMobileDraftPreserved();
@@ -2537,7 +2535,7 @@ test.describe('/chat cockpit real-server parity', () => {
     });
     await mobileModelSettingsTrigger.click();
     const modelSettingsDialog = page.getByRole('dialog', {
-      name: 'Current Chat Model Settings',
+      name: 'Advanced model settings',
     });
     await expect(modelSettingsDialog).toBeVisible();
     await expect(modelSettingsDialog.getByText(/API \/ model/i).first()).toBeVisible();
@@ -2740,16 +2738,16 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByTestId('playground-collapsed-composition-summary')).toHaveCount(0);
     await expect(page.getByTestId('composer-bottom-bar')).toBeVisible();
 
-    const mobileWebSearchControl = page.getByRole('button', {
+    const mobileWebSearchControl = page.getByRole('switch', {
       name: 'Web search',
       exact: true,
     });
     if (
       (await mobileWebSearchControl.isVisible().catch(() => false)) &&
-      (await mobileWebSearchControl.getAttribute('aria-pressed')) === 'true'
+      (await mobileWebSearchControl.getAttribute('aria-checked')) === 'true'
     ) {
       await mobileWebSearchControl.click();
-      await expect(mobileWebSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(mobileWebSearchControl).toHaveAttribute('aria-checked', 'false');
     }
 
     const browserCatalog = extractModels(await (await catalogResponse).json());
@@ -3298,9 +3296,9 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByTestId('model-selector-option')).toHaveCount(0);
 
     const webSearchControl = await openTrayWebSearchToggle(page);
-    if ((await webSearchControl.getAttribute('aria-pressed')) === 'true') {
+    if ((await webSearchControl.getAttribute('aria-checked')) === 'true') {
       await webSearchControl.click();
-      await expect(webSearchControl).toHaveAttribute('aria-pressed', 'false');
+      await expect(webSearchControl).toHaveAttribute('aria-checked', 'false');
     }
     await closeToolsTray(page);
 

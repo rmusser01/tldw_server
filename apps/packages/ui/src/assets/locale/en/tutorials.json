@@ -45,14 +45,14 @@
       "newChatTitle": "Start Fresh",
       "newChatContent": "Click here to start a new conversation. Your previous chats are saved in the sidebar for easy access.",
       "customizeTitle": "Customize Responses",
-      "customizeContent": "A system prompt guides how the assistant replies. Use chat customization controls to choose one or adjust the response; create reusable prompts in the Prompts workspace.",
+      "customizeContent": "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive response for your next message. Create reusable instructions in the Prompts workspace.",
       "newChatContentV2": "Start a new conversation from the sidebar or with the New chat shortcut listed in keyboard help. Saved conversations can be reopened with Find conversations. A Temporary conversation asks before you discard it."
     },
     "tools": {
       "label": "Tools & Attachments",
       "description": "Discover Search & Context, file uploads, and advanced tools",
-      "toolsButtonTitle": "Tools & Attachments",
-      "toolsButtonContent": "Open Search & Context, upload files, configure MCP tools, and more advanced features here.",
+      "toolsButtonTitle": "More tools",
+      "toolsButtonContent": "More tools holds image generation, OCR for attached images, web search settings, voice settings and the raw chat view.",
       "knowledgeTitle": "Search & Context",
       "knowledgeContent": "Search your documents, notes and media, and add what you find to the chat as context. Great for research and fact-checking.",
       "webSearchTitle": "Web search",
@@ -61,8 +61,8 @@
       "uploadContent": "Upload images or documents to discuss them with the AI. Vision-capable models can analyze images directly.",
       "ingestTitle": "Quick Ingest",
       "ingestContent": "Use Quick Ingest to add web pages, PDFs, or other content to your knowledge base for later reference.",
-      "mcpTitle": "MCP Tools",
-      "mcpContent": "MCP (Model Context Protocol) tools let the AI interact with external services and execute actions on your behalf."
+      "mcpTitle": "Model tools",
+      "mcpContent": "Model tools let the model call tools from your connected MCP servers. Choose Off, Auto or Always."
     },
     "voice": {
       "label": "Voice Chat",

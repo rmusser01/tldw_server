@@ -668,8 +668,8 @@ test.describe("Character Chat Phase 7 real-backend readiness", () => {
       const recoveryDraft = "Continue this character chat after configuring the provider."
       await input.fill(recoveryDraft)
       await new ChatPage(page).openConversationControls()
-      await composer.getByRole("button", { name: "Chat settings", exact: true }).click()
-      const settings = page.getByRole("dialog", { name: "Current Chat Model Settings", exact: true })
+      await composer.getByRole("button", { name: "Advanced model settings", exact: true }).click()
+      const settings = page.getByRole("dialog", { name: "Advanced model settings", exact: true })
       await expect(settings).toBeVisible()
       await settings.getByRole("button", { name: "Close", exact: true }).click()
       await expect(settings).toBeHidden()

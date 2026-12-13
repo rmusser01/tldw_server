@@ -271,6 +271,16 @@ export class ChatPage {
     await expect(tools).toHaveAttribute("aria-expanded", "true")
   }
 
+  /** Character & scene: Tools, then the Character row. Its picker stages a pick until Apply. */
+  async openCharacterScene(): Promise<Locator> {
+    const sheet = this.page.getByRole("dialog", { name: "Character & scene" })
+    if (await sheet.isVisible().catch(() => false)) return sheet
+    await this.openConversationControls()
+    await this.page.getByTestId("composer-role-play-setup").click()
+    await expect(sheet).toBeVisible()
+    return sheet
+  }
+
   async selectCharacter(name: string): Promise<void> {
     const triggerCandidates = [
       this.page.getByTestId("character-select").first(),
@@ -280,7 +290,7 @@ export class ChatPage {
     ]
 
     if (!(await Promise.all(triggerCandidates.map(candidate => candidate.isVisible().catch(() => false)))).some(Boolean)) {
-      await this.openConversationControls()
+      await this.openCharacterScene()
     }
 
     let trigger: Locator | null = null
@@ -413,6 +423,13 @@ export class ChatPage {
         }
       )
       .toBe(true)
+
+    // A pick in Character & scene takes effect on Apply.
+    const sheet = this.page.getByRole("dialog", { name: "Character & scene" })
+    if (await sheet.isVisible().catch(() => false)) {
+      await sheet.getByRole("button", { name: "Apply", exact: true }).click()
+      await expect(sheet).toBeHidden({ timeout: 15_000 })
+    }
   }
 
   /**
