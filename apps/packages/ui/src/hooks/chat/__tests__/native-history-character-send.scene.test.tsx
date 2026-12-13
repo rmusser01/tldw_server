@@ -1,5 +1,7 @@
 import "./native-plasmo-storage-fixture"
 // @vitest-environment jsdom
+import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
+import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { protectedEditRequestSchema } from "@/services/__tests__/history-edit-fixture"
 import { act, renderHook, waitFor } from "@testing-library/react"
@@ -28,6 +30,7 @@ import type { ServicePromptSnapshot } from "@/services/service-prompts"
 
 const io = vi.hoisted(() => ({
   snapshot: vi.fn(),
+  getMessage: vi.fn(),
   create: vi.fn(),
   bareSettings: vi.fn(),
   capture: vi.fn(),
@@ -45,6 +48,7 @@ vi.mock("@/services/actor-settings", async (original) => ({
 vi.mock("@/services/tldw/TldwApiClient", async (original) => ({
   ...(await original<typeof import("@/services/tldw/TldwApiClient")>()),
   tldwClient: {
+    getMessage: io.getMessage,
     createChat: io.create,
     captureHistorySelection: io.capture,
     getChatSettings: io.settings,
@@ -177,7 +181,7 @@ it("refuses a native snapshot for another account before creation", async () => 
 // Real H1/parser/store/scene/journal; capture and provider I/O use declared
 // canonical rows. The transaction fixture is not an IndexedDB/API acceptance test.
 describe("native admitted reasoning progress", () => {
-  const mountAdmitted = async (detached = false) => {
+  const mountAdmitted = async (detached = false, emote?: "snapshot" | "foreign" | "fresh" | "interrupted" | "partial" | "missing-terminal" | "plain") => {
     const { memory } = await import("./local-history-fixture")
     for (const table of Object.values(memory)) if (table?.rows) table.rows.clear()
     sessionStorage.clear()
@@ -235,6 +239,13 @@ describe("native admitted reasoning progress", () => {
           id: row.id,
           revision: row.revision,
           message: canonical.find((source) => source.id === row.id)!.text,
+          ...(emote && emote !== "plain" && row.id === "new-assistant" ? {
+            extra_metadata: {
+              generation_status: emote === "partial" ? "interrupted" : "complete",
+              mood_label: "sad-smile",
+              emote_events: [{ state: "sad-smile", at_char: 0 }]
+            }
+          } : {}),
           images: []
         })),
         storage_context_digest: "storage"
@@ -330,7 +341,9 @@ describe("native admitted reasoning progress", () => {
     })
     io.stream.mockImplementation(async function* (request) {
       const selection = request.tldw_history_selection_v1
-      canonical.push({
+      const repeat = request.metadata?.tldw_regenerate_from_message_id || request.metadata?.tldw_continue_from_message_id
+      const inputId = repeat ? "old-user" : "new-user"
+      if (!repeat) canonical.push({
         id: "new-user",
         revision: "1",
         parent_id: selection.messages.at(-1)?.id ?? null,
@@ -343,26 +356,35 @@ describe("native admitted reasoning progress", () => {
           version: 1,
           owner_key: ownerKey,
           conversation_id: chatId,
-          input_message_id: "new-user",
+          input_message_id: inputId,
           input_message_revision: "1",
           selection_digest: selection.selection_digest,
-          messages: selection.messages,
+          messages: repeat ? [] : selection.messages,
           originating_selection_revision: selection.selection_revision
         }
       }
-      yield { choices: [{ delta: { reasoning_content: "Plan the reply" } }] }
+      if (emote) {
+        yield { choices: [{ delta: { content: "Emo" } }] }
+        yield { choices: [{ delta: { content: "te: sad smile\nHello " } }] }
+      } else {
+        yield { choices: [{ delta: { reasoning_content: "Plan the reply" } }] }
+      }
       entered = true
       await held
       yield { choices: [{ delta: { content: "Answer" } }] }
       canonical.push({
         id: "new-assistant",
         revision: "1",
-        parent_id: "new-user",
+        parent_id: inputId,
         role: "assistant",
         settled: true,
-        text: "<think>Plan the reply</think>Answer"
+        text: emote ? "Hello Answer" : "<think>Plan the reply</think>Answer"
       })
-      yield { tldw_message_id: "new-assistant", tldw_conversation_id: chatId }
+      const receipt = { tldw_message_id: "new-assistant", tldw_conversation_id: chatId }
+      yield receipt
+      if (emote && emote !== "missing-terminal")
+        yield { ...receipt, success: emote !== "partial" }
+      if (emote === "interrupted") throw new Error("transport interrupted")
     })
     const params: Parameters<typeof sendNativeHistoryCharacter>[0] = {
       controller,
@@ -373,7 +395,9 @@ describe("native admitted reasoning progress", () => {
       signal: response.signal,
       temporary: false,
       serverChatId: chatId,
-      characterId: "12",
+      characterId: emote === "plain" ? undefined
+        : emote === "snapshot" ? "snapshot:native-reasoning-chat"
+        : emote === "foreign" ? "snapshot:other" : "12",
       model: "openai:fixture-model",
       settings: { apiProvider: "openai" },
       message: detached ? "Edited question" : "Next question",
@@ -414,6 +438,118 @@ describe("native admitted reasoning progress", () => {
         loadHistoryTurnRecoveries(origin.bookmarkScope!, origin.view!)
     }
   }
+
+  it.each(["regenerate", "continue", "plain"] as const)("handles %s recovery according to the saved actor without replaying a cue", async (action) => {
+    const mounted = await mountAdmitted(false, "fresh")
+    mounted.follow.mockResolvedValueOnce(false)
+    const chat = "native-reasoning-chat"
+    const previous = useStoreMessageOption.getState()
+    useStoreMessageOption.setState({
+      serverChatAssistantKind: action === "plain" ? null : "character",
+      serverChatCharacterId: action === "plain" ? null : "12"
+    })
+    io.getMessage.mockResolvedValueOnce({
+      id: "old-user", conversation_id: chat, version: 1, parent_message_id: null,
+      sender: "user", content: "Original question", has_image: false
+    })
+    const present = vi.fn()
+    const remove = subscribeCharacterVisualHost({
+      ownerKey: chatDraftOwnerKey(requestScope), conversationId: chat, characterId: "12",
+      accepts: () => true, present, clear: vi.fn()
+    })
+    const pending = sendNativeHistoryCharacter({
+      ...mounted.params,
+      message: "Original question",
+      characterId: undefined, // Saved actions do not carry a live card.
+      historyRegenerate: {
+        owner_key: "native-reasoning-owner", conversation_id: chat,
+        input_message_id: "old-user", input_message_revision: "1",
+        message_id: "old-assistant", message_revision: "1",
+        action: action === "continue" ? "continue" : undefined,
+        isCurrent: () => true, isOriginCurrent: () => true
+      }
+    })
+    try {
+      await waitFor(() => expect(mounted.entered()).toBe(true))
+      // Detached actions keep the selected reply visible until the follow succeeds.
+      expect(useStoreMessageOption.getState().messages.at(-1)?.message).toBe("Original answer")
+      mounted.release()
+      await act(async () => { await pending })
+      expect(mounted.follow).toHaveBeenCalledOnce()
+      expect(present).not.toHaveBeenCalled()
+      expect((await mounted.journal())[0]?.turn.result_text).toBe(
+        action === "plain" ? "Emote: sad smile\nHello Answer" : "Hello Answer"
+      )
+    } finally {
+      mounted.release()
+      remove()
+      mounted.selection.unmount()
+      useStoreMessageOption.setState({
+        serverChatAssistantKind: previous.serverChatAssistantKind,
+        serverChatCharacterId: previous.serverChatCharacterId
+      })
+    }
+  })
+
+  it.each(["fresh", "plain", "snapshot", "foreign"] as const)("streams only admitted %s text through the character parser", async (mode) => {
+    const mounted = await mountAdmitted(false, mode)
+    const pending = sendNativeHistoryCharacter(mounted.params)
+    try {
+      await waitFor(() => expect(mounted.entered()).toBe(true))
+      const row = useStoreMessageOption.getState().messages.at(-1)
+      if (mode === "plain" || mode === "foreign") {
+        expect(row?.message).toBe("Emote: sad smile\nHello ")
+        expect(row?.moodLabel).toBeUndefined()
+      } else {
+        expect(row).toMatchObject({
+          message: "Hello ",
+          moodLabel: "sad-smile",
+          metadataExtra: { emote_events: [{ state: "sad-smile", at_char: 0 }] }
+        })
+        expect(io.stream.mock.calls[0][0].character_id).toBe(mounted.params.characterId)
+      }
+    } finally {
+      mounted.release()
+      await act(async () => { await pending })
+      mounted.selection.unmount()
+    }
+  })
+
+  it.each(["fresh", "snapshot", "interrupted", "partial", "missing-terminal"] as const)(
+    "releases a matching Buddy cue only for successful native settlement (%s)", async (mode) => {
+      const mounted = await mountAdmitted(false, mode)
+      const present = vi.fn()
+      const unsubscribe = subscribeCharacterVisualHost({
+        ownerKey: chatDraftOwnerKey(requestScope),
+        conversationId: "native-reasoning-chat",
+        characterId: mode === "snapshot" ? "snapshot:native-reasoning-chat" : "12",
+        accepts: () => true,
+        present,
+        clear: vi.fn()
+      })
+      try {
+        const pending = sendNativeHistoryCharacter(mounted.params)
+        await waitFor(() => expect(mounted.entered()).toBe(true))
+        expect(present).not.toHaveBeenCalled()
+        mounted.release()
+        await act(async () => { await pending })
+        expect(mounted.follow).toHaveBeenCalledOnce()
+        expect(useStoreMessageOption.getState().messages.at(-1)?.moodLabel).toBe("sad-smile")
+        if (mode === "fresh" || mode === "snapshot") {
+          expect(present).toHaveBeenCalledExactlyOnceWith("sad-smile", expect.any(Function))
+          expect(present.mock.calls[0][1]()).toBe(true)
+          mounted.auth.abort()
+          expect(present.mock.calls[0][1]()).toBe(false)
+        } else {
+          expect(present).not.toHaveBeenCalled()
+        }
+      } finally {
+        mounted.release()
+        unsubscribe()
+        mounted.selection.unmount()
+      }
+    }
+  )
 
   it("publishes held Thinking progress after actual admission without claiming a saved assistant", async () => {
     const mounted = await mountAdmitted()

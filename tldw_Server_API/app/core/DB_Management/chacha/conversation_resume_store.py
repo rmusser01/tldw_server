@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, I
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Character_Chat.emote_directives import CharacterEmoteEvent
     from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
         RoleplayResumeHistory,
         RoleplayResumeMessageBuilder,
@@ -747,10 +748,11 @@ class ConversationResumeStore:
         content: str,
         *,
         owner_client_id: str,
+        emote_events: list[CharacterEmoteEvent] | None = None,
         validate_message_count: Callable[[int], object] | None = None,
         conn: Any | None = None,
-    ) -> dict[str, Any]:
-        """CAS one generated reply against all original behavior and history authority."""
+    ) -> tuple[dict[str, Any], bool]:
+        """Commit one fenced reply and return its original receipt and whether it was replayed."""
         from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
             RoleplayResumeConflictError,
             roleplay_resume_fence,
@@ -781,7 +783,7 @@ class ConversationResumeStore:
                 raise NotFoundError("Conversation not found.")
             replay = self._roleplay_completion_receipt(active, conversation_id, body, owner_client_id, content=content)
             if replay is not None:
-                return replay
+                return replay, True
             current = self.prepare_roleplay_resume_generation(
                 conversation_id, body, owner_client_id=owner_client_id, conn=active
             )
@@ -800,6 +802,16 @@ class ConversationResumeStore:
                 },
                 conn=active,
             )
+            # Metadata belongs to the inserted revision. A second history advance would invalidate the receipt.
+            if emote_events:
+                extra = {
+                    "mood_label": emote_events[-1].state,
+                    "emote_events": [event.model_dump() for event in emote_events],
+                }
+                if not self._db.message_store._add_message_metadata_with_conn(
+                    message_id, None, extra, active, advance_history=False
+                ):
+                    raise RoleplayResumeConflictError("persistence_unavailable")
             resulting = self.get_roleplay_resume_state(conversation_id, conn=active, owner_client_id=owner_client_id)
             post_fence = roleplay_resume_fence(resulting)
             expected_post = {
@@ -824,6 +836,7 @@ class ConversationResumeStore:
                     "user_message_id": body["input_message_id"],
                     "assistant_message_id": message_id,
                     "assistant_content": content,
+                    "mood_label": emote_events[-1].state if emote_events else None,
                     "speaker_character_id": context["character_id"],
                     "speaker_character_name": context["card"]["name"],
                     "lorebook_diagnostics": context.get("lorebook_diagnostics"),
@@ -854,7 +867,7 @@ class ConversationResumeStore:
                     },
                 },
             )
-            return receipt
+            return receipt, False
 
     def prepare_roleplay_resume_generation(
         self,

@@ -18,6 +18,7 @@ import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddin
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Skills.context_integration as _context_integration
 import tldw_Server_API.app.core.testing as _testing
+from tldw_Server_API.app.core.Character_Chat.emote_directives import append_character_emote_prompt_instruction
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector import (
     PersonaExemplarSelectorConfig,
     select_character_exemplars,
@@ -591,6 +592,17 @@ async def _build_chat_history_context(
     state.existing_input_selection = state.continuation_runtime.get("tldw_history_server_existing_input_v1")
     if state.request_data.tldw_history_server_existing_input_v1 is not None and state.existing_input_selection is None:
         raise HTTPException(409, detail={"code": "unsupported_history_existing_input"})
+    state.assistant_context = (
+        state.continuation_runtime.get("assistant_context")
+        if isinstance(state.continuation_runtime.get("assistant_context"), dict)
+        else None
+    )
+    # A neutral chat also gets a fallback card. Only an admitted character owns emotes.
+    native_character = (
+        state.native_history_selection is not None
+        and (state.assistant_context or {}).get("assistant_kind") == "character"
+        and state.character_card_for_context is not None
+    )
     if state.history_admission is not None or state.existing_input_selection is not None:
         from tldw_Server_API.app.core.Chat.persistence_service import prepare_native_history_message
         reference = ({key: state.history_admission[key] for key in ("version", "owner_key", "conversation_id",
@@ -600,13 +612,11 @@ async def _build_chat_history_context(
         async def _completion_save_message_with_continuation(db, cid, payload, use_transaction=False):
             if payload.get("role") == "system":
                 return None
-            if continue_prefix is not None and payload.get("role") == "assistant":
-                # Continue saves the original reply plus its continuation as one sibling reply.
-                from tldw_Server_API.app.core.Chat.history_continuation import merge_continued_reply
-                payload = merge_continued_reply(payload, continue_prefix)
             prepared = await prepare_native_history_message(
                 payload, cid, _process_content_for_db_sync,
                 max_assistant_text_length=completion_settings.MAX_TEXT_LENGTH,
+                character_emotes=native_character,
+                continue_prefix=continue_prefix,
             )
             prepared["extra_metadata"].update(assistant_generation_extra(payload))
             prepared["id"] = str(uuid.uuid4())
@@ -636,11 +646,6 @@ async def _build_chat_history_context(
         if state.continuation_runtime.get("assistant_parent_message_id")
         else None
     )
-    state.assistant_context = (
-        state.continuation_runtime.get("assistant_context")
-        if isinstance(state.continuation_runtime.get("assistant_context"), dict)
-        else None
-    )
     try:
         state.output_moderation_chat_type = resolve_moderation_chat_type(
             request_data=state.request_data,
@@ -656,6 +661,10 @@ async def _build_chat_history_context(
         character_card=state.character_card_for_context or {},
         llm_payload_messages=llm_payload_messages,
     )
+    if native_character:
+        state.final_system_message = append_character_emote_prompt_instruction(
+            state.final_system_message or "", state.character_card_for_context,
+        )
 
 
 async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:

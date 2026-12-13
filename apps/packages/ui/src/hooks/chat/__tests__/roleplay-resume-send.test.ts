@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { subscribeCharacterVisualHost } from "@/services/character-visual-state"
+import { chatDraftOwnerKey } from "@/utils/chat-draft-owner"
 import { waitFor } from "@testing-library/react"
 import type { TFunction } from "i18next"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
@@ -179,7 +181,10 @@ const prepare = async (requestScope: ServicePromptRequestScope = scope) => {
   })
   const controller = {
     getCurrent: () => current,
-    fence: () => () => current.view === view,
+    fence: () => {
+      const selected = current.view
+      return () => current.view === selected
+    },
     draftAccount: { requestScope, isCurrent: owner.validate_lease },
     followResult: follow,
     refreshRecovery: vi.fn(),
@@ -297,6 +302,65 @@ beforeEach(() => {
   useStoreMessageOption.getState().startNewChatDraft()
 })
 describe("saved Roleplay user workflow", () => {
+  it.each(["fresh", "snapshot", "wrong-fork", "source-host", "replay", "foreign", "wrong-receipt-actor", "stopped", "wrong-message", "wrong-text", "invalid-offset"] as const)(
+    "only presents a new receipt from the admitted character (%s)", async (mode) => {
+      const mounted = await prepare()
+      const address = mode === "wrong-fork" ? "snapshot:other"
+        : mode === "snapshot" || mode === "source-host" ? "snapshot:roleplay-chat" : "12"
+      io.detail.mockResolvedValue({
+        ...metadata, assistant_kind: "character", assistant_id: mode === "foreign" ? "99" : address,
+        character_id: address === "12" ? 12 : null,
+        assistant_name: "River"
+      })
+      const present = vi.fn()
+      const remove = subscribeCharacterVisualHost({
+        ownerKey: chatDraftOwnerKey(scope),
+        conversationId: metadata.id,
+        characterId: mode === "source-host" ? "12" : address,
+        accepts: (label) => label === "joy",
+        present,
+        clear: vi.fn()
+      })
+      const complete = io.complete.getMockImplementation()!
+      const follow = mounted.follow.getMockImplementation()!
+      io.complete.mockImplementationOnce(async (id, body, options) => {
+        const receipt = await complete(id, body, options)
+        if (mode !== "replay") options.onFreshCompletion?.()
+        if (mode === "wrong-receipt-actor") return { ...receipt, character_id: 99 }
+        if (mode === "stopped") mounted.stop.abort()
+        return receipt
+      })
+      mounted.follow.mockImplementationOnce(async (origin, id) => {
+        const ok = await follow(origin, id)
+        const installed = mounted.controller.getCurrent()
+        const input = io.complete.mock.calls[0][1].tldw_roleplay_resume_v1.input_message_id
+        const storedId = mode === "wrong-message" ? "not-this-reply" : id
+        installed.capture = {
+          ...installed.capture,
+          status: "captured",
+          view: installed.view!,
+          rows: [{ id: storedId, revision: "1", role: "assistant", parent_id: input, settled: true }],
+          selected_content: [{
+            id: storedId, revision: "1", images: [],
+            message: mode === "wrong-text" ? "Changed" : "Original-roleplay reply",
+            extra_metadata: { mood_label: "unknown", emote_events: [
+              { state: "joy", at_char: 0 }, { state: "unknown", at_char: mode === "invalid-offset" ? 500 : 3 }
+            ] }
+          }]
+        } as typeof installed.capture
+        return ok
+      })
+      try {
+        await sendSavedRoleplay(mounted.params)
+        if (mode === "fresh" || mode === "snapshot")
+          expect(present).toHaveBeenCalledExactlyOnceWith("joy", expect.any(Function))
+        else expect(present).not.toHaveBeenCalled()
+      } finally {
+        remove()
+      }
+    }
+  )
+
   it("accepts the real single-user credential scope for a linked saved character", async () => {
     io.config.mockResolvedValue({
       ...scope.config,

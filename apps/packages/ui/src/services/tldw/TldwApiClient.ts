@@ -961,6 +961,7 @@ export interface ResearchRunResponse {
 }
 
 export interface ChatCompletionRequest {
+  character_id?: string
   tldw_history_selection_v1?: import("@/types/history-selection").HistorySelectionV1
   tldw_history_branch?: boolean
   tldw_history_edit_v1?: import("@/types/history-selection").HistoryEditTargetV1
@@ -3540,7 +3541,7 @@ export class TldwApiClientBase {
   async completeCharacterChatTurn(
     chat_id: string | number,
     payload: Record<string, unknown>,
-    options?: ScopedRequestOptions & {onDispatch?: () => void}
+    options?: ScopedRequestOptions & { onDispatch?: () => void; onFreshCompletion?: () => void }
   ): Promise<Record<string, unknown>> {
     return chatRagMethods.completeCharacterChatTurn.call(
       this as unknown as TldwApiClientCore,
