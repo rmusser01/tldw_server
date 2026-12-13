@@ -2011,7 +2011,9 @@ async def resume_batch_endpoint(
             checkpoint, principal, single_user=access.single_user,
         )
         if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
-            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            # An unscoped credential is admitted only for the trusted single-user identity.
+            notes_owner = credential_scope[0] if credential_scope[0] is not None else access.user_id
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(notes_owner))
             if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
                 raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 

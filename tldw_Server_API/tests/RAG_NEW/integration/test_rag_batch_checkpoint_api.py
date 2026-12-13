@@ -217,6 +217,15 @@ def test_rag_batch_ownerless_checkpoint_persists_no_credential_scope(
     checkpoint = manager.load_by_id(response.json()["checkpoint_id"])
     assert checkpoint.metadata == {}
 
+    # A system credential still searches the fixed user's Notes.
+    def after_deletion(owner_id: str) -> str | None:
+        return "after-delete" if owner_id == "1" else None
+
+    monkeypatch.setattr(rag_ep, "_notes_deletion_epoch", after_deletion)
+    stale = client_with_overrides.post(f"/api/v1/rag/batch/resume/{checkpoint.checkpoint_id}")
+    assert stale.status_code == 409, stale.text
+    assert "permanent deletion" in stale.json()["detail"]
+
 
 @pytest.mark.parametrize(
     ("team_ids", "org_ids"),
