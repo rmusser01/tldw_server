@@ -1,4 +1,4 @@
-# ADR-158 Ingestion source schedule occurrence recovery
+# ADR-306 Ingestion source schedule occurrence recovery
 
 **Status** Proposed
 
