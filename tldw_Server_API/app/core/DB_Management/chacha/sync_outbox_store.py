@@ -107,6 +107,12 @@ _RECORD_ATTEMPT = (
 )
 _RECORD_RETRYABLE = _RECORD_ATTEMPT + " WHERE owner_id = ? AND seq = ?"
 _RECORD_FAILED = _RECORD_ATTEMPT + ", state = 'failed' WHERE owner_id = ? AND seq = ?"
+_LIST_PENDING_MESSAGE_CREATES = """
+    SELECT seq FROM sync_outbox
+    WHERE owner_id = ? AND object_domain = 'chat.message' AND conversation_id = ?
+      AND kind = 'create' AND state = 'pending'
+    ORDER BY seq
+"""
 
 
 class SyncOutboxRow(TypedDict):
@@ -333,6 +339,33 @@ class SyncOutboxStore:
         with _driver_errors("delete"), self._ctx.transaction() as conn:
             conn.execute(query, (owner_id, *seqs))
         return dict(Counter(str(row["last_error_code"]) for row in expired))
+
+    def fail_pending_messages(self, owner_id: str, conversation_id: str, *, error_code: str) -> list[int]:
+        """Mark the owner's pending message creates of one chat ``failed``; return their sequences.
+
+        For a chat whose own create failed: no device could apply its messages
+        without it. Each counts an attempt with ``error_code``, as
+        ``record_attempt`` does. Message tombstones are left pending: an
+        id-only tombstone is how a device that holds a copy outside Sync
+        learns of the delete.
+        """
+        _require_text("owner_id", owner_id)
+        _require_text("conversation_id", conversation_id)
+        _require_text("error_code", error_code)
+        now = self._ctx.utc_now_iso()
+        with _driver_errors("failed mark"), self._ctx.transaction() as conn:
+            seqs = [
+                int(row["seq"])
+                for row in conn.execute(_LIST_PENDING_MESSAGE_CREATES, (owner_id, conversation_id)).fetchall()
+            ]
+            for chunk in self._ctx.chunk_list(seqs, _DELETE_CHUNK):
+                marks = ", ".join("?" for _ in chunk)
+                conn.execute(
+                    f"{_RECORD_ATTEMPT}, state = 'failed' "  # nosec B608 - placeholders only
+                    f"WHERE owner_id = ? AND state = 'pending' AND seq IN ({marks})",
+                    (error_code, now, error_code, owner_id, *chunk),
+                )
+        return seqs
 
     def record_attempt(
         self, owner_id: str, seq: int, *, error_code: str | None, failed: bool, kind: str | None = None

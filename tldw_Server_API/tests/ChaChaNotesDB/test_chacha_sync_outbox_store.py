@@ -342,6 +342,33 @@ def test_failed_rows_last_attempted_before_a_cutoff_are_deleted_and_counted(
         db.sync_outbox.delete_failed_before(OWNER, datetime(2026, 6, 1))
 
 
+def test_a_chats_pending_message_creates_are_failed_with_it_and_nothing_else(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """For a chat whose own create failed; its message tombstones, other chats and other owners are untouched."""
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-a")
+    _enqueue(db, domain="chat.message", object_id="a-1", conversation_id="chat-a")
+    _enqueue(db, domain="chat.message", object_id="a-2", conversation_id="chat-a", tombstone_payload={"id": "a-2"})
+    _enqueue(db, domain="chat.message", object_id="a-3", conversation_id="chat-a")
+    _enqueue(db, domain="chat.message", object_id="a-4", conversation_id="chat-a")
+    db.sync_outbox.record_attempt(OWNER, _row(db, "a-4")["seq"], error_code="chat_payload_invalid", failed=True)
+    _enqueue(db, domain="chat.message", object_id="b-1", conversation_id="chat-b")
+    _enqueue(db, owner_id=OTHER, domain="chat.message", object_id="x-1", conversation_id="chat-a")
+
+    failed = db.sync_outbox.fail_pending_messages(OWNER, "chat-a", error_code="sync_parent_not_published")
+
+    assert failed == [_row(db, "a-1")["seq"], _row(db, "a-3")["seq"]]
+    for object_id in ("a-1", "a-3"):
+        row = _row(db, object_id)
+        assert (row["state"], row["attempts"], row["last_error_code"]) == ("failed", 1, "sync_parent_not_published")
+        assert row["last_attempt_at"]
+    assert (_row(db, "a-4")["state"], _row(db, "a-4")["last_error_code"]) == ("failed", "chat_payload_invalid")
+    assert _ids(db) == ["chat-a", "a-2", "b-1"]
+    assert _ids(db, OTHER) == ["x-1"]
+    assert db.sync_outbox.fail_pending_messages(OWNER, "chat-a", error_code="sync_parent_not_published") == []
+
+
 def test_owners_are_isolated(db_factory: Callable[..., CharactersRAGDB]) -> None:
     db = db_factory(OWNER)
     other = db_factory(OTHER)

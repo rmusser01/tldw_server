@@ -32,23 +32,39 @@ How each row ends:
   enrolling it), and its outbox row goes.
 * **failed**: it can never be published as it stands (an adapter that
   refuses it, or none that supports it; a note create; an unreadable
-  payload). It is logged once, never retried, and kept for diagnosis for
-  ``SYNC_OUTBOX_FAILED_RETENTION`` (30 days); a later drain then deletes it
-  with a warning. Later rows go on.
+  payload; an error of its own, not of the databases or the network, ten
+  drains in a row on a row queued an hour). A chat create that fails takes
+  its pending message creates with it, and a message create whose chat Sync
+  does not hold is refused (``PARENT_NOT_PUBLISHED_CODE``): no message goes
+  ahead of its chat. It is logged once, never retried, and kept for diagnosis
+  for ``SYNC_OUTBOX_FAILED_RETENTION`` (30 days); a later drain then deletes
+  it with a warning. Later rows go on.
 * **pending**: Sync cannot take it now (an unresolved conflict blocks the
-  dataset, the fence is busy, Sync is unavailable). Its attempt is counted and
-  the owner's pass stops there, so a message never goes ahead of its chat.
+  dataset, the fence is busy, Sync or ChaChaNotes did not answer, its history
+  has not applied yet). Its attempt is counted and the owner's pass stops
+  there, so a message never goes ahead of its chat. A database or network
+  error never fails a row, wherever it happened (``SYNC_OUTBOX_TRANSIENT_ERROR``).
   A save never waits on any of this (decision 20, Q8).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+import sqlite3
+import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    AuthorizationDeniedError,
+    ConstraintViolationError,
+    NotSupportedError,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError
 
 from .chat_payloads import (
     conversation_sync_payload,
@@ -59,6 +75,7 @@ from .chat_payloads import (
 from .errors import SyncMaterializationBusyError, SyncMaterializationPredecessorError
 from .server_origin import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
+    PARENT_NOT_PUBLISHED_CODE,
     AppliedServerOriginObject,
     SyncUnpublishedObjectError,
     UnpublishedObjectResult,
@@ -88,6 +105,28 @@ SYNC_OUTBOX_FAILED_RETENTION = timedelta(days=30)
 # least SYNC_OUTBOX_FAIL_MIN_AGE, is marked failed so the rows after it go on (see _record_retry).
 SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS = 10
 SYNC_OUTBOX_FAIL_MIN_AGE = timedelta(hours=1)
+# The code an attempt records when the databases or the network failed, not the row: it never fails the row.
+SYNC_OUTBOX_TRANSIENT_ERROR = "sync_outbox_transient_error"
+# Errors from the databases or the network, which say nothing about the row being published...
+_INFRASTRUCTURE_ERRORS: tuple[type[BaseException], ...] = (
+    sqlite3.Error,
+    BackendDatabaseError,
+    CharactersRAGDBError,
+    OSError,  # ConnectionError and TimeoutError included
+)
+# ...unless the chain also holds one of these, which fail the same way every time: the row's own.
+_DETERMINISTIC_ERRORS: tuple[type[BaseException], ...] = (
+    sqlite3.IntegrityError,
+    ConstraintViolationError,
+    AuthorizationDeniedError,
+    NotSupportedError,
+    ConflictError,
+)
+# PostgreSQL SQLSTATE classes of the same two kinds: connection, transaction rollback (serialization, deadlock),
+# resources, object state (lock not available), operator intervention (statement timeout) and system errors;
+# integrity, and syntax or access.
+_INFRASTRUCTURE_SQLSTATE_CLASSES = frozenset({"08", "40", "53", "55", "57", "58"})
+_DETERMINISTIC_SQLSTATE_CLASSES = frozenset({"23", "42"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,7 +205,9 @@ def drain_sync_outbox(
 
     refused, publishable = _split_unpublishable(sync_service, dataset, rows)
     dropped = _drop_refused_by_dataset(db, owner_id, [entry for entry in refused if entry[1] in _DATASET_REFUSALS])
-    failed = _mark_failed(db, owner_id, [entry for entry in refused if entry[1] not in _DATASET_REFUSALS])
+    failed_seqs = _fail(db, owner_id, [entry for entry in refused if entry[1] not in _DATASET_REFUSALS])
+    failed = len(failed_seqs)
+    publishable = [row for row in publishable if row["seq"] not in failed_seqs]
     if not publishable:
         return SyncOutboxDrainResult(dropped=dropped, failed=failed)
     reader = _StoredRowReader(db, owner_id, publishable)
@@ -251,8 +292,8 @@ def _settle(
             [(row["domain"], row["object_id"]) for row in held],
         )
     _delete_settled(db, owner_id, settled)
-    failed += _mark_failed(db, owner_id, refused)
-    pending = len(rows) - len(results)
+    failed_seqs = _fail(db, owner_id, refused)
+    unlooked = {row["seq"] for row in rows[len(results) :]}
     if results and results[-1].outcome == "blocked":
         blocked_row = rows[len(results) - 1]
         code = results[-1].error_code or "sync_dataset_blocked"
@@ -260,9 +301,11 @@ def _settle(
         # the row's own (an adapter that asks to retry, history that has not applied yet).
         own = code != SyncMaterializationPredecessorError.error_code
         if _record_retry(db, owner_id, blocked_row, code, own_failure=own):
-            failed += 1
+            failed_seqs |= {blocked_row["seq"], *_fail_chat_messages(db, owner_id, [blocked_row])}
         else:
-            pending += 1
+            unlooked.add(blocked_row["seq"])
+    failed += len(failed_seqs)
+    pending = len(unlooked - failed_seqs)
     return SyncOutboxDrainResult(published=published, dropped=dropped, failed=failed, pending=pending)
 
 
@@ -323,8 +366,50 @@ def _expire_failed(db: CharactersRAGDB, owner_id: str) -> None:
         )
 
 
-def _mark_failed(db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[SyncOutboxRow, str]]) -> int:
-    marked = 0
+def _fail(db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[SyncOutboxRow, str]]) -> set[int]:
+    """Mark refused rows failed, a chat create's pending messages with it; return every sequence marked."""
+    marked = _mark_failed(db, owner_id, refused)
+    return {row["seq"] for row in marked} | _fail_chat_messages(db, owner_id, marked)
+
+
+def _fail_chat_messages(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> set[int]:
+    """A chat create that failed takes its pending message creates with it; return their sequences.
+
+    No device could apply a message without its chat. Failing them now keeps
+    them with the chat for diagnosis, and retention deletes them together.
+    A message saved into the chat later is refused the same way under the
+    fence (``PARENT_NOT_PUBLISHED_CODE``).
+    """
+    failed: set[int] = set()
+    for row in rows:
+        if row["domain"] != "chat.conversation" or row["kind"] != "create":
+            continue
+        try:
+            seqs = db.sync_outbox.fail_pending_messages(owner_id, row["object_id"], error_code=PARENT_NOT_PUBLISHED_CODE)
+        except Exception as exc:  # noqa: BLE001 - the next pass refuses them under the fence instead
+            logger.warning(
+                "Sync outbox: owner {} chat {}'s pending messages could not be marked failed with it ({}).",
+                owner_id,
+                row["object_id"],
+                type(exc).__name__,
+            )
+            continue
+        if seqs:
+            logger.warning(
+                "Sync outbox: owner {} chat {} cannot be published, so its {} pending messages are failed with it.",
+                owner_id,
+                row["object_id"],
+                len(seqs),
+            )
+        failed.update(seqs)
+    return failed
+
+
+def _mark_failed(
+    db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[SyncOutboxRow, str]]
+) -> list[SyncOutboxRow]:
+    """Mark refused rows failed; return the rows marked."""
+    marked: list[SyncOutboxRow] = []
     for row, code in refused:
         logger.warning(
             "Sync outbox: owner {} row {} ({} {}) cannot be published ({}); it is kept as failed and not retried.",
@@ -341,15 +426,16 @@ def _mark_failed(db: CharactersRAGDB, owner_id: str, refused: Sequence[tuple[Syn
                 "Sync outbox: owner {} row {} could not be marked failed ({}).", owner_id, row["seq"], type(exc).__name__
             )
             continue
-        marked += 1
+        marked.append(row)
     return marked
 
 
 def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_code: str, *, own_failure: bool) -> bool:
     """Count an attempt on a row Sync could not take now; return whether the row was marked failed instead.
 
-    ``own_failure`` says the error is the row's own: publishing it raised, its
-    adapter asked to retry, or its history has not applied. Such an error can
+    ``own_failure`` says the error is the row's own: publishing it raised (not
+    from the databases or the network), its adapter asked to retry, or its
+    history has not applied. Such an error can
     be deterministic, and the pass stops at the row every time, so it would
     hold up the owner's queue for good. After
     ``SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS`` attempts in a row with the same error,
@@ -410,17 +496,75 @@ def _leave_pending(
     """Sync failed before it committed anything: the rows wait, and one of them counts an attempt.
 
     When publishing one object raised (``SyncUnpublishedObjectError``) the
-    attempt is that row's own, and repeated failures may mark it failed (see
-    :func:`_record_retry`). Otherwise the first row counts it and is never
-    failed for it.
+    attempt is that row's, otherwise the first row's. Only an error of the
+    row's own may fail it after repeated attempts (see :func:`_record_retry`),
+    and a chat create failed so takes its pending messages with it. An error
+    from the databases or the network (:func:`_is_infrastructure_failure`) is
+    recorded as ``SYNC_OUTBOX_TRANSIENT_ERROR`` and never fails a row, wherever
+    it happened.
     """
-    error_code = str(getattr(exc, "error_code", None) or type(exc).__name__)
+    infrastructure = _is_infrastructure_failure(exc)
+    error_code = (
+        SYNC_OUTBOX_TRANSIENT_ERROR if infrastructure else str(getattr(exc, "error_code", None) or type(exc).__name__)
+    )
     index = exc.index if isinstance(exc, SyncUnpublishedObjectError) and 0 <= exc.index < len(rows) else None
     # A busy fence is ordinary contention; anything else (an outage, an unreadable row) is worth a warning.
     log = logger.info if isinstance(exc, SyncMaterializationBusyError) else logger.warning
-    log("Sync outbox: owner {} rows stay pending; Sync could not take them now ({}).", owner_id, error_code)
-    failed = _record_retry(db, owner_id, rows[index or 0], error_code, own_failure=index is not None)
-    return SyncOutboxDrainResult(failed=int(failed), pending=len(rows) - int(failed))
+    log(
+        "Sync outbox: owner {} rows stay pending; Sync could not take them now ({}, {}).",
+        owner_id,
+        error_code,
+        type(exc.__cause__ or exc).__name__,
+    )
+    row = rows[index or 0]
+    if not _record_retry(db, owner_id, row, error_code, own_failure=index is not None and not infrastructure):
+        return SyncOutboxDrainResult(pending=len(rows))
+    failed = {row["seq"], *_fail_chat_messages(db, owner_id, [row])}
+    listed = {listed_row["seq"] for listed_row in rows}
+    return SyncOutboxDrainResult(failed=len(failed), pending=len(listed - failed))
+
+
+def _is_infrastructure_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` came from the databases or the network rather than from the row being published.
+
+    Its chain (each cause, and the context unless suppressed) holds a driver,
+    backend, ChaChaNotes, OS, connection or timeout error, psycopg's
+    ``OperationalError``, or an error whose SQLSTATE says connection, lock,
+    resources, timeout or operator. Such an error clears by itself, or never
+    does for any row: failing the row it met would only lose the row. An
+    integrity, permission or syntax error in the chain is the row's own.
+    """
+    infrastructure = False
+    for error in _error_chain(exc):
+        sqlstate_class = str(getattr(error, "sqlstate", None) or getattr(error, "pgcode", None) or "")[:2]
+        if isinstance(error, _DETERMINISTIC_ERRORS) or sqlstate_class in _DETERMINISTIC_SQLSTATE_CLASSES:
+            return False
+        if (
+            isinstance(error, (*_INFRASTRUCTURE_ERRORS, *_driver_operational_errors()))
+            or sqlstate_class in _INFRASTRUCTURE_SQLSTATE_CLASSES
+        ):
+            infrastructure = True
+    return infrastructure
+
+
+def _error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and the errors behind it, as a traceback chains them."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+
+
+def _driver_operational_errors() -> tuple[type[BaseException], ...]:
+    """psycopg's ``OperationalError`` classes, of the drivers loaded; none can be raised by a driver not loaded."""
+    found: list[type[BaseException]] = []
+    for name in ("psycopg", "psycopg2"):
+        error = getattr(sys.modules.get(name), "OperationalError", None)
+        if isinstance(error, type) and issubclass(error, BaseException):
+            found.append(error)
+    return tuple(found)
 
 
 def _drop_without_profile(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> SyncOutboxDrainResult:
@@ -534,6 +678,7 @@ __all__ = [
     "SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS",
     "SYNC_OUTBOX_FAIL_MIN_AGE",
     "SYNC_OUTBOX_SOURCE",
+    "SYNC_OUTBOX_TRANSIENT_ERROR",
     "SyncOutboxDrainResult",
     "drain_sync_outbox",
 ]

@@ -22,6 +22,7 @@ a create between 2 and 3 survives and is published next.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -34,6 +35,7 @@ import pytest
 
 from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _conversation_sync_payload
 from tldw_Server_API.app.api.v1.endpoints.character_messages import _applied_message_object
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import AdapterDeferred, AdapterRejected
@@ -42,21 +44,25 @@ from tldw_Server_API.app.core.Sync.v2.chat_payloads import (
     message_sync_payload,
     message_tombstone_payload,
 )
-from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError
+from tldw_Server_API.app.core.Sync.v2 import outbox as outbox_module
+from tldw_Server_API.app.core.Sync.v2.errors import SyncMaterializationBusyError, SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.models import SyncEnvelope, SyncEnvelopeCreate
 from tldw_Server_API.app.core.Sync.v2.outbox import (
     SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS,
     SYNC_OUTBOX_FAIL_MIN_AGE,
     SYNC_OUTBOX_FAILED_RETENTION,
+    SYNC_OUTBOX_TRANSIENT_ERROR,
     SyncOutboxDrainResult,
     drain_sync_outbox,
 )
 from tldw_Server_API.app.core.Sync.v2.server_origin import (
+    PARENT_NOT_PUBLISHED_CODE,
     SERVER_ORIGIN_DEVICE_ID,
     AppliedServerOriginObject,
     delete_unenrolled_server_origin_objects,
 )
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service
+from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
 from tldw_Server_API.tests.Sync.test_sync_v2_native_history_capture import (
     USER,
     _block_dataset,
@@ -762,12 +768,13 @@ def test_a_stored_row_that_cannot_be_read_publishes_nothing_of_the_pass(
     monkeypatch.setattr(chacha_db.message_store, "get_message_by_id", unreadable_answer)
     assert _drain(chacha_db, sync_service) == _result(pending=4)
     assert _log(sync_service) == []
-    # The attempt is counted on the row that raised, not on the first row of the pass.
+    # The attempt is counted on the row that raised, not on the first row of the pass; a database that did not
+    # answer is no fault of the row, so it is recorded as such.
     assert [(row["object_id"], row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
         (CHAT, 0, None),
         (SYSTEM, 0, None),
         (QUESTION, 0, None),
-        (ANSWER, 1, "CharactersRAGDBError"),
+        (ANSWER, 1, SYNC_OUTBOX_TRANSIENT_ERROR),
     ]
 
     monkeypatch.setattr(chacha_db.message_store, "get_message_by_id", read)
@@ -792,20 +799,28 @@ def _set_attempts(db: CharactersRAGDB, object_id: str, attempts: int, error_code
         )
 
 
+def _unpublishable(monkeypatch: pytest.MonkeyPatch, object_id: str) -> None:
+    """Make one stored row raise, every time, when Sync builds what it publishes: an error of the row's own."""
+
+    def payload_of(builder: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        def build(row: dict[str, Any], *args: Any) -> dict[str, Any]:
+            if row["id"] == object_id:
+                raise ValueError("the stored row has no payload Sync can publish")
+            return builder(row, *args)
+
+        return build
+
+    monkeypatch.setattr(outbox_module, "conversation_sync_payload", payload_of(outbox_module.conversation_sync_payload))
+    monkeypatch.setattr(outbox_module, "message_sync_payload", payload_of(outbox_module.message_sync_payload))
+
+
 def test_a_row_that_fails_the_same_way_pass_after_pass_is_failed_so_the_rows_after_it_go_on(
     monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
 ) -> None:
     """A deterministic error used to hold the owner's whole queue for good."""
     _save_turn(chacha_db)
     _age_outbox(chacha_db)
-    read = chacha_db.message_store.get_message_by_id
-
-    def unreadable_question(message_id: str, *args: Any, **kwargs: Any):
-        if message_id == QUESTION:
-            raise CharactersRAGDBError("ChaChaNotes read failed")
-        return read(message_id, *args, **kwargs)
-
-    monkeypatch.setattr(chacha_db.message_store, "get_message_by_id", unreadable_question)
+    _unpublishable(monkeypatch, QUESTION)
     for attempt in range(1, SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS):
         assert _drain(chacha_db, sync_service) == _result(pending=4)
         [question] = [row for row in _outbox(chacha_db) if row["object_id"] == QUESTION]
@@ -816,7 +831,7 @@ def test_a_row_that_fails_the_same_way_pass_after_pass_is_failed_so_the_rows_aft
     assert (question["state"], question["attempts"], question["last_error_code"]) == (
         "failed",
         SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS,
-        "CharactersRAGDBError",
+        "ValueError",
     )
 
     assert _drain(chacha_db, sync_service) == _result(published=3)
@@ -828,15 +843,8 @@ def test_a_row_queued_less_than_the_minimum_age_is_not_failed_however_often_it_f
 ) -> None:
     """A row saved a minute ago may meet a passing error many times when devices pull often."""
     _save_turn(chacha_db)
-    _set_attempts(chacha_db, QUESTION, SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS * 5, "CharactersRAGDBError")
-    read = chacha_db.message_store.get_message_by_id
-
-    def unreadable_question(message_id: str, *args: Any, **kwargs: Any):
-        if message_id == QUESTION:
-            raise CharactersRAGDBError("ChaChaNotes read failed")
-        return read(message_id, *args, **kwargs)
-
-    monkeypatch.setattr(chacha_db.message_store, "get_message_by_id", unreadable_question)
+    _set_attempts(chacha_db, QUESTION, SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS * 5, "ValueError")
+    _unpublishable(monkeypatch, QUESTION)
 
     assert _drain(chacha_db, sync_service) == _result(pending=4)
     assert {row["state"] for row in _outbox(chacha_db)} == {"pending"}
@@ -883,6 +891,152 @@ def test_a_failure_that_is_not_the_rows_own_never_fails_it(
         SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS * 5 + 1,
         code,
     )
+
+
+class _StatementTimeout(Exception):
+    """Stands in for psycopg's ``QueryCanceled``: a PostgreSQL statement timeout, SQLSTATE 57014."""
+
+    sqlstate = "57014"
+
+
+def _sync_read_failing(cause: BaseException) -> Callable[[], BaseException]:
+    def error() -> BaseException:
+        try:
+            raise cause
+        except BaseException as exc:
+            failure = SyncStoreError("Sync read failed")
+            failure.__cause__ = exc
+            return failure
+
+    return error
+
+
+_INFRASTRUCTURE_FAILURES: dict[str, Callable[[], BaseException]] = {
+    "statement_timeout": _sync_read_failing(_StatementTimeout("canceling statement due to statement timeout")),
+    "dropped_connection": _sync_read_failing(ConnectionResetError("server closed the connection unexpectedly")),
+    "backend_error": _sync_read_failing(BackendDatabaseError("PostgreSQL query execution failed")),
+    "sqlite_error": _sync_read_failing(sqlite3.OperationalError("disk I/O error")),
+    "timeout": lambda: TimeoutError("timed out"),
+}
+
+
+@pytest.mark.parametrize("failure", [*_INFRASTRUCTURE_FAILURES, "chachanotes_read"])
+def test_a_database_or_network_failure_inside_the_fence_never_fails_the_row(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service, failure: str
+) -> None:
+    """It happened while publishing the chat, but it says nothing about the chat: the row waits as for an outage.
+
+    It used to count as the chat's own error. After ten such drains on a row
+    queued an hour, the chat was failed, never retried and deleted 30 days
+    later, while its messages were published without it.
+    """
+    _save_turn(chacha_db)
+    _age_outbox(chacha_db)
+    outage = {"on": True}
+    if failure == "chachanotes_read":
+        read = chacha_db.conversation_store.get_conversation_by_id
+
+        def unreadable(conversation_id: str, *args: Any, **kwargs: Any):
+            if outage["on"] and conversation_id == CHAT:
+                raise CharactersRAGDBError("Query execution failed: database is locked")
+            return read(conversation_id, *args, **kwargs)
+
+        monkeypatch.setattr(chacha_db.conversation_store, "get_conversation_by_id", unreadable)
+    else:
+        real = SyncV2Store.get_object_state
+
+        def flaky(self: SyncV2Store, dataset_id: str, domain: str, object_id: str, *args: Any, **kwargs: Any):
+            if outage["on"] and object_id == CHAT:
+                raise _INFRASTRUCTURE_FAILURES[failure]()
+            return real(self, dataset_id, domain, object_id, *args, **kwargs)
+
+        monkeypatch.setattr(SyncV2Store, "get_object_state", flaky)
+
+    for _ in range(SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS * 2):
+        assert _drain(chacha_db, sync_service) == _result(pending=4)
+    [chat] = [row for row in _outbox(chacha_db) if row["object_id"] == CHAT]
+    assert (chat["state"], chat["attempts"], chat["last_error_code"]) == (
+        "pending",
+        SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS * 2,
+        SYNC_OUTBOX_TRANSIENT_ERROR,
+    )
+
+    outage["on"] = False
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+    assert _log(sync_service) == _published_turn()
+
+
+OTHER_CHAT = "outbox-other-chat"
+OTHER_MESSAGE = "outbox-other-message"
+
+
+def _refuse_chat(monkeypatch: pytest.MonkeyPatch, service: SyncV2Service, chat_id: str = CHAT) -> None:
+    evaluate = service._evaluate_envelope
+
+    def refuse(dataset, envelope: SyncEnvelopeCreate, **kwargs: Any):
+        if envelope.object_id == chat_id:
+            return AdapterRejected(
+                client_envelope_id=envelope.client_envelope_id, error_code="chat_payload_invalid", message="no"
+            )
+        return evaluate(dataset, envelope, **kwargs)
+
+    monkeypatch.setattr(service, "_evaluate_envelope", refuse)
+
+
+def test_a_chat_the_adapter_refuses_takes_its_messages_with_it(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """A message never goes ahead of its chat: no device could apply it without the chat.
+
+    The messages used to be published in the same pass as the refusal.
+    Another chat goes on, and a message saved into the refused chat later is
+    failed the same way.
+    """
+    _save_turn(chacha_db)
+    _save_chat(chacha_db, OTHER_CHAT)
+    _save_message(chacha_db, OTHER_MESSAGE, chat_id=OTHER_CHAT)
+    _refuse_chat(monkeypatch, sync_service)
+
+    assert _drain(chacha_db, sync_service) == _result(published=2, failed=4)
+
+    assert [entry[2] for entry in _log(sync_service)] == [OTHER_CHAT, OTHER_MESSAGE]
+    assert [(row["object_id"], row["state"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        (CHAT, "failed", "chat_payload_invalid"),
+        (SYSTEM, "failed", PARENT_NOT_PUBLISHED_CODE),
+        (QUESTION, "failed", PARENT_NOT_PUBLISHED_CODE),
+        (ANSWER, "failed", PARENT_NOT_PUBLISHED_CODE),
+    ]
+
+    _save_message(chacha_db, "outbox-later", sender="user", parent=ANSWER)
+    assert _drain(chacha_db, sync_service) == _result(failed=1)
+    assert [entry[2] for entry in _log(sync_service)] == [OTHER_CHAT, OTHER_MESSAGE]
+    assert _outbox(chacha_db)[-1]["last_error_code"] == PARENT_NOT_PUBLISHED_CODE
+
+
+def test_a_chat_failed_after_failing_the_same_way_takes_its_pending_messages_with_it(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The chat's messages are failed with it, those past this pass's limit too, so retention removes them together."""
+    _save_turn(chacha_db)
+    _save_chat(chacha_db, OTHER_CHAT)
+    _save_message(chacha_db, OTHER_MESSAGE, chat_id=OTHER_CHAT)
+    _age_outbox(chacha_db)
+    _set_attempts(chacha_db, CHAT, SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS - 1, "ValueError")
+    _unpublishable(monkeypatch, CHAT)
+
+    assert _drain(chacha_db, sync_service, limit=2) == _result(failed=4)
+
+    assert _log(sync_service) == []
+    assert [(row["object_id"], row["state"], row["last_error_code"]) for row in _outbox(chacha_db)] == [
+        (CHAT, "failed", "ValueError"),
+        (SYSTEM, "failed", PARENT_NOT_PUBLISHED_CODE),
+        (QUESTION, "failed", PARENT_NOT_PUBLISHED_CODE),
+        (ANSWER, "failed", PARENT_NOT_PUBLISHED_CODE),
+        (OTHER_CHAT, "pending", None),
+        (OTHER_MESSAGE, "pending", None),
+    ]
+    assert _drain(chacha_db, sync_service) == _result(published=2)
+    assert [entry[2] for entry in _log(sync_service)] == [OTHER_CHAT, OTHER_MESSAGE]
 
 
 def test_a_tombstone_row_whose_history_is_not_applied_waits_and_stops_the_pass(

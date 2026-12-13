@@ -151,6 +151,10 @@ class SyncServerOriginRefusedError(SyncStoreError):
         )
 
 
+# A message create whose chat Sync does not hold: no device could apply it without the chat.
+PARENT_NOT_PUBLISHED_CODE = "sync_parent_not_published"
+
+
 class SyncUnpublishedObjectError(SyncStoreError):
     """Raised by :func:`publish_unpublished_server_origin_objects` when publishing one object raised.
 
@@ -817,8 +821,11 @@ def publish_unpublished_server_origin_objects(
       tombstone on that applied state; if that history is not applied, it is
       ``blocked`` (``sync_object_history_not_applied``): it may apply yet.
     * **It has none.** If another dataset of the owner holds it, or the chat
-      of a message, it is ``held_by_another_dataset`` (Q9, §5.2 route 3).
-      Otherwise ``describe`` returns what to publish: the create read back from
+      of a message, it is ``held_by_another_dataset`` (Q9, §5.2 route 3). A
+      message create whose chat has no history in the dataset (refused
+      earlier in this pass, failed before, or never recorded) is ``refused``
+      with ``PARENT_NOT_PUBLISHED_CODE``: no device could apply it without
+      its chat. Otherwise ``describe`` returns what to publish: the create read back from
       the stored row, or, for a row deleted since, its id-only tombstone, never
       its content (#3198, §5.4). It is recorded as the object's first revision.
 
@@ -956,12 +963,13 @@ def _publish_one_unpublished_object(
         return UnpublishedObjectResult(item, "held_by_another_dataset")
     if blocker is not None:
         return UnpublishedObjectResult(item, "blocked", SyncMaterializationPredecessorError.error_code)
-
     described = describe(item)
     if described is None:
         return UnpublishedObjectResult(item, "withheld")
     if (described.domain, described.object_id) != (item.domain, item.object_id):
         raise SyncStoreError("Sync can publish only the object it was asked about")
+    if _chat_not_published(guarded, dataset, described):
+        return UnpublishedObjectResult(item, "refused", PARENT_NOT_PUBLISHED_CODE)
     if (item.deleted or base is not None) and described.operation != "tombstone":
         raise SyncStoreError("Sync publishes only the id-only tombstone of an object the owner deleted")
     if base is None and described.operation not in {*_APPLIED_CAPTURE_OPERATIONS, "tombstone"}:
@@ -973,6 +981,22 @@ def _publish_one_unpublished_object(
     except SyncServerOriginRefusedError as exc:
         return UnpublishedObjectResult(item, "blocked" if exc.retryable else "refused", exc.error_code)
     return UnpublishedObjectResult(item, "published")
+
+
+def _chat_not_published(guarded: SyncV2Store, dataset: SyncDataset, described: AppliedServerOriginObject) -> bool:
+    """Whether ``described`` is a message create whose chat the dataset holds no history of.
+
+    The chat was refused or failed, earlier in this pass or before, or never
+    recorded. A tombstone needs no chat (a device holding a copy outside Sync
+    applies it), and a dataset that does not enrol chats has none to wait for.
+    """
+    return (
+        described.domain == "chat.message"
+        and described.operation != "tombstone"
+        and described.parent_id is not None
+        and "chat.conversation" in dataset.domains
+        and guarded.get_current_head(dataset.dataset_id, "chat.conversation", described.parent_id) is None
+    )
 
 
 def _is_tombstoned(head: SyncEnvelope | None, state: SyncObjectState | None) -> bool:
@@ -1351,6 +1375,7 @@ __all__ = [
     "SyncServerOriginBaseChangedError",
     "SyncServerOriginRefusedError",
     "SyncUnpublishedObjectError",
+    "PARENT_NOT_PUBLISHED_CODE",
     "UnpublishedObjectOutcome",
     "UnpublishedObjectResult",
     "UnpublishedServerOriginObject",
