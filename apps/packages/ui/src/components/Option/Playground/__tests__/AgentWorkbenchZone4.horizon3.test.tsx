@@ -104,6 +104,9 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       />
     )
 
+    expect(screen.getByTestId("workbench-changes-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("Turn changes")).toHaveClass("text-body")
+
     fireEvent.change(screen.getByLabelText("Hunk feedback comment"), {
       target: { value: "Export b as well" },
     })
@@ -122,6 +125,12 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     await waitFor(() =>
       expect(screen.getByTestId("workbench-undo-conflict-banner")).toBeTruthy()
     )
+    expect(onGuardedUndo).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      attemptId: "att-1",
+      paths: undefined,
+      expectedNewSha256ByPath: { "src/index.ts": "newsha" },
+    })
     expect(screen.getByText(/was modified since the turn completed/)).toBeTruthy()
   })
 
