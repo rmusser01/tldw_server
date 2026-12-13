@@ -24,6 +24,16 @@ test("Compare with two items selected meets contrast and keyboard scrolling", as
   await expect(rows.nth(1).getByRole("checkbox")).toBeChecked()
   await page.getByRole("button", { name: /Review selected \(2\)/ }).click()
   await page.locator("[data-testid^='media-review-content-body-']").first().waitFor({ timeout: 30_000 })
+  // The shown item's chip animates to the primary colours; axe mid-transition
+  // measures blended colours. Wait for finite animations (not the loading pulse).
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined))
+    )
+  )
 
   const result = await new AxeBuilder({ page })
     .withRules(["color-contrast", "scrollable-region-focusable"])
