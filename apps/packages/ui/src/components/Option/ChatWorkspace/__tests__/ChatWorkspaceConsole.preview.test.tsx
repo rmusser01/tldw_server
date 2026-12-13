@@ -19,7 +19,11 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 vi.mock("@/services/service-prompts", () => ({
   resolveServicePromptScope: resolveScope
 }))
-vi.mock("wxt/browser", () => ({ browser: {} }))
+vi.mock("wxt/browser", () => ({
+  browser: {
+    storage: { onChanged: { addListener: vi.fn(), removeListener: vi.fn() } }
+  }
+}))
 vi.mock("@/store/workspace", async () => {
   const { create } = await import("zustand")
   return {

@@ -280,21 +280,22 @@ test.describe('Notes -> Flashcards journey', () => {
           });
           await expect(sourceLink).toHaveAttribute(
             'href',
-            `/notes?source_ref_id=${encodeURIComponent(noteId)}`
+            `/notes?note=${encodeURIComponent(noteId)}`
           );
           if (index === 0) {
             await sourceLink.click();
             await expect(page).toHaveURL(
-              new RegExp(`/notes\\?source_ref_id=${encodeURIComponent(noteId)}$`)
+              new RegExp(`/notes\\?note=${encodeURIComponent(noteId)}$`)
             );
             await notes.assertPageReady();
             await expect(notes.titleInput).toHaveValue(noteTitle);
             await notes.ensureMarkdownMode();
             await expect(notes.contentTextarea).toHaveValue(BIOLOGY_NOTE_CONTENT);
             await page.goBack();
-            await flashcards.assertPageReady();
-            await flashcards.switchToTab('study');
-            await flashcards.selectReviewDeckByName(deckName);
+            // Returning to an active card restores focus mode, which hides the tab strip and deck selector.
+            const focusHeader = page.getByTestId('flashcards-focus-header');
+            await expect(focusHeader.getByText(deckName, { exact: true })).toBeVisible();
+            await expect(focusHeader.getByRole('radio', { name: 'Due only', exact: true })).toBeChecked();
             await expect(flashcards.reviewActiveCard).toContainText(card.front);
           }
           await flashcards.reviewShowAnswerButton.click();
@@ -415,7 +416,7 @@ test.describe('Notes -> Flashcards journey', () => {
         expect(
           writes.filter((response) => new URL(response.url()).pathname.endsWith('/review'))
         ).toHaveLength(5);
-        // Reopen the saved source URL already asserted on all five review cards.
+        // Verify the legacy source link still opens the note after all five reviews.
         await page.goto(`/notes?source_ref_id=${encodeURIComponent(noteId)}`);
         await notes.assertPageReady();
         await expect(notes.titleInput).toHaveValue(noteTitle);
