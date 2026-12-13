@@ -5716,6 +5716,16 @@ export const PlaygroundForm = ({
     [closeComposerPopoversExcept],
   );
 
+  // What the Model tools menu says about the current tool run.
+  const toolRunStatusLabel = chatLoopState.pendingApprovals.length > 0
+    ? t("playground:composer.toolRunPending", "Pending approval")
+    : chatLoopState.inflightToolCallIds.length > 0 || chatLoopState.status === "running"
+      ? t("playground:composer.toolRunRunning", "Running")
+      : chatLoopState.status === "error"
+        ? t("playground:composer.toolRunFailed", "Failed")
+        : chatLoopState.status === "complete"
+          ? t("playground:composer.toolRunDone", "Done")
+          : t("playground:composer.toolRunIdle", "Idle");
   // Tools: rows grouped by how long their values last (Stage 4).
   const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
   const chatStyle = useChatStyle({
@@ -5751,6 +5761,7 @@ export const PlaygroundForm = ({
       characterChat: effectiveAssistantState?.mode === "tracked_character",
       open: mcpCtrl.mcpPopoverOpen,
       onOpenChange: handleMcpPopoverChange,
+      toolRunStatus: toText(toolRunStatusLabel),
       onConfigure: () => {
         mcpSettingsReturnFocusSelectorRef.current = null;
         setMcpSettingsOpen(true);

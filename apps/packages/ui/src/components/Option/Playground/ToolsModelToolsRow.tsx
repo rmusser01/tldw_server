@@ -18,6 +18,8 @@ type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onConfigure: () => void
+  /** The current tool run: idle, pending approval, running, done or failed. */
+  toolRunStatus?: string
 }
 
 const CHOICES: ToolChoice[] = ["none", "auto", "required"]
@@ -33,7 +35,8 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
   characterChat,
   open,
   onOpenChange,
-  onConfigure
+  onConfigure,
+  toolRunStatus
 }) => {
   const { t } = useTranslation(["playground"])
   const menuId = React.useId()
@@ -77,6 +80,9 @@ export const ToolsModelToolsRow: React.FC<Props> = ({
         ))}
       </div>
       {characterChat ? <p className="text-xs text-warn">{characterReason}</p> : null}
+      {toolRunStatus ? (
+        <p className="text-[11px] text-text-muted">{`${t("playground:composer.toolRunStatus", "Tool run")}: ${toolRunStatus}`}</p>
+      ) : null}
       <button type="button" onClick={onConfigure} className="text-xs text-primary underline underline-offset-2">
         {t("playground:composer.tools.configureTools", "Configure tools")}
       </button>
