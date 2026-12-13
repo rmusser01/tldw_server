@@ -6,6 +6,7 @@ import { Storage } from "@plasmohq/storage"
 import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX,
   invalidateRefreshSessionIfCurrent,
   refreshSessionInvalidationKey,
   storeRefreshRotationIfCurrent
@@ -521,6 +522,20 @@ describe("TldwSettings cookie logout", () => {
         else if (channel === "cross-tab") nativeWrite(refreshSessionInvalidationKey(signedIn)!, true)
         else await storage.set(refreshSessionInvalidationKey(signedIn)!, true)
       })
+      await status("Login Required")
+    })
+
+    it.each(["canonical", "legacy"] as const)("watches a %s marker when the saved URL uses an equivalent spelling", async (format) => {
+      const serverUrl = "https://SETTINGS.EXAMPLE.TEST:443"
+      configuredClient({ ...target, serverUrl })
+      await storage.set("tldwConfig", { ...signedIn, serverUrl })
+      render(<TldwSettings />)
+      await status("Logged In")
+
+      const key = format === "canonical" ? refreshSessionInvalidationKey(signedIn)! :
+        // Digest persisted by the previous client for the saved URL spelling.
+        REFRESH_SESSION_INVALIDATION_PREFIX + "a90529387527b3a6522a93fe3586fcecdac88ddcd4161c12d9e124a745ca5906"
+      await act(async () => storage.set(key, true))
       await status("Login Required")
     })
 

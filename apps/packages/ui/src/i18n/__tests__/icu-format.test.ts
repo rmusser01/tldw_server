@@ -72,6 +72,17 @@ describe("ICUWithInterpolation", () => {
     }
   })
 
+  it("interpolates the formatted lock time from the English settings resource", async () => {
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "en",
+      fallbackLng: false,
+      resources: { en: { settings: settingsEn } }
+    })
+    expect(i18n.t("settings:admin.users.lockedSince", { time: "Dec 1, 2026, 10:30 AM" }))
+      .toBe("since Dec 1, 2026, 10:30 AM")
+  })
+
   it.each([1, 2])("formats actual saved-item and retry-count English resources for %s items", async count => {
     const i18n = createInstance()
     await i18n.use(ICUWithInterpolation).init({ lng: "en", fallbackLng: false, resources: { en: { option: optionEn, review: reviewEn } } })

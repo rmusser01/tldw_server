@@ -129,7 +129,7 @@ def test_categories_allow_pii_redaction(credentialed_test_client_factory):
                     "stream": False
                 }
                 # Mock provider to echo back user content
-                with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value={
+                with patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value={
                     "id": "chatcmpl-1",
                     "object": "chat.completion",
                     "created": 123,
@@ -171,7 +171,7 @@ def test_categories_disable_pii_redaction(credentialed_test_client_factory):
                     "messages": [{"role": "user", "content": "the email is user@example.com"}],
                     "stream": False
                 }
-                with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value={
+                with patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', return_value={
                     "id": "chatcmpl-1",
                     "object": "chat.completion",
                     "created": 123,
@@ -243,7 +243,7 @@ def test_output_guardian_proxy_receives_character_chat_type_for_continued_charac
             patch("tldw_Server_API.app.core.feature_flags.is_guardian_enabled", return_value=True),
             patch("tldw_Server_API.app.core.feature_flags.is_self_monitoring_enabled", return_value=False),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value={
                     "id": "chatcmpl-guard-output-1",
                     "object": "chat.completion",
@@ -331,7 +331,7 @@ def test_output_guardian_proxy_receives_regular_chat_type_for_resumed_default_as
             patch("tldw_Server_API.app.core.feature_flags.is_guardian_enabled", return_value=True),
             patch("tldw_Server_API.app.core.feature_flags.is_self_monitoring_enabled", return_value=False),
             patch(
-                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+                'tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call',
                 return_value={
                     "id": "chatcmpl-guard-output-ordinary",
                     "object": "chat.completion",

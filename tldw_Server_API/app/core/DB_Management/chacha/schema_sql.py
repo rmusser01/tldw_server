@@ -506,7 +506,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts
 USING fts5(
   title,content,
   content='notes',
-  content_rowid='rowid'
+  content_rowid='rowid',
+  tokenize='porter unicode61'
 );
 
 DROP TRIGGER IF EXISTS notes_ai;

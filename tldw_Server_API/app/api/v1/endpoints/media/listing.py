@@ -674,18 +674,18 @@ async def search_by_metadata(
     ),
     field: Optional[str] = Query(
         None,
-        description="Single filter field",
+        description="Literal scalar metadata key, indexed identifier, or discovery provider identifier",
     ),
     op: Optional[str] = Query(
         "icontains",
-        description="Operator: eq|contains|icontains|startswith|endswith",
+        description="eq|contains|icontains|startswith|endswith. Named metadata uses literal text. icontains ignores case.",
     ),
     value: Optional[str] = Query(
         None,
         description="Single filter value",
     ),
     match_mode: str = Query("all", description="all|any"),
-    group_by_media: bool = Query(True),
+    group_by_media: bool = Query(True, description="Return the latest matching version for each media item"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     q: Optional[str] = Query(

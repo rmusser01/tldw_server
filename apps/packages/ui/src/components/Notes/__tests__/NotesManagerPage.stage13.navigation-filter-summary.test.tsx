@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 const notesConnectionConfig = {
   serverUrl: "https://notes.example.test",
@@ -375,7 +376,8 @@ describe("NotesManagerPage stage 13 navigation filter summary", () => {
   it("opens an Inbox view backed by the durable captured tag", async () => {
     renderPage()
 
-    fireEvent.click(screen.getByRole("button", { name: "Inbox" }))
+    await openNotesViewSelect()
+    fireEvent.click(screen.getByRole("option", { name: "Inbox" }))
 
     await waitFor(() => {
       expect(screen.getByTestId("notes-active-filter-summary")).toHaveTextContent(

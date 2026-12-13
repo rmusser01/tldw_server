@@ -930,7 +930,7 @@ const assertCoreComposerControls = async (
   await expect(prompts.getByTestId('character-select')).toBeVisible();
   await expect(prompts.getByTestId('chat-prompt-select')).toBeVisible();
   await expect(context.getByTestId('mcp-tools-toggle')).toBeVisible();
-  await expect(response.getByTestId('tools-button')).toBeVisible();
+  await expect(page.getByTestId('composer-bottom-bar').getByTestId('tools-button')).toBeVisible();
 };
 
 const fillEditableComposer = async (page: Page, value: string) => {
@@ -1968,7 +1968,7 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(sourceInventory).toBeVisible();
     await expect(
       sourceInventory.getByRole('listitem').filter({ hasText: 'Web search' })
-    ).toContainText('Selected for the next message.');
+    ).toContainText('On until you turn it off.');
 
     await closeSearchContextIfOpen(page);
     await contextRail.getByRole('button', { name: 'Add sources from Search & Context' }).click();

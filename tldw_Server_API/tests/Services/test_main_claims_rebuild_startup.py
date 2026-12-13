@@ -152,7 +152,9 @@ def test_startup_claims_rebuild_media_id_helper_delegates_to_claims_service(monk
         stale_days,
         compare_media_last_modified,
         limit,
+        after_media_id,
     ):
+        captured["after_media_id"] = after_media_id
         captured["db"] = db
         captured["policy"] = policy
         captured["stale_days"] = stale_days
@@ -173,6 +175,7 @@ def test_startup_claims_rebuild_media_id_helper_delegates_to_claims_service(monk
         stale_days=7,
         compare_media_last_modified=False,
         limit=25,
+        after_media_id=9,
     )
 
     assert result == [101, 202]
@@ -182,4 +185,5 @@ def test_startup_claims_rebuild_media_id_helper_delegates_to_claims_service(monk
         "stale_days": 7,
         "compare_media_last_modified": False,
         "limit": 25,
+        "after_media_id": 9,
     }

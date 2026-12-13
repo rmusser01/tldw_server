@@ -10,7 +10,7 @@
 
 **Related task:** TASK-15721.2086
 
-**Related design:** [Visual RAG ingestion](../Product/Vision-RAG-add-PRD.md)
+**Related design:** [Visual RAG ingestion](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Product/Vision-RAG-add-PRD.md)
 
 ## Decision
 

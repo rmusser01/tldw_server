@@ -9,6 +9,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError, StaleCredentialError
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 
 # ``sessions.revoke_reason`` written when the per-user session cap evicts a session.
@@ -51,10 +52,8 @@ class AuthnzSessionsRepo:
 
     @staticmethod
     def _normalize_datetime_for_postgres(dt: datetime | None) -> datetime | None:
-        """Strip timezone info for PostgreSQL TIMESTAMP columns (not TIMESTAMPTZ)."""
-        if dt is None:
-            return None
-        return dt.replace(tzinfo=None) if getattr(dt, "tzinfo", None) else dt
+        """Normalize an expiry to naive UTC for PostgreSQL TIMESTAMP columns."""
+        return _strip_tzinfo(dt) if dt is not None else None
 
     def _normalize_session_details(self, details: dict[str, Any]) -> dict[str, Any]:
         """

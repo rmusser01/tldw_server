@@ -19,7 +19,7 @@ from contextlib import suppress
 from datetime import datetime
 from enum import Enum
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import HTTPException
 from loguru import logger
@@ -367,7 +367,8 @@ class UnifiedEvaluationService:
         limit: int = 20,
         after: Optional[str] = None,
         eval_type: Optional[str] = None,
-        created_by: Optional[str] = None
+        created_by: Optional[str] = None,
+        order: Literal["asc", "desc"] = "desc",
     ) -> tuple[list[dict], bool]:
         """
         List evaluations with pagination and filtering.
@@ -377,6 +378,7 @@ class UnifiedEvaluationService:
             after: Cursor for pagination
             eval_type: Filter by evaluation type
             created_by: Filter by creator
+            order: Creation time and ID sort direction
 
         Returns:
             Tuple of (evaluations list, has_more flag)
@@ -386,7 +388,8 @@ class UnifiedEvaluationService:
                 limit=limit,
                 after=after,
                 eval_type=eval_type,
-                created_by=created_by
+                created_by=created_by,
+                order=order,
             )
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to list evaluations: {e}")

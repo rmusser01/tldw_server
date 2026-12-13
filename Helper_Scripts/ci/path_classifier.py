@@ -340,12 +340,6 @@ CHAT_EXECUTORS_GATE_DESELECT: dict[str, str] = {
     f"{_T}Chat/integration/test_chat_endpoint_simplified.py::test_chat_completion_streaming": (
         'static skip: "Streaming tests hang with TestClient"'
     ),
-    f"{_T}DB_Management/test_chat_retry_system_messages.py::test_retry_context_does_not_expose_another_owners_instructions[postgres]": (
-        "fails at dev with NotFoundError 'Conversation not found' under postgres:18 (TASK-15643)"
-    ),
-    f"{_T}DB_Management/test_chat_queued_resume_history.py::test_foreign_conversation_is_not_used_as_history_evidence[postgres]": (
-        "fails at dev with NotFoundError 'Conversation not found' under postgres:18 (TASK-15643)"
-    ),
 }
 # Chat test files the job does not run, with the reason.
 CHAT_EXECUTORS_GATE_EXCLUDED: dict[str, str] = {

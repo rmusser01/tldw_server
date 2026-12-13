@@ -83,6 +83,7 @@ import {
 } from "@/hooks/playground";
 // TldwButton moved to extracted sub-components
 import { useAntdNotification } from "@/hooks/useAntdNotification";
+import { WEB_SEARCH_FAILED_EVENT } from "@/utils/web-search-events";
 import { startSavedChat } from "@/hooks/chat/start-saved-chat";
 import { useAudioSourceCatalog } from "@/hooks/useAudioSourceCatalog";
 import { usePlaygroundSessionStore } from "@/store/playground-session";
@@ -1368,6 +1369,21 @@ export const PlaygroundForm = ({
       window.removeEventListener(OPEN_ACTOR_SETTINGS_EVENT, handler);
     };
   }, []);
+
+  // A failed web search must not pass for one that ran (bug 3).
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handler = () =>
+      notificationApi.warning({
+        message: t("playground:composer.webSearchFailedTitle", "Web search failed"),
+        description: t(
+          "playground:composer.webSearchFailedBody",
+          "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer.",
+        ),
+      });
+    window.addEventListener(WEB_SEARCH_FAILED_EVENT, handler);
+    return () => window.removeEventListener(WEB_SEARCH_FAILED_EVENT, handler);
+  }, [notificationApi, t]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2989,7 +3005,8 @@ export const PlaygroundForm = ({
   }, [updateChatModelSetting]);
   const setSelectedSystemPromptForComposer = React.useCallback(
     (id: string | undefined) => {
-      if (id === selectedSystemPrompt) return;
+      // The store starts at null and callers clear with undefined: both mean none.
+      if ((id ?? null) === (selectedSystemPrompt ?? null)) return;
       clearBehaviorTemplateIdentity();
       updateChatModelSetting("systemPrompt", undefined);
       setSelectedSystemPrompt(id);
@@ -5447,6 +5464,7 @@ export const PlaygroundForm = ({
         identity: rolePlayIdentity,
         systemPrompt,
         selectedSystemPrompt,
+        selectedSystemPromptTitle: selectedSystemPromptRecord?.title,
         selectedQuickPrompt,
         behaviorTemplate: behaviorTemplateMetadata,
         scene: rolePlayScenePreview.active
@@ -5490,6 +5508,7 @@ export const PlaygroundForm = ({
       selectedDocuments.length,
       selectedQuickPrompt,
       selectedSystemPrompt,
+      selectedSystemPromptRecord?.title,
       systemPrompt,
       t,
       uploadedFiles.length,

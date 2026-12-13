@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState
 } from "react"
-import { Alert, Button, Drawer, Input, Select, Tag, Tooltip } from "antd"
+import { Button, Drawer, Input, Select, Tag, Tooltip } from "antd"
 import type { TextAreaRef } from "antd/es/input/TextArea"
 import {
   AlertCircle,
@@ -24,6 +24,8 @@ import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import Markdown from "@/components/Common/Markdown"
 import { ModelSelect } from "@/components/Common/ModelSelect"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { useConnectionState } from "@/hooks/useConnectionState"
 import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { setSetting } from "@/services/settings"
@@ -662,6 +664,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
 
           {isReady && toolsLoaded && (
             <div className="flex flex-wrap items-center gap-1">
+              {/* Tooltip attaches its trigger handlers to the span, not the Badge. */}
               {!capabilities.canWebSearch && (
                 <Tooltip
                   title={t(
@@ -669,16 +672,14 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
                     "Web search is off. Paste URLs or ask for recommendations to verify live."
                   )}
                 >
-                  <Tag
-                    color="default"
-                    className="m-0 text-xs"
-                    data-testid="discovery-capability-no-web-search"
-                  >
-                    {t(
-                      "watchlists:discoveryChat.capabilityWebSearchOff",
-                      "Web search off"
-                    )}
-                  </Tag>
+                  <span className="inline-flex">
+                    <Badge variant="secondary" data-testid="discovery-capability-no-web-search">
+                      {t(
+                        "watchlists:discoveryChat.capabilityWebSearchOff",
+                        "Web search off"
+                      )}
+                    </Badge>
+                  </span>
                 </Tooltip>
               )}
               {!capabilities.canVerifyFeeds && (
@@ -688,16 +689,14 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
                     "Live feed preview is disabled by server policy."
                   )}
                 >
-                  <Tag
-                    color="warning"
-                    className="m-0 text-xs"
-                    data-testid="discovery-capability-preview-off"
-                  >
-                    {t(
-                      "watchlists:discoveryChat.capabilityPreviewOff",
-                      "Live feed preview disabled"
-                    )}
-                  </Tag>
+                  <span className="inline-flex">
+                    <Badge variant="warning" data-testid="discovery-capability-preview-off">
+                      {t(
+                        "watchlists:discoveryChat.capabilityPreviewOff",
+                        "Live feed preview disabled"
+                      )}
+                    </Badge>
+                  </span>
                 </Tooltip>
               )}
             </div>
@@ -708,54 +707,48 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
           <div className="space-y-2 border-b border-border px-4 py-2.5">
             {unavailableBanner && (
               <Alert
-                type="warning"
-                showIcon
+                variant="warning"
                 data-testid="discovery-unavailable-alert"
                 title={unavailableBanner.title}
-                description={unavailableBanner.description}
-                action={
-                  <Button
-                    type="link"
-                    size="small"
-                    href="#/settings/model"
-                    onClick={handleOpenSettingsModel}
-                    data-testid="discovery-settings-model-link"
-                  >
-                    {t(
-                      "watchlists:discoveryChat.openProviderSettings",
-                      "Settings -> Providers"
-                    )}
-                  </Button>
-                }
-              />
+              >
+                <p className="m-0">{unavailableBanner.description}</p>
+                <a
+                  href="#/settings/model"
+                  className="mt-2 inline-flex min-h-8 items-center font-medium text-primary underline underline-offset-2"
+                  onClick={handleOpenSettingsModel}
+                  data-testid="discovery-settings-model-link"
+                >
+                  {t(
+                    "watchlists:discoveryChat.openProviderSettings",
+                    "Settings -> Providers"
+                  )}
+                </a>
+              </Alert>
             )}
 
             {isReady && !modelSupportsTools && (
               <Alert
-                type="info"
-                showIcon
+                variant="info"
                 data-testid="discovery-no-tools-banner"
                 title={t(
                   "watchlists:discoveryChat.noToolsTitle",
                   "Selected model does not support live tool calling"
                 )}
-                description={t(
+              >
+                {t(
                   "watchlists:discoveryChat.noToolsDescription",
                   "You can still ask for feed suggestions and use the inline Test URL chips to verify feeds live."
                 )}
-              />
+              </Alert>
             )}
 
             {visibleError && (
               <Alert
                 key={visibleError}
-                type="error"
-                showIcon
-                closable={{
-                  closeIcon: <X className="h-3.5 w-3.5" aria-hidden />,
-                  "aria-label": t("common:dismiss", "Dismiss"),
-                  onClose: () => setDismissedError(visibleError)
-                }}
+                variant="error"
+                dismissible
+                dismissLabel={t("common:dismiss", "Dismiss")}
+                onDismiss={() => setDismissedError(visibleError)}
                 data-testid="discovery-error-banner"
                 title={visibleError}
               />

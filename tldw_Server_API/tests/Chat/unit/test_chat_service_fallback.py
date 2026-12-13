@@ -12,6 +12,13 @@ from fastapi import HTTPException
 from loguru import logger
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.Chat.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.LLM_Calls.structured_generation as _structured_generation
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     MandatoryAuditWriteError,
 )
@@ -176,7 +183,15 @@ class _DummyModeration:
 
 
 @pytest.mark.asyncio
-async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated():
+@pytest.mark.parametrize("via_facade", [True, False], ids=("facade", "owner"))
+async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated(via_facade):
+    from tldw_Server_API.app.core.Chat import moderation_pipeline
+
+    audit_writer = (
+        write_mandatory_moderation_audit
+        if via_facade
+        else moderation_pipeline.write_mandatory_moderation_audit
+    )
     sentinel = "mandatory-audit-secret-/srv/audit"
     ready = [asyncio.Event(), asyncio.Event()]
     release = asyncio.Event()
@@ -199,7 +214,7 @@ async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated():
             return None
 
     async def invoke(index: int, *, fails: bool):
-        return await write_mandatory_moderation_audit(
+        return await audit_writer(
             audit_service=AuditService(index, fails=fails),
             audit_context=object(),
             audit_event_type=None,
@@ -227,6 +242,8 @@ async def test_concurrent_mandatory_audit_failure_is_bounded_and_isolated():
     assert isinstance(failed_result, MandatoryAuditWriteError)
     assert healthy_result is None
     assert sentinel not in "".join(logs)
+    assert "Traceback" not in "".join(logs)
+    assert "error_type=UnknownAuditFailure" in "".join(logs)
 
 class _ProcessorQueue:
     def is_running(self):
@@ -310,7 +327,7 @@ def test_shared_preparation_bounds_replaced_structured_error(monkeypatch, fallba
     def reject_format(**_kwargs):
         raise ReplacementCapabilityError("format refused")
 
-    monkeypatch.setattr(chat_service, "StructuredGenerationCapabilityError", ReplacementCapabilityError)
+    monkeypatch.setattr(_structured_generation, "StructuredGenerationCapabilityError", ReplacementCapabilityError)
     monkeypatch.setattr(chat_service, "prepare_structured_response_request", reject_format)
     state = call_state.NonStreamCall()
     state.structured_request_context = None
@@ -410,6 +427,80 @@ def _successful_nonstream_response(content: str) -> dict[str, object]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["non-stream", "direct-stream", "queued-stream"])
+@pytest.mark.parametrize("failure_phase", ["refresh", "dispatch"])
+async def test_fallback_http_failure_has_canonical_public_error(monkeypatch, mode, failure_phase):
+    from tldw_Server_API.app.api.v1.utils.chat_http_errors import chat_completion_error_response
+
+    streaming = mode != "non-stream"
+    queued = mode == "queued-stream"
+    private_detail = "Internal provider diagnostic"
+    public_detail = "The chat service provider is currently unavailable."
+    manager = _DummyProviderManager()
+
+    def primary():
+        raise _certified_pre_dispatch(ChatProviderError(provider="anthropic"))
+
+    def fail():
+        raise HTTPException(status_code=503, detail=private_detail)
+
+    def refresh(provider):
+        if failure_phase == "refresh":
+            fail()
+        args, model = _stream_fallback_refresh(provider)
+        return {**args, "streaming": streaming}, model
+
+    def fallback_stream(**_kwargs):
+        fail()
+
+    async def fallback_completion(**_kwargs):
+        fail()
+
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fallback_stream)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_completion)
+    queue = RateLimitedQueue(max_queue_size=4, max_concurrent=1, timeout=5.0) if queued else None
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    kwargs = _nonstream_call_kwargs(
+        llm_call_func=primary,
+        provider_manager=manager,
+        metrics=_DummyMetrics(),
+        refresh_provider_params=refresh,
+        queue_execution_enabled=queued,
+    )
+    kwargs["cleaned_args"]["streaming"] = streaming
+
+    if queue is not None:
+        await queue.start(num_workers=1)
+        try:
+            response = await execute_streaming_call(**kwargs)
+            async with contextlib.aclosing(response.body_iterator) as body:
+                wire = "".join([chunk async for chunk in body])
+        finally:
+            await queue.stop()
+        events = [json.loads(line[6:]) for line in wire.splitlines() if line.startswith("data: {")]
+        error = next(event["error"] for event in events if "error" in event)
+        assert (error["code"], error["message"]) == ("provider_unavailable", public_detail)
+        assert private_detail not in wire
+        assert wire.count("data: [DONE]") == 1
+    else:
+        execute = execute_streaming_call if streaming else execute_non_stream_call
+        with pytest.raises((HTTPException, SanitizedProviderStreamError)) as provider_error:
+            await execute(**kwargs)
+        state = SimpleNamespace(
+            request_data=SimpleNamespace(stream=streaming),
+            history_admission=None,
+            audit_service=None,
+            provider="openai",
+            request_id="fallback-boundary",
+        )
+        with pytest.raises(HTTPException) as http_error:
+            await chat_completion_error_response(provider_error.value, state)
+        assert (http_error.value.status_code, http_error.value.detail) == (502, public_detail)
+
+    assert manager.fallback_requests == [("anthropic",)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["non-stream", "direct-stream", "queued-stream"])
 async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(monkeypatch, mode):
     streaming = mode != "non-stream"
     queued = mode == "queued-stream"
@@ -456,10 +547,10 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
         ))
 
     monkeypatch.setattr(structured_generation, "_load_provider_capabilities", capabilities)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_call)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_stream)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_call)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fallback_stream)
 
     kwargs = _nonstream_call_kwargs(
         llm_call_func=primary_call,
@@ -473,7 +564,7 @@ async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(
     kwargs["cleaned_args"].update(response_format=requested_format, streaming=streaming)
 
     queue = RateLimitedQueue(max_queue_size=4, max_concurrent=1, timeout=5.0) if queued else None
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
     if queue is not None:
         await queue.start(num_workers=1)
     try:
@@ -1234,9 +1325,9 @@ async def test_reasoning_only_real_adapter_boundary_fails_without_side_effects(
         return response
 
     _install_real_openai_adapter_transport(monkeypatch, responder)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
 
     kwargs = _nonstream_call_kwargs(
@@ -1321,10 +1412,10 @@ def test_output_limit_preserves_usable_partial_answers_and_tool_calls(content: s
 async def test_visible_content_with_reasoning_uses_canonical_downstream_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Moderation, accounting, and persistence ignore hidden reasoning metadata."""
+    """Keep retained thinking separate from text, moderation, and token accounting."""
 
     visible_text = "visible assistant answer for accounting"
-    hidden_text = "hidden chain of thought must not be persisted"
+    hidden_text = "separately retained reasoning"
     opaque_signature = "opaque-provider-signature"
     response = _successful_nonstream_response(visible_text)
     response.pop("usage")
@@ -1360,9 +1451,9 @@ async def test_visible_content_with_reasoning_uses_canonical_downstream_text(
         monkeypatch,
         lambda **_kwargs: response,
     )
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
 
     kwargs = _nonstream_call_kwargs(
@@ -1390,8 +1481,15 @@ async def test_visible_content_with_reasoning_uses_canonical_downstream_text(
     assert self_monitoring_inputs == [visible_text]
     saved_payload = save_message.await_args.args[2]
     assert saved_payload["content"] == visible_text
-    assert hidden_text not in json.dumps(saved_payload)
-    assert opaque_signature not in json.dumps(saved_payload)
+    generation_metadata = dict(saved_payload["generation_metadata"])
+    retained = generation_metadata.pop("retained_thinking_v1")
+    assert retained["blocks"] == [
+        {"type": "reasoning", "text": hidden_text, "signature": opaque_signature}
+    ]
+    assert retained["signature_intact"] is True
+    remaining_payload = json.dumps({**saved_payload, "generation_metadata": generation_metadata})
+    assert hidden_text not in remaining_payload
+    assert opaque_signature not in remaining_payload
     assert log_usage.await_args.kwargs["completion_tokens"] == len(visible_text) // 4
     assert metrics.token_calls == [
         {
@@ -1415,9 +1513,9 @@ async def test_cancelled_reasoning_only_late_result_does_not_mark_provider_usage
     release = threading.Event()
     marked: list[str] = []
     drain_entered = _install_owned_worker_drain_probe(monkeypatch)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def reasoning_call() -> dict[str, object]:
         entered.set()
@@ -1528,9 +1626,9 @@ async def test_concurrent_reasoning_valid_malformed_and_error_results_are_isolat
         return await execute_non_stream_call(**kwargs)
 
     _install_real_openai_adapter_transport(monkeypatch, responder)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
 
     tasks = [asyncio.create_task(invoke(index)) for index in range(3)]
@@ -1623,9 +1721,9 @@ async def test_primary_real_adapter_boundary_gates_exact_accounting(
         return result
 
     _install_real_openai_adapter_transport(monkeypatch, responder)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
     monkeypatch.setattr(
         chat_service,
@@ -1790,9 +1888,9 @@ async def test_normal_adapter_result_is_gated_before_success_accounting(
         saved.append(payload)
         return "message-1"
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
     monkeypatch.setattr(chat_service, "should_force_normalize_string_responses", lambda: False)
 
@@ -1873,9 +1971,9 @@ async def test_invalid_mixed_result_with_usage_records_only_bounded_failure_acco
     save_message = AsyncMock(return_value="must-not-save")
     queue = _ProcessorQueue() if queued else None
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
     monkeypatch.setattr(
         chat_service,
@@ -2024,9 +2122,9 @@ async def test_concurrent_normal_adapter_results_are_request_isolated(
         return await execute_non_stream_call(**kwargs)
 
     _install_real_openai_adapter_transport(monkeypatch, responder)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
     monkeypatch.setattr(
         chat_service,
@@ -2237,9 +2335,9 @@ async def test_normal_fallback_result_is_gated_before_success_accounting(
         )
 
     _install_real_openai_adapter_transport(monkeypatch, responder)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
     monkeypatch.setattr(chat_service, "should_force_normalize_string_responses", lambda: False)
     monkeypatch.setattr(
@@ -2429,9 +2527,9 @@ async def test_concurrent_fallback_results_do_not_cross_accounting(
         return await execute_non_stream_call(**kwargs)
 
     _install_real_openai_adapter_transport(monkeypatch, responder)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
     monkeypatch.setattr(
         chat_service,
@@ -2599,9 +2697,9 @@ async def test_real_runtime_retries_failed_credential_touch_before_nonstream_ret
     handle = await runtime.resolve("openai", model="gpt-4o")
     queue = _ProcessorQueue() if queued else None
     usage_log = AsyncMock(return_value=None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
 
     async def mark_used(provider_name: str) -> bool:
@@ -2681,9 +2779,9 @@ async def test_concurrent_real_runtime_touch_retries_are_request_isolated(
         handles.append(await runtime.resolve("openai", model="gpt-4o"))
 
     usage_log = AsyncMock(return_value=None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_run_legacy_tool_autoexec", lambda _args: False)
 
     async def invoke(index: int) -> dict[str, Any]:
@@ -2781,9 +2879,9 @@ async def test_real_runtime_retries_failed_credential_touch_before_stream_succes
         resolver=resolver,
     )
     handle = await runtime.resolve("openai", model="gpt-test")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     async def mark_used(provider_name: str) -> bool:
         assert provider_name == "openai"
@@ -2824,8 +2922,8 @@ async def test_execute_non_stream_call_normalizes_raw_string(monkeypatch):
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
@@ -2896,9 +2994,9 @@ async def test_execute_non_stream_call_refreshes_credentials(monkeypatch):
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_perform_chat_api_call_async)
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fake_perform_chat_api_call_async)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
@@ -3011,7 +3109,7 @@ async def test_execute_non_stream_call_untrusted_failures_never_fallback_or_leak
     }[failure_kind]
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _ProcessorQueue() if queued else None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _ProcessorQueue() if queued else None)
 
     def failing_llm_call():
         raise primary_error
@@ -3045,7 +3143,7 @@ async def test_execute_non_stream_sync_provider_cancellation_is_sanitized(
     sentinel = "direct-nonstream-cancel-secret-/srv/provider"
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     def cancelled_call() -> None:
         raise asyncio.CancelledError(sentinel)
@@ -3082,9 +3180,9 @@ async def test_execute_non_stream_queued_provider_cancellation_keeps_worker_aliv
     provider_manager = _DummyProviderManager()
     queue = RequestQueue(max_queue_size=4, max_concurrent=1, timeout=1.0)
     await queue.start(num_workers=1)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def cancelled_call() -> None:
         raise asyncio.CancelledError(sentinel)
@@ -3175,7 +3273,7 @@ async def test_execute_non_stream_async_fallback_provider_cancellation_is_saniti
         get_adapter=lambda _provider: CancelledFallbackAdapter()
     )
     monkeypatch.setattr(gateway, "_get_llm_registry", lambda: registry)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     def failing_primary_call() -> None:
         raise primary_error
@@ -3232,8 +3330,8 @@ async def test_execute_non_stream_cancellation_drains_provider_before_usage_and_
     provider_manager = _DummyProviderManager()
     pool = BoundedDaemonPool(capacity=1)
     drain_entered = _install_owned_worker_drain_probe(monkeypatch)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
 
     def blocked_call() -> dict[str, object]:
@@ -3324,8 +3422,8 @@ async def test_execute_non_stream_starts_without_default_executor_and_drains_can
 
     loop.set_default_executor(default_executor)
     default_blocker = loop.run_in_executor(None, block_default_executor)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
     try:
         await _wait_for_thread_event(default_entered)
@@ -3380,13 +3478,22 @@ async def test_execute_non_stream_saturation_fails_closed_before_dispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Direct Chat work cannot queue credential-bearing calls without a bound."""
+    from tldw_Server_API.app.core.Usage import usage_tracker
 
     entered = threading.Event()
     release = threading.Event()
     extra_dispatched = threading.Event()
     pool = BoundedDaemonPool(capacity=1)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+
+    async def cold_usage_pool():
+        await asyncio.sleep(2)
+        pytest.fail("Saturation must not need the usage database")
+
+    monkeypatch.setattr(usage_tracker, "_enabled", lambda: True)
+    monkeypatch.setattr(usage_tracker, "get_db_pool", cold_usage_pool)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
 
     def blocked_call() -> dict[str, object]:
@@ -3489,8 +3596,8 @@ async def test_real_queue_and_direct_chat_share_one_sync_adapter_capacity_cap(
         "_get_llm_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: adapter),
     )
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(
         request_queue_module,
@@ -3498,8 +3605,8 @@ async def test_real_queue_and_direct_chat_share_one_sync_adapter_capacity_cap(
         pool,
         raising=False,
     )
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     await queue.start(num_workers=1)
     try:
         holder_task = asyncio.create_task(
@@ -3572,9 +3679,9 @@ async def test_queued_non_stream_cancellation_drains_worker_and_releases_capacit
     queue = RequestQueue(max_queue_size=2, max_concurrent=1, timeout=1.0)
     drain_entered = _install_owned_worker_drain_probe(monkeypatch)
     await queue.start(num_workers=1)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def blocked_call() -> dict[str, object]:
         entered.set()
@@ -3695,8 +3802,8 @@ async def test_real_queued_chat_cancellation_classifies_late_adapter_result_befo
         "_get_llm_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: adapter),
     )
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(
         request_queue_module,
@@ -3704,8 +3811,8 @@ async def test_real_queued_chat_cancellation_classifies_late_adapter_result_befo
         pool,
         raising=False,
     )
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     await queue.start(num_workers=1)
     task = asyncio.create_task(invoke_with_runtime())
     try:
@@ -3787,8 +3894,8 @@ async def test_real_queued_chat_stop_drains_adapter_before_runtime_close(
         "_get_llm_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: adapter),
     )
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(
         request_queue_module,
@@ -3796,8 +3903,8 @@ async def test_real_queued_chat_stop_drains_adapter_before_runtime_close(
         pool,
         raising=False,
     )
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     await queue.start(num_workers=1)
     request_task = asyncio.create_task(invoke_with_runtime())
     safety_release = threading.Timer(0.25, release_adapter.set)
@@ -3872,7 +3979,7 @@ async def test_fallback_cancellation_classifies_late_result_before_marking_succe
             status_code=502,
         )
     )
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     def failing_primary() -> None:
         raise primary_error
@@ -3902,7 +4009,7 @@ async def test_fallback_cancellation_classifies_late_result_before_marking_succe
         )
 
     monkeypatch.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call_async",
         blocking_fallback,
     )
@@ -3941,8 +4048,8 @@ async def test_success_is_marked_before_cancelled_postprocessing(
     save_entered = asyncio.Event()
     release_save = asyncio.Event()
     marked: list[str] = []
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
 
     def successful_call() -> dict[str, object]:
         return {
@@ -4058,7 +4165,7 @@ async def test_perform_async_chat_requires_explicit_native_async_opt_in(
 
     registry = SimpleNamespace(get_adapter=lambda _provider: UnmarkedAdapter())
     monkeypatch.setattr(gateway, "_get_llm_registry", lambda: registry)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
 
     resolved_fields = await resolved_request_fields_async(
@@ -4214,7 +4321,7 @@ async def test_perform_async_chat_starts_without_default_executor_and_drains_can
     loop.set_default_executor(default_executor)
     default_blocker = loop.run_in_executor(None, block_default_executor)
     monkeypatch.setattr(gateway, "_get_llm_registry", lambda: registry)
-    monkeypatch.setattr(chat_service, "SYNC_ADAPTER_CALL_POOL", pool)
+    monkeypatch.setattr(_bounded_daemon, "SYNC_ADAPTER_CALL_POOL", pool)
     monkeypatch.setattr(gateway, "SYNC_ADAPTER_CALL_POOL", pool)
     try:
         await _wait_for_thread_event(default_entered)
@@ -4294,7 +4401,7 @@ async def test_perform_async_chat_cancellation_drains_builtin_sync_worker(
     registry = SimpleNamespace(get_adapter=lambda _provider: BlockingBuiltInAdapter())
     monkeypatch.setattr(gateway, "_get_llm_registry", lambda: registry)
     monkeypatch.setattr(
-        chat_service,
+        _bounded_daemon,
         "SYNC_ADAPTER_CALL_POOL",
         pool,
         raising=False,
@@ -4361,7 +4468,7 @@ async def test_perform_async_chat_saturation_fails_closed_before_dispatch(
     registry = SimpleNamespace(get_adapter=lambda _provider: SaturatedBuiltInAdapter())
     monkeypatch.setattr(gateway, "_get_llm_registry", lambda: registry)
     monkeypatch.setattr(
-        chat_service,
+        _bounded_daemon,
         "SYNC_ADAPTER_CALL_POOL",
         pool,
         raising=False,
@@ -4421,7 +4528,7 @@ async def test_execute_non_stream_call_preserves_sanitized_provider_rate_limit(
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
     monkeypatch.setattr(
-        chat_service,
+        _request_queue,
         "get_request_queue",
         lambda: _ProcessorQueue() if queued else None,
     )
@@ -4474,10 +4581,10 @@ async def test_execute_non_stream_call_queue_fallback_requires_exact_certificate
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_call)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _ProcessorQueue())
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_call)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _ProcessorQueue())
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     primary_error = _certified_pre_dispatch(
         ChatProviderError(provider="anthropic", message="bounded primary", status_code=502)
     )
@@ -4523,12 +4630,12 @@ async def test_execute_non_stream_call_bounds_fallback_http_failures(
     )
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     async def fallback_call(**_kwargs):
         raise HTTPException(status_code=503, detail=sentinel)
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_call)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_call)
 
     def failing_llm_call():
         raise primary_error
@@ -4577,10 +4684,10 @@ async def test_concurrent_non_stream_replay_certificates_remain_isolated(monkeyp
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_call)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call_async", fallback_call)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     ambiguous_error = ChatProviderError("ambiguous secret", status_code=502, provider="anthropic")
     certified_error = _certified_pre_dispatch(
         ChatProviderError("bounded certified", status_code=502, provider="anthropic")
@@ -4706,7 +4813,7 @@ async def test_execute_non_stream_call_never_falls_back_for_terminal_provider_er
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
 
@@ -4773,8 +4880,8 @@ async def test_execute_non_stream_call_attaches_continuation_metadata_and_parent
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     metrics = _DummyMetrics()
     save_payloads: list[dict[str, object]] = []
@@ -4864,7 +4971,7 @@ async def test_execute_streaming_call_sanitizes_http_exception(monkeypatch):
         return None
 
     # Disable queue path to exercise direct streaming behavior
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     request = SimpleNamespace(
         method="POST",
@@ -4974,7 +5081,7 @@ async def test_execute_streaming_call_sync_close_never_blocks_loop_or_leaks(
             raise RuntimeError(sentinel)
 
     monkeypatch.setenv("STREAMS_UNIFIED", "0")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     iterator = BlockingCloseIterator()
     response = await execute_streaming_call(
         current_loop=asyncio.get_running_loop(),
@@ -5077,9 +5184,9 @@ async def test_unified_stream_disconnect_bounds_full_queue_resistant_producer(
     monkeypatch.setenv("STREAMS_UNIFIED", "1")
     monkeypatch.setenv("STREAM_QUEUE_MAXSIZE", "1")
     monkeypatch.setenv("STREAM_HEARTBEAT_INTERVAL_S", "60")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(
-        chat_service,
+        _streaming_utils,
         "create_streaming_response_with_timeout",
         lambda **_kwargs: three_frames(),
     )
@@ -5213,7 +5320,7 @@ async def test_eager_stream_factory_deadline_is_bounded_and_isolated(
         healthy_done.set()
         return wire
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(
         chat_service,
         "PROVIDER_STREAM_FACTORY_TIMEOUT_SECONDS",
@@ -5312,7 +5419,7 @@ async def test_provider_stream_daemon_capacity_fails_closed_without_extra_work(
             ]
         )
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     pool = BoundedDaemonPool(capacity=1)
     monkeypatch.setattr(bounded_daemon_module, "STREAM_DAEMON_POOL", pool)
     try:
@@ -5371,7 +5478,7 @@ async def test_capacity_one_factory_releases_before_sync_bridge_starts(monkeypat
             self.sent = True
             return "capacity-one bridge output"
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(
         bounded_daemon_module,
         "STREAM_DAEMON_POOL",
@@ -5458,7 +5565,7 @@ async def test_cancelled_direct_stream_factory_returns_promptly_and_keeps_lease(
         factory_exited.set()
         return iter(())
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(bounded_daemon_module, "STREAM_DAEMON_POOL", pool)
     task = asyncio.create_task(
         execute_streaming_call(
@@ -5843,11 +5950,11 @@ async def test_direct_fallback_refresh_and_factory_share_absolute_deadline(monke
         await_timeouts.append(timeout)
         return await awaitable
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_service, "_provider_factory_monotonic", clock)
     monkeypatch.setattr(chat_service, "_call_stream_factory_bounded", controlled_factory)
     monkeypatch.setattr(chat_service, "await_stream_operation_bounded", controlled_await)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_factory)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fallback_factory)
 
     with pytest.raises(asyncio.TimeoutError):
         await execute_streaming_call(
@@ -5912,8 +6019,8 @@ async def test_hung_async_fallback_refresh_cannot_escape_factory_deadline(monkey
         fallback_started.set()
         return iter(())
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_factory)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fallback_factory)
     task = asyncio.create_task(
         execute_streaming_call(
             current_loop=asyncio.get_running_loop(),
@@ -6031,9 +6138,9 @@ async def test_queued_stream_factory_timeout_does_not_exhaust_queue_or_block_shu
             ]
         )
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
     assert chat_service.PROVIDER_STREAM_FACTORY_TIMEOUT_SECONDS > 1.0
-    monkeypatch.setattr(chat_service, "CHAT_IDLE_TIMEOUT", 0.5, raising=False)
+    monkeypatch.setattr(_streaming_utils, 'STREAMING_IDLE_TIMEOUT', 0.5, raising=False)
     stop_task = None
     try:
         blocked_response = await call(blocked_factory, "blocked")
@@ -6090,7 +6197,7 @@ async def test_queued_factory_budget_starts_at_dispatch_after_normal_queue_wait(
             "data: [DONE]\n\n",
         ))
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
     monkeypatch.setattr(chat_service, "_provider_factory_monotonic", clock)
     monkeypatch.setattr(
         request_queue_module,
@@ -6201,8 +6308,8 @@ async def test_execute_streaming_call_queue_fallback(monkeypatch):
             fut.set_result({"status": "ok"})
             return fut
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fake_perform_chat_api_call)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: DummyQueue())
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fake_perform_chat_api_call)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: DummyQueue())
 
     request = SimpleNamespace(
         method="POST",
@@ -6323,8 +6430,8 @@ async def test_real_queue_capacity_one_fallback_refresh_stays_on_request_loop(
     async def save_message_fn(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_factory)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fallback_factory)
     response = await execute_streaming_call(
         current_loop=request_loop,
         cleaned_args={
@@ -6417,8 +6524,8 @@ async def test_execute_streaming_call_finalize_runs_without_refund_cb(monkeypatc
     async def save_message_fn(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "create_streaming_response_with_timeout", fake_create_streaming_response_with_timeout)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_streaming_utils, "create_streaming_response_with_timeout", fake_create_streaming_response_with_timeout)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     request = SimpleNamespace(
         method="POST",
@@ -6507,9 +6614,9 @@ async def test_execute_streaming_call_commits_a_cancelled_stream_instead_of_refu
     async def save_message_fn(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "create_streaming_response_with_timeout", fake_create_streaming_response_with_timeout)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_streaming_utils, "create_streaming_response_with_timeout", fake_create_streaming_response_with_timeout)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
 
     request = SimpleNamespace(
         method="POST",
@@ -6692,8 +6799,8 @@ async def test_concurrent_stream_semantic_gate_is_request_local(
         yield "data: " + json.dumps({"choices": [choice]}) + "\n\n"
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
 
     responses = []
     for index in range(2):
@@ -6816,8 +6923,8 @@ async def test_concurrent_stream_refusal_and_content_filter_account_as_success(
             )
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
 
     responses = [
         await execute_streaming_call(
@@ -6928,8 +7035,8 @@ async def test_real_queue_done_then_adapter_failure_is_atomic_and_never_marks_su
         return stream()
 
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
     response = await execute_streaming_call(
         current_loop=asyncio.get_running_loop(),
         cleaned_args={
@@ -7036,8 +7143,8 @@ async def test_real_queue_combined_output_done_late_error_never_records_provider
         )
 
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
     call_kwargs = _streaming_call_kwargs(
         llm_call_func=combined_output_done_then_fail,
         provider_manager=provider_manager,
@@ -7130,8 +7237,8 @@ async def test_real_queue_producer_runs_ahead_preserves_output_then_error_once(
         return iter(("fallback-output",))
 
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_factory)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", fallback_factory)
     call_kwargs = _streaming_call_kwargs(
         llm_call_func=sync_factory if stream_kind == "sync" else async_factory,
         provider_manager=provider_manager,
@@ -7201,8 +7308,8 @@ async def test_real_queue_post_done_junk_is_ignored_on_normal_exhaustion(
         return stream()
 
     monkeypatch.setenv("CHAT_STREAM_CHANNEL_MAXSIZE", "1")
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
     call_kwargs = _streaming_call_kwargs(
         llm_call_func=done_then_junk,
         provider_manager=provider_manager,
@@ -7299,8 +7406,8 @@ async def test_direct_done_then_adapter_failure_records_valid_output_without_cle
         if raise_after_chunks:
             raise RuntimeError(sentinel)
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
     response = await execute_streaming_call(
         **_streaming_call_kwargs(
             llm_call_func=done_then_fail,
@@ -7385,8 +7492,8 @@ async def test_concurrent_direct_failure_and_queued_success_record_provider_use_
     )
     await queue.start(num_workers=1)
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
-    monkeypatch.setattr(chat_service, "log_llm_usage", usage_log)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", usage_log)
 
     faulty_response = await execute_streaming_call(
         **_streaming_call_kwargs(
@@ -7523,7 +7630,7 @@ async def test_execute_non_stream_call_quota_refusal_is_not_a_provider_failure(m
     """An LLM quota or policy refusal reaches the caller as is, records no provider failure and starts no fallback (§4b)."""
     metrics = _DummyMetrics()
     provider_manager = _DummyProviderManager()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _ProcessorQueue() if queued else None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _ProcessorQueue() if queued else None)
 
     def refused_llm_call():
         raise refusal
@@ -7561,7 +7668,7 @@ async def test_execute_streaming_call_quota_refusal_is_raised_not_an_error_frame
     async def save_message_fn(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     request = SimpleNamespace(
         method="POST",
@@ -7668,7 +7775,7 @@ async def test_stream_direct_refresh_failure_error_is_detached(monkeypatch):
     def failing_llm_call():
         raise primary_error
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_service, "prepare_structured_response_request", prepare)
 
     with pytest.raises(HTTPException) as captured:
@@ -7692,7 +7799,7 @@ async def test_stream_direct_refresh_failure_error_is_detached(monkeypatch):
 @pytest.mark.parametrize("refusal", _refusals(), ids=["quota", "policy"])
 async def test_stream_direct_refusal_reraise_keeps_a_clean_chain(monkeypatch, refusal):
     """S7's bare re-raise of a quota or policy refusal adds no cause or context."""
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     def refused_llm_call():
         raise refusal
@@ -7724,7 +7831,7 @@ async def test_stream_queue_admission_reraise_keeps_the_admission_error_as_cause
         async def enqueue(self, **_kwargs):
             raise admission_error
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: _RefusingQueue())
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: _RefusingQueue())
     kwargs = _stream_fallback_kwargs(
         llm_call_func=lambda: None,
         provider_manager=_DummyProviderManager(),
@@ -7753,7 +7860,7 @@ async def test_stream_direct_refresh_invalid_params_error_chain(monkeypatch):
     def failing_llm_call():
         raise primary_error
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     with pytest.raises(ValueError) as captured:
         await execute_streaming_call(
@@ -7790,8 +7897,8 @@ async def test_stream_direct_fallback_call_failure_error_chain(monkeypatch):
     def failing_fallback(**_kwargs):
         raise _certified_pre_dispatch(ChatProviderError(provider="openai", message=sentinel, status_code=502))
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", failing_fallback)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", failing_fallback)
 
     with pytest.raises(ChatProviderError) as captured:
         await execute_streaming_call(
@@ -7826,7 +7933,7 @@ async def _swallowed_executor_failure():
 @pytest.mark.parametrize("refusal", _refusals(), ids=["quota", "policy"])
 async def test_stream_refusal_survives_a_throw_resumed_refund(monkeypatch, refusal):
     """A refund that swallows a failed Future must not turn S7's refusal re-raise into a RuntimeError (final review C1)."""
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
 
     def refused_llm_call():
         raise refusal
@@ -7875,7 +7982,7 @@ async def test_stream_refresh_error_stays_detached_after_a_throw_resumed_refresh
     def failing_llm_call():
         raise primary_error
 
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_service, "prepare_structured_response_request", prepare)
     monkeypatch.setattr(chat_service, "_refresh_provider_params_bounded", bounded_refresh)
 

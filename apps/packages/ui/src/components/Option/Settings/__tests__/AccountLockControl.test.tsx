@@ -125,6 +125,15 @@ describe("AccountLockControl", () => {
     )
   })
 
+  it("omits email instructions when the availability response has no destination", async () => {
+    availability.mockResolvedValue({ available: true, reason: null, sent_to: [] })
+    await renderControl()
+    fireEvent.click(await screen.findByRole("button", { name: "Lock account" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("Every session of this account ends")
+    expect(dialog).not.toHaveTextContent(/an unlock link goes|open that link/i)
+  })
+
   it("adds the administrator line for an admin's token", async () => {
     mocks.accessToken = tokenFor({ role: "admin" })
     await renderControl()

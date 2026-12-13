@@ -18,7 +18,9 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchArtifactRow,
     ResearchChatLinkedRunRow,
+    ResearchCheckpointConflict,
     ResearchCheckpointRow,
+    ResearchPhaseChangedError,
     ResearchRunEventRow,
     ResearchSessionRow,
     ResearchSessionsDB,
@@ -51,12 +53,6 @@ _CHECKPOINT_PHASES = {
     "awaiting_outline_review",
 }
 _TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
-_CHECKPOINT_BLOCKED_CONTROL_STATES = {"paused", "pause_requested", "cancel_requested", "cancelled"}
-_CHECKPOINT_EXPECTED_PHASES = {
-    "plan_review": "awaiting_plan_review",
-    "sources_review": "awaiting_source_review",
-    "outline_review": "awaiting_outline_review",
-}
 
 
 class ResearchService:
@@ -255,24 +251,6 @@ class ResearchService:
         raise ValueError(f"unsupported checkpoint type: {checkpoint_type}")
 
     @staticmethod
-    def _validate_checkpoint_approval_state(
-        *,
-        session: ResearchSessionRow,
-        checkpoint: ResearchCheckpointRow,
-    ) -> None:
-        expected_phase = _CHECKPOINT_EXPECTED_PHASES.get(checkpoint.checkpoint_type)
-        if expected_phase is None:
-            raise ValueError(f"unsupported checkpoint type: {checkpoint.checkpoint_type}")
-        if session.status != "waiting_human":
-            raise ValueError("checkpoint_approval_not_allowed")
-        if session.phase != expected_phase:
-            raise ValueError("checkpoint_approval_not_allowed")
-        if session.latest_checkpoint_id != checkpoint.id:
-            raise ValueError("checkpoint_approval_not_allowed")
-        if checkpoint.status != "pending":
-            raise ValueError("checkpoint_approval_not_allowed")
-
-    @staticmethod
     def _checkpoint_event_payload(
         *,
         checkpoint: ResearchCheckpointRow,
@@ -423,6 +401,30 @@ class ResearchService:
             limit=limit,
         )
 
+    def _replay_checkpoint_approval(
+        self,
+        db: ResearchSessionsDB,
+        owner_user_id: str,
+        checkpoint: ResearchCheckpointRow,
+        patch_payload: dict[str, Any],
+    ) -> ResearchSessionRow:
+        """Retry only the dispatch still authorized by this exact decision."""
+        session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=checkpoint.session_id)
+        dispatch = read_phase_dispatch(session.phase_dispatch_json) if session.phase_dispatch_json else {}
+        if (
+            session.latest_checkpoint_id != checkpoint.id
+            or session.control_state != "running"
+            or session.status not in {"queued", "running"}
+            or dispatch.get("authorization") != "checkpoint"
+            or dispatch["checkpoint_id"] != checkpoint.id
+            or dispatch["phase"] != session.phase
+        ):
+            raise ResearchCheckpointConflict("checkpoint_approval_not_allowed")
+        checkpoint.require_same_decision("patched" if patch_payload else "approved", patch_payload)
+        if session.active_job_id is not None:
+            return session
+        return dispatch_pending_phase(self._job_manager_for_session(), db, session)
+
     def approve_checkpoint(
         self,
         *,
@@ -434,18 +436,18 @@ class ResearchService:
         """Resolve a review checkpoint and advance the session to the next phase."""
         db = self._db_for_user(owner_user_id)
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
-        if session.control_state in _CHECKPOINT_BLOCKED_CONTROL_STATES:
-            raise ValueError("checkpoint_approval_not_allowed")
-
         checkpoint = db.get_checkpoint(checkpoint_id)
         if checkpoint is None or checkpoint.session_id != session_id:
             raise KeyError(checkpoint_id)
-        self._validate_checkpoint_approval_state(session=session, checkpoint=checkpoint)
+        patch_payload = patch_payload or {}
+        if checkpoint.status == "resolved":
+            return self._replay_checkpoint_approval(db, owner_user_id, checkpoint, patch_payload)
+        checkpoint.require_active_pending(session)
 
         patch_result = apply_checkpoint_patch(
             checkpoint_type=checkpoint.checkpoint_type,
             proposed_payload=checkpoint.proposed_payload,
-            patch_payload=patch_payload or {},
+            patch_payload=patch_payload,
         )
         next_phase, _should_enqueue = self._next_phase_for_checkpoint(checkpoint.checkpoint_type)
         enqueue_payload_overrides: dict[str, Any] = {}
@@ -474,7 +476,7 @@ class ResearchService:
                 next_phase=next_phase,
                 dispatch=dispatch,
                 resolution="patched" if patch_payload else "approved",
-                patch_payload=patch_payload or {},
+                patch_payload=patch_payload,
                 artifact=artifact,
             )
 
@@ -482,19 +484,28 @@ class ResearchService:
             base_dir=self._outputs_dir_for_user(owner_user_id),
             db=db,
         )
-        artifact_store.write_json(
-            owner_user_id=owner_user_id,
-            session_id=session_id,
-            artifact_name=self._artifact_name_for_checkpoint(checkpoint.checkpoint_type),
-            payload=patch_result.artifact_payload,
-            phase=next_phase,
-            job_id=None,
-            register=register_approval,
-        )
+        try:
+            artifact_store.write_json(
+                owner_user_id=owner_user_id,
+                session_id=session_id,
+                artifact_name=self._artifact_name_for_checkpoint(checkpoint.checkpoint_type),
+                payload=patch_result.artifact_payload,
+                phase=next_phase,
+                job_id=None,
+                register=register_approval,
+            )
+        except ResearchPhaseChangedError as exc:
+            # A concurrent approval may have committed between validation and publication.
+            winner = db.get_checkpoint(checkpoint_id)
+            if winner is None or winner.session_id != session_id:
+                raise KeyError(checkpoint_id) from exc
+            if winner.status != "resolved":
+                raise ResearchCheckpointConflict("checkpoint_approval_not_allowed") from exc
+            return self._replay_checkpoint_approval(db, owner_user_id, winner, patch_payload)
 
-        pending = db.get_session(session.id)
-        if pending is None:
-            raise KeyError(session.id)
+        pending = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
+        if pending.phase_dispatch_json.get("dispatch_id") != dispatch["dispatch_id"]:
+            return pending
         return dispatch_pending_phase(self._job_manager_for_session(), db, pending)
 
     def build_package(

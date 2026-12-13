@@ -800,9 +800,10 @@ class WebhookPermissionManager:
 
                 return True, None
 
-        except Exception as e:
-            logger.error(f"Permission check failed: {e}")
-            return False, f"Permission check failed: {str(e)}"
+        except Exception:
+            logger.error("Webhook permission check failed")
+            # A failed lookup cannot establish a denial or an absent registration.
+            raise
 
     def registration_limit_error(self, user_id: str, url: Optional[str]) -> Optional[str]:
         """Check capacity for one additional active registration in the caller's transaction."""
