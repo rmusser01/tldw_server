@@ -32,8 +32,9 @@ How each row ends:
   enrolling it), and its outbox row goes.
 * **failed**: it can never be published as it stands (an adapter that
   refuses it, or none that supports it; a note create; an unreadable
-  payload; an error of its own, not of the databases or the network, ten
-  drains in a row on a row queued an hour). A chat create that fails takes
+  payload; an error of its own ten drains in a row on a row queued an hour;
+  a database error, publishing it, that has not cleared in a hundred
+  attempts over a week). A chat create that fails takes
   its pending message creates with it, and a message create whose chat Sync
   does not hold is refused (``PARENT_NOT_PUBLISHED_CODE``): no message goes
   ahead of its chat. It is logged once, never retried, and kept for diagnosis
@@ -43,14 +44,19 @@ How each row ends:
   dataset, the fence is busy, Sync or ChaChaNotes did not answer, its history
   has not applied yet). Its attempt is counted and the owner's pass stops
   there, so a message never goes ahead of its chat. A database or network
-  error never fails a row, wherever it happened (``SYNC_OUTBOX_TRANSIENT_ERROR``).
+  error is recorded as ``SYNC_OUTBOX_TRANSIENT_ERROR`` and never fails a row
+  in an ordinary outage, wherever it happened. But the drain cannot tell
+  every such error from a statement that fails the same way every time
+  (:func:`_is_infrastructure_failure`), so one met publishing a row fails
+  that row once it has repeated ``SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS``
+  times in a row over ``SYNC_OUTBOX_TRANSIENT_FAIL_AFTER``, with an error
+  log: the owner's queue never waits on it for good.
   A save never waits on any of this (decision 20, Q8).
 """
 
 from __future__ import annotations
 
 import sqlite3
-import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -112,9 +118,14 @@ SYNC_OUTBOX_FAILED_RETENTION = timedelta(days=30)
 # least SYNC_OUTBOX_FAIL_MIN_AGE, is marked failed so the rows after it go on (see _record_retry).
 SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS = 10
 SYNC_OUTBOX_FAIL_MIN_AGE = timedelta(hours=1)
-# The code an attempt records when the databases or the network failed, not the row: it never fails the row.
+# The code an attempt records when the databases or the network failed, as far as the drain can tell, not the row.
 SYNC_OUTBOX_TRANSIENT_ERROR = "sync_outbox_transient_error"
-# Errors from the databases or the network, which say nothing about the row being published...
+# ...which fails the row only once it has failed so, publishing that row, this many attempts in a row over at least
+# this long: longer than an ordinary outage, so that an error that never clears cannot hold the owner's queue for good.
+SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS = 100
+SYNC_OUTBOX_TRANSIENT_FAIL_AFTER = timedelta(days=7)
+# Errors of the databases, their drivers or the network: as far as the drain can tell, not the row's own
+# (see _is_infrastructure_failure)...
 _INFRASTRUCTURE_ERRORS: tuple[type[BaseException], ...] = (
     sqlite3.Error,
     BackendDatabaseError,
@@ -129,11 +140,6 @@ _DETERMINISTIC_ERRORS: tuple[type[BaseException], ...] = (
     NotSupportedError,
     ConflictError,
 )
-# PostgreSQL SQLSTATE classes of the same two kinds: connection, transaction rollback (serialization, deadlock),
-# resources, object state (lock not available), operator intervention (statement timeout) and system errors;
-# integrity, and syntax or access.
-_INFRASTRUCTURE_SQLSTATE_CLASSES = frozenset({"08", "40", "53", "55", "57", "58"})
-_DETERMINISTIC_SQLSTATE_CLASSES = frozenset({"23", "42"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,7 +443,15 @@ def _mark_failed(
     return marked
 
 
-def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_code: str, *, own_failure: bool) -> bool:
+def _record_retry(
+    db: CharactersRAGDB,
+    owner_id: str,
+    row: SyncOutboxRow,
+    error_code: str,
+    *,
+    own_failure: bool,
+    transient_cause: BaseException | None = None,
+) -> bool:
     """Count an attempt on a row Sync could not take now; return whether the row was marked failed instead.
 
     ``own_failure`` says the error is the row's own: publishing it raised (not
@@ -450,9 +464,29 @@ def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_
     failed so the rows after it go on. A failure that is not the row's own (Sync
     unreachable, a busy fence, a conflict that blocks the dataset) never fails
     it: it only says the owner's rows wait.
+
+    ``transient_cause`` is a database or network error met publishing this
+    row (``SYNC_OUTBOX_TRANSIENT_ERROR``). It may be an outage, or a statement
+    that fails the same way every time, which the drain cannot tell apart; so
+    it fails the row only after ``SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS``
+    attempts in a row over at least ``SYNC_OUTBOX_TRANSIENT_FAIL_AFTER``, and
+    says so at ERROR.
     """
-    give_up = own_failure and _keeps_failing(row, error_code)
-    if give_up:
+    stalled = transient_cause is not None and _transient_error_never_cleared(row)
+    give_up = stalled or (own_failure and _keeps_failing(row, error_code))
+    if stalled:
+        logger.error(
+            "Sync outbox: owner {} row {} ({} {}) met a database error ({}) in each of {} attempts in a row since {}; "
+            "it is marked failed so the rows after it go on. Look for the statement that keeps failing.",
+            owner_id,
+            row["seq"],
+            row["domain"],
+            row["object_id"],
+            _error_chain_names(transient_cause),
+            row["attempts"] + 1,
+            row["error_since"],
+        )
+    elif give_up:
         logger.warning(
             "Sync outbox: owner {} row {} ({} {}) failed {} drains in a row with {}; it is marked failed so the "
             "rows after it go on.",
@@ -484,17 +518,33 @@ def _record_retry(db: CharactersRAGDB, owner_id: str, row: SyncOutboxRow, error_
     return give_up and found
 
 
+def _transient_error_never_cleared(row: SyncOutboxRow) -> bool:
+    """Whether this attempt makes a run of database errors long enough, in attempts and in time, to fail the row."""
+    if (
+        row["last_error_code"] != SYNC_OUTBOX_TRANSIENT_ERROR
+        or row["attempts"] + 1 < SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS
+    ):
+        return False
+    since = _as_utc(row["error_since"] or row["created_at"])
+    return since is None or datetime.now(timezone.utc) - since >= SYNC_OUTBOX_TRANSIENT_FAIL_AFTER
+
+
+def _as_utc(value: object) -> datetime | None:
+    """An ISO 8601 timestamp the store wrote, as an aware UTC datetime; ``None`` when it cannot be read."""
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
 def _keeps_failing(row: SyncOutboxRow, error_code: str) -> bool:
     """Whether this attempt makes ``SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS`` in a row with ``error_code`` on an old enough row."""
     if row["last_error_code"] != error_code or row["attempts"] + 1 < SYNC_OUTBOX_FAIL_AFTER_ATTEMPTS:
         return False
-    try:
-        queued_at = datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00"))
-    except ValueError:
-        return True  # the store always writes it; an unreadable one must not keep the row for good
-    if queued_at.tzinfo is None:
-        queued_at = queued_at.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc) - queued_at >= SYNC_OUTBOX_FAIL_MIN_AGE
+    queued_at = _as_utc(row["created_at"])
+    # The store always writes it; an unreadable one must not keep the row for good.
+    return queued_at is None or datetime.now(timezone.utc) - queued_at >= SYNC_OUTBOX_FAIL_MIN_AGE
 
 
 def _leave_pending(
@@ -503,12 +553,13 @@ def _leave_pending(
     """Sync failed before it committed anything: the rows wait, and one of them counts an attempt.
 
     When publishing one object raised (``SyncUnpublishedObjectError``) the
-    attempt is that row's, otherwise the first row's. Only an error of the
-    row's own may fail it after repeated attempts (see :func:`_record_retry`),
-    and a chat create failed so takes its pending messages with it. An error
-    from the databases or the network (:func:`_is_infrastructure_failure`) is
-    recorded as ``SYNC_OUTBOX_TRANSIENT_ERROR`` and never fails a row, wherever
-    it happened.
+    attempt is that row's, otherwise the first row's. Only an error met
+    publishing the row may fail it after repeated attempts (see
+    :func:`_record_retry`), and a chat create failed so takes its pending
+    messages with it. An error from the databases or the network
+    (:func:`_is_infrastructure_failure`) is recorded as
+    ``SYNC_OUTBOX_TRANSIENT_ERROR``; it fails the row only after a week and a
+    hundred attempts, and never when it did not happen publishing one row.
     """
     infrastructure = _is_infrastructure_failure(exc)
     error_code = (
@@ -524,7 +575,15 @@ def _leave_pending(
         type(exc.__cause__ or exc).__name__,
     )
     row = rows[index or 0]
-    if not _record_retry(db, owner_id, row, error_code, own_failure=index is not None and not infrastructure):
+    own = index is not None
+    if not _record_retry(
+        db,
+        owner_id,
+        row,
+        error_code,
+        own_failure=own and not infrastructure,
+        transient_cause=exc if own and infrastructure else None,
+    ):
         return SyncOutboxDrainResult(pending=len(rows))
     failed = {row["seq"], *_fail_chat_messages(db, owner_id, [row])}
     listed = {listed_row["seq"] for listed_row in rows}
@@ -532,24 +591,28 @@ def _leave_pending(
 
 
 def _is_infrastructure_failure(exc: BaseException) -> bool:
-    """Whether ``exc`` came from the databases or the network rather than from the row being published.
+    """Whether ``exc`` may have come from the databases or the network rather than from the row being published.
 
     Its chain (each cause, and the context unless suppressed) holds a driver,
-    backend, ChaChaNotes, OS, connection or timeout error, psycopg's
-    ``OperationalError``, or an error whose SQLSTATE says connection, lock,
-    resources, timeout or operator. Such an error clears by itself, or never
-    does for any row: failing the row it met would only lose the row. An
-    integrity, permission or syntax error in the chain is the row's own.
+    backend, ChaChaNotes, OS, connection or timeout error, and none of the
+    errors that fail the same way every time.
+
+    What the drain can tell apart: an integrity violation, a permission or
+    row-level security denial, an unsupported operation and a ChaChaNotes
+    version conflict are the row's own, and so is any error that is not a
+    database or OS error. Contention (``TransientContentionError``) is
+    transient. What it cannot: both backends raise every other statement
+    error as the same bare ``DatabaseError``, without the driver's error or
+    its SQLSTATE, and ChaChaNotes wraps its own as ``CharactersRAGDBError``.
+    A syntax, data or adaptation error then looks like a lost connection, a
+    full disk or a timeout. All of them count as transient, and
+    :func:`_record_retry` bounds how long one may hold a row.
     """
     infrastructure = False
     for error in _error_chain(exc):
-        sqlstate_class = str(getattr(error, "sqlstate", None) or getattr(error, "pgcode", None) or "")[:2]
-        if isinstance(error, _DETERMINISTIC_ERRORS) or sqlstate_class in _DETERMINISTIC_SQLSTATE_CLASSES:
+        if isinstance(error, _DETERMINISTIC_ERRORS):
             return False
-        if (
-            isinstance(error, (*_INFRASTRUCTURE_ERRORS, *_driver_operational_errors()))
-            or sqlstate_class in _INFRASTRUCTURE_SQLSTATE_CLASSES
-        ):
+        if isinstance(error, _INFRASTRUCTURE_ERRORS):
             infrastructure = True
     return infrastructure
 
@@ -564,14 +627,9 @@ def _error_chain(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
 
 
-def _driver_operational_errors() -> tuple[type[BaseException], ...]:
-    """psycopg's ``OperationalError`` classes, of the drivers loaded; none can be raised by a driver not loaded."""
-    found: list[type[BaseException]] = []
-    for name in ("psycopg", "psycopg2"):
-        error = getattr(sys.modules.get(name), "OperationalError", None)
-        if isinstance(error, type) and issubclass(error, BaseException):
-            found.append(error)
-    return tuple(found)
+def _error_chain_names(exc: BaseException) -> str:
+    """The class names along ``exc``'s chain, outermost first: no message, which may hold row content."""
+    return " <- ".join(type(error).__name__ for error in _error_chain(exc))
 
 
 def _drop_without_profile(db: CharactersRAGDB, owner_id: str, rows: Sequence[SyncOutboxRow]) -> SyncOutboxDrainResult:
@@ -686,6 +744,8 @@ __all__ = [
     "SYNC_OUTBOX_FAIL_MIN_AGE",
     "SYNC_OUTBOX_SOURCE",
     "SYNC_OUTBOX_TRANSIENT_ERROR",
+    "SYNC_OUTBOX_TRANSIENT_FAIL_AFTER",
+    "SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS",
     "SYNC_OUTBOX_WAITING_ON_HISTORY_CODES",
     "SyncOutboxDrainResult",
     "drain_sync_outbox",

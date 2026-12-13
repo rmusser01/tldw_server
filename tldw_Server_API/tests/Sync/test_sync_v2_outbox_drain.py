@@ -32,10 +32,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import _conversation_sync_payload
 from tldw_Server_API.app.api.v1.endpoints.character_messages import _applied_message_object
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import TransientContentionError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
 from tldw_Server_API.app.core.Sync.v2.adapters import AdapterDeferred, AdapterRejected
@@ -52,6 +54,8 @@ from tldw_Server_API.app.core.Sync.v2.outbox import (
     SYNC_OUTBOX_FAIL_MIN_AGE,
     SYNC_OUTBOX_FAILED_RETENTION,
     SYNC_OUTBOX_TRANSIENT_ERROR,
+    SYNC_OUTBOX_TRANSIENT_FAIL_AFTER,
+    SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS,
     SyncOutboxDrainResult,
     drain_sync_outbox,
 )
@@ -893,12 +897,6 @@ def test_a_failure_that_is_not_the_rows_own_never_fails_it(
     )
 
 
-class _StatementTimeout(Exception):
-    """Stands in for psycopg's ``QueryCanceled``: a PostgreSQL statement timeout, SQLSTATE 57014."""
-
-    sqlstate = "57014"
-
-
 def _sync_read_failing(cause: BaseException) -> Callable[[], BaseException]:
     def error() -> BaseException:
         try:
@@ -912,7 +910,7 @@ def _sync_read_failing(cause: BaseException) -> Callable[[], BaseException]:
 
 
 _INFRASTRUCTURE_FAILURES: dict[str, Callable[[], BaseException]] = {
-    "statement_timeout": _sync_read_failing(_StatementTimeout("canceling statement due to statement timeout")),
+    "lock_timeout": _sync_read_failing(TransientContentionError("PostgreSQL query execution failed")),
     "dropped_connection": _sync_read_failing(ConnectionResetError("server closed the connection unexpectedly")),
     "backend_error": _sync_read_failing(BackendDatabaseError("PostgreSQL query execution failed")),
     "sqlite_error": _sync_read_failing(sqlite3.OperationalError("disk I/O error")),
@@ -968,6 +966,116 @@ def test_a_database_or_network_failure_inside_the_fence_never_fails_the_row(
 
 OTHER_CHAT = "outbox-other-chat"
 OTHER_MESSAGE = "outbox-other-message"
+
+
+def _failing_statement(monkeypatch: pytest.MonkeyPatch, object_id: str) -> dict[str, bool]:
+    """Publishing ``object_id`` runs a statement the Sync store rejects the same way every time (malformed JSON).
+
+    The backend raises it as the bare ``DatabaseError`` it raises for a lost
+    connection or a full disk too.
+    """
+    failing = {"on": True}
+    real = SyncV2Store.get_object_state
+
+    def rejected(self: SyncV2Store, dataset_id: str, domain: str, object_id_: str, *args: Any, **kwargs: Any):
+        if failing["on"] and object_id_ == object_id:
+            self.db.execute("SELECT json_extract('not json', '$') AS v")
+        return real(self, dataset_id, domain, object_id_, *args, **kwargs)
+
+    monkeypatch.setattr(SyncV2Store, "get_object_state", rejected)
+    return failing
+
+
+def _rewind_error_streak(db: CharactersRAGDB, object_id: str, by: timedelta) -> None:
+    """Time travel: the row's current run of the same error began ``by`` earlier than it did."""
+    row = db.execute_query(
+        "SELECT error_since FROM sync_outbox WHERE owner_id = ? AND object_id = ?", (USER, object_id)
+    ).fetchone()
+    since = datetime.fromisoformat(str(row["error_since"]).replace("Z", "+00:00")) - by
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE sync_outbox SET error_since = ? WHERE owner_id = ? AND object_id = ?",
+            (since.isoformat(timespec="milliseconds").replace("+00:00", "Z"), USER, object_id),
+        )
+
+
+@pytest.fixture
+def errors_logged() -> Iterator[list[str]]:
+    """The drain's own ERROR-level messages (the backend logs each failed statement at ERROR too)."""
+    messages: list[str] = []
+
+    def sink(message: Any) -> None:
+        if str(message).startswith("Sync outbox"):
+            messages.append(str(message))
+
+    sink_id = logger.add(sink, level="ERROR", format="{message}")
+    yield messages
+    logger.remove(sink_id)
+
+
+def test_a_store_error_that_never_clears_fails_its_row_after_a_week_and_a_hundred_attempts(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service, errors_logged: list[str]
+) -> None:
+    """An error the drain cannot tell from an outage waits like one, but not for good.
+
+    Both backends raise every statement error but integrity, permission and
+    contention as the same bare ``DatabaseError``, so a deterministic one used
+    to keep the row pending for ever, and with it every row of the owner.
+    """
+    _save_turn(chacha_db)
+    _save_chat(chacha_db, OTHER_CHAT)
+    _save_message(chacha_db, OTHER_MESSAGE, chat_id=OTHER_CHAT)
+    _failing_statement(monkeypatch, QUESTION)
+
+    for _ in range(SYNC_OUTBOX_TRANSIENT_FAIL_AFTER_ATTEMPTS + 5):
+        assert _drain(chacha_db, sync_service) == _result(pending=6)
+    _rewind_error_streak(chacha_db, QUESTION, SYNC_OUTBOX_TRANSIENT_FAIL_AFTER - timedelta(hours=1))
+    assert _drain(chacha_db, sync_service) == _result(pending=6), "a hundred attempts in under a week is an outage"
+    assert errors_logged == []
+
+    _rewind_error_streak(chacha_db, QUESTION, timedelta(hours=2))
+    assert _drain(chacha_db, sync_service) == _result(failed=1, pending=5)
+
+    [question] = [row for row in _outbox(chacha_db) if row["object_id"] == QUESTION]
+    assert (question["state"], question["last_error_code"]) == ("failed", SYNC_OUTBOX_TRANSIENT_ERROR)
+    assert len(errors_logged) == 1 and USER in errors_logged[0] and "DatabaseError" in errors_logged[0], errors_logged
+    assert _drain(chacha_db, sync_service) == _result(published=5)
+    assert [entry[2] for entry in _log(sync_service)] == [CHAT, SYSTEM, ANSWER, OTHER_CHAT, OTHER_MESSAGE]
+
+
+def test_a_week_of_store_errors_in_fewer_than_a_hundred_attempts_never_fails_the_row(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """Both bounds hold: a row an owner's rare exchanges retried for a week still waits."""
+    _save_turn(chacha_db)
+    failing = _failing_statement(monkeypatch, QUESTION)
+    for _ in range(3):
+        _drain(chacha_db, sync_service)
+    _rewind_error_streak(chacha_db, QUESTION, SYNC_OUTBOX_TRANSIENT_FAIL_AFTER * 2)
+
+    assert _drain(chacha_db, sync_service) == _result(pending=4)
+
+    failing["on"] = False
+    assert _drain(chacha_db, sync_service) == _result(published=4)
+
+
+def test_another_error_starts_the_week_again(
+    monkeypatch: pytest.MonkeyPatch, chacha_db: CharactersRAGDB, sync_service: SyncV2Service
+) -> None:
+    """The week counts from the first attempt of the current run of the same error."""
+    _save_turn(chacha_db)
+    _failing_statement(monkeypatch, QUESTION)
+    _drain(chacha_db, sync_service)
+    _rewind_error_streak(chacha_db, QUESTION, SYNC_OUTBOX_TRANSIENT_FAIL_AFTER * 2)
+    _set_attempts(chacha_db, QUESTION, 1, "sync_projection_busy")
+
+    _drain(chacha_db, sync_service)
+
+    row = chacha_db.execute_query(
+        "SELECT attempts, error_since, last_attempt_at FROM sync_outbox WHERE owner_id = ? AND object_id = ?",
+        (USER, QUESTION),
+    ).fetchone()
+    assert (row["attempts"], row["error_since"]) == (1, row["last_attempt_at"])
 
 
 def _refuse_chat(monkeypatch: pytest.MonkeyPatch, service: SyncV2Service, chat_id: str = CHAT) -> None:

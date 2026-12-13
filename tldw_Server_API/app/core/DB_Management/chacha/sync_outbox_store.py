@@ -87,7 +87,7 @@ _INSERT = """
 _DROP_CREATE = "DELETE FROM sync_outbox WHERE owner_id = ? AND object_domain = ? AND object_id = ? AND kind = 'create'"
 _LIST_PENDING = """
     SELECT seq, owner_id, object_domain, object_id, conversation_id, kind, tombstone_payload_json,
-           state, attempts, last_attempt_at, last_error_code, created_at
+           state, attempts, last_attempt_at, last_error_code, error_since, created_at
     FROM sync_outbox
     WHERE owner_id = ? AND state = 'pending'
     ORDER BY seq
@@ -106,9 +106,11 @@ _LIST_EXPIRED_FAILED = """
     ORDER BY seq
     LIMIT ?
 """
-# attempts counts the attempts in a row that failed with last_error_code; a different error starts again at 1.
+# attempts counts the attempts in a row that failed with last_error_code, and error_since is when the first of them
+# was made; a different error starts both again. Its parameters: _attempt_params(error_code, now).
 _RECORD_ATTEMPT = (
     "UPDATE sync_outbox SET attempts = CASE WHEN last_error_code = ? THEN attempts + 1 ELSE 1 END, "
+    "error_since = CASE WHEN last_error_code = ? AND error_since IS NOT NULL THEN error_since ELSE ? END, "
     "last_attempt_at = ?, last_error_code = ?"
 )
 _RECORD_RETRYABLE = _RECORD_ATTEMPT + " WHERE owner_id = ? AND seq = ?"
@@ -149,7 +151,13 @@ class SyncOutboxRow(TypedDict):
     attempts: int
     last_attempt_at: str | None
     last_error_code: str | None
+    error_since: str | None
     created_at: str
+
+
+def _attempt_params(error_code: str | None, now: str) -> tuple[Any, ...]:
+    """The parameters of ``_RECORD_ATTEMPT``, before its ``WHERE`` clause's."""
+    return (error_code, error_code, now, now, error_code)
 
 
 def _require_text(name: str, value: object) -> str:
@@ -201,6 +209,7 @@ def _decode_row(row: Any) -> SyncOutboxRow:
         attempts=int(row["attempts"]),
         last_attempt_at=row["last_attempt_at"],
         last_error_code=row["last_error_code"],
+        error_since=row["error_since"],
         created_at=row["created_at"],
     )
 
@@ -392,7 +401,7 @@ class SyncOutboxStore:
                 conn.execute(
                     f"{_RECORD_ATTEMPT}, state = 'failed' "  # nosec B608 - placeholders only
                     f"WHERE owner_id = ? AND state = 'pending' AND seq IN ({marks})",
-                    (error_code, now, error_code, owner_id, *chunk),
+                    (*_attempt_params(error_code, now), owner_id, *chunk),
                 )
         return seqs
 
@@ -402,8 +411,9 @@ class SyncOutboxStore:
         """Count one failed publication attempt; return whether the row was found.
 
         ``attempts`` counts the attempts in a row that failed with
-        ``last_error_code``: an attempt with another error code starts it
-        again at 1. A retryable failure (``failed=False``) leaves the row
+        ``last_error_code``, and ``error_since`` is when the first of them was
+        made: an attempt with another error code starts them again at 1 and
+        now. A retryable failure (``failed=False``) leaves the row
         pending. A non-retryable one marks it ``failed``, which
         ``list_pending`` skips; a later retryable attempt does not reopen it.
         ``kind`` guards the update as it does for ``delete``.
@@ -412,7 +422,7 @@ class SyncOutboxStore:
         _require_seq(seq)
         _require_kind(kind)
         query = _RECORD_FAILED if failed else _RECORD_RETRYABLE
-        params: tuple[Any, ...] = (error_code, self._ctx.utc_now_iso(), error_code, owner_id, seq)
+        params: tuple[Any, ...] = (*_attempt_params(error_code, self._ctx.utc_now_iso()), owner_id, seq)
         if kind is not None:
             query += " AND kind = ?"
             params += (kind,)

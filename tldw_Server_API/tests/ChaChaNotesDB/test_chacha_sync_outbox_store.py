@@ -70,7 +70,7 @@ def _row(db: CharactersRAGDB, object_id: str) -> dict:
     """Read one row whatever its state (``list_pending`` skips failed rows)."""
     row = db.execute_query(
         "SELECT seq, kind, tombstone_payload_json, state, attempts, last_attempt_at, last_error_code, "
-        "conversation_id FROM sync_outbox WHERE owner_id = ? AND object_id = ?",
+        "error_since, conversation_id FROM sync_outbox WHERE owner_id = ? AND object_id = ?",
         (OWNER, object_id),
     ).fetchone()
     return dict(row)
@@ -115,6 +115,7 @@ def test_an_enqueue_commits_and_rolls_back_with_its_message(db_factory: Callable
         "attempts": 0,
         "last_attempt_at": None,
         "last_error_code": None,
+        "error_since": None,
     }
     assert db.sync_outbox.has_pending(OWNER) is True
 
@@ -234,6 +235,27 @@ def test_a_new_tombstone_row_needs_no_create_first(db_factory: Callable[..., Cha
     ) is True
     [row] = db.sync_outbox.list_pending(OWNER, 10)
     assert (row["kind"], row["tombstone_payload"]) == ("tombstone", payload)
+
+
+def test_record_attempt_keeps_when_a_run_of_the_same_error_began(
+    db_factory: Callable[..., CharactersRAGDB],
+) -> None:
+    """``error_since`` is the first attempt of the current run: the drain bounds how long an error may hold a row."""
+    db = db_factory()
+    _enqueue(db, domain="chat.conversation", object_id="chat-1")
+    seq = _row(db, "chat-1")["seq"]
+
+    db.sync_outbox.record_attempt(OWNER, seq, error_code="transient", failed=False)
+    began = _row(db, "chat-1")["error_since"]
+    assert began == _row(db, "chat-1")["last_attempt_at"]
+    db.sync_outbox.record_attempt(OWNER, seq, error_code="transient", failed=False)
+    assert (_row(db, "chat-1")["attempts"], _row(db, "chat-1")["error_since"]) == (2, began)
+
+    db.sync_outbox.record_attempt(OWNER, seq, error_code="fence_busy", failed=False)
+    row = _row(db, "chat-1")
+    assert (row["attempts"], row["error_since"]) == (1, row["last_attempt_at"])
+    [listed] = db.sync_outbox.list_pending(OWNER, 1)
+    assert listed["error_since"] == row["error_since"]
 
 
 def test_record_attempt_counts_the_attempts_in_a_row_that_failed_the_same_way(

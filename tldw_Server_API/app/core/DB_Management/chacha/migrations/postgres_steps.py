@@ -2538,6 +2538,7 @@ def _migrate_from_v98_to_v99_postgres(ctx, conn: Any) -> None:
             attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
             last_attempt_at TEXT,
             last_error_code TEXT,
+            error_since TEXT,
             created_at TEXT NOT NULL,
             UNIQUE (owner_id, object_domain, object_id),
             CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))

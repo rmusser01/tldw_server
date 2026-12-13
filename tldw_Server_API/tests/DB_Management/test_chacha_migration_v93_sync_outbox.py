@@ -35,6 +35,7 @@ _OUTBOX_COLUMNS = {
     "attempts",
     "last_attempt_at",
     "last_error_code",
+    "error_since",
     "created_at",
 }
 _INSERT_ROW = (

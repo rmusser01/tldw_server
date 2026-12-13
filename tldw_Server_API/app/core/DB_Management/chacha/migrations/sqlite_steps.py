@@ -2568,6 +2568,7 @@ def _migrate_from_v92_to_v93_sqlite(ctx, conn: sqlite3.Connection) -> None:
             attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
             last_attempt_at TEXT,
             last_error_code TEXT,
+            error_since TEXT,
             created_at TEXT NOT NULL,
             UNIQUE (owner_id, object_domain, object_id),
             CHECK ((kind = 'tombstone') = (tombstone_payload_json IS NOT NULL))
