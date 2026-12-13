@@ -458,17 +458,16 @@ def _build_batch_limit(manager: ChromaDBManager, builds: list[_ArmBuild]) -> int
 
 def _abtest_sources(config: EmbeddingsABTestConfig, media_db: MediaDbLike) -> Iterator[tuple[int, str]]:
     """Read each document on demand, retaining the test-only synthetic corpus fallback."""
-    found = False
-    for mid in config.media_ids:
+    for mid in dict.fromkeys(config.media_ids):
         item = media_db.get_media_by_id(int(mid))
         if not item or not item.get("content"):
             continue
         text = item.get("content")
         if isinstance(text, dict):
             text = text.get("content", "")
-        found = True
-        yield int(mid), str(text or "")
-    if not found and env_flag_enabled("TESTING"):
+        if text:
+            yield int(mid), str(text)
+    if not config.media_ids and env_flag_enabled("TESTING"):
         for index, query in enumerate(config.queries):
             yield 100000 + index, query.text
 
@@ -705,6 +704,9 @@ async def build_collections_vector_only(
         for batch in batched(rows, limit):
             for build in builds:
                 await _stage_abtest_batch(db, manager, build, batch, user_id, created_by)
+
+        if not counts["chunk_count"]:
+            raise EmbeddingsABTestRunError("No indexable chunks in the A/B corpus", retryable=False)
 
         for build in builds:
             if not await asyncio.to_thread(

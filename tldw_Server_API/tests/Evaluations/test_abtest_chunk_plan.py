@@ -173,3 +173,33 @@ async def test_cancel_during_reservation_retires_late_build(experiment, monkeypa
         await service.build_collections_vector_only(*args)
     assert [row["status"] for row in db.get_abtest_arms(test_id)] == ["failed"]
     assert not manager.list_collections()
+
+async def test_repeated_media_ids_are_partitioned_once(experiment):
+    """Each selected source contributes one sequence of chunk IDs to each arm."""
+    args, manager, _, reads = experiment
+    _, config, *_ = args
+    config.media_ids = [1, 2, 1]
+    arms = await service.build_collections_vector_only(*args)
+    assert reads == [1, 2]
+    for arm in arms:
+        ids = manager.get_or_create_collection(arm["collection_name"]).get()["ids"]
+        assert ids.count("mid1_ch0") == 1
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing-source", "empty-chunks"])
+async def test_empty_selection_cannot_publish_ready_arms(experiment, monkeypatch, missing):
+    """A specified corpus that yields no rows cannot be replaced with a test query."""
+    args, manager, calls, _ = experiment
+    db, config, test_id, _, media = args
+    config.media_ids = [1]
+    monkeypatch.setenv("TESTING", "true")
+    if missing:
+        media.get_media_by_id = lambda mid: None
+    else:
+        monkeypatch.setattr(service.Chunker, "chunk_text_with_metadata", lambda self, **kwargs: [])
+    with pytest.raises(service.EmbeddingsABTestRunError, match="No indexable chunks") as error:
+        await service.build_collections_vector_only(*args)
+    assert not error.value.retryable
+    assert not calls
+    assert {arm["status"] for arm in db.get_abtest_arms(test_id)} == {"failed"}
+    assert not manager.list_collections()

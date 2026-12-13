@@ -260,13 +260,18 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
     )
     test_id_2 = db.create_abtest(name="reuse-2", config=config.model_dump(), created_by="tester")
 
-    async def _fail_embed(*_args, **_kwargs):
-        raise AssertionError("embed should not be called for reuse")
-
     import tldw_Server_API.app.core.Evaluations.embeddings_abtest_service as service
+
+    monkeypatch.setenv("TESTING", "true")
+
+    async def _fail_embed(*_args, **_kwargs):
+        assert not reuse
+        return [[1.0, 0.0] for _ in _args[2]]
 
     monkeypatch.setattr(service, "_embed_texts", _fail_embed)
     monkeypatch.setattr(service, "_collection_exists", lambda _mgr, name: name == "shared_collection")
+    rebuilt = []
+    monkeypatch.setattr(_DummyChromaReuse, "store_in_chroma", lambda self, **kw: rebuilt.append(kw["embeddings"]))
     monkeypatch.setattr(service, "ChromaDBManager", _DummyChromaReuse)
 
     arm_info = await build_collections_vector_only(
@@ -278,6 +283,7 @@ async def test_abtest_reuses_collection_across_tests(tmp_path, monkeypatch, requ
     )
 
     if not reuse:
+        assert rebuilt == [[[1.0, 0.0]]]
         assert arm_info[0]["collection_name"] != "shared_collection"  # nosec B101
         return
     assert arm_info[0]["collection_name"] == "shared_collection"
