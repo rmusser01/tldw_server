@@ -1353,6 +1353,36 @@ def _safe_pull_boundary(
     return max((envelope.server_sequence for envelope in safe), default=default)
 
 
+def _reject_every_envelope(
+    dataset_id: str,
+    envelopes: Sequence[SyncEnvelopeCreate],
+    *,
+    error_code: str,
+    message: str,
+) -> SyncPushResult:
+    """A push result that refuses every envelope of the batch with one error."""
+    return SyncPushResult(
+        dataset_id=dataset_id,
+        rejected=[
+            SyncPushRejected(client_envelope_id=envelope.client_envelope_id, error_code=error_code, message=message)
+            for envelope in envelopes
+        ],
+    )
+
+
+def is_default_personal_dataset(dataset: SyncDataset) -> bool:
+    """Whether this is the owner's Chatbook default personal dataset, where server-origin writes go.
+
+    The one test of it: the outbox drain at a device's exchange uses it, and
+    so should every lookup of that dataset (``server_origin``).
+    """
+    return (
+        dataset.scope_type == "personal"
+        and dataset.metadata.get("default_personal") is True
+        and dataset.metadata.get("client_family") == "chatbook"
+    )
+
+
 class SyncV2Service:
     """Core Sync v2 service with injected persistence and adapter dependencies."""
 
@@ -1378,6 +1408,7 @@ class SyncV2Service:
         personal_context_authority_id: str = "tldw-server",
         personal_context_relay: object | None = None,
         recovery_clock_ns: Callable[[], int] | None = None,
+        outbox_drainer: Callable[..., None] | None = None,
     ) -> None:
         self.store = store
         self.adapters = adapters
@@ -1405,6 +1436,8 @@ class SyncV2Service:
         )
         self.personal_context_relay = personal_context_relay
         self._recovery_clock_ns = recovery_clock_ns
+        # Called as outbox_drainer(service, user_id=...) at the start of a push or pull (#3182).
+        self.outbox_drainer = outbox_drainer
 
     def shred_authorized_personal_context_history(
         self,
@@ -4643,30 +4676,20 @@ class SyncV2Service:
         # The top-level cursor is a client dataset checkpoint; object conflict checks use envelope bases.
         _ = base_server_cursor
         if device_id == _SERVER_ORIGIN_DEVICE_ID:
-            return SyncPushResult(
-                dataset_id=dataset_id,
-                rejected=[
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="reserved_device_id",
-                        message="Sync device identifier is reserved for server use",
-                    )
-                    for envelope in envelopes
-                ],
+            return _reject_every_envelope(
+                dataset_id,
+                envelopes,
+                error_code="reserved_device_id",
+                message="Sync device identifier is reserved for server use",
             )
         try:
             dataset = self._require_dataset_access(user_id=user_id, dataset_id=dataset_id)
         except SyncStoreError:
-            return SyncPushResult(
-                dataset_id=dataset_id,
-                rejected=[
-                    SyncPushRejected(
-                        client_envelope_id=envelope.client_envelope_id,
-                        error_code="dataset_not_found_or_forbidden",
-                        message="Sync dataset was not found or is not accessible",
-                    )
-                    for envelope in envelopes
-                ],
+            return _reject_every_envelope(
+                dataset_id,
+                envelopes,
+                error_code="dataset_not_found_or_forbidden",
+                message="Sync dataset was not found or is not accessible",
             )
 
         verified_exchange = (
@@ -4684,8 +4707,10 @@ class SyncV2Service:
         )
         device = self._require_registered_device(user_id, device_id)
         # A stranded tombstone would refuse every envelope below. Settling it here lets a
-        # user who writes only from devices recover without a server write.
+        # user who writes only from devices recover without a server write. It comes before
+        # the drain: a drain still running after its bounded wait keeps the projection fence.
         self.recover_stranded_tombstones(user_id=user_id, dataset_id=dataset.dataset_id)
+        self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
 
         accepted: list[SyncPushAccepted] = []
         rejected: list[SyncPushRejected] = []
@@ -5214,6 +5239,7 @@ class SyncV2Service:
             else None
         )
         device = self._require_registered_device(user_id, device_id)
+        self._drain_outbox_before_exchange(user_id=user_id, dataset=dataset)
         verified_exchange = preverified_exchange
         streams = self._pull_adapter_streams(device, selected_domains)
         versioned_mode = any(adapter_version != 1 for _domain, adapter_version in streams) or (
@@ -10075,6 +10101,28 @@ class SyncV2Service:
                 type(exc).__name__,
             )
 
+    def _drain_outbox_before_exchange(self, *, user_id: str, dataset: SyncDataset) -> None:
+        """Publish what the owner saved outside the log before a device's push or pull (#3182).
+
+        Sync doc §4.2: the outbox drains at the owner's next Sync exchange, so
+        the device receives those rows in this one. Only the owner's default
+        personal dataset, the one the outbox publishes into, and only with the
+        drainer the factory injects; a service built without one skips it.
+        The drainer bounds how long it waits, and a failure is logged here and
+        never fails the push or the pull (Q8).
+        """
+
+        drainer = self.outbox_drainer
+        if drainer is None or not is_default_personal_dataset(dataset):
+            return
+        try:
+            drainer(self, user_id=user_id)
+        except Exception as exc:  # noqa: BLE001 - Q8: the outbox never fails a push or a pull
+            logger.bind(error_type=type(exc).__name__).warning(
+                "Sync outbox drain before a device exchange failed; the rows wait for the next drain. dataset={}",
+                dataset.dataset_id,
+            )
+
     def recover_stranded_tombstones(self, *, user_id: str, dataset_id: str) -> bool:
         """Unblock a dataset held up by a stranded tombstone, if it is.
 
@@ -11701,5 +11749,6 @@ __all__ = [
     "SyncV2Capabilities",
     "SyncV2Service",
     "SyncV2Settings",
+    "is_default_personal_dataset",
     "personal_context_sync_capabilities_from_env",
 ]

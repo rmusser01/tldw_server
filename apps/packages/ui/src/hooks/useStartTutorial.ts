@@ -3,7 +3,7 @@ import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useCallback, useLayoutEffect, useRef } from "react"
 import { useLocation } from "react-router-dom"
-import { useTutorialStore, type TutorialFocusReturn } from "@/store/tutorials"
+import { useTutorialStore, type GuidePoint, type TutorialFocusReturn } from "@/store/tutorials"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
@@ -62,7 +62,7 @@ export const useStartTutorial = ({ fence = "address" }: StartTutorialOptions = {
     }
   }, [])
   return useCallback(
-    (tutorialId: string, target?: HTMLElement | null) => {
+    (tutorialId: string, target?: HTMLElement | null, point?: GuidePoint) => {
       const chatSourceIsCurrent = () =>
         source.isCurrent() &&
         (!owner ||
@@ -127,7 +127,7 @@ export const useStartTutorial = ({ fence = "address" }: StartTutorialOptions = {
       document.addEventListener("pointerdown", onIntent)
       document.addEventListener("input", onIntent)
       document.addEventListener("visibilitychange", onVisibility)
-      start(tutorialId, intent)
+      start(tutorialId, intent, point)
       const run = useTutorialStore.getState().activeRun
       if (run?.focusReturn !== intent || !sourceIsCurrent()) {
         if (run?.focusReturn === intent)

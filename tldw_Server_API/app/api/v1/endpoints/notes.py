@@ -2315,6 +2315,32 @@ def _sync_note_organization(
     return summary
 
 
+def _relink_one_note_keyword(
+    db: CharactersRAGDB,
+    *,
+    note_id: str,
+    keyword_id: int,
+    link: bool,
+) -> bool:
+    """Link or unlink one tag; when the link set changed, advance the note's version.
+
+    A tag change is an edit, so other clients' expected-version must see it, as with a
+    tags-only PATCH (#3157, W5-6). These routes take no expected-version, so the version
+    is incremented in place, in the relink's transaction: an edit that lands at the same
+    time moves it on too, and neither fails. Only the routes' non-Sync path calls this:
+    under Sync v2 a note's version is its ``notes.note`` revision, and those routes
+    capture a ``notes.keyword_link`` relationship instead.
+    """
+    with db.transaction():
+        if link:
+            changed = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
+        else:
+            changed = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
+        if changed:
+            db.note_store.advance_note_version(note_id)
+    return changed
+
+
 def _build_import_note_companion_event(
     *,
     db: CharactersRAGDB,
@@ -2859,6 +2885,28 @@ _LEGACY_ALIASES_DESCRIPTION = (
 )
 
 
+_NOTES_CONTENT_PREVIEW_MAX_CHARS = 10_000
+_CONTENT_PREVIEW_DESCRIPTION = (
+    "If set, each note's `content` holds at most this many characters of its body (0: an empty "
+    "string), for lists and pickers that don't need whole bodies. The body is cut, not summarized, "
+    "and each item's `content_truncated` says whether it was: fetch the note to read, edit or save "
+    "all of it, never save a cut body back. Omitted: whole bodies, and `content_truncated` is false."
+)
+
+
+def _cut_note_bodies(notes_data: list[dict[str, Any]], max_chars: int | None) -> None:
+    """Cut each note's ``content`` to ``max_chars`` characters and flag the cut ones (W7-9c).
+
+    ``None`` keeps bodies whole; ``_notes_list_payload`` then marks them not cut.
+    """
+    if max_chars is None:
+        return
+    for note in notes_data:
+        body = str(note.get("content") or "")
+        note["content"] = body[:max_chars]
+        note["content_truncated"] = len(body) > max_chars
+
+
 def _attach_search_snippets(db: CharactersRAGDB, query_term: str, notes_data: list[dict[str, Any]]) -> None:
     """Attach each note's highlighted body excerpt for the query (NL-07); best effort."""
     if not notes_data:
@@ -2883,8 +2931,11 @@ def _notes_list_payload(
     """Build a notes list response (NS-04).
 
     ``items`` always carries the page. ``notes`` and ``results`` repeat it for
-    older clients and are ``null`` when ``legacy_aliases`` is false.
+    older clients and are ``null`` when ``legacy_aliases`` is false. Each note
+    says whether its body was cut; one ``_cut_note_bodies`` left alone is whole.
     """
+    for note in notes_data:
+        note.setdefault("content_truncated", False)
     alias_rows = notes_data if legacy_aliases else None
     return {
         "notes": alias_rows,
@@ -2934,6 +2985,10 @@ async def list_notes(
                 )
             ),
         ] = False,
+        content_preview_chars: Annotated[
+            int | None,
+            Query(ge=0, le=_NOTES_CONTENT_PREVIEW_MAX_CHARS, description=_CONTENT_PREVIEW_DESCRIPTION),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.list")),
@@ -2968,6 +3023,7 @@ async def list_notes(
             total = db.count_notes()
         except _NOTES_NONCRITICAL_EXCEPTIONS:
             total = None
+        _cut_note_bodies(notes_data, content_preview_chars)
         return _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
@@ -3070,8 +3126,10 @@ class NotePurgeResponse(BaseModel):
         False,
         description=(
             "True when the purge published a Sync v2 tombstone, so synced devices delete their copies. "
-            "False without Sync, when the note was already tombstoned when it went to Trash, and when "
-            "Sync could not take it (a blocked dataset, a note another dataset holds, or a Sync failure)."
+            "False without Sync, when the note was already tombstoned when it went to Trash, for a note "
+            "another dataset holds, and when Sync could not take the tombstone now (a blocked dataset or "
+            "a Sync failure). In that last case the tombstone is queued with the purge and published "
+            "later, once Sync can take it; message says so."
         ),
     )
     message: str
@@ -3097,7 +3155,10 @@ class NotesTrashEmptyResponse(BaseModel):
     )
     sync_tombstone_published: bool = Field(
         False,
-        description="True when the purge published a Sync v2 tombstone for at least one note.",
+        description=(
+            "True when the purge published a Sync v2 tombstone for at least one note. A tombstone Sync "
+            "could not take now is queued with its purge and published later; message counts them."
+        ),
     )
     message: str
 
@@ -3107,13 +3168,20 @@ def _purge_sync_service(current_user: User) -> SyncV2Service | None:
     return _purge_sync_service_for_user(current_user.id)
 
 
-def _empty_trash_message(purged_count: int, *, published: bool, skipped_count: int, failed_count: int) -> str:
-    """Say what Empty Trash did, including the notes it left in Trash."""
+def _empty_trash_message(
+    purged_count: int, *, published: bool, skipped_count: int, failed_count: int, queued_count: int = 0
+) -> str:
+    """Say what Empty Trash did, including the notes it left in Trash and the deletions Sync will publish later."""
     if purged_count == 0 and skipped_count == 0 and failed_count == 0:
         return "Trash is already empty."
     parts = [f"Permanently deleted {purged_count} note(s) from Trash." if purged_count else "No notes were deleted."]
     if published:
         parts.append("Synced devices will delete their copies.")
+    if queued_count:
+        parts.append(
+            f"The deletion of {queued_count} note(s) is queued for Sync: synced devices will delete their "
+            "copies once Sync can publish it."
+        )
     if skipped_count:
         parts.append(f"{skipped_count} note(s) changed while Trash was being emptied and were left in Trash.")
     if failed_count:
@@ -3137,8 +3205,9 @@ async def empty_notes_trash(
 
     With Sync v2 active, each note is purged under decision 28 of #3101: a note
     Sync never saw is published as an id-only tombstone, a note the log already
-    tombstoned publishes nothing, and Sync never makes the purge fail. Earlier
-    revisions stay in the Sync log (ADR-142 §5). A note that changed meanwhile
+    tombstoned publishes nothing, and Sync never makes the purge fail; a
+    tombstone Sync cannot take now is queued with its purge and published later
+    (decision 35). Earlier revisions stay in the Sync log (ADR-142 §5). A note that changed meanwhile
     is left in Trash (`skipped_count`), and so is one whose delete failed
     (`failed_count`); the others are still deleted.
     """
@@ -3164,6 +3233,7 @@ async def empty_notes_trash(
                 published=published,
                 skipped_count=len(result.skipped_ids),
                 failed_count=len(result.failed_ids),
+                queued_count=len(result.queued_ids),
             ),
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -3462,6 +3532,10 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 ),
             ),
         ] = False,
+        content_preview_chars: Annotated[
+            int | None,
+            Query(ge=0, le=_NOTES_CONTENT_PREVIEW_MAX_CHARS, description=_CONTENT_PREVIEW_DESCRIPTION),
+        ] = None,
         rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
         current_user: User = Depends(get_request_user),
         _: None = Depends(rbac_rate_limit("notes.search")),
@@ -3540,6 +3614,8 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
                 _attach_keywords_bulk(db, notes_data)
             except _NOTES_NONCRITICAL_EXCEPTIONS as outer_err:
                 logger.warning(f"Attaching keywords for notes search failed: {outer_err}")
+        # Snippets above came from whole bodies; only the returned body is cut.
+        _cut_note_bodies(notes_data, content_preview_chars)
         return _notes_list_payload(
             notes_data, limit=limit, offset=offset, total=total, legacy_aliases=legacy_aliases
         )
@@ -8022,8 +8098,10 @@ async def purge_note(
     a stale `expected-version`, it answers 409. With Sync v2 active, the purge
     follows decision 28 of #3101: a note Sync never saw, or one the log still
     holds live, is published as a tombstone; a note the log already tombstoned
-    publishes nothing; Sync never makes the purge fail. Earlier revisions stay in
-    the Sync log (ADR-142 §5).
+    publishes nothing; Sync never makes the purge fail. A tombstone Sync cannot
+    take now (a blocked dataset, a Sync failure) is queued with the purge and
+    published later (decision 35 of #3101). Earlier revisions stay in the Sync
+    log (ADR-142 §5).
     """
     try:
         allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
@@ -8048,6 +8126,10 @@ async def purge_note(
         msg = "Note permanently deleted."
         if result.tombstone_published:
             msg += " Synced devices will delete their copies."
+        elif result.tombstone_queued:
+            msg += (
+                " Its deletion is queued for Sync: synced devices will delete their copies once Sync can publish it."
+            )
         return NotePurgeResponse(
             purged=True,
             note_id=note_id,
@@ -9148,7 +9230,7 @@ async def link_note_to_keyword_endpoint(
                 message="Note linked to keyword successfully.",
             )
 
-        success = db.link_note_to_keyword(note_id=note_id, keyword_id=keyword_id)
+        success = _relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=True)
         msg = "Note linked to keyword successfully." if success else "Link already exists or was created."
         return NoteKeywordLinkResponse(success=True, message=msg)  # True even if already exists
     except HTTPException:
@@ -9212,7 +9294,7 @@ async def unlink_note_from_keyword_endpoint(
                 success=not bool(present),
                 message="Note unlinked from keyword successfully.",
             )
-        success = db.unlink_note_from_keyword(note_id=note_id, keyword_id=keyword_id)
+        success = _relink_one_note_keyword(db, note_id=note_id, keyword_id=keyword_id, link=False)
         msg = "Note unlinked from keyword successfully." if success else "Link not found or no action taken."
         return NoteKeywordLinkResponse(success=success, message=msg)
     except HTTPException:

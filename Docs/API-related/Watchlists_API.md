@@ -165,6 +165,10 @@ Create a source (RSS):
 }
 ```
 
+Watchlists fetches the URL before saving an RSS source. It recognizes RSS documents with a channel, RSS 1.0 (RDF), and Atom 1.0, including feeds with zero entries. A feed can have any filename or content type. For a homepage or article, select **Website** in the UI or send `source_type: "site"`.
+
+A single create or edit returns HTTP 422 with a reason when the server cannot verify the feed. Enter the publisher's direct feed URL or retry if the publisher is temporarily unavailable. Verification follows the server's outbound network policy and allows up to eight seconds and 8 MiB per feed. Changing an RSS URL or switching a Website source to RSS runs the check again. Editing a name or tags does not require the publisher to be online.
+
 Create a source (site + scrape rules):
 ```json
 {
@@ -379,6 +383,12 @@ curl -X POST "$BASE/api/v1/watchlists/sources/import" \
   -F "tags=research" \
   -F "tags=ai"
 ```
+
+OPML imports check each new `xmlUrl`. Bulk creation and OPML import return HTTP 200 with a result for each entry. A rejected entry has `status: "error"` and an explanation in `error`. The other valid entries are saved.
+
+Single-source creation and successful bulk entries return `was_created` for a new source record and `was_attached` for a newly inserted watchlist membership.
+
+`DELETE /api/v1/watchlists/{watchlist_id}/sources/{source_id}` returns HTTP 204 after detaching a source from that watchlist. Both IDs must belong to the authenticated user. Repeating the call is safe. The source and its other watchlist memberships are preserved.
 
 Export all sources as OPML:
 ```bash

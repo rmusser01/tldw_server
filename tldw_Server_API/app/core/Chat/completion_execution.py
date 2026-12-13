@@ -19,12 +19,12 @@ import tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_telemetr
 import tldw_Server_API.app.core.Chat.chat_service as _chat_service
 import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+import tldw_Server_API.app.core.Chat.sync_outbox_arming as _sync_outbox_arming
 import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
 import tldw_Server_API.app.core.Metrics.metrics_logger as _metrics_logger
 import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
 import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
 import tldw_Server_API.app.core.testing as _testing
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory, get_billing_enforcer
 from tldw_Server_API.app.core.Chat import completion_stream_response as _stream_response
 from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
@@ -57,7 +57,6 @@ from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import get_llm_provider_overrides_snapshot
-from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     USER_KEY_SOURCE,
@@ -71,6 +70,8 @@ _ORIGINAL_PERFORM_CHAT_API_CALL = _gateway.perform_chat_api_call
 class _StreamingBillingRecorder(Protocol):
     def record_actual(self, units: int) -> None: ...
 
+    async def settle_actual(self, units: int) -> None: ...
+
 
 def _build_streaming_commit_cb(
     rg_handle_id: str | None,
@@ -82,31 +83,15 @@ def _build_streaming_commit_cb(
 
     The callback is invoked by chat_service when the stream finishes with the
     recorded token count: the provider's usage chunk when it sent one, else the
-    estimate.  It must:
-      - Record billing usage via apply_usage_delta (hot cache) AND schedule a
-        durable cost-units ledger write so usage survives cache expiry/restart.
-      - Return an awaitable that the caller awaits, combining the durable
-        ledger write and the RG governor commit.
+    estimate. The callback and context finalizer share the billing settlement
+    so that either may finish first. The caller awaits both the billing write
+    and the resource governor commit.
     """
     if not rg_handle_id and not billing_enforcer:
         return None
 
     def _commit(total: int) -> Any:
         tokens = int(total)
-
-        # Billing: record streaming tokens into the enforcer hot cache.
-        if billing_enforcer is not None and billing_org_id is not None:
-            try:
-                billing_enforcer.record_actual(tokens)
-                get_billing_enforcer().apply_usage_delta(
-                    billing_org_id, LimitCategory.LLM_TOKENS_MONTH, tokens,
-                )
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Billing streaming cache update failed (fail-open): "
-                    "org_id={}, category=LLM_TOKENS_MONTH, tokens={}, error={}",
-                    billing_org_id, tokens, exc,
-                )
 
         # Build an async wrapper that performs the durable ledger write
         # and the RG governor commit.  The caller checks for __await__
@@ -129,13 +114,10 @@ def _build_streaming_commit_cb(
         async def _durable_and_rg() -> None:
             # Durable cost-units ledger write so streaming usage persists
             # across cache expiry / server restart.
-            if needs_durable:
+            if needs_durable and billing_enforcer is not None:
                 try:
-                    await cost_units.record_cost_units_for_entity(
-                        entity_scope="org",
-                        entity_value=str(billing_org_id),
-                        tokens=tokens,
-                    )
+                    billing_enforcer.record_actual(tokens)
+                    await billing_enforcer.settle_actual(tokens)
                 except Exception as exc:
                     logger.warning(
                         "Billing streaming durable ledger write failed (fail-open): "
@@ -1051,6 +1033,8 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             state.cleaned_args = state.refreshed_args
             state.model = state.refreshed_model or state.model
             state.llm_call_func = partial(_gateway.perform_chat_api_call, **state.cleaned_args, llm_surface=llm_surface)
+    # The reply and the tool loop have saved their rows: publish the turn now (#3182). Bounded, never fails the reply.
+    await _sync_outbox_arming.drain_after_completion_save(state.chat_db)
     persona_telemetry: dict[str, Any] | None = None
     assistant_reply_text = (
         _extract_assistant_text_from_completion_payload(encoded_payload)

@@ -13,7 +13,6 @@ from hypothesis import strategies as st
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     NoteGraphRequest,
-    TimeRange,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.note_graph_projection_store import (
     ProjectionStatus,
@@ -1181,7 +1180,7 @@ class TestTimeRangeFilter:
         svc = NoteGraphService(user_id="u1", db=db)
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-01-01T00:00:00"),
+            time_start="2025-01-01T00:00:00",
         )
         resp = svc.generate_graph(req)
         note_ids = {n.id for n in resp.nodes if n.type == "note"}
@@ -1202,7 +1201,7 @@ class TestTimeRangeFilter:
         svc = NoteGraphService(user_id="u1", db=db)
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-03-15T12:00:00"),
+            time_start="2025-03-15T12:00:00",
         )
         resp = svc.generate_graph(req)
         note_ids = {n.id for n in resp.nodes if n.type == "note"}
@@ -1223,7 +1222,7 @@ class TestTimeRangeFilter:
         # Filter by created_at — note was created in 2024, filter requires 2025+
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-01-01T00:00:00"),
+            time_start="2025-01-01T00:00:00",
             time_range_field="created_at",
         )
         resp = svc.generate_graph(req)
@@ -1245,7 +1244,7 @@ class TestTimeRangeFilter:
         # Filter by updated_at — last_modified is 2025-06, filter requires 2025-01+
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-01-01T00:00:00"),
+            time_start="2025-01-01T00:00:00",
             time_range_field="updated_at",
         )
         resp = svc.generate_graph(req)
@@ -1266,7 +1265,7 @@ class TestTimeRangeFilter:
         svc = NoteGraphService(user_id="u1", db=db)
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2026-01-01T00:00:00-08:00"),
+            time_start="2026-01-01T00:00:00-08:00",
             time_range_field="updated_at",
         )
 
