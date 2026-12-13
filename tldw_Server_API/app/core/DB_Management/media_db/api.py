@@ -525,6 +525,8 @@ def get_media_by_title(
 def search_media(
     db: MediaDbLike | MediaDbReadLike,
     search_query: str | None,
+    *,
+    picker_only: bool = False,
     **kwargs: Any,
 ) -> tuple[list[dict[str, Any]], int]:
     """Search media through the package-level read contract."""
@@ -532,6 +534,7 @@ def search_media(
     if is_media_database_like(db_instance):
         return MediaSearchRepository.from_legacy_db(db_instance).search(
             search_query=search_query,
+            picker_only=picker_only,
             **kwargs,
         )
 
