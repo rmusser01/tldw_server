@@ -8,6 +8,7 @@ import {
   Tooltip
 } from "antd"
 import {
+  BookOpen,
   ChevronDown,
   PaperclipIcon,
   StopCircleIcon,
@@ -27,6 +28,8 @@ export interface PlaygroundAttachmentButtonProps {
   onImageUpload: () => void
   onDocumentUpload: () => void
   onOpenKnowledgePanel: (tab: KnowledgeTab) => void
+  /** Opens the message-only saved-prompt picker. */
+  onInsertSavedPrompt?: () => void
   attachmentMenuOpen: boolean
   onAttachmentMenuChange: (open: boolean) => void
   t: (key: string, defaultValue?: string, options?: any) => any
@@ -40,6 +43,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
       onImageUpload,
       onDocumentUpload,
       onOpenKnowledgePanel,
+      onInsertSavedPrompt,
       attachmentMenuOpen,
       onAttachmentMenuChange,
       t
@@ -74,6 +78,23 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
           </span>
           <PaperclipIcon className="h-4 w-4" />
         </button>
+        {onInsertSavedPrompt ? (
+          <button
+            type="button"
+            onClick={onInsertSavedPrompt}
+            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-sm text-text transition hover:bg-surface2"
+          >
+            <span className="flex flex-col items-start">
+              <span>
+                {t("playground:actions.insertSavedPrompt", "Insert saved prompt…")}
+              </span>
+              <span className="text-[10px] text-text-muted">
+                {t("playground:actions.insertSavedPromptHint", "/prompt")}
+              </span>
+            </span>
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : null}
         <div className="border-t border-border my-1" />
         <button
           type="button"

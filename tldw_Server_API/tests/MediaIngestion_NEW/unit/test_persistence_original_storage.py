@@ -211,6 +211,33 @@ def test_extract_analysis_extra_chunks_for_indexing_dedupes_by_content_key():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 2])
+async def test_converted_source_needs_one_matching_upload(
+    tmp_path, monkeypatch, fake_db, fake_storage, count,
+) -> None:
+    """Do not register a processor's staged derivative as the original upload."""
+    converted = tmp_path / "converted.pdf"
+    converted.write_bytes(b"derivative")
+    uploads = []
+    for index in range(count):
+        uploaded = tmp_path / f"original-{index}.txt"
+        uploaded.write_bytes(b"original")
+        uploads.append({"path": uploaded, "original_filename": "source.txt"})
+    result = {"status": "success", "db_id": 1, "input_ref": "source.txt", "processing_source": str(converted)}
+    monkeypatch.setattr(Storage, "get_storage_backend", lambda: fake_storage)
+    monkeypatch.setattr(storage_quota_service, "StorageQuotaService", _FakeQuotaService)
+    await ingestion_persistence.store_original_files(
+        results=[result], db=fake_db, temp_dir=tmp_path, user_id="1", saved_files_info=uploads,
+        form_data=SimpleNamespace(keep_original_file=True, media_type="text"),
+    )
+    assert result["original_file_stored"] is (count == 1)
+    assert [call["data"] for call in fake_storage.calls] == ([b"original"] if count == 1 else [])
+    if count != 1:
+        assert result["status"] == "Warning"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_original_storage_uses_processing_source(monkeypatch, fake_db, fake_storage):
     storage = fake_storage
     db = fake_db

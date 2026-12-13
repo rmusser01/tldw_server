@@ -3124,6 +3124,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   const handleSaveMessageToNotes = React.useCallback(
     (msg: {
+      serverMessageId?: string;
       isBot: boolean;
       message: string;
       name?: string;
@@ -3154,7 +3155,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           citedCaptures,
           plainProvenance?.sources || [],
         );
+        const messageId = msg.serverMessageId?.trim();
         captureToCurrentNote({
+          ...(workspaceId && serverChatId && messageId ? { messageRef: { workspaceId, messageId } } : {}),
           ...(provenance ? { provenance } : {}),
           title: buildCapturedMessageTitle(
             msg.isBot,
@@ -3175,7 +3178,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         );
       }
     },
-    [captureToCurrentNote, messageApi, sources, t, workspaceSessionId],
+    [captureToCurrentNote, messageApi, sources, t, workspaceSessionId, workspaceId, serverChatId],
   );
 
   // Share conversation handler (UX-044)
@@ -3676,6 +3679,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                         }
                         onSaveToWorkspaceNotes={(capture) =>
                           handleSaveMessageToNotes({
+                            serverMessageId: msg.serverMessageId,
                             isBot: msg.isBot,
                             message: capture.message,
                             name: msg.name,

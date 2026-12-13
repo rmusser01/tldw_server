@@ -59,6 +59,8 @@ const workspaceSourceTypes = new Set<WorkspaceSourceType>([
 const artifactTypes = new Set<ArtifactType>([
   "summary",
   "audio_overview",
+  "video_overview",
+  "infographic",
   "mindmap",
   "report",
   "compare_sources",
@@ -168,6 +170,12 @@ const normalizeArtifactType = (artifactType: string): ArtifactType =>
 const mapServerGenerationStatus = (
   artifact: WorkspaceArtifactApiResponse
 ): ArtifactStatus => {
+  // Native media jobs use "complete" and can have only a file.
+  if (artifact.status === "complete" &&
+      (artifact.artifact_type === "video_overview" || artifact.artifact_type === "infographic")) {
+    return "completed"
+  }
+
   if (generationStatuses.has(artifact.status as ArtifactStatus)) {
     return artifact.status as ArtifactStatus
   }

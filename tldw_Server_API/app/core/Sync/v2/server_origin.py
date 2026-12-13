@@ -11,6 +11,9 @@ from uuid import uuid4
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Sync_Contracts.manual_products import PRODUCT_SELECTIONS, selected_for_device
+from tldw_Server_API.app.core.Sync_Contracts.reading_bookmarks import READING_ONLY_DATASET
+
 from .adapters import (
     AdapterAccepted,
     AdapterConflict,
@@ -192,6 +195,7 @@ def capture_server_origin_mutation(
     stable_key: str | None = None,
     routing_metadata: Mapping[str, object] | None = None,
     expected_base_server_cursor: int | None = None,
+    existing_note: Mapping[str, object] | None = None,
 ) -> ServerOriginCaptureResult:
     """Append and materialize one trusted server-origin Sync v2 mutation.
 
@@ -207,11 +211,25 @@ def capture_server_origin_mutation(
     (``SyncHeadConflictError``).
     """
 
-    dataset = _active_default_personal_dataset(service, user_id)
+    dataset = _active_default_personal_dataset(service, user_id, chat_only=domain in {"chat.conversation", "chat.message"})
     if domain not in dataset.domains:
         raise SyncStoreError(f"Sync domain is not enrolled for this dataset: {domain}")
     if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
         raise SyncServerOriginMutationNotSupportedError(dataset, domain)
+
+    if existing_note is not None:
+        from .materializers.notes import NotesMaterializer
+        from .notes_first_link import capture_existing_note_head
+
+        materializer = service.materializers.get("notes.note")
+        if (domain != "notes.note" or existing_note.get("id") != object_id
+                or not isinstance(materializer, NotesMaterializer)):
+            raise SyncStoreError("notes_first_link_owner_mismatch")
+        outcome = capture_existing_note_head(
+            service=service, note_db=materializer.note_db, dataset=dataset, user_id=user_id, note=existing_note,
+        )
+        if outcome not in {"captured", "projected"}:
+            raise SyncStoreError("notes_first_link_source_changed")
 
     def append() -> ServerOriginCaptureResult:
         return _append_server_origin_mutation(
@@ -227,6 +245,7 @@ def capture_server_origin_mutation(
             stable_key=stable_key,
             routing_metadata=routing_metadata,
             expected_base_server_cursor=expected_base_server_cursor,
+            expected_note_version=existing_note["version"] if existing_note is not None else None,
         )
 
     try:
@@ -252,6 +271,7 @@ def _append_server_origin_mutation(
     stable_key: str | None,
     routing_metadata: Mapping[str, object] | None,
     expected_base_server_cursor: int | None = None,
+    expected_note_version: int | None,
 ) -> ServerOriginCaptureResult:
     """Append one server-origin envelope to ``dataset`` and require its projection."""
 
@@ -283,6 +303,8 @@ def _append_server_origin_mutation(
         state is None or state.latest_server_cursor != expected_base_server_cursor
     ):
         raise SyncServerOriginBaseChangedError(object_id)
+    if expected_note_version is not None and (state is None or state.object_revision != expected_note_version):
+        raise SyncStoreError("notes_first_link_source_changed")
     object_revision = 1 if state is None else state.object_revision + 1
     now = service.clock() or None
     client_envelope_id = (
@@ -312,7 +334,8 @@ def _append_server_origin_mutation(
         base_object_hash=state.object_hash if state is not None else None,
         object_revision=object_revision,
         parent_id=parent_id,
-        schema_version=1,
+        schema_version=2 if domain == "chat.message" and "attachments" in payload else 1,
+        adapter_version=2 if domain == "chat.message" and "attachments" in payload else 1,
         payload=dict(payload),
         payload_hash=payload_hash,
         payload_size_bytes=payload_size,
@@ -429,7 +452,7 @@ def capture_applied_server_origin_write(
     domains = list(dict.fromkeys(domain for domain, _object_id in claims))
     if not domains:
         raise SyncStoreError("Sync applied capture requires at least one claimed object")
-    dataset = _active_default_personal_dataset(service, user_id)
+    dataset = _active_default_personal_dataset(service, user_id, chat_only=set(domains) <= {"chat.conversation", "chat.message"})
     if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
         raise SyncServerOriginMutationNotSupportedError(dataset, domains[0])
     for domain in domains:
@@ -464,7 +487,7 @@ def capture_applied_server_origin_write(
                     or guarded.get_object_state(dataset.dataset_id, item.domain, item.object_id) is not None
                 ):
                     continue
-                _record_applied_object(
+                record_applied_server_origin_object(
                     service, guarded, dataset, item, user_id=user_id, source=source, context=context
                 )
     except Exception as exc:
@@ -615,7 +638,7 @@ def delete_unenrolled_server_origin_objects(
     domains = list(dict.fromkeys(domain for domain, _object_id in targets))
     if not domains:
         return []
-    dataset = _active_default_personal_dataset(service, user_id)
+    dataset = _active_default_personal_dataset(service, user_id, chat_only=set(domains) <= {"chat.conversation", "chat.message"})
     if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
         raise SyncServerOriginMutationNotSupportedError(dataset, domains[0])
     for domain in domains:
@@ -690,7 +713,7 @@ def delete_unenrolled_server_origin_objects(
                         ),
                     )
                     for item in to_publish:
-                        _record_applied_object(
+                        record_applied_server_origin_object(
                             service, guarded, dataset, item, user_id=user_id, source=source, context=context
                         )
                         published.append((item.domain, item.object_id))
@@ -867,7 +890,9 @@ def publish_unpublished_server_origin_objects(
     if not items:
         return []
     domains = list(dict.fromkeys(item.domain for item in items))
-    dataset = _active_default_personal_dataset(service, user_id)
+    dataset = _active_default_personal_dataset(
+        service, user_id, chat_only=set(domains) <= {"chat.conversation", "chat.message"}
+    )
     for domain in domains:
         refusal = applied_capture_refusal(service, dataset, domain)
         if refusal == CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE:
@@ -977,7 +1002,7 @@ def _publish_one_unpublished_object(
     if base is None and described.operation not in {*_APPLIED_CAPTURE_OPERATIONS, "tombstone"}:
         raise SyncStoreError("Sync applied capture records only newly created or deleted objects")
     try:
-        _record_applied_object(
+        record_applied_server_origin_object(
             service, guarded, dataset, described, user_id=user_id, source=source, context=context, base=base
         )
     except SyncServerOriginRefusedError as exc:
@@ -1056,7 +1081,9 @@ def default_dataset_object_state(
         SyncStoreError: The default personal dataset is not found.
     """
 
-    dataset = _active_default_personal_dataset(service, user_id)
+    dataset = _active_default_personal_dataset(
+        service, user_id, chat_only=domain in {"chat.conversation", "chat.message"}
+    )
     return service.store.get_object_state(dataset.dataset_id, domain, object_id)
 
 
@@ -1078,7 +1105,9 @@ def default_dataset_object_head(
         SyncStoreError: The default personal dataset is not found.
     """
 
-    dataset = _active_default_personal_dataset(service, user_id)
+    dataset = _active_default_personal_dataset(
+        service, user_id, chat_only=domain in {"chat.conversation", "chat.message"}
+    )
     return service.store.get_current_head(dataset.dataset_id, domain, object_id)
 
 
@@ -1117,7 +1146,7 @@ def _require_publishable_tombstones(
             raise SyncStoreError(f"Adapter version is not supported for {item.domain}")
 
 
-def _record_applied_object(
+def record_applied_server_origin_object(
     service: SyncV2Service,
     guarded: SyncV2Store,
     dataset: SyncDataset,
@@ -1127,11 +1156,12 @@ def _record_applied_object(
     source: str,
     context: SyncAdapterContext,
     base: SyncObjectState | None = None,
+    object_revision: int = 1,
 ) -> SyncEnvelope:
     """Append one envelope the server already projected and mark it applied in the guarded transaction.
 
     Without ``base`` the object has no Sync history, so the envelope is its
-    first revision and has no base. A tombstone (the id-only delete of a row the
+    initial revision, preserving the native revision of first-link snapshots. A tombstone (the id-only delete of a row the
     server deleted directly) is recorded as a deleted object.
 
     With ``base``, the applied state of an object the server deleted since it
@@ -1147,7 +1177,11 @@ def _record_applied_object(
     deleted = item.operation == "tombstone"
     if base is not None and not deleted:
         raise SyncStoreError("Sync records only a tombstone on top of an object's applied state")
-    object_revision = 1 if base is None else base.object_revision + 1
+    if base is not None:
+        object_revision = base.object_revision + 1
+    if item.domain == "chat.message" and "attachments" in item.payload:
+        from .chat_files import bound_files
+        bound_files(service, guarded, dataset, item.object_id, item.payload, read=True)
     payload_hash, payload_size = canonical_payload_hash(item.payload)
     envelope = SyncEnvelopeCreate(
         dataset_id=dataset.dataset_id,
@@ -1168,7 +1202,8 @@ def _record_applied_object(
         base_object_hash=None if base is None else base.object_hash,
         object_revision=object_revision,
         parent_id=item.parent_id,
-        schema_version=_APPLIED_CAPTURE_ADAPTER_VERSION,
+        schema_version=2 if item.domain == "chat.message" and "attachments" in item.payload else 1,
+        adapter_version=2 if item.domain == "chat.message" and "attachments" in item.payload else 1,
         payload=dict(item.payload),
         payload_hash=payload_hash,
         payload_size_bytes=payload_size,
@@ -1192,7 +1227,10 @@ def _record_applied_object(
     if not isinstance(outcome, AdapterAccepted):
         raise SyncServerOriginRefusedError(outcome)
 
-    inserted = guarded.insert_envelope(envelope)
+    inserted = (
+        guarded.insert_chat_source_snapshot(envelope, user_id)
+        if source == "chat-first-link" else guarded.insert_envelope(envelope)
+    )
     if inserted.server_cursor is None:
         raise SyncStoreError("Stored Sync envelope is missing a server cursor")
     guarded.upsert_object_state(
@@ -1272,6 +1310,7 @@ def capture_server_origin_note_restore(
         },
         source=source,
         routing_metadata={"restore_intent": True},
+        existing_note=note,
     )
 
 
@@ -1317,16 +1356,45 @@ def stable_server_origin_envelope_id(
 
 
 def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
-    """Return the active personal service, preserving lookup failures."""
+    """Return the active personal service subject to the Notes restore barrier."""
+    return _get_active_server_origin_sync_service(user_id, chat_only=False)
 
+
+def get_active_chat_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
+    """Return the personal Chat service only when a device has selected both Chat domains."""
+    return _get_active_server_origin_sync_service(user_id, chat_only=True)
+
+
+def _get_active_server_origin_sync_service(user_id: str, *, chat_only: bool) -> SyncV2Service | None:
+    """Select the active personal service and enforce the relevant product's enrollment."""
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_unconfigured_default
+
+    from .chat_first_link import CHAT_DOMAINS
     from .factory import sync_v2_service_for_user, sync_v2_storage_exists_for_user
 
     if not sync_v2_storage_exists_for_user(user_id):
+        if not chat_only:
+            require_unconfigured_default(user_id)
         return None
     service = sync_v2_service_for_user(user_id)
-    if find_default_personal_dataset(service, user_id) is None:
+    default = service._profile_manager()._default_personal_dataset(user_id, check_notes=False)
+    if not chat_only and service.notes_deletion_home is not None:
+        service.notes_deletion_home.require_default_selection(user_id, default.dataset_id if default else None)
+    if default is None or default.metadata.get(READING_ONLY_DATASET) is True:
         return None
-    return service
+    if not chat_only and PRODUCT_SELECTIONS not in default.metadata:
+        return service
+    required_domains = set(CHAT_DOMAINS) if chat_only else {"notes.note"}
+    if not required_domains.issubset(default.domains):
+        return None
+    # The dataset's default schema covers all M1 domains even when a device selected only Notes.
+    # An offline or paused enrolled device still needs writes that happen while it is away.
+    return service if any(
+        dev.client_type == "chatbook" and dev.status in {"active", "paused"}
+        and required_domains.issubset(dev.capabilities.get("requested_domains", []))
+        and selected_for_device(default.metadata, dev.device_id, tuple(required_domains))
+        for dev in service.store.list_devices_for_user(user_id)
+    ) else None
 
 
 def canonical_payload_hash(payload: dict[str, object]) -> tuple[str, int]:
@@ -1363,13 +1431,15 @@ def find_default_personal_dataset(service: SyncV2Service, user_id: str) -> SyncD
     """
 
     for dataset in service.store.list_datasets_for_user(user_id):
-        if is_default_personal_dataset(dataset):
+        if is_default_personal_dataset(dataset) and dataset.metadata.get(READING_ONLY_DATASET) is not True:
             return dataset
     return None
 
 
-def _active_default_personal_dataset(service: SyncV2Service, user_id: str) -> SyncDataset:
+def _active_default_personal_dataset(service: SyncV2Service, user_id: str, *, chat_only: bool = False) -> SyncDataset:
     dataset = find_default_personal_dataset(service, user_id)
+    if not chat_only and service.notes_deletion_home is not None:
+        service.notes_deletion_home.require_default_selection(user_id, dataset.dataset_id if dataset else None)
     if dataset is None:
         raise SyncStoreError("Sync default personal dataset was not found or is not accessible")
     return dataset
@@ -1405,5 +1475,6 @@ __all__ = [
     "capture_server_origin_mutation",
     "default_dataset_object_state",
     "delete_unenrolled_server_origin_objects",
+    "get_active_chat_server_origin_sync_service_for_user",
     "get_active_server_origin_sync_service_for_user",
 ]

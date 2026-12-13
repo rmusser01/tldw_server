@@ -111,6 +111,7 @@ from .operations.contracts import (
     IdempotentOperationUnavailableError,
     JobIdentityLookupResult,
     LeaseHorizonResult,
+    LifecycleResult,
     OperationOutcome,
     PreparedDispositionKind,
     PreparedDispositionResult,
@@ -5128,6 +5129,36 @@ class JobManager:
         finally:
             conn.close()
 
+    def get_keyed_job_activity(
+        self, *, domain: str, job_type: str, owner_user_id: str, idempotency_key: str,
+    ) -> tuple[bool, datetime | str | None]:
+        """Return nonterminal presence and latest creation across queues and archive storage.
+
+        Legacy producers can reuse a key in several queues after reconfiguration.
+        This summary neither selects a replay target nor decodes its payload.
+        """
+        query = """
+            SELECT MAX(created_at) AS latest,
+                   MAX(CASE WHEN status IN ('completed', 'failed', 'cancelled', 'quarantined')
+                            THEN 0 ELSE 1 END) AS active
+            FROM (
+                SELECT status, created_at FROM jobs
+                WHERE domain=? AND job_type=? AND owner_user_id=? AND idempotency_key=?
+                UNION ALL
+                SELECT status, created_at FROM jobs_archive
+                WHERE domain=? AND job_type=? AND owner_user_id=? AND idempotency_key=?
+            ) AS history
+        """
+        params = (domain, job_type, owner_user_id, idempotency_key) * 2
+        with contextlib.closing(self._connect()) as conn:
+            if self.backend == "postgres":
+                with self._pg_cursor(conn) as cur:
+                    cur.execute(query.replace("?", "%s"), params)
+                    row = cur.fetchone()
+            else:
+                row = conn.execute(query, params).fetchone()
+        return bool(row["active"]), row["latest"]
+
     def get_job_or_archived_by_idempotency_key(
         self,
         *,
@@ -7087,6 +7118,7 @@ class JobManager:
         owner_user_id: str | None = None,
         job_type: str | None = None,
         job_types: tuple[str, ...] | None = None,
+        cooperative: bool = False,
     ) -> dict[str, Any] | None:
         """Atomically acquire the next eligible job and start a lease.
 
@@ -7100,6 +7132,10 @@ class JobManager:
         When provided, `job_type` restricts acquisition to matching jobs in the
         selected domain and queue. Alternatively, `job_types` selects one job
         from an allowed tuple using the same atomic queue ordering.
+
+        Cooperative workers receive a local monotonic lease deadline sampled
+        using database time, and a distinct error for a confirmed PostgreSQL
+        claim rollback. Errors outside the claim are not classified.
         """
         job_types = normalize_acquire_job_types(job_type, job_types)
         type_filter = {"job_types": job_types} if job_types is not None else {}
@@ -7189,6 +7225,7 @@ class JobManager:
             return None
         conn = self._connect()
         acquired: dict[str, Any] | None = None
+        cooperative_option = {"cooperative": True} if cooperative else {}
         try:
             if self.backend == "postgres":
                 result = _postgres_acquire_job(
@@ -7214,6 +7251,7 @@ class JobManager:
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     now=self._clock.now_utc(),
                     decode_payload=self._maybe_decrypt_json,
+                    **cooperative_option,
                 )
                 if result.outcome is not OperationOutcome.APPLIED or result.row is None:
                     return None
@@ -7241,6 +7279,7 @@ class JobManager:
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     now=self._clock.now_utc(),
                     decode_payload=self._maybe_decrypt_json,
+                    **cooperative_option,
                 )
                 if result.outcome is not OperationOutcome.APPLIED or result.row is None:
                     return None
@@ -7317,59 +7356,71 @@ class JobManager:
         current `worker_id`/`lease_id` must match to succeed. If values are not
         provided while enforcement is enabled, the operation will be rejected.
         """
+        result = self._renew_job_lease(
+            job_id, seconds=seconds, worker_id=worker_id, lease_id=lease_id,
+            progress_percent=progress_percent, progress_message=progress_message, enforce=enforce,
+        )
+        return result.outcome is OperationOutcome.APPLIED
+
+    def renew_owned_job_lease(
+        self, job_id: int, *, seconds: int, worker_id: str, lease_id: str
+    ) -> float | None:
+        """Renew this unexpired lease and return its database-timed monotonic deadline."""
+        if not worker_id or not lease_id:
+            return None
+        result = self._renew_job_lease(
+            job_id, seconds=seconds, worker_id=worker_id, lease_id=lease_id,
+            enforce=True, require_unexpired=True,
+        )
+        if result.outcome is OperationOutcome.APPLIED and result.row is not None:
+            return float(result.row["lease_deadline_monotonic"])
+        return None
+
+    def _renew_job_lease(
+        self,
+        job_id: int,
+        *,
+        seconds: int,
+        worker_id: str | None,
+        lease_id: str | None,
+        enforce: bool | None,
+        progress_percent: float | None = None,
+        progress_message: str | None = None,
+        require_unexpired: bool = False,
+    ) -> LifecycleResult:
         max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
         seconds = max(1, min(max_lease, int(seconds)))
         if enforce is None:
             enforce = self._should_enforce_ack()
+        command = RenewLeaseCommand(
+            job_id=int(job_id),
+            seconds=seconds,
+            enforce=bool(enforce),
+            worker_id=worker_id,
+            lease_id=lease_id,
+            progress_percent=progress_percent,
+            progress_message=progress_message,
+        )
         conn = self._connect()
+        renewal_option = {"require_unexpired": True} if require_unexpired else {}
         try:
             if self.backend == "postgres":
                 result = _postgres_renew_lease(
-                    conn,
-                    self._pg_cursor,
-                    command=RenewLeaseCommand(
-                        job_id=int(job_id),
-                        seconds=int(seconds),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        progress_percent=progress_percent,
-                        progress_message=progress_message,
-                    ),
-                    now=self._clock.now_utc(),
+                    conn, self._pg_cursor, command=command, now=self._clock.now_utc(),
+                    **renewal_option,
                 )
-                if result.outcome is not OperationOutcome.APPLIED:
-                    return False
-                with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
-                    emit_job_event(
-                        "job.lease_renewed",
-                        job={"id": int(job_id)},
-                        attrs={"seconds": int(seconds)},
-                    )
-                return True
             else:
                 result = _sqlite_renew_lease(
-                    conn,
-                    command=RenewLeaseCommand(
-                        job_id=int(job_id),
-                        seconds=int(seconds),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        progress_percent=progress_percent,
-                        progress_message=progress_message,
-                    ),
-                    now=self._clock.now_utc(),
+                    conn, command=command, now=self._clock.now_utc(), **renewal_option,
                 )
-                if result.outcome is not OperationOutcome.APPLIED:
-                    return False
+            if result.outcome is OperationOutcome.APPLIED:
                 with contextlib.suppress(_JOB_NONCRITICAL_EXCEPTIONS):
                     emit_job_event(
                         "job.lease_renewed",
-                        job={"id": int(job_id)},
-                        attrs={"seconds": int(seconds)},
+                        job={"id": command.job_id},
+                        attrs={"seconds": seconds},
                     )
-                return True
+            return result
         finally:
             conn.close()
 

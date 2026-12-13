@@ -8,6 +8,7 @@ import hashlib
 import inspect
 import json
 import logging
+import mimetypes
 import os
 import sqlite3
 import time
@@ -2811,172 +2812,172 @@ async def store_original_files(
     db: MediaDatabase,
     user_id: str,
     temp_dir: str | FilePath,
+    saved_files_info: list[dict[str, Any]],
     url_list: list[str] | tuple[str, ...] = (),
 ) -> None:
     """Retain requested uploaded originals before either orchestrator removes staging."""
-    if not getattr(form_data, "keep_original_file", False) or form_data.media_type not in {"pdf", "document", "ebook"}:
+    if not getattr(form_data, "keep_original_file", False):
         return
     temp_dir_path = FilePath(temp_dir)
     eligible = [
         result
         for result in results
         if result.get("db_id")
-        and result.get("status") in {"Success", "Warning"}
+        and str(result.get("status")).lower() in {"success", "warning"}
         and result.get("input_ref") not in url_list
     ]
     for result in eligible:
         result["original_file_stored"] = False
-    if form_data.keep_original_file and form_data.media_type in ["pdf", "document", "ebook"]:
-        try:
-            from tldw_Server_API.app.core.Storage import get_storage_backend
+    if not eligible:
+        return
+    uploads = {str(item["path"]): item["original_filename"] for item in saved_files_info}
+    try:
+        from tldw_Server_API.app.core.Storage import get_storage_backend
 
-            storage = get_storage_backend()
-            user_id_str = str(user_id)
+        storage = get_storage_backend()
+        user_id_str = str(user_id)
 
-            for result in results:
-                if result.get("status") not in {"Success", "Warning"} or not result.get("db_id"):
+        for result in eligible:
+            media_id = result["db_id"]
+            source_path = str(result.get("original_processing_source") or result.get("processing_source") or "")
+            # Processors may return a converted file. Only an unambiguous upload can replace it.
+            if source_path not in uploads:
+                candidates = [path for path, name in uploads.items() if name == result.get("input_ref")]
+                if len(candidates) != 1:
+                    _ensure_warnings_list(result).append("Original not stored: uploaded source unavailable")
                     continue
+                source_path = candidates[0]
 
-                media_id = result["db_id"]
-                input_ref = result.get("input_ref")
-                source_path = result.get("original_processing_source") or result.get("processing_source")
-
-                # Only store uploaded files, not URLs
-                if not source_path or input_ref in url_list:
-                    continue
-
-                # Check if the source file exists and is within temp_dir
-                safe_source = resolve_safe_local_path(
-                    FilePath(source_path),
-                    temp_dir_path,
+            # Check if the source file exists and is within temp_dir
+            safe_source = resolve_safe_local_path(
+                FilePath(source_path),
+                temp_dir_path,
+            )
+            if safe_source is None:
+                logger.warning(
+                    "Original file path rejected outside temp dir: {}",
+                    source_path,
                 )
-                if safe_source is None:
-                    logger.warning(
-                        "Original file path rejected outside temp dir: {}",
-                        source_path,
-                    )
-                    _ensure_warnings_list(result).append("Original file not stored: unsafe local path")
-                    continue
-                source_file = safe_source
-                if not source_file.exists():
-                    logger.warning(
-                        "Original file not found for storage: {}",
-                        source_path,
-                    )
-                    continue
+                _ensure_warnings_list(result).append("Original file not stored: unsafe local path")
+                continue
+            source_file = safe_source
+            if not source_file.exists():
+                logger.warning(
+                    "Original file not found for storage: {}",
+                    source_path,
+                )
+                continue
 
+            try:
+                # Get file info
+                file_size = source_file.stat().st_size
+                original_filename = FilePath(str(uploads[source_path]).replace("\\", "/")).name
+                if form_data.media_type == "pdf":
+                    mime_type = "application/pdf"
+                else:
+                    mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
+
+                # Check storage quota before storing
                 try:
-                    # Get file info
-                    file_size = source_file.stat().st_size
-                    original_filename = input_ref or source_file.name
-                    if form_data.media_type == "pdf":
-                        mime_type = "application/pdf"
-                    elif form_data.media_type == "ebook":
-                        mime_type = "application/epub+zip"
-                    else:
-                        mime_type = "application/octet-stream"
+                    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
-                    # Check storage quota before storing
-                    try:
-                        from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+                    quota_service = StorageQuotaService()
+                    await quota_service.initialize()
 
-                        quota_service = StorageQuotaService()
-                        await quota_service.initialize()
-
-                        has_quota, _info = await quota_service.check_quota(
-                            user_id=int(user_id),
-                            new_bytes=file_size,
-                            raise_on_exceed=False,
-                        )
-                        if not has_quota:
-                            logger.warning(
-                                f"Storage quota exceeded for user {user_id_str}, "
-                                f"skipping original file storage for media_id={media_id}"
-                            )
-                            _ensure_warnings_list(result).append(
-                                "Original file not stored: storage quota exceeded"
-                            )
-                            continue
-                    except ImportError:
-                        # Quota service not available, proceed without check
-                        pass
-                    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as quota_err:
-                        # Non-fatal quota check failure - log and proceed
-                        logger.debug(f"Quota check failed, proceeding: {quota_err}")
-
-                    # Hash and store in permanent storage
-                    storage_path, checksum = await _hash_and_store_original_file(
-                        storage,
-                        source_file,
-                        temp_dir_path,
-                        user_id=user_id_str,
-                        media_id=media_id,
-                        mime_type=mime_type,
+                    has_quota, _info = await quota_service.check_quota(
+                        user_id=int(user_id),
+                        new_bytes=file_size,
+                        raise_on_exceed=False,
                     )
-
-                    # Insert database record
-                    try:
-                        db.insert_media_file(
-                            media_id=media_id,
-                            file_type="original",
-                            storage_path=storage_path,
-                            original_filename=original_filename,
-                            file_size=file_size,
-                            mime_type=mime_type,
-                            checksum=checksum,
-                            replace_original=True,
-                        )
-                    except Exception:  # noqa: BLE001 - cleanup must run for any registration failure
-                        try:
-                            deleted = await storage.delete(storage_path)
-                            if not deleted:
-                                logger.warning(
-                                    "Stored original file {} was not deleted after registration failure "
-                                    "for media_id={}",
-                                    storage_path,
-                                    media_id,
-                                )
-                        except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
-                            logger.warning(
-                                "Failed to delete stored original file {} after registration failure "
-                                "for media_id={}: {}",
-                                storage_path,
-                                media_id,
-                                cleanup_err,
-                            )
-                        raise
-
-                    logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
-                    result["original_file_stored"] = True
-                    try:
-                        cleanup_warnings = await cleanup_superseded_original_files(
-                            db, storage, media_id, user_id=user_id_str,
-                        )
-                        if cleanup_warnings:
-                            _ensure_warnings_list(result).extend(cleanup_warnings)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as cleanup_err:  # noqa: BLE001 - preserve committed replacement on cleanup errors
-                        logger.opt(exception=True).warning(
-                            "Failed to clean up superseded originals for media_id={}: {}", media_id, cleanup_err,
+                    if not has_quota:
+                        logger.warning(
+                            f"Storage quota exceeded for user {user_id_str}, "
+                            f"skipping original file storage for media_id={media_id}"
                         )
                         _ensure_warnings_list(result).append(
-                            "Original stored, but cleanup of older originals failed."
+                            "Original file not stored: storage quota exceeded"
                         )
+                        continue
+                except ImportError:
+                    # Quota service not available, proceed without check
+                    pass
+                except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as quota_err:
+                    # Non-fatal quota check failure - log and proceed
+                    logger.debug(f"Quota check failed, proceeding: {quota_err}")
 
+                # Hash and store in permanent storage
+                storage_path, checksum = await _hash_and_store_original_file(
+                    storage,
+                    source_file,
+                    temp_dir_path,
+                    user_id=user_id_str,
+                    media_id=media_id,
+                    mime_type=mime_type,
+                )
+
+                # Insert database record
+                try:
+                    db.insert_media_file(
+                        media_id=media_id,
+                        file_type="original",
+                        storage_path=storage_path,
+                        original_filename=original_filename,
+                        file_size=file_size,
+                        mime_type=mime_type,
+                        checksum=checksum,
+                        replace_original=True,
+                    )
+                except Exception:  # noqa: BLE001 - cleanup must run for any registration failure
+                    try:
+                        deleted = await storage.delete(storage_path)
+                        if not deleted:
+                            logger.warning(
+                                "Stored original file {} was not deleted after registration failure "
+                                "for media_id={}",
+                                storage_path,
+                                media_id,
+                            )
+                    except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
+                        logger.warning(
+                            "Failed to delete stored original file {} after registration failure "
+                            "for media_id={}: {}",
+                            storage_path,
+                            media_id,
+                            cleanup_err,
+                        )
+                    raise
+
+                logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
+                result["original_file_stored"] = True
+                try:
+                    cleanup_warnings = await cleanup_superseded_original_files(
+                        db, storage, media_id, user_id=user_id_str,
+                    )
+                    if cleanup_warnings:
+                        _ensure_warnings_list(result).extend(cleanup_warnings)
                 except asyncio.CancelledError:
                     raise
-                except (StorageError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
-                    reason = "Storage backend unavailable" if isinstance(store_err, StorageError) else str(store_err)
-                    logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
-                    # Non-fatal - don't fail the entire ingestion
-                    result["original_file_stored"] = False
-                    _ensure_warnings_list(result).append(f"Failed to store original file: {reason}")
+                except Exception as cleanup_err:  # noqa: BLE001 - preserve committed replacement on cleanup errors
+                    logger.opt(exception=True).warning(
+                        "Failed to clean up superseded originals for media_id={}: {}", media_id, cleanup_err,
+                    )
+                    _ensure_warnings_list(result).append(
+                        "Original stored, but cleanup of older originals failed."
+                    )
 
-        except asyncio.CancelledError:
-            raise
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as storage_init_err:
-            logger.error(f"Failed to initialize storage backend: {storage_init_err}")
+            except asyncio.CancelledError:
+                raise
+            except (StorageError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
+                reason = "Storage backend unavailable" if isinstance(store_err, StorageError) else str(store_err)
+                logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
+                # Non-fatal - don't fail the entire ingestion
+                result["original_file_stored"] = False
+                _ensure_warnings_list(result).append(f"Failed to store original file: {reason}")
+
+    except asyncio.CancelledError:
+        raise
+    except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as storage_init_err:
+        logger.error(f"Failed to initialize storage backend: {storage_init_err}")
 
     for result in eligible:
         if result.get("original_file_stored") is False:
@@ -2991,6 +2992,7 @@ async def cleanup_superseded_original_files(
     media_id: int,
     *,
     user_id: str | None = None,
+    owner_uuid: str | None = None,
 ) -> list[str]:
     """Retire older originals after a replacement commits, preserving plaintext history.
 
@@ -3028,7 +3030,11 @@ async def cleanup_superseded_original_files(
             )
             if path and not shared_path:
                 delete_storage = storage
-                if path.startswith("imported_media/"):
+                if owner_uuid is not None:
+                    from tldw_Server_API.app.core.Sync.v2.media_originals import storage_for
+
+                    delete_storage = storage_for(str(user_id), media_id, owner_uuid, path)
+                elif path.startswith("imported_media/"):
                     # Chatbook originals are relative to this user's data directory.
                     parts = FilePath(path).parts
                     if user_id is None or len(parts) != 3 or parts[:2] != ("imported_media", f"media_{media_id}"):
@@ -3249,8 +3255,8 @@ async def add_media_orchestrate(
 
     results: list[dict[str, Any]] = []
     temp_dir_manager = TempDirManagerCls(  # type: ignore[call-arg]
-        # Document originals are stored permanently; their staging copies are disposable.
-        cleanup=not form_data.keep_original_file or form_data.media_type in {"pdf", "document", "ebook"},
+        # Kept uploads are registered in permanent storage before their staging directory closes.
+        cleanup=True,
     )
     temp_dir_path: FilePath | None = None
     loop = asyncio.get_running_loop()
@@ -3668,6 +3674,7 @@ async def add_media_orchestrate(
             await store_original_files(
                 results=results, form_data=form_data, db=db,
                 user_id=str(current_user.id), temp_dir=temp_dir_path, url_list=url_list,
+                saved_files_info=saved_files_info,
             )
 
         # --- 6b. Dual-write to Collections content_items ---

@@ -928,7 +928,7 @@ const assertCoreComposerControls = async (
   const response = tools.getByRole('region', { name: 'Response & tools', exact: true });
   for (const group of [context, prompts, response]) await expect(group).toBeVisible();
   await expect(prompts.getByTestId('character-select')).toBeVisible();
-  await expect(prompts.getByTestId('chat-prompt-select')).toBeVisible();
+  await expect(prompts.getByTestId('composer-instructions-button')).toBeVisible();
   await expect(context.getByTestId('mcp-tools-toggle')).toBeVisible();
   await expect(page.getByTestId('composer-bottom-bar').getByTestId('tools-button')).toBeVisible();
 };
@@ -2008,12 +2008,12 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByRole('textbox', { name: 'Search models' })).toBeHidden();
     await expect(modelSelector).toBeFocused();
 
-    const promptTrigger = contextRail.getByRole('button', { name: /Select prompt|Select a prompt/i });
+    const promptTrigger = contextRail.getByRole('button', { name: 'Edit instructions', exact: true });
     await promptTrigger.click();
-    const promptSearch = page.getByPlaceholder('Search prompts...', { exact: true });
-    await expect(promptSearch).toBeFocused();
+    const instructionsSheet = page.getByRole('dialog', { name: 'Instructions' });
+    await expect(instructionsSheet).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(promptSearch).toBeHidden();
+    await expect(instructionsSheet).toBeHidden();
     await expect(promptTrigger).toBeFocused();
 
     const assistantTrigger = contextRail.getByRole('button', { name: 'Select character or persona' });
@@ -2197,11 +2197,18 @@ test.describe('/chat cockpit real-server parity', () => {
       const contextRail = getDesktopContextRail(page);
       const runtimeInspector = getDesktopRuntimeInspector(page);
 
-      await contextRail.getByRole('button', { name: /Select prompt|Select a prompt/i }).click();
-      const promptSearch = page.getByPlaceholder('Search prompts...');
-      await expect(promptSearch).toBeVisible();
-      await promptSearch.fill(promptName);
-      await page.getByText(promptName, { exact: true }).click();
+      await contextRail.getByRole('button', { name: 'Edit instructions', exact: true }).click();
+      const instructionsSheet = page.getByRole('dialog', { name: 'Instructions' });
+      await expect(instructionsSheet).toBeVisible();
+      await instructionsSheet.getByRole('tab', { name: /My library/ }).click();
+      await instructionsSheet.getByRole('textbox', { name: 'Search instructions' }).fill(promptName);
+      await instructionsSheet
+        .getByRole('listitem')
+        .filter({ hasText: promptName })
+        .getByRole('button', { name: 'Use', exact: true })
+        .click();
+      await instructionsSheet.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(instructionsSheet).toBeHidden();
 
       const promptTrigger = contextRail.locator('[data-cockpit-prompt-select-trigger]');
       await expect(promptTrigger).toBeVisible();
@@ -2220,7 +2227,7 @@ test.describe('/chat cockpit real-server parity', () => {
       await expect(promptSource).toContainText('Prompt');
       await expect(promptSource).toContainText(promptName);
 
-      await contextRail.getByRole('button', { name: 'Clear prompt', exact: true }).click();
+      await contextRail.getByRole('button', { name: 'Clear instructions', exact: true }).click();
       await expect(promptTrigger).toBeFocused({ timeout: 5_000 });
       await expect(contextRail.getByRole('region', { name: 'Prompt management' })).toContainText(
         'Ready to add prompt'
@@ -2487,11 +2494,11 @@ test.describe('/chat cockpit real-server parity', () => {
     await expect(page.getByRole('heading', { name: 'Search & Context', exact: true })).toBeVisible();
     await closeSearchContextIfOpen(page);
     await expectMobileDraftPreserved();
-    await contextPanel.getByRole('button', { name: /Select prompt|Select a prompt/i }).click();
-    const promptSearch = page.getByPlaceholder('Search prompts...').first();
-    await expect(promptSearch).toBeVisible();
+    await contextPanel.getByRole('button', { name: 'Edit instructions', exact: true }).click();
+    const instructionsSheet = page.getByRole('dialog', { name: 'Instructions' });
+    await expect(instructionsSheet).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(promptSearch).toBeHidden();
+    await expect(instructionsSheet).toBeHidden();
     await expect(page.getByTestId('chat-input')).toBeVisible();
     await expectMobileDraftReachable();
     const assistantTrigger = contextPanel.getByRole('button', { name: 'Select character or persona' });

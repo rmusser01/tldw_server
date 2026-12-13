@@ -2,9 +2,10 @@
 # Test case and evaluation schemas for Prompt Studio
 
 from datetime import datetime
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
@@ -24,10 +25,40 @@ class TestCaseBase(BaseModel):
     tags: Optional[list[str]] = Field(None, description="Tags for categorization")
     is_golden: bool = Field(default=False, description="Golden test case flag")
 
+class ReviewedCapture(BaseModel):
+    """Evidence confirmed by a reviewer for one saved prompt version."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_prompt_id: int = Field(gt=0)
+    capture_uuid: UUID
+    grading_mode: Literal["exact_response", "human_review"]
+    run_inputs: dict[str, Any]
+    observed_output: str = Field(min_length=1)
+    provider: str = Field(min_length=1, max_length=255)
+    model: str = Field(min_length=1, max_length=255)
+
+
 class TestCaseCreate(TestCaseBase):
     """Test case creation request"""
     project_id: int = Field(..., description="Parent project ID")
     signature_id: Optional[int] = Field(None, description="Associated signature ID")
+
+    review_capture: Optional[ReviewedCapture] = None
+
+    @model_validator(mode="after")
+    def validate_review_expectation(self):
+        """Require an explicit reference answer only for machine-graded captures."""
+        if self.review_capture:
+            answer = (self.expected_outputs or {}).get("response")
+            if self.review_capture.grading_mode == "exact_response":
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ValueError("An exact-response case requires a nonblank reference answer")
+            elif self.expected_outputs:
+                raise ValueError("A human-review case accepts no expected output")
+            if not self.review_capture.observed_output.strip():
+                raise ValueError("A reviewed answer must contain text")
+        return self
+
 
 class TestCaseUpdate(BaseModel):
     """Test case update request"""
@@ -47,6 +78,18 @@ class TestCaseResponse(TestCaseBase, TimestampMixin, UUIDMixin):
     is_generated: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+class ReviewedCaseSummary(TestCaseResponse):
+    """Mode for a reviewed case in project and family lists."""
+
+    grading_mode: str
+
+
+class ReviewedCaseResponse(ReviewedCaseSummary):
+    """Authorized detail includes the immutable source evidence."""
+
+    review_capture: dict[str, Any]
+
 
 class TestCaseBulkCreate(BaseModel):
     """Bulk test case creation request"""

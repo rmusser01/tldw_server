@@ -786,6 +786,7 @@ async def _handle_job_in_scope(job: dict[str, Any], jm: JobManager, progress: _P
             await store_original_files(
                 results=results, form_data=form_data, db=db, user_id=user_id,
                 temp_dir=temp_dir, url_list=[str(input_ref)] if source_kind == "url" else [],
+                saved_files_info=[{"path": source, "original_filename": input_ref}] if source_kind == "file" else [],
             )
 
         if cancel_check() or (not publish_progress(90, "finalize") and is_pdf):

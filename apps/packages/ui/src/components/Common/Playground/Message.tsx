@@ -1,3 +1,4 @@
+import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
@@ -312,6 +313,7 @@ type Props = {
   onRewindToHere?: () => void
   temporaryChat?: boolean
   onStopStreaming?: () => void
+  savedChatFiles?: import("@/services/saved-chat-files").SavedChatFileSet
   serverChatId?: string | null
   serverMessageId?: string | null
   messageId?: string
@@ -2318,6 +2320,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         {...props}
         saveDisabledReason={editSaveDisabledReason}
         saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
+        savedOriginals={<SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>}
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
@@ -2466,6 +2469,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
+      <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (
         <div className="flex self-start items-center gap-2 px-4 py-2 text-xs text-text-muted">

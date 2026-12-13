@@ -28,6 +28,8 @@ import { QuickChatHelperButton } from "@/components/Common/QuickChatHelper"
 import { NotesDockHost } from "@/components/Common/NotesDock"
 import { Sidebar } from "../Option/Sidebar"
 import { Header } from "./Header"
+import { CHAT_PATH } from "@/routes/route-paths"
+import { openInstructionsFromChatSettings } from "@/utils/instructions-events"
 import { QuickIngestModalHost } from "@/components/Layouts/QuickIngestButton"
 import { useMigration } from "../../hooks/useMigration"
 import { useStorageMigrations } from "@/hooks/useStorageMigrations"
@@ -571,6 +573,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
                 open={openModelSettings}
                 setOpen={setOpenModelSettings}
                 afterClose={modelSettingsDialog.afterClose}
+                onOpenInstructions={location.pathname === CHAT_PATH ? openInstructionsFromChatSettings : undefined}
                 useDrawer
                 isOCREnabled={useOCR}
               />

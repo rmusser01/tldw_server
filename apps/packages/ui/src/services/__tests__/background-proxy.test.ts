@@ -2260,6 +2260,53 @@ describe("background proxy fallback safety", () => {
     expect(mocks.tldwRequest).not.toHaveBeenCalled()
   })
 
+  // Chrome passes extension messages as JSON, so the worker gets what a JSON
+  // round trip leaves. It reads bytes as a number array or a base64 data: URL.
+  const bytesAfterChromeMessaging = (sent: unknown): number[] => {
+    const data = JSON.parse(JSON.stringify(sent))
+    if (Array.isArray(data)) return data
+    if (typeof data === "string" && /^data:[^,]*;base64,/.test(data)) {
+      return Array.from(Buffer.from(data.slice(data.indexOf(",") + 1), "base64"))
+    }
+    return []
+  }
+
+  it.each([
+    ["a Uint8Array", (bytes: Uint8Array) => bytes],
+    ["an ArrayBuffer", (bytes: Uint8Array) => bytes.slice().buffer]
+  ])("sends a file given as %s so its bytes survive Chrome messaging", async (_kind, wrap) => {
+    mocks.sendMessage.mockResolvedValue({ ok: true, status: 201, data: { ok: true } })
+    const bytes = Uint8Array.from([137, 80, 78, 71, 0, 255])
+
+    const { bgUpload } = await importProxy()
+    await bgUpload({
+      path: "/api/v1/notes/n1/attachments" as "/api/v1/media/add",
+      method: "POST",
+      fileFieldName: "file",
+      file: { name: "shot.png", type: "image/png", data: wrap(bytes) }
+    })
+
+    const payload = mocks.sendMessage.mock.calls[0]?.[0]?.payload
+    expect(bytesAfterChromeMessaging(payload.file.data)).toEqual(Array.from(bytes))
+  })
+
+  it("sends each of several files so its bytes survive Chrome messaging", async () => {
+    mocks.sendMessage.mockResolvedValue({ ok: true, status: 200, data: { ok: true } })
+
+    const { bgUpload } = await importProxy()
+    await bgUpload({
+      path: "/api/v1/audio/voice-conversion",
+      method: "POST",
+      files: [
+        { fieldName: "source_audio", name: "source.wav", type: "audio/wav", data: Uint8Array.from([1, 2]) },
+        { fieldName: "target_voice", name: "target.wav", type: "audio/wav", data: Uint8Array.from([3]).buffer }
+      ]
+    })
+
+    const files = mocks.sendMessage.mock.calls[0]?.[0]?.payload.files
+    expect(files.map((item: { data: unknown }) => bytesAfterChromeMessaging(item.data))).toEqual([[1, 2], [3]])
+  })
+
   it("forwards captured scope controls through extension upload messaging", async () => {
     mocks.sendMessage.mockResolvedValue({
       ok: true,

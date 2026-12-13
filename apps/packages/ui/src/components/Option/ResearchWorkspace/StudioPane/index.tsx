@@ -27,12 +27,14 @@ import {
   CheckCircle,
   XCircle,
   Eye,
+  History,
   Download,
   RefreshCw,
   Square,
   MessageCircle,
   Microscope,
   StickyNote,
+  Plus,
   Briefcase,
   Pencil,
   Trash2,
@@ -57,8 +59,9 @@ import {
 } from "antd"
 import { useMobile } from "@/hooks/useMediaQuery"
 import { persistWorkspaceArtifact, persistWorkspaceArtifactReview, hasCanonicalArtifactWorkspace, WORKSPACE_ARTIFACT_SAVE_TIMEOUT_MS } from "@/services/workspace-artifact-persistence"
+import { canEditStudioProject } from "@/services/workspace-artifact-project"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
-import { hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import { canViewStudioHistory, getStoredWorkspaceFileRef, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
 import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
 import type { AudioTtsProvider } from "@/types/workspace"
 import { OUTPUT_TYPES } from "@/types/workspace"
@@ -138,7 +141,9 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Icon mapping for artifact types
-const StoredAudioArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
+const StudioProjectEditor = React.lazy(() => import("./StudioProjectEditor"))
+const StudioHistoryDialog = React.lazy(() => import("./StudioHistoryDialog"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -848,7 +853,10 @@ const isArtifactClaimChecked = (artifact: GeneratedArtifact): boolean => {
   )
 }
 
-const renderQuickNotesSection = (onCollapse?: () => void) => (
+const renderQuickNotesSection = (
+  serverWorkspaceId?: string | null,
+  noteWriteWorkspaceId?: string | null
+) => (
   <Suspense
     fallback={
       <div className="flex min-h-[220px] flex-1 items-center justify-center border-t border-border px-4 py-3 text-sm text-text-muted">
@@ -856,7 +864,7 @@ const renderQuickNotesSection = (onCollapse?: () => void) => (
       </div>
     }
   >
-    <QuickNotesSection onCollapse={onCollapse} />
+    <QuickNotesSection serverWorkspaceId={serverWorkspaceId} noteWriteWorkspaceId={noteWriteWorkspaceId} />
   </Suspense>
 )
 
@@ -865,6 +873,8 @@ const renderQuickNotesSection = (onCollapse?: () => void) => (
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface StudioPaneProps {
+  serverWorkspaceId?: string | null
+  noteWriteWorkspaceId?: string | null
   /** Callback to hide/collapse the pane */
   onHide?: () => void
   /** Callback to focus or open the workspace Sources pane/tab */
@@ -881,6 +891,7 @@ interface StudioPaneProps {
  * StudioPane - Right pane for generating outputs
  */
 export const StudioPane: React.FC<StudioPaneProps> = ({
+  serverWorkspaceId, noteWriteWorkspaceId,
   onHide,
   onRequestSources,
   researchWorkspaceCapabilities,
@@ -1577,6 +1588,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   }, [generatedArtifacts.length, outputListViewportHeight, useVirtualizedOutputs])
 
   const openEditors = useRef(new Set<() => void>())
+  const [outputEditor, setOutputEditor] = useState<{
+    mode: "project" | "history"
+    workspaceId: string
+    artifact: GeneratedArtifact | null
+    isCurrent: () => boolean
+    onClose: () => void
+  } | null>(null)
   useEffect(() => () => {
     for (const close of [...openEditors.current]) close()
   }, [workspaceId])
@@ -1595,6 +1613,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     })
     return {
       isCurrent: () => open && useWorkspaceStore.getState().workspaceId === workspaceId,
+      close,
       afterClose: retire,
       attach: (modal: { destroy: () => void }) => {
         destroy = () => modal.destroy()
@@ -1602,6 +1621,20 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         else destroy()
       },
     }
+  }
+
+  const openOutputEditor = (mode: "project" | "history", artifact: GeneratedArtifact | null) => {
+    if (!workspaceId || outputEditor) return
+    const guard = createEditorGuard()
+    setOutputEditor({ mode, workspaceId, artifact, isCurrent: guard.isCurrent, onClose: guard.close })
+    // React can batch a switch away and back into one render.
+    const stopWorkspace = useWorkspaceStore.subscribe(() => {
+      if (!guard.isCurrent()) guard.close()
+    })
+    guard.attach({ destroy: () => {
+      stopWorkspace()
+      setOutputEditor(null)
+    } })
   }
 
   const saveEditedArtifact = async (
@@ -1676,8 +1709,10 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   // ── View artifact handler ──
 
-  const openArtifactViewer = (config: Parameters<typeof artifactModal.info>[0]) => {
-    const viewer = createEditorGuard()
+  const openArtifactViewer = (
+    config: Parameters<typeof artifactModal.info>[0],
+    viewer = createEditorGuard()
+  ) => {
     try {
       const modal = artifactModal.info({ ...config, afterClose: viewer.afterClose })
       viewer.attach(modal)
@@ -1691,17 +1726,19 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     const responsiveModalProps = (desktopWidth: number) =>
       getResponsiveArtifactModalProps(isMobile, desktopWidth)
 
-    if (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
-        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file"))) {
+    const syncedMedia = artifact.versionMetadata?.studioFile !== undefined &&
+      ["audio_overview", "video_overview", "infographic"].includes(artifact.type)
+    if (syncedMedia || (artifact.type === "audio_overview" && artifact.audioFormat !== "browser" &&
+        (!artifact.audioUrl || artifact.exportRefs?.some(ref => ref.sourceType === "storage_file")))) {
       const viewer = createEditorGuard()
       try {
         const modal = artifactModal.info({
           title: artifact.title,
           content: renderArtifactModalContent(
-            <StoredAudioArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+            <StoredMediaArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
             t("playground:studio.loadingOutputViewer", "Loading output viewer...")
           ),
-          ...responsiveModalProps(560),
+          ...responsiveModalProps(artifact.type === "audio_overview" ? 560 : 960),
           afterClose: viewer.afterClose,
         })
         viewer.attach(modal)
@@ -1962,15 +1999,34 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     }
 
     if (artifact.content || hasTraceableArtifactMetadata(artifact)) {
+      let deck: { name: string, format: string } | undefined
+      if (artifact.type === "slides" && artifact.versionMetadata?.studioFile !== undefined) {
+        try {
+          const ref = getStoredWorkspaceFileRef(artifact)
+          if ("name" in ref) deck = ref
+        } catch {
+          messageApi.error(t("common:downloadError", "Download failed"))
+        }
+      }
+      const viewer = createEditorGuard()
+      const previewSlides = deck?.format === "json"
       openArtifactViewer({
         title: artifact.title,
         content: (
           <div className="max-h-[70vh] space-y-4 overflow-y-auto">
-            <TraceableArtifactDetail
-              artifact={artifact}
-              onReviewStateChange={handleReviewStateUpdate}
-            />
-            {artifact.content && (
+            {previewSlides && renderArtifactModalContent(
+              <StoredMediaArtifactViewer artifact={artifact} workspaceId={workspaceId ?? ""} isCurrent={viewer.isCurrent} />,
+              t("playground:studio.loadingOutputViewer", "Loading output viewer...")
+            )}
+            {deck && (
+              <Button onClick={() => handleDownloadArtifact(artifact)}>
+                {t("common:download", "Download")} {deck.name}
+              </Button>
+            )}
+            {hasTraceableArtifactMetadata(artifact) && (
+              <TraceableArtifactDetail artifact={artifact} onReviewStateChange={handleReviewStateUpdate} />
+            )}
+            {!previewSlides && artifact.content && (
               <div className="whitespace-pre-wrap rounded border border-border bg-surface p-3 text-sm text-text">
                 {artifact.content}
               </div>
@@ -1978,7 +2034,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </div>
         ),
         ...responsiveModalProps(760)
-      })
+      }, viewer)
     }
   }
 
@@ -1992,6 +2048,27 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
     >
       {contextHolder}
       {artifactModalContextHolder}
+      {outputEditor?.mode === "history" && outputEditor.workspaceId === workspaceId && (
+        <Suspense fallback={<p role="status">{t("playground:studio.loadingHistory", "Loading version history…")}</p>}>
+          <StudioHistoryDialog
+            {...outputEditor}
+            isMobile={isMobile}
+            onSaved={() => messageApi.success(t("playground:studio.outputRestored", "Version restored"))}
+          />
+        </Suspense>
+      )}
+      {outputEditor?.mode === "project" && outputEditor.workspaceId === workspaceId && (
+        <Suspense fallback={<p role="status">{t("playground:studio.openingProject", "Opening presentation…")}</p>}>
+          <StudioProjectEditor
+            {...outputEditor}
+            isMobile={isMobile}
+            onSaved={() => {
+              setOutputsExpanded(true)
+              messageApi.success(t("playground:studio.presentationSaved", "Presentation saved"))
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2.5">
@@ -3016,6 +3093,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
             <ChevronDown className="h-4 w-4 text-text-muted" />
           )}
         </button>
+        {outputsExpanded && workspaceId && hasCanonicalArtifactWorkspace(workspaceId) && (
+          <div className="px-4 pb-2">
+            <Button block icon={<Plus className="h-4 w-4" />} onClick={() => openOutputEditor("project", null)}>
+              {t("playground:studio.newPresentation", "New presentation")}
+            </Button>
+          </div>
+        )}
         <div
           id="studio-generated-outputs-section"
           ref={outputListContainerRef}
@@ -3272,6 +3356,28 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                             aria-label={t("playground:claims.retry", "Retry citation checks")}>
                             {t("playground:claims.retry", "Retry citation checks")}
                           </button>}
+                          {workspaceId && artifact.type === "slides" && canEditStudioProject(artifact) && (
+                            <button
+                              type="button"
+                              onClick={() => openOutputEditor("project", artifact)}
+                              onKeyDown={handleIconButtonKeyDown}
+                              className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
+                            >
+                              <Pencil className="h-4 w-4" />
+                              {t("playground:studio.editPresentation", "Edit presentation")}
+                            </button>
+                          )}
+                          {workspaceId && canViewStudioHistory(artifact) && (
+                            <button
+                              type="button"
+                              onClick={() => openOutputEditor("history", artifact)}
+                              onKeyDown={handleIconButtonKeyDown}
+                              className="flex items-center gap-1 rounded p-1 text-xs font-medium text-primary hover:bg-surface2"
+                            >
+                              <History className="h-4 w-4" />
+                              {t("playground:studio.outputHistory", "Version history")}
+                            </button>
+                          )}
                           {(artifact.type === "flashcards" || artifact.type === "quiz") && (
                             <Tooltip title={t("common:edit", "Edit")}>
                               <button
@@ -3491,7 +3597,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
         hidden={studioSectionTab !== "notes"}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
-        {studioSectionTab === "notes" ? renderQuickNotesSection() : null}
+        {studioSectionTab === "notes" ? renderQuickNotesSection(serverWorkspaceId, noteWriteWorkspaceId) : null}
       </div>
     </div>
   )
