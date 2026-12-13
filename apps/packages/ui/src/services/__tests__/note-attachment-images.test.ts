@@ -100,9 +100,21 @@ describe("note attachment object URL cache", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith(url)
   })
 
-  it("rejects and evicts on a non-ok response, so a later acquire retries", async () => {
+  it("does not refetch a failed image that remounts within the grace period", async () => {
+    // The notes preview remounts its images on every keystroke.
     mockBgRequest.mockResolvedValueOnce({ ok: false, status: 404, error: "Attachment not found" })
     await expect(acquire(P)).rejects.toThrow("Attachment not found")
+    release(P)
+    vi.advanceTimersByTime(NOTE_ATTACHMENT_URL_REVOKE_DELAY_MS - 1)
+    await expect(acquire(P)).rejects.toThrow("Attachment not found")
+    expect(mockBgRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it("tries a failed image again once it has been off screen for the grace period", async () => {
+    mockBgRequest.mockResolvedValueOnce({ ok: false, status: 404, error: "Attachment not found" })
+    await expect(acquire(P)).rejects.toThrow("Attachment not found")
+    release(P)
+    vi.advanceTimersByTime(NOTE_ATTACHMENT_URL_REVOKE_DELAY_MS)
     await acquire(P)
     expect(mockBgRequest).toHaveBeenCalledTimes(2)
   })

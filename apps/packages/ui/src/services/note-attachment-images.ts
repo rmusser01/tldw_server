@@ -38,6 +38,7 @@ type CacheEntry = {
   objectUrl?: string
   promise?: Promise<string>
   revokeTimer?: ReturnType<typeof setTimeout>
+  failed?: boolean
 }
 
 const cache = new Map<string, CacheEntry>()
@@ -96,7 +97,14 @@ export async function acquireNoteAttachmentObjectUrl(path: string): Promise<stri
       return objectUrl
     })
     .catch((error) => {
-      if (cache.get(path) === entry) cache.delete(path)
+      // Kept like a loaded image, so the remounts the preview does on every
+      // keystroke get this failure instead of refetching it.
+      if (cache.get(path) === entry) {
+        entry.failed = true
+        if (entry.refCount <= 0) {
+          entry.revokeTimer = setTimeout(() => dropEntry(path, entry), NOTE_ATTACHMENT_URL_REVOKE_DELAY_MS)
+        }
+      }
       throw error
     })
   return await entry.promise
@@ -111,7 +119,7 @@ export function releaseNoteAttachmentObjectUrl(path: string): void {
   const entry = cache.get(path)
   if (!entry) return
   entry.refCount -= 1
-  if (entry.refCount > 0 || !entry.objectUrl) return
+  if (entry.refCount > 0 || (!entry.objectUrl && !entry.failed)) return
   if (entry.revokeTimer) clearTimeout(entry.revokeTimer)
   entry.revokeTimer = setTimeout(() => dropEntry(path, entry), NOTE_ATTACHMENT_URL_REVOKE_DELAY_MS)
 }
