@@ -1164,6 +1164,30 @@ def _found_chat_save(db: CharactersRAGDB, message_id: str, *, chat_row_written: 
         arming.enqueue_messages(db, conn, CHAT, [message_id])
 
 
+def test_a_found_chat_whose_row_failure_ended_the_transaction_takes_the_message_with_it(
+    chacha_db: CharactersRAGDB,
+) -> None:
+    """The savepoint cannot be rolled back to when SQLite already rolled back everything; the save fails whole."""
+    _save_chat(chacha_db, enqueue=False)
+    arming = SyncOutboxArming(USER)
+    arming.found_conversations.add(CHAT)
+    enqueue = chacha_db.sync_outbox.enqueue
+
+    def full_disk(conn: Any, **kwargs: Any) -> bool:
+        if kwargs["domain"] == "chat.conversation":
+            conn.execute("ROLLBACK")  # what SQLite does by itself on SQLITE_FULL or SQLITE_IOERR
+            raise CharactersRAGDBError("database or disk is full")
+        return enqueue(conn, **kwargs)
+
+    with pytest.raises((sqlite3.Error, CharactersRAGDBError)), _patched(chacha_db.sync_outbox, "enqueue", full_disk):
+        with chacha_db.transaction() as conn:
+            chacha_db.add_message({"id": "m1", "conversation_id": CHAT, "sender": "user", "content": "x"}, conn=conn)
+            arming.enqueue_messages(chacha_db, conn, CHAT, ["m1"])
+
+    assert _outbox(chacha_db) == []
+    assert chacha_db.get_message_by_id("m1") is None
+
+
 def test_a_message_failed_for_want_of_its_chat_is_published_with_the_chat_next_time(
     chacha_db: CharactersRAGDB, sync_service: SyncV2Service
 ) -> None:

@@ -439,6 +439,31 @@ async def test_a_chat_that_cannot_be_recorded_never_fails_its_message(warnings_l
     assert any("chat-1" in message and "owner 7" in message for message in warnings_logged), warnings_logged
 
 
+async def test_a_chat_row_whose_failure_ended_the_transaction_fails_the_message_too() -> None:
+    """SQLite rolls a whole transaction back by itself on a full disk or an I/O error; nothing then holds the message.
+
+    Going on would write the message's outbox row on its own, outside the
+    transaction its message row was rolled back with.
+    """
+
+    class _Refusing(_RecordingOutbox):
+        def enqueue(self, conn: Any, **kwargs: Any) -> bool:
+            if kwargs["domain"] == "chat.conversation":
+                raise CharactersRAGDBError("disk full")
+            return super().enqueue(conn, **kwargs)
+
+    db = _Db()
+    db.sync_outbox = _Refusing()
+    arming = SyncOutboxArming("7")
+    current_sync_outbox_arming.set(arming)
+    await record_existing_conversation(db, "chat-1", created=False, persists=True)
+    ended = SimpleNamespace(in_transaction=False)
+
+    with pytest.raises(CharactersRAGDBError, match="disk full"):
+        arming.enqueue_messages(db, ended, "chat-1", ["m-1"])
+    assert db.sync_outbox.calls == []
+
+
 def test_the_arming_enqueues_in_the_callers_transaction() -> None:
     db, conn = _Db(), object()
     arming = SyncOutboxArming("7")

@@ -185,7 +185,7 @@ class SyncOutboxArming:
         """
         message_ids = list(message_ids)
         if message_ids and conversation_id in self.found_conversations:
-            self._enqueue_found_conversation(db, conversation_id)
+            self._enqueue_found_conversation(db, conn, conversation_id)
         for message_id in message_ids:
             db.sync_outbox.enqueue(
                 conn,
@@ -195,12 +195,22 @@ class SyncOutboxArming:
                 conversation_id=conversation_id,
             )
 
-    def _enqueue_found_conversation(self, db: Any, conversation_id: str) -> None:
-        """Enqueue a found chat in the caller's open transaction; when it cannot be, roll it back alone and go on."""
+    def _enqueue_found_conversation(self, db: Any, conn: Any, conversation_id: str) -> None:
+        """Enqueue a found chat in the caller's open transaction ``conn``; when it cannot be, roll it back alone.
+
+        The save then goes on, unless the failure ended the caller's
+        transaction: SQLite rolls a whole transaction back by itself on a full
+        disk or an I/O error, and the message's own outbox row would then be
+        written outside it, with nothing to roll it back with its message. On
+        PostgreSQL an error never ends the transaction: one the savepoint could
+        not recover stays aborted, and the message's enqueue fails with it.
+        """
         try:
-            with db.savepoint_transaction() as conn:
-                self.enqueue_conversation(db, conn, conversation_id)
+            with db.savepoint_transaction() as savepoint:
+                self.enqueue_conversation(db, savepoint, conversation_id)
         except Exception as exc:  # noqa: BLE001 - the outbox row never fails the save (decision 20)
+            if not getattr(conn, "in_transaction", True):
+                raise
             logger.warning(
                 "Sync outbox: chat {} of owner {} could not be recorded ({}); its new messages still are.",
                 conversation_id,
