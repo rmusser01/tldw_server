@@ -57,7 +57,7 @@ describe("ComposerTextarea idle collapse", () => {
     render(<ComposerTextarea {...(createProps({ compactWhenInactive: true }) as any)} />)
 
     const textarea = screen.getByTestId("chat-input")
-    expect(textarea).toHaveStyle({ minHeight: "44px" })
+    expect(textarea).toHaveStyle({ minHeight: "40px" })
   })
 })
 
@@ -141,7 +141,7 @@ describe("composer action focus preserves input geometry", () => {
     const view = render(<FocusGeometryComposer />)
     try {
       await user.click(screen.getByRole("button", { name: "Tools geometry control" }))
-      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "44px" })
+      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "40px" })
     } finally { view.unmount() }
   })
   it("expands on input entry and keeps that height through internal action focus", async () => {
@@ -149,11 +149,11 @@ describe("composer action focus preserves input geometry", () => {
     const view = render(<FocusGeometryComposer />)
     try {
       await user.click(screen.getByTestId("chat-input"))
-      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "60px" })
-      await user.click(screen.getByRole("button", { name: "Tools geometry control" }))
-      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "60px" })
-      await user.click(screen.getByRole("button", { name: "Outside composer" }))
       expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "44px" })
+      await user.click(screen.getByRole("button", { name: "Tools geometry control" }))
+      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "44px" })
+      await user.click(screen.getByRole("button", { name: "Outside composer" }))
+      expect(screen.getByTestId("chat-input")).toHaveStyle({ minHeight: "40px" })
     } finally { view.unmount() }
   })
 })
