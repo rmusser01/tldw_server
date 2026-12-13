@@ -8,6 +8,7 @@ import type { Prompt } from "@/db/dexie/types"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
 import {
+  InstructionsSourceError,
   describeInstructions,
   promptSystemText,
   resolveInstructionsSave,
@@ -211,11 +212,15 @@ export const InstructionsSheet: React.FC<InstructionsSheetProps> = ({
     setSaving(true)
     try {
       await onSave(resolveInstructionsSave(draft, refFor(draft), { savedCharacterChat: characterNote?.saved }))
-    } catch {
+    } catch (error) {
       setSaving(false)
-      notification.error({
-        message: t("playground:instructions.saveFailed", "Couldn't save the instructions. Try again.")
-      })
+      let message = t("playground:instructions.saveFailed", "Couldn't save the instructions. Try again.")
+      if (error instanceof InstructionsSourceError) {
+        message = error.reason === "readFailed"
+          ? t("playground:instructions.readFailed", "Couldn't load the selected prompt. Reopen Instructions to try again.")
+          : t("playground:instructions.serverChanged", "The server prompt changed. Select it again to review the latest text before saving.")
+      }
+      notification.error({ message })
       return
     }
     if (hasUnresolvedTemplateTokens(draft.text)) {
