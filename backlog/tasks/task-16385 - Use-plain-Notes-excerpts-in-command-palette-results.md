@@ -1,5 +1,5 @@
 ---
-id: TASK-16008
+id: TASK-16385
 title: Use plain Notes excerpts in command palette results
 status: Done
 labels:
@@ -29,6 +29,7 @@ Apply the shared Markdown line formatter to the complete server-selected Notes e
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. The command palette reuses the existing plain preview formatter for the server-bounded, unhighlighted Notes excerpt. Plan: test markup across match segments and matches within link targets, then verify both the provider and the shared formatter.
 Verification: 120 focused tests passed across the command palette, Notes search and shared formatter. Scoped ESLint reported zero findings. Shared typecheck matches the 12 existing dev diagnostics and Bandit found no Python in the touched scope.
+Rebased #4218 onto fefbdfe348. Renumbered from TASK-16008 because dev uses that ID for another task. New ID TASK-16385. Verified the plain-text preview retains Markdown matches in command search. 5 tests and scoped ESLint passed. No Python code changed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
