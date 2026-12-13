@@ -101,30 +101,43 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
 
   const initialFields = useMemo(() => {
     const row = selectedMedia.raw || {}
+    // Right after an item switch the page still holds the previous item's detail.
+    const detailId = mediaDetail?.media_id ?? mediaDetail?.id
+    const detail = detailId == null || Number(detailId) === mediaId ? mediaDetail : null
     // The fetched detail is authoritative for keys it returns (so a cleared
     // value stays cleared); list rows and older servers fall back to the row.
-    const hasDetailAuthor = mediaDetail != null && 'author' in mediaDetail
-    const raw = mediaDetail != null && 'safe_metadata' in mediaDetail ? mediaDetail : row
+    const hasDetailAuthor = detail != null && 'author' in detail
+    const raw = detail != null && 'safe_metadata' in detail ? detail : row
     return {
       title: selectedMedia.title || '',
       author: hasDetailAuthor
-        ? String(mediaDetail.author || '')
+        ? String(detail.author || '')
         : selectedMedia.meta?.author || String(row?.author || ''),
       doi: extractSafeMetaString(raw, 'doi'),
       journal: extractSafeMetaString(raw, 'journal') || extractSafeMetaString(raw, 'venue'),
       year: extractSafeMetaString(raw, 'year') || extractSafeMetaString(raw, 'publication_year'),
       license: extractSafeMetaString(raw, 'license')
     }
-  }, [mediaDetail, selectedMedia])
+  }, [mediaDetail, mediaId, selectedMedia])
 
+  const editingRef = useRef(editing)
+  editingRef.current = editing
+  const appliedFieldsRef = useRef({ mediaId, fields: initialFields })
   useEffect(() => {
-    setTitle(initialFields.title)
-    setAuthor(initialFields.author)
-    setDoi(initialFields.doi)
-    setJournal(initialFields.journal)
-    setYear(initialFields.year)
-    setLicense(initialFields.license)
-    setEditing(false)
+    const applied = appliedFieldsRef.current
+    appliedFieldsRef.current = { mediaId, fields: initialFields }
+    // A detail that arrives (or refreshes) mid-edit fills only the fields the
+    // user has not changed; saving then sends just the typed changes.
+    const keepEdits = editingRef.current && applied.mediaId === mediaId
+    const next = (key: keyof typeof initialFields) => (current: string) =>
+      keepEdits && current !== applied.fields[key] ? current : initialFields[key]
+    setTitle(next('title'))
+    setAuthor(next('author'))
+    setDoi(next('doi'))
+    setJournal(next('journal'))
+    setYear(next('year'))
+    setLicense(next('license'))
+    if (!keepEdits) setEditing(false)
   }, [initialFields, mediaId])
 
   useEffect(() => {

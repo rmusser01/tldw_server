@@ -304,9 +304,14 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
   const [activeFindMatchIndex, setActiveFindMatchIndex] = useState(-1)
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const findMatchElementRefs = useRef<Array<HTMLElement | null>>([])
-  const richFindRootRef = useRef<HTMLDivElement | null>(null)
+  // A callback ref, so collapsing and re-expanding the content (a new root)
+  // re-runs the highlight effect.
+  const [richFindRoot, richFindRootRef] = useState<HTMLDivElement | null>(null)
+  const [richFindDomVersion, setRichFindDomVersion] = useState(0)
+  const [richFindMatchCount, setRichFindMatchCount] = useState(0)
 
   const normalizedFindQuery = useMemo(() => normalizeFindQuery(findQuery), [findQuery])
+  const richFindActive = effectiveRenderMode !== 'plain' && Boolean(normalizedFindQuery)
 
   const shouldRenderTranscriptTimestampChips =
     hasClickableTranscriptTimestamps &&
@@ -408,15 +413,17 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
     )
   }, [displayContent.length, shouldUseChunkedPlainRendering])
 
-  const findMatchCount = findMatchOffsets.length
+  // Rendered views count what is on screen: markup and link URLs hide source matches.
+  const findMatchCount =
+    effectiveRenderMode === 'plain' ? findMatchOffsets.length : richFindMatchCount
 
   const moveFindMatch = useCallback(
     (direction: 1 | -1) => {
       setActiveFindMatchIndex((prev) =>
-        getNextFindMatchIndex(prev, findMatchOffsets.length, direction)
+        getNextFindMatchIndex(prev, findMatchCount, direction)
       )
     },
-    [findMatchOffsets.length]
+    [findMatchCount]
   )
 
   const closeFindBar = useCallback(() => {
@@ -590,14 +597,19 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
   // Rendered (markdown/HTML) views have no <mark>s: paint matches with the CSS
   // Custom Highlight API, which leaves the rendered DOM untouched, and scroll
   // the active match itself (not its paragraph) to the middle of the scroller.
+  // The lazy preview swaps its fallback for the rendered nodes under the same
+  // root, which leaves the ranges on removed text: recount on DOM changes.
   useEffect(() => {
-    const root = richFindRootRef.current
-    if (effectiveRenderMode === 'plain' || !root || !normalizedFindQuery) return
-    const ranges = findTextRanges(root, normalizedFindQuery)
+    if (!richFindRoot || !richFindActive || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => setRichFindDomVersion((version) => version + 1))
+    observer.observe(richFindRoot, { childList: true, subtree: true, characterData: true })
+    return () => observer.disconnect()
+  }, [richFindRoot, richFindActive])
+
+  useEffect(() => {
+    const ranges = richFindActive && richFindRoot ? findTextRanges(richFindRoot, normalizedFindQuery) : []
+    setRichFindMatchCount(ranges.length)
     if (ranges.length === 0) return
-    // ponytail: the count comes from the source text, and rendered matches can
-    // differ (link URLs, markup), so the active highlight clamps to the last
-    // rendered match. Count from these ranges if that ever confuses readers.
     const active = ranges[Math.min(Math.max(activeFindMatchIndex, 0), ranges.length - 1)]
     const registry = typeof CSS !== 'undefined' ? (CSS as any).highlights : undefined
     const HighlightCtor = (globalThis as any).Highlight
@@ -617,7 +629,7 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
       registry?.delete('media-find')
       registry?.delete('media-find-active')
     }
-  }, [activeFindMatchIndex, contentScrollContainerRef, displayContent, effectiveRenderMode, normalizedFindQuery])
+  }, [activeFindMatchIndex, contentScrollContainerRef, normalizedFindQuery, richFindActive, richFindDomVersion, richFindRoot])
 
   // Ctrl+F handler
   useEffect(() => {

@@ -416,7 +416,7 @@ export function FilterPanel({
             type="button"
             onClick={onToggleCollapsed}
             aria-expanded={!collapsed}
-            aria-controls="media-filter-panel-body"
+            aria-controls={collapsed ? undefined : 'media-filter-panel-body'}
             className="flex min-h-[24px] items-center gap-2 rounded text-text hover:text-primary"
           >
             <Filter className="w-4 h-4" />

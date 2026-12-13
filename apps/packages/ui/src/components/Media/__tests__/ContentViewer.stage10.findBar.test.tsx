@@ -1,6 +1,6 @@
 import React from 'react'
 import { findTextRanges } from '../hooks/useTranscriptDisplay'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -58,7 +58,10 @@ vi.mock('../DiffViewModal', () => ({
 }))
 
 vi.mock('@/components/Common/MarkdownPreview', () => ({
-  MarkdownPreview: ({ content }: { content: string }) => <div>{content}</div>
+  // Like the real preview, a [text](url) link shows only its text.
+  MarkdownPreview: ({ content }: { content: string }) => (
+    <div>{content.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')}</div>
+  )
 }))
 
 const baseSelectedMedia = {
@@ -149,6 +152,66 @@ describe('ContentViewer find in rendered content (2026-12-11 review F7)', () => 
     await user.click(screen.getByTestId('content-find-next'))
     await waitFor(() =>
       expect(highlights.get('media-find-active')!.ranges[0].startOffset).toBe(11)
+    )
+  })
+
+  it('counts the rendered matches, not matches hidden in markup', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'[alpha](https://example.com/alpha) beta'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    await openFindAndType('alpha')
+
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(1))
+    expect(screen.getByTestId('content-find-count')).toHaveTextContent('1/1')
+  })
+
+  it('highlights the new nodes when the rendered content is replaced (lazy preview loading)', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'Alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    await openFindAndType('alpha')
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(2))
+
+    const root = highlights.get('media-find')!.ranges[0].startContainer.parentElement!.parentElement!
+    act(() => {
+      root.innerHTML = '<p>Alpha beta alpha</p>'
+    })
+
+    await waitFor(() =>
+      expect(highlights.get('media-find')?.ranges.map(String)).toEqual(['Alpha', 'alpha'])
+    )
+  })
+
+  it('highlights the content again after the Content section is collapsed and expanded', async () => {
+    render(
+      <ContentViewer
+        selectedMedia={baseSelectedMedia}
+        content={'Alpha beta alpha'}
+        mediaDetail={{ type: 'document' }}
+        contentDisplayMode="markdown"
+      />
+    )
+    const user = await openFindAndType('alpha')
+    await waitFor(() => expect(highlights.get('media-find')?.ranges).toHaveLength(2))
+
+    const contentToggle = screen
+      .getAllByRole('button', { name: 'Content' })
+      .find((button) => button.hasAttribute('aria-expanded'))!
+    await user.click(contentToggle)
+    await user.click(contentToggle)
+
+    await waitFor(() =>
+      expect(highlights.get('media-find')?.ranges.map(String)).toEqual(['Alpha', 'alpha'])
     )
   })
 

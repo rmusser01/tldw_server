@@ -498,6 +498,13 @@ describe('ViewMediaPage stage 12 performance guardrails', () => {
       vi.advanceTimersByTime(300)
     })
     expect(mocks.refetch).toHaveBeenCalledTimes(2)
+
+    // A deliberate Search after the burst still refreshes the same query.
+    act(() => {
+      vi.advanceTimersByTime(3000)
+    })
+    fireEvent.click(screen.getByTestId('media-search-submit'))
+    expect(mocks.refetch).toHaveBeenCalledTimes(3)
   })
 
   it('keeps ResultsList row props referentially stable across parent re-renders (WP-11)', async () => {

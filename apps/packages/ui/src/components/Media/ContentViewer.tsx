@@ -335,12 +335,13 @@ export function ContentViewer({
     return Number.isFinite(num) && num > 0 ? Math.trunc(num) : null
   }, [selectedMedia?.id])
   const selectedMediaUuid = useMemo(() => {
-    const candidate =
-      mediaDetail?.uuid ??
-      selectedMedia?.raw?.uuid ??
-      null
+    // Right after an item switch the page still holds the previous item's detail.
+    const detailId = mediaDetail?.media_id ?? mediaDetail?.id
+    const detailUuid =
+      detailId == null || String(detailId) === String(selectedMedia?.id) ? mediaDetail?.uuid : null
+    const candidate = detailUuid ?? selectedMedia?.raw?.uuid ?? null
     return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null
-  }, [mediaDetail?.uuid, selectedMedia?.raw?.uuid])
+  }, [mediaDetail?.id, mediaDetail?.media_id, mediaDetail?.uuid, selectedMedia?.id, selectedMedia?.raw?.uuid])
   const isNote = selectedMedia?.kind === 'note'
   const showDocumentReaderCta = !isNote && isDocumentReaderType(selectedMedia?.meta?.type)
   const isPdfMedia = !isNote && String(selectedMedia?.meta?.type || '').toLowerCase().trim() === 'pdf'

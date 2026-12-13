@@ -462,7 +462,8 @@ const MediaPageContent: React.FC = () => {
     setSelectedContent: nav.setSelectedContent,
     setSelectedDetail: nav.setSelectedDetail,
     setLastFetchedId: nav.setLastFetchedId,
-    refetch: search.refetch
+    refetch: search.refetch,
+    openCompareView: () => setActiveViewMode('compare')
   })
 
   useEffect(() => {
@@ -1428,7 +1429,9 @@ const MediaPageContent: React.FC = () => {
 
   // When the library is truly empty (no results, no search/filters active, not loading),
   // render a single-column centered onboarding view instead of the two-column split.
+  // A failed load is not an empty library: show the error and Retry instead (review F3).
   const isEmptyLibrary =
+    !search.searchFailed &&
     !selection.bulkSelectionMode &&
     selection.bulkSelectedItems.length === 0 &&
     search.activeTotalCount === 0 &&

@@ -281,6 +281,10 @@ export interface UseMediaSearchDeps {
   }
 }
 
+// ponytail: fixed window for the type/Search/Enter burst; tie it to the
+// debounce delay if that ever becomes configurable.
+const SEARCH_BURST_MS = 2000
+
 export function useMediaSearch(deps: UseMediaSearchDeps) {
   const { t, message, collectionId = null, initialState } = deps
   const lifetimeKey = useId()
@@ -817,29 +821,33 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   }, [lifetime, queryClient, refetch])
   // Search, Enter and the debounced criteria effect skip a request identical to
   // the last one they sent, made in this request lifetime, unless it failed: it
-  // would return the same rows (2026-12-11 review F13). A retired lifetime
-  // (account change, StrictMode remount) aborted that request, so it re-runs.
-  // Explicit refreshes (ingest done, delete, undo) call safeRefetch directly.
+  // would return the same rows (2026-12-11 review F13). Search and Enter skip it
+  // only within SEARCH_BURST_MS, so pressing Search later still refreshes.
+  // A retired lifetime (account change, StrictMode remount) aborted that
+  // request, so it re-runs. Explicit refreshes (ingest done, delete, undo) call
+  // safeRefetch directly.
   const searchRequestKey = JSON.stringify(searchQueryKey)
   const searchRequestKeyRef = useRef(searchRequestKey)
   searchRequestKeyRef.current = searchRequestKey
-  const lastSearchRequestRef = useRef<{ key: string | null; failed: boolean; lifetime: AbortController | null }>({
+  const lastSearchRequestRef = useRef<{ key: string | null; failed: boolean; lifetime: AbortController | null; at: number }>({
     key: null,
     failed: false,
-    lifetime: null
+    lifetime: null,
+    at: 0
   })
   // Transport failures resolve to a page with mediaFailed instead of rejecting.
   lastSearchRequestRef.current.failed = !isFetching && (isError || Boolean(queryResults?.mediaFailed))
-  const claimSearchRequest = useCallback((): boolean => {
+  const claimSearchRequest = useCallback((explicit = false): boolean => {
     const last = lastSearchRequestRef.current
     const current = lifetime.current
     if (
       last.key === searchRequestKeyRef.current &&
       !last.failed &&
       last.lifetime === current &&
-      !current.signal.aborted
+      !current.signal.aborted &&
+      !(explicit && Date.now() - last.at > SEARCH_BURST_MS)
     ) return false
-    lastSearchRequestRef.current = { key: searchRequestKeyRef.current, failed: false, lifetime: current }
+    lastSearchRequestRef.current = { key: searchRequestKeyRef.current, failed: false, lifetime: current, at: Date.now() }
     return true
   }, [lifetime])
   const isCurrent = useCallback(() => !lifetime.current.signal.aborted, [lifetime])
@@ -1212,7 +1220,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   const handleSearch = useCallback(() => {
     if (lifetime.current.signal.aborted) return
     setPage(1)
-    if (claimSearchRequest()) void safeRefetch()
+    if (claimSearchRequest(true)) void safeRefetch()
   }, [safeRefetch, lifetime, claimSearchRequest])
 
   return {

@@ -2,7 +2,6 @@ import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } fr
 import { quickIngestAuthority, useQuickIngestAuthority } from '@/services/tldw/quick-ingest-authority'
 import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
 import { mediaResultKey } from '@/components/Media/types'
-import { useLocation, useNavigate } from 'react-router-dom'
 import { useStorage } from '@plasmohq/storage/hook'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import {
@@ -212,6 +211,8 @@ export interface UseMediaSelectionDeps {
   setSelectedDetail: React.Dispatch<React.SetStateAction<any>>
   setLastFetchedId: React.Dispatch<React.SetStateAction<string | number | null>>
   refetch: () => Promise<any>
+  /** Switches the page to its Compare view (ViewMediaPage keeps the URL in sync). */
+  openCompareView: () => void
 }
 
 export function useMediaSelection(deps: UseMediaSelectionDeps) {
@@ -220,15 +221,12 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     selected, setSelected, setSelectedContent, setSelectedDetail, setLastFetchedId,
     refetch
   } = deps
-  const navigate = useNavigate()
-  const location = useLocation()
   // Compare is a view of this page: switching in place keeps the Inspector's
-  // selection, which /media-multi (a separate route) would discard.
-  const openCompareView = useCallback(() => {
-    const params = new URLSearchParams(location.search)
-    params.set('view', 'compare')
-    navigate({ pathname: location.pathname, search: `?${params.toString()}` })
-  }, [location.pathname, location.search, navigate])
+  // selection, which /media-multi (a separate route) would discard. Callers
+  // open it after awaited saves, so use the page's handler from the latest render.
+  const openCompareViewRef = useRef(deps.openCompareView)
+  openCompareViewRef.current = deps.openCompareView
+  const openCompareView = useCallback(() => openCompareViewRef.current(), [])
   const authorityKey = useQuickIngestAuthority()
   const selectedMetadata = useRef(new Map<string, MediaResultItem>())
   const [, setMetadataRevision] = useState(0)

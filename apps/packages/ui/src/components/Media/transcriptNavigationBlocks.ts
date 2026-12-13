@@ -19,13 +19,17 @@ export const groupTranscriptSegments = (nodes: MediaNavigationNode[]): MediaNavi
   )
   if (nodes.length === 0 || !allSegments) return nodes
   const blocks: MediaNavigationNode[] = []
+  let previousStart = -Infinity
   for (const node of nodes) {
+    const start = node.target_start as number
     const block = blocks[blocks.length - 1]
-    if (block && (node.target_start as number) - (block.target_start as number) < TRANSCRIPT_BLOCK_SECONDS) {
+    // Time going backwards means a new chunk restarted its timestamps: new block.
+    if (block && start >= previousStart && start - (block.target_start as number) < TRANSCRIPT_BLOCK_SECONDS) {
       blocks[blocks.length - 1] = { ...block, target_end: node.target_end ?? block.target_end }
-      continue
+    } else {
+      blocks.push({ ...node, order: blocks.length, path_label: formatClock(start) })
     }
-    blocks.push({ ...node, order: blocks.length, path_label: formatClock(node.target_start as number) })
+    previousStart = start
   }
   return blocks
 }

@@ -35,6 +35,15 @@ describe("groupTranscriptSegments (2026-12-11 review F14)", () => {
     ])
   })
 
+  it("starts a new block when timestamps restart, as in a second chunk", () => {
+    const nodes = [segment(0, 0, 30), segment(1, 50, 80), segment(2, 0, 20), segment(3, 30, 45)]
+
+    expect(groupTranscriptSegments(nodes)).toEqual([
+      { ...nodes[0], order: 0, path_label: "0:00", target_end: 80 },
+      { ...nodes[2], order: 1, path_label: "0:00", target_end: 45 }
+    ])
+  })
+
   it("leaves real chapters and mixed sources untouched", () => {
     const chapter = { ...segment(0, 0, 10), id: "toc:1", source: "generated_toc" }
     const nodes = [chapter, segment(1, 10, 20)]
