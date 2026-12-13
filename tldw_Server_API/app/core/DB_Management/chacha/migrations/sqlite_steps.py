@@ -760,7 +760,6 @@ def _migrate_from_v31_to_v32(ctx, conn: sqlite3.Connection) -> None:
                 "ALTER TABLE conversations ADD COLUMN persona_memory_mode TEXT CHECK(persona_memory_mode IN ('read_only','read_write'))"
             )
         sqlite_schema._ensure_conversations_fts_triggers_sqlite(ctx, conn)
-        sqlite_schema._rebuild_conversations_fts_sqlite(ctx, conn)
         conn.execute(
             """
                 UPDATE conversations

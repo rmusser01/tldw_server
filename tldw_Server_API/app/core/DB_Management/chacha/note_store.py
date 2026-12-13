@@ -13,7 +13,12 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import NoteIdentityUniqueConstraintError
-from tldw_Server_API.app.core.DB_Management.backends.fts_translator import MAX_FTS_QUERY_LENGTH
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+    MAX_FTS_QUERY_LENGTH,
+    note_search_phrases,
+    postgres_note_search_tsquery,
+    sqlite_note_search_match,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     _SUPPORTED_NOTE_STUDIO_HANDWRITING_MODES,
@@ -73,55 +78,6 @@ _SNIPPET_SOURCE_MAX_CHARS = 20_000
 # The search endpoint pages at most 100 notes.
 _SNIPPET_MAX_NOTES = 100
 _SNIPPET_MARKER_RE = re.compile(f"({_SNIPPET_OPEN}|{_SNIPPET_CLOSE})")
-
-
-# A quoted phrase (the closing quote may still be untyped) or a bare chunk: the
-# split the WebUI uses to highlight hits (useRevealFirstSearchHit.ts).
-_NOTE_SEARCH_PART_RE = re.compile(r'"([^"]*)("?)|([^\s"]+)')
-_NOTE_SEARCH_MAX_PHRASES = 64
-
-
-def note_search_phrases(term: str) -> tuple[list[list[str]], bool]:
-    """Split a notes search box query into phrases and say whether the last is a prefix.
-
-    Quoted text is one phrase; every other whitespace-separated chunk is its
-    own, and a note must hold every phrase, in any order. A phrase is a list of
-    words (runs of letters, digits and underscores, as the index splits text),
-    so quotes and punctuation never reach MATCH or tsquery syntax. The last
-    phrase is a prefix unless a closing quote ends it, so the box matches while
-    the reader types: 'videogame n' finds 'videogame notes'.
-    """
-    phrases: list[list[str]] = []
-    prefix = False
-    for match in _NOTE_SEARCH_PART_RE.finditer(str(term or "")[:MAX_FTS_QUERY_LENGTH]):
-        quoted, closed, bare = match.groups()
-        words = re.findall(r"\w+", bare if quoted is None else quoted)
-        if words:
-            phrases.append(words)
-            prefix = quoted is None or not closed
-            if len(phrases) == _NOTE_SEARCH_MAX_PHRASES:
-                break
-    return phrases, prefix
-
-
-def sqlite_note_search_match(term: str) -> str:
-    """Return the FTS5 MATCH string every SQLite notes text search uses (see ``note_search_phrases``)."""
-    phrases, prefix = note_search_phrases(term)
-    if not phrases:
-        return '""'  # An empty phrase matches no note.
-    parts = ['"' + " ".join(words) + '"' for words in phrases]
-    if prefix:
-        parts[-1] += "*"
-    return " ".join(parts)
-
-
-def postgres_note_search_tsquery(term: str) -> str:
-    """Return the ``to_tsquery`` text every PostgreSQL notes text search uses; empty when there are no words."""
-    phrases, prefix = note_search_phrases(term)
-    lexemes = [[f"'{word}'" for word in words] for words in phrases]
-    if lexemes and prefix:
-        lexemes[-1][-1] += ":*"
-    return " & ".join("(" + " <-> ".join(words) + ")" for words in lexemes)
 
 
 def note_search_substring_filter(term: str, alias: str, like: str) -> tuple[str, list[str]]:
