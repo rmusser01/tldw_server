@@ -430,8 +430,8 @@ def _purge_with_sync(
         if unpublishable is not None and _history_never_applied(
             sync_service, user_id=user_id, note_id=note_id, state=state
         ):
-            # The outbox drain would refuse the record for good, so nothing is queued: the same
-            # outcome as an unblocked purge behind such a head (decision 35).
+            # Such history may still apply, but a purge must not wait on it, so the purge records
+            # nothing in the outbox: the same outcome as an unblocked purge behind such a head (decision 35).
             outbox = None
         return _purge_unpublished(
             db, note_id, expected_version, unpublishable, defer=defer_unpublished, outbox=outbox

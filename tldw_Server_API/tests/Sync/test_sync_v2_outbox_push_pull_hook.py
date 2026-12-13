@@ -230,6 +230,25 @@ def test_only_a_pull_of_the_default_personal_dataset_drains(chacha_db: Character
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("error_code", ["sync_projection_predecessor_unresolved", "sync_object_history_not_applied"])
+def test_an_exchange_skips_its_drain_while_the_next_row_just_waited_on_history_that_has_not_applied(
+    chacha_db: CharactersRAGDB, drained: SyncV2Service, error_code: str
+) -> None:
+    """A conflict blocking the dataset, or the row's own object whose history has not applied: both wait on Sync.
+
+    A drain now would take the fence and count an attempt only to wait
+    again. The exchange used to back off only for the first.
+    """
+    _save_turn(chacha_db)
+    _refused_ago(chacha_db, 1, error_code)
+
+    assert _received(_pull(drained)) == []
+    assert _push_nothing(drained).rejected == []
+
+    assert [(row["attempts"], row["last_error_code"]) for row in _outbox(chacha_db)][0] == (1, error_code)
+    assert _outbox_ids(chacha_db) == TURN
+
+
 def test_an_exchange_skips_its_drain_while_a_blocked_dataset_just_refused_the_next_row(
     chacha_db: CharactersRAGDB, drained: SyncV2Service
 ) -> None:

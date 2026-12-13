@@ -153,6 +153,8 @@ class SyncServerOriginRefusedError(SyncStoreError):
 
 # A message create whose chat Sync does not hold: no device could apply it without the chat.
 PARENT_NOT_PUBLISHED_CODE = "sync_parent_not_published"
+# A delete of an object whose history in the log has not applied (yet): no tombstone can build on it.
+HISTORY_NOT_APPLIED_CODE = "sync_object_history_not_applied"
 
 
 class SyncUnpublishedObjectError(SyncStoreError):
@@ -957,7 +959,7 @@ def _publish_one_unpublished_object(
             or head.server_cursor != state.latest_server_cursor
         ):
             # No tombstone can build on history that is not applied, but that history may apply yet: wait.
-            return UnpublishedObjectResult(item, "blocked", "sync_object_history_not_applied")
+            return UnpublishedObjectResult(item, "blocked", HISTORY_NOT_APPLIED_CODE)
         base = state
     elif _held_by_another_dataset(guarded, dataset, item, others):
         return UnpublishedObjectResult(item, "held_by_another_dataset")
@@ -1375,6 +1377,7 @@ __all__ = [
     "SyncServerOriginBaseChangedError",
     "SyncServerOriginRefusedError",
     "SyncUnpublishedObjectError",
+    "HISTORY_NOT_APPLIED_CODE",
     "PARENT_NOT_PUBLISHED_CODE",
     "UnpublishedObjectOutcome",
     "UnpublishedObjectResult",

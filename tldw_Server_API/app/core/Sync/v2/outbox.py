@@ -75,6 +75,7 @@ from .chat_payloads import (
 from .errors import SyncMaterializationBusyError, SyncMaterializationPredecessorError
 from .server_origin import (
     CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE,
+    HISTORY_NOT_APPLIED_CODE,
     PARENT_NOT_PUBLISHED_CODE,
     AppliedServerOriginObject,
     SyncUnpublishedObjectError,
@@ -99,6 +100,12 @@ _SETTLED_OUTCOMES = frozenset({"published", "already_published", "held_by_anothe
 # Refusals by the owner's default dataset itself (its policy, the domains it enrols): every row of such a domain is
 # refused the same way for as long as the dataset stays as it is, so the row is dropped rather than kept as failed.
 _DATASET_REFUSALS = frozenset({CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE, "sync_domain_not_enrolled"})
+# The codes of a row that waits on history Sync has not applied: an unresolved conflict that blocks the dataset,
+# or its own object's history. Only a conflict resolution or a projection ends the wait, so a drain soon after
+# would only wait again (the exchange backs off, ``outbox_drainer.py``).
+SYNC_OUTBOX_WAITING_ON_HISTORY_CODES = frozenset(
+    {SyncMaterializationPredecessorError.error_code, HISTORY_NOT_APPLIED_CODE}
+)
 # How long a failed row is kept for diagnosis before a drain deletes it.
 SYNC_OUTBOX_FAILED_RETENTION = timedelta(days=30)
 # A row whose own publication fails with the same error this many passes in a row, and that has been queued at
@@ -679,6 +686,7 @@ __all__ = [
     "SYNC_OUTBOX_FAIL_MIN_AGE",
     "SYNC_OUTBOX_SOURCE",
     "SYNC_OUTBOX_TRANSIENT_ERROR",
+    "SYNC_OUTBOX_WAITING_ON_HISTORY_CODES",
     "SyncOutboxDrainResult",
     "drain_sync_outbox",
 ]

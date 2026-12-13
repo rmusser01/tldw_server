@@ -30,17 +30,16 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.Utils.executor_registry import register_executor
 
-from .outbox import SyncOutboxDrainResult, drain_sync_outbox
+from .outbox import SYNC_OUTBOX_WAITING_ON_HISTORY_CODES, SyncOutboxDrainResult, drain_sync_outbox
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
     from .service import SyncV2Service
 
-# An exchange skips its drain while the owner's next row was refused this recently because an
-# unresolved conflict blocks the dataset: the drain would only be refused again under the fence.
+# An exchange skips its drain while the owner's next row waited this recently on history Sync has not applied
+# (``SYNC_OUTBOX_WAITING_ON_HISTORY_CODES``): the drain would only wait again under the fence.
 BLOCKED_DATASET_BACKOFF_SEC = 60.0
-_BLOCKED_DATASET_ERROR_CODE = "sync_projection_predecessor_unresolved"
 
 _claims_lock = threading.Lock()
 _claimed_owners: set[str] = set()
@@ -132,9 +131,11 @@ class SyncOutboxRequestDrainer:
     the log in that same exchange. It never fails the exchange (Q8):
 
     * An owner with nothing pending costs one indexed read, on the caller's thread.
-    * It is skipped while the owner's next row was refused less than
-      ``BLOCKED_DATASET_BACKOFF_SEC`` ago because an unresolved conflict blocks
-      the dataset (``sync_projection_predecessor_unresolved``): a device
+    * It is skipped while the owner's next row waited less than
+      ``BLOCKED_DATASET_BACKOFF_SEC`` ago on history Sync has not applied: an
+      unresolved conflict that blocks the dataset
+      (``sync_projection_predecessor_unresolved``), or the unapplied history
+      of the row's own object (``sync_object_history_not_applied``). A device
       exchanging every few seconds would otherwise retry it, under the fence,
       each time. The sweep still drains it, and so does the first exchange
       after the backoff.
@@ -172,9 +173,10 @@ class SyncOutboxRequestDrainer:
         head = self.db.sync_outbox.list_pending(owner_id, 1)
         if not head:
             return
-        if _refused_by_a_blocked_dataset_recently(head[0], now=datetime.now(timezone.utc)):
+        if _waited_on_history_recently(head[0], now=datetime.now(timezone.utc)):
             logger.debug(
-                "Sync outbox: owner {}'s dataset refused the next row {} less than {}s ago; this exchange skips the drain.",
+                "Sync outbox: owner {}'s next row {} waited on unapplied history less than {}s ago; "
+                "this exchange skips the drain.",
                 owner_id,
                 head[0]["seq"],
                 BLOCKED_DATASET_BACKOFF_SEC,
@@ -232,9 +234,9 @@ class SyncOutboxRequestDrainer:
             release_owner_drain(owner_id)
 
 
-def _refused_by_a_blocked_dataset_recently(row: Any, *, now: datetime) -> bool:
-    """Whether a blocked dataset refused ``row`` (a pending outbox row) within the backoff."""
-    if row["last_error_code"] != _BLOCKED_DATASET_ERROR_CODE or not row["last_attempt_at"]:
+def _waited_on_history_recently(row: Any, *, now: datetime) -> bool:
+    """Whether ``row`` (the owner's next pending outbox row) waited on unapplied history within the backoff."""
+    if row["last_error_code"] not in SYNC_OUTBOX_WAITING_ON_HISTORY_CODES or not row["last_attempt_at"]:
         return False
     try:
         attempted = datetime.fromisoformat(str(row["last_attempt_at"]).replace("Z", "+00:00"))
