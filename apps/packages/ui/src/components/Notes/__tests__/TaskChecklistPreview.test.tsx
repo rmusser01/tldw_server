@@ -112,4 +112,21 @@ describe("TaskChecklistPreview", () => {
     expect(screen.getByText("Ambiguous")).toBeInTheDocument()
     expect(screen.getByText("Unlinked")).toBeInTheDocument()
   })
+
+  it.each([false, true])("uses the shared caption size for metadata badges (compact: %s)", (compact) => {
+    const { container } = render(
+      <TaskChecklistPreview
+        content={"- [ ] Review the release notes\n  Check the rollback details."}
+        tasks={[{
+          ...task("task-1", 1, "Review the release notes", "open", "ambiguous"),
+          metadata: { due_date: "2026-12-18", priority: "high", estimate: "120m" }
+        }]}
+        compact={compact}
+      />
+    )
+
+    const badges = container.querySelector(".notes-task-checklist-preview__badges")
+    expect(badges?.children).toHaveLength(5)
+    expect(badges).toHaveClass("text-caption")
+  })
 })
