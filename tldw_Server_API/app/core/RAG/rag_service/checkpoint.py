@@ -193,7 +193,7 @@ class CheckpointManager:
             merged = terminal_results(chain(current.results, results), current.total_items)
             if merged == current.results:
                 return current
-            updated = current.model_copy(update={
+            updated: CheckpointData = current.model_copy(update={
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "completed_items": len(merged),
                 "results": merged,
