@@ -124,7 +124,7 @@ async def test_request_errors_group_unknown_exception_types_but_preserve_known_l
 
 async def test_chat_endpoint_reports_cumulative_counters_and_rolling_distribution(monkeypatch):
     collector = chat_metrics.ChatMetricsCollector()
-    monkeypatch.setattr(endpoint, "get_chat_metrics", lambda: collector)
+    monkeypatch.setattr(chat_metrics, "_chat_metrics_collector", collector)
     now = 0
     monkeypatch.setattr(chat_metrics, "time", SimpleNamespace(time=lambda: now))
     for i in range(1, 301):
