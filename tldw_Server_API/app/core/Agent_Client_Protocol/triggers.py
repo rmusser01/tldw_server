@@ -513,8 +513,11 @@ class ACPTriggerManager:
         )
         if handoff_key and not scheduler.config.is_postgresql:
             # SQLite can acknowledge a buffered ID. Publish only the durable task ID.
-            await scheduler.write_buffer.flush()
-            task_id = await scheduler.backend.get_task_by_idempotency_key(handoff_key)
+            buffer, backend = scheduler.write_buffer, scheduler.backend
+            if buffer is None or backend is None:
+                raise RuntimeError("ACP webhook handoff not confirmed")
+            await buffer.flush()
+            task_id = await backend.get_task_by_idempotency_key(handoff_key)
             if not task_id:
                 raise RuntimeError("ACP webhook handoff not confirmed")
         return task_id
