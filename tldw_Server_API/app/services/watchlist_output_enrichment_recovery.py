@@ -29,7 +29,7 @@ from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 
 def _sqlite_owners() -> list[tuple[int, Path, tuple[object, ...]]]:
     base = DatabasePaths.resolve_user_db_base_dir()
-    owners = []
+    owners: list[tuple[int, Path, tuple[object, ...]]] = []
     for owner in enumerate_user_ids_cached(base):
         directory = base / str(owner)
         path = directory / DatabasePaths.MEDIA_DB_NAME
@@ -41,8 +41,8 @@ def _sqlite_owners() -> list[tuple[int, Path, tuple[object, ...]]]:
 
 async def _owners() -> AsyncIterator[tuple[int, Path | DatabaseBackend, tuple[object, ...]]]:
     if DB_Manager.content_db_settings.backend_type == BackendType.SQLITE:
-        for owner in await asyncio.to_thread(_sqlite_owners):
-            yield owner
+        for entry in await asyncio.to_thread(_sqlite_owners):
+            yield entry
         return
 
     from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
@@ -140,7 +140,7 @@ async def redrive_pending_output_enrichments(
 
 
 async def _recover_until_stopped(stop_event: asyncio.Event) -> None:
-    legacy_cursors = {}
+    legacy_cursors: dict[tuple[object, ...], tuple[int, bool]] = {}
     while not stop_event.is_set():
         try:
             await redrive_pending_output_enrichments(stop_event=stop_event, legacy_cursors=legacy_cursors)

@@ -50,7 +50,7 @@ def ensure_pending_index(backend: DatabaseBackend) -> None:
     """Upgrade the Collections catalog under its schema owner. Existing output metadata stays intact."""
     postgres = backend.backend_type == BackendType.POSTGRESQL
     if postgres:
-        if backend.execute("SELECT to_regclass('public.idx_outputs_watchlist_enrichment_pending') AS idx").first["idx"]:
+        if backend.execute("SELECT to_regclass('public.idx_outputs_watchlist_enrichment_pending') AS idx").rows[0]["idx"]:
             return
     elif backend.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (INDEX_NAME,)).first:
         return
@@ -60,7 +60,7 @@ def ensure_pending_index(backend: DatabaseBackend) -> None:
             backend.execute("LOCK TABLE public.outputs IN SHARE ROW EXCLUSIVE MODE", connection=conn)
             if backend.execute(
                 "SELECT to_regclass('public.idx_outputs_watchlist_enrichment_pending') AS idx", connection=conn
-            ).first["idx"]:
+            ).rows[0]["idx"]:
                 return
             backend.execute(_POSTGRES_FUNCTION, connection=conn)
         backend.execute(
@@ -131,7 +131,7 @@ def inspect_postgres_page(backend: DatabaseBackend, owner: int, after: int, lega
     """Read the tenant's existing rows with the caller's PostgreSQL scope."""
     row = backend.execute(
         "SELECT to_regclass('public.outputs') AS outputs, to_regclass('public.idx_outputs_watchlist_enrichment_pending') AS idx"
-    ).first
+    ).rows[0]
     return _read_page(
         lambda sql, args: backend.execute(sql, args).rows,
         postgres=True, has_outputs=bool(row["outputs"]), has_index=bool(row["idx"]),
