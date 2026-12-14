@@ -1291,7 +1291,7 @@ class InMemoryStore(SandboxStore):
             if user_id:
                 users.intersection_update({user_id})
             page = sorted(users, reverse=sort_desc)[offset: offset + limit]
-            items = {
+            items: dict[str, dict[str, Any]] = {
                 uid: {
                     "user_id": uid,
                     "runs_count": 0,
@@ -1303,7 +1303,10 @@ class InMemoryStore(SandboxStore):
             if not items:
                 return []
             for run_id, status in self._runs.items():
-                item = items.get(self._owners.get(run_id))
+                owner = self._owners.get(run_id)
+                if owner is None:
+                    continue
+                item = items.get(owner)
                 if item is None:
                     continue
                 item["runs_count"] += 1
