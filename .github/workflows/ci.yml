@@ -1734,6 +1734,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py
               tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
+              tldw_Server_API/tests/Claims/test_claims_utc_intervals.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
@@ -3539,6 +3540,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py
               tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
+              tldw_Server_API/tests/Claims/test_claims_utc_intervals.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
@@ -5083,6 +5085,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_scheduled_rebuild.py
               tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
+              tldw_Server_API/tests/Claims/test_claims_utc_intervals.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
               tldw_Server_API/tests/Claims/test_claims_rebuild_*.py
