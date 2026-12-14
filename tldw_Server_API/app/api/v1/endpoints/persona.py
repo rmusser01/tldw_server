@@ -880,26 +880,50 @@ def _connection_memory_content_from_update(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _parse_persona_connection_test_response_body(response: Any) -> Any:
-    headers = getattr(response, "headers", {}) or {}
-    content_type = str(headers.get("content-type") or headers.get("Content-Type") or "").lower()
-    if "json" in content_type and callable(getattr(response, "json", None)):
+_CONNECTION_PREVIEW_BYTES = 4096
+_CONNECTION_ERROR_BYTES = 512
+
+
+def _connection_error_summary(error: Any) -> str:
+    """Limit diagnostic text independently of the response preview."""
+    return str(error).encode("utf-8", errors="replace")[:_CONNECTION_ERROR_BYTES].decode("utf-8", errors="ignore")
+
+
+async def _read_connection_preview(request_kwargs: dict[str, Any]) -> tuple[int, Any, bool]:
+    """Stream one extra byte to distinguish an exact fit from a truncated response."""
+    status_code = 500
+    content_type = ""
+
+    def capture_headers(status: int, headers: Any) -> None:
+        nonlocal status_code, content_type
+        status_code = status
+        content_type = str(headers.get("content-type") or "").lower()
+
+    stream = _http_client.astream_bytes(
+        **request_kwargs,
+        on_response=capture_headers,
+        raise_for_status=False,
+        chunk_size=_CONNECTION_PREVIEW_BYTES + 1,
+        max_response_bytes=_CONNECTION_PREVIEW_BYTES,
+    )
+    data = bytearray()
+    async with contextlib.aclosing(stream):
+        async for chunk in stream:
+            data.extend(chunk[: _CONNECTION_PREVIEW_BYTES + 1 - len(data)])
+            if len(data) > _CONNECTION_PREVIEW_BYTES:
+                break
+
+    truncated = len(data) > _CONNECTION_PREVIEW_BYTES
+    if not truncated and "json" in content_type:
         try:
-            return response.json()
-        except Exception:
-            return getattr(response, "text", None)
-    text = getattr(response, "text", None)
-    return text if isinstance(text, str) else None
-
-
-async def _close_persona_connection_test_response(response: Any) -> None:
-    close = getattr(response, "aclose", None)
-    if callable(close):
-        await close()
-        return
-    close = getattr(response, "close", None)
-    if callable(close):
-        close()
+            parsed = json.loads(data)
+            # Only return values that can be represented in the API response.
+            json.dumps(parsed, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            return status_code, parsed, False
+        except (ValueError, RecursionError):
+            logger.debug("Persona connection returned an invalid JSON preview")
+    text = data[:_CONNECTION_PREVIEW_BYTES].decode("utf-8", errors="ignore")
+    return status_code, text, truncated
 
 
 def _connection_response_from_row(persona_id: str, row: dict[str, Any]) -> PersonaConnectionResponse:
@@ -1013,7 +1037,7 @@ async def _test_persona_connection(
             request_headers={},
             request_payload=request_payload,
             timeout_ms=int(connection.get("timeout_ms") or 15000),
-            error=str(exc),
+            error=_connection_error_summary(exc),
         )
     try:
         headers, secret = build_connection_headers(
@@ -1031,7 +1055,7 @@ async def _test_persona_connection(
             request_headers={},
             request_payload=request_payload,
             timeout_ms=int(connection.get("timeout_ms") or 15000),
-            error=str(exc),
+            error=_connection_error_summary(exc),
         )
     timeout_ms = int(connection.get("timeout_ms") or 15000)
     timeout_seconds = max(0.1, timeout_ms / 1000.0)
@@ -1053,11 +1077,7 @@ async def _test_persona_connection(
 
     started_at = time.perf_counter()
     try:
-        response = await _http_client.afetch(**request_kwargs)
-        try:
-            body_preview = _parse_persona_connection_test_response_body(response)
-        finally:
-            await _close_persona_connection_test_response(response)
+        status_code, body_preview, truncated = await _read_connection_preview(request_kwargs)
     except Exception as exc:
         return PersonaConnectionTestResponse(
             ok=False,
@@ -1068,10 +1088,9 @@ async def _test_persona_connection(
             request_payload=request_payload,
             timeout_ms=timeout_ms,
             latency_ms=max(1, int((time.perf_counter() - started_at) * 1000)),
-            error=str(exc),
+            error=_connection_error_summary(exc),
         )
 
-    status_code = int(getattr(response, "status_code", 500))
     return PersonaConnectionTestResponse(
         ok=200 <= status_code < 400,
         connection_id=connection_id,
@@ -1082,8 +1101,9 @@ async def _test_persona_connection(
         timeout_ms=timeout_ms,
         status_code=status_code,
         body_preview=body_preview,
+        body_preview_truncated=truncated,
         latency_ms=max(1, int((time.perf_counter() - started_at) * 1000)),
-        error=None if 200 <= status_code < 400 else str(body_preview),
+        error=None if 200 <= status_code < 400 else _connection_error_summary(body_preview),
     )
 
 
