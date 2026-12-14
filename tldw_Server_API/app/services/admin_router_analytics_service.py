@@ -735,7 +735,7 @@ async def _fetch_quota_key_metadata(
         if "name" in columns:
             key_label = "COALESCE(NULLIF(TRIM(name), ''), CONCAT('key-', id::text))"
         predicate = "id = ANY($1)"
-        params = [key_ids]
+        params: list[Any] = [key_ids]
     else:
         predicate = "id IN (" + ",".join("?" for _ in key_ids) + ")"
         params = key_ids
