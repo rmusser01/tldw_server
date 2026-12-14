@@ -314,15 +314,16 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, model_key)) as
 
 ## Stage 5: Protect lazy loading and downloads (TASK-13908, part 2)
 
-**Status:** Not Started\
+**Status:** Complete\
 **Goal:** Offload Chatterbox lazy initialization and VibeVoice snapshot, load and warmup without deadlocking variant switches.\
 **Files:** `$A/chatterbox_adapter.py` (622, 1353–1464), `$A/vibevoice_adapter.py` (354–650, 964, 1345–1378), `$C`, `$S/adapters/test_chatterbox_adapter_mock.py`, `$S/adapters/test_vibevoice_adapter_mock.py`, `$S/test_vibevoice_adapter_unit.py`, `$S/test_vibevoice_generation_controls.py`.\
+**Review:** #4981 (reference decoding), #4921 (stream writers) and #4946 (realtime) remain independent. Added `$S/test_tts_model_registration.py` coverage using real reload and registration. The broader registry suite identified a separate Stage 3 same-name retirement regression.\
 **Interface:** Preserve _get_model, _get_vc_model, initialize and variant reload contracts. Split synchronous download and runtime assembly from loop-owned publication.\
 **Success criteria:** All four families and every VibeVoice load path pass both cancellation modes. No worker mutates a cancelled instance. Cache hits do not load again.
 
-- [ ] Extend the Stage 4 matrix with Chatterbox multi, turbo, en and vc (call the lazy getter on a new initialized stub each time), VibeVoice snapshot, processor, each of three weight branches and optional warmup. Force branch selection explicitly. For snapshot cancellation return a fake path without populating the cache, so the second caller must also enter. Separately verify a valid cache hit skips download.
-- [ ] Run `python -m pytest -q "$C" -k 'new_adapter_instance and (chatterbox or vibevoice)'`. Require red at the intended operation. Reuse the thread assertion and heartbeat. Add same-instance simultaneous getter tests and a bounded variant-switch test through generation.
-- [ ] For Chatterbox use the existing family/device registration identity. Recheck the cache inside the lock. Move imports, _load_chatterbox_runtime and watermark configuration into the worker. Example for a selected cache slot:
+- [x] Extend the Stage 4 matrix with Chatterbox multi, turbo, en and vc (call the lazy getter on a new initialized stub each time), VibeVoice torch import, snapshot, processor, each of three weight branches and optional warmup. Force branch selection explicitly. For snapshot cancellation fail the abandoned download without populating the cache, so the second caller must also enter. Separately verify a valid cache hit skips download.
+- [x] Run `python -m pytest -q "$C" -k 'new_adapter_instance and (chatterbox or vibevoice)'`. Require red at the intended operation. Reuse the thread assertion and heartbeat. Add same-instance simultaneous getter tests and a bounded variant-switch test through generation.
+- [x] For Chatterbox use the existing family/device registration identity. Recheck the cache inside the lock. Move imports, _load_chatterbox_runtime and watermark configuration into the worker. Example for a selected cache slot:
 
 ```python
 tags = {ChatterboxModelFamily.MULTILINGUAL: "multi",
@@ -337,9 +338,9 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, key)) as run:
         setattr(self, slot, model)
 ```
 
-- [ ] Preserve sample rate, conditional cleanup and one registration per new Chatterbox resource. Assert registration and lock keys agree for each family.
-- [ ] VibeVoice: separate an explicit local path from managed snapshots. Validate local files offline; never overwrite an operator directory. For managed downloads use a dedicated subdirectory under the canonical model root keyed by a SHA-256 digest of the JSON tuple (repo, revision, variant). Require an atomically published matching completion record and required files; do not silently adopt ambiguous legacy files. Support legacy installs via explicit local path. Test mismatched revision, variant, partial download, offline mode and equivalent path aliases. Do not mutate model_path on a cache check.
-- [ ] Capture immutable load options from the requested variant. Under the destination lock revalidate, enforce download policy, then snapshot and validate before marking complete. Load only the resolved validated directory. Never allow a failed snapshot to fall through to remote from_pretrained.
+- [x] Preserve sample rate, conditional cleanup and one registration per new Chatterbox resource. Assert registration and lock keys agree for each family.
+- [x] VibeVoice: separate an explicit local path from managed snapshots. Validate local files offline; never overwrite an operator directory. For managed downloads use a dedicated subdirectory under the canonical model root keyed by a SHA-256 digest of the JSON tuple (repo, revision, variant). Require an atomically published matching completion record and required files; do not silently adopt ambiguous legacy files. Support legacy installs via explicit local path. Test mismatched revision, variant, partial download, offline mode and equivalent path aliases. Do not mutate model_path on a cache check.
+- [x] Capture immutable load options from the requested variant. Under the destination lock revalidate, enforce download policy, then snapshot and validate before marking complete. Load only the resolved validated directory. Never allow a failed snapshot to fall through to remote from_pretrained.
 
 ```python
 async with hold_tts_engine(tts_model_load_lock(self.provider_key, f"download:{destination}")) as run:
@@ -350,9 +351,9 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, load_key)) as 
     self._publish_runtime(runtime)  # commit variant, configuration and resources together
 ```
 
-- [ ] Reload under existing state ownership. If memory requires releasing the old model first, invalidate readiness before cleanup; on failure or cancellation leave an explicit empty retryable state. Both _ensure_model_variant and generation must require model AND processor, not variant equality alone. Test cancellation after detach, during load and during registration; retry the same variant and then another, and release the old worker last where keys differ. Verify no stale registration, publication or deadlock.
-- [ ] Apply the download block only when permitted and needed. Derive load_options from the resolved path. Include processor, quantization, fallback classes, device placement, eval, DDPM configuration and optional warmup in the local runtime before publishing. Preserve best-effort warmup behavior. Do not reacquire _model_state_lock from initialize: generation and _ensure_model_variant can already hold it. Verify cancellation during reload cannot overwrite a later variant. Check #4981 reference decoding separately.
-- [ ] Run `python -m pytest -q "$C" "$S/adapters/test_chatterbox_adapter_mock.py" "$S/adapters/test_vibevoice_adapter_mock.py" "$S/test_vibevoice_adapter_unit.py" "$S/test_vibevoice_generation_controls.py"`. Apply commit gate; `git commit -m "fix(tts): protect Chatterbox and VibeVoice cold starts (TASK-13908)"`.
+- [x] Reload under existing state ownership. If memory requires releasing the old model first, invalidate readiness before cleanup; on failure or cancellation leave an explicit empty retryable state. Both _ensure_model_variant and generation must require model AND processor, not variant equality alone. Test cancellation after detach, during load and during registration; retry the same variant and then another, and release the old worker last where keys differ. Verify no stale registration, publication or deadlock.
+- [x] Apply the download block only when permitted and needed. Derive load_options from the resolved path. Include processor, quantization, fallback classes, device placement, eval, DDPM configuration and optional warmup in the local runtime before publishing. Preserve best-effort warmup behavior. Do not reacquire _model_state_lock from initialize: generation and _ensure_model_variant can already hold it. Verify cancellation during reload cannot overwrite a later variant. Check #4981 reference decoding separately.
+- [x] Run `python -m pytest -q "$C" "$S/adapters/test_chatterbox_adapter_mock.py" "$S/adapters/test_vibevoice_adapter_mock.py" "$S/test_vibevoice_adapter_unit.py" "$S/test_vibevoice_generation_controls.py"`. Apply commit gate; `git commit -m "fix(tts): protect Chatterbox and VibeVoice cold starts (TASK-13908)"`.
 
 ## Commit gate for implementation
 

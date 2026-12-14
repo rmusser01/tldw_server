@@ -203,7 +203,7 @@ class TestVibeVoiceAdapterMock:
     @patch('tldw_Server_API.app.core.TTS.adapters.vibevoice_adapter.get_resource_manager')
     async def test_memory_check_before_loading(self, mock_get_manager):
         """Test memory checking before model loading"""
-        mock_manager = AsyncMock()
+        mock_manager = MagicMock()
         mock_manager.memory_monitor.is_memory_critical.return_value = True
         mock_manager.memory_monitor.get_memory_usage.return_value = {"available": "100MB"}
         mock_get_manager.return_value = mock_manager

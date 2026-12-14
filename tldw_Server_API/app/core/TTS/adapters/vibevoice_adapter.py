@@ -4,12 +4,16 @@
 # Imports
 import asyncio
 import gc
+import hashlib
 import importlib
 import importlib.util
+import json
 import math
 import os
 import re
+import tempfile
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,7 +37,7 @@ from ..tts_exceptions import (
 )
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import validate_tts_request
-from ..utils import hold_tts_engine, parse_bool
+from ..utils import hold_tts_engine, parse_bool, run_tts_blocking_call, tts_model_load_lock
 
 #
 # Local Imports
@@ -113,6 +117,70 @@ def _torch_mps_available(*, allow_import: bool = False) -> bool:
     except Exception:
         return False
 
+@dataclass(frozen=True)
+class _Snapshot:
+    destination: Path
+    repo: str
+    revision: str | None
+    identity: str | None
+    cache: Path
+    download: bool
+
+    @property
+    def marker(self) -> Path:
+        return self.destination / ".tldw-snapshot.json"
+
+    def _has_assets(self) -> bool:
+        return all((self.destination / name).is_file() for name in (
+            "config.json", "model.safetensors", "tokenizer_config.json", "vibe_encoder.pt"
+        ))
+
+    def complete(self) -> bool:
+        if self.identity is None:
+            return self._has_assets()
+        try:
+            return self.marker.read_text(encoding="utf-8") == self.identity and self._has_assets()
+        except (OSError, UnicodeError):
+            return False
+
+    def resolve(self) -> Path:
+        """Revalidate under destination ownership, marking only a successful snapshot."""
+        if self.complete():
+            return self.destination
+        if self.identity is None or not self.download or self.destination.is_symlink():
+            raise TTSModelLoadError("VibeVoice model missing or incomplete", provider="VibeVoice")
+        try:
+            from huggingface_hub import snapshot_download
+
+            self.destination.mkdir(parents=True, exist_ok=True)
+            self.marker.unlink(missing_ok=True)
+            self.cache.mkdir(parents=True, exist_ok=True)
+            result = snapshot_download(  # nosec B615
+                repo_id=self.repo, revision=self.revision,
+                local_dir=str(self.destination), cache_dir=str(self.cache),
+            )
+            if Path(result).resolve() != self.destination or not self._has_assets():
+                raise ValueError("Incomplete VibeVoice snapshot")
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.destination, delete=False
+            ) as record:
+                record.write(self.identity)
+            Path(record.name).replace(self.marker)
+            return self.destination
+        except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as exc:
+            raise TTSModelLoadError("VibeVoice snapshot failed", provider="VibeVoice") from exc
+
+
+@dataclass(frozen=True)
+class _LoadOptions:
+    path: str
+    device: str
+    fp16: bool
+    quantize: bool
+    steps: int
+    warmup: bool
+
+
 class VibeVoiceAdapter(TTSAdapter):
     """
     Adapter for Microsoft VibeVoice - Expressive long-form multi-speaker conversational audio.
@@ -165,6 +233,8 @@ class VibeVoiceAdapter(TTSAdapter):
         # Model configuration
         variant_config = self.MODEL_VARIANTS[self.variant]
         self.model_path = self.config.get("vibevoice_model_path", variant_config["path"])
+        self._source_variant, self._source = self.variant, self.model_path
+        self._load_epoch = 0
         self.model_revision = self.config.get("vibevoice_model_revision") or os.getenv("VIBEVOICE_MODEL_REVISION")
         self.context_length = variant_config["context"]
         self.frame_rate = variant_config["frame_rate"]
@@ -353,164 +423,92 @@ class VibeVoiceAdapter(TTSAdapter):
             logger.error(f"Error loading user voices: {e}")
 
     async def initialize(self, user_id: Optional[int] = None) -> bool:
-        """Initialize the VibeVoice TTS model"""
-        if _get_torch(allow_import=True) is None:
-            logger.warning(
-                f"{self.provider_name}: torch unavailable; disabling provider. error={_TORCH_IMPORT_ERROR}"
-            )
+        """Coordinate initial loading with switches and generation."""
+        async with self._model_state_lock:
+            if self._ready(self.variant):
+                return True
+            return await self._initialize_locked(self.variant, user_id)
+
+    def _ready(self, variant: str) -> bool:
+        return variant == self.variant and self.model is not None and self.processor is not None
+
+    async def _initialize_locked(self, variant: str, user_id: Optional[int] = None) -> bool:
+        """Caller owns state. Acquire destination and model locks separately."""
+        epoch = self._load_epoch
+        # A concurrent importer would otherwise see the attempted flag before the module.
+        async with hold_tts_engine(tts_model_load_lock(self.provider_key, "torch-import")) as run:
+            torch_mod = await run(_get_torch, allow_import=True)
+        if torch_mod is None:
             self._status = ProviderStatus.NOT_CONFIGURED
             return False
         try:
-            logger.info(f"{self.provider_name}: Initializing VibeVoice TTS (variant: {self.variant}, model: {self.model_path})...")
-
-            # Load voice files from voices folder
             self._load_voice_files()
-
-            # Load user-specific voices if user_id provided
             if user_id:
                 await self._load_user_voices(user_id)
-
-            # Get resource manager for memory monitoring
-            resource_manager = await get_resource_manager()
-
-            # Check memory before loading model
-            if resource_manager.memory_monitor.is_memory_critical():
+            manager = await get_resource_manager()
+            if manager.memory_monitor.is_memory_critical():
                 raise TTSInsufficientMemoryError(
-                    "Insufficient memory to load VibeVoice model",
-                    provider=self.provider_name,
-                    details=resource_manager.memory_monitor.get_memory_usage()
+                    "Insufficient memory to load VibeVoice model", provider=self.provider_name,
+                    details=manager.memory_monitor.get_memory_usage(),
                 )
+            source = await run_tts_blocking_call(self._snapshot, variant)
+            if epoch != self._load_epoch:
+                return False
+            if source.identity is None:
+                path = await run_tts_blocking_call(source.resolve)
+            else:
+                destination_key = f"download:{source.destination}"
+                async with hold_tts_engine(tts_model_load_lock(self.provider_key, destination_key)) as run:
+                    path = await run(source.resolve)
 
-            # Check for model files
-            if not self._check_model_files():
-                if not self.auto_download:
-                    raise TTSModelLoadError(
-                        "VibeVoice models not found locally and auto-download is disabled",
-                        provider=self.provider_name,
-                        details={
-                            "model_path": self.model_path,
-                            "suggestion": "Enable vibevoice_auto_download or preinstall models into model_dir"
-                        }
-                    )
-                logger.info(f"{self.provider_name}: Downloading VibeVoice models...")
-                await self._download_models()
-
-            # Load the model components
-            logger.info(f"{self.provider_name}: Loading VibeVoice components...")
-
-            # Import VibeVoice
-            try:
-                from vibevoice.modular.modeling_vibevoice_inference import VibeVoiceForConditionalGenerationInference
-                from vibevoice.processor.vibevoice_processor import VibeVoiceProcessor
-
-                # Load processor
-                logger.info(f"Loading VibeVoice processor from {self.model_path}")
-                self.processor = VibeVoiceProcessor.from_pretrained(self.model_path)
-                torch_mod = _get_torch(allow_import=True)
-                if torch_mod is None:
-                    raise TTSProviderNotConfiguredError(
-                        "VibeVoice requires torch, which is unavailable",
-                        provider=self.provider_name,
-                    )
-
-                # Determine dtype and attention implementation
-                if self.device == "cuda":
-                    load_dtype = torch_mod.bfloat16 if self.use_fp16 else torch_mod.float32
-                elif self.device == "mps":
-                    load_dtype = torch_mod.float16 if self.use_fp16 else torch_mod.float32
-                else:
-                    load_dtype = torch_mod.float32
-
-                # Determine attention implementation with fallback chain
-                attn_impl = self._get_best_attention_implementation()
-
-                # Load main model with optional quantization
-                logger.info(f"Loading VibeVoice model with dtype={load_dtype}, device={self.device}, quantization={self.use_quantization}")
-
-                if self.use_quantization:
-                    # Load with 4-bit quantization for memory savings
-                    try:
-                        from transformers import BitsAndBytesConfig
-                        quantization_config = BitsAndBytesConfig(
-                            load_in_4bit=True,
-                            bnb_4bit_compute_dtype=load_dtype,
-                            bnb_4bit_use_double_quant=True,
-                            bnb_4bit_quant_type="nf4"
-                        )
-                        self.model = VibeVoiceForConditionalGenerationInference.from_pretrained(
-                            self.model_path,
-                            quantization_config=quantization_config,
-                            device_map="auto" if self.device != "cpu" else None,
-                            attn_implementation=attn_impl
-                        )
-                        # Calculate memory savings
-                        self._calculate_quantization_savings()
-                        logger.info(f"Loaded model with 4-bit quantization, estimated savings: {self._memory_stats['quantization_savings_gb']:.2f} GB")
-                    except ImportError:
-                        logger.warning("BitsAndBytes not available, falling back to standard loading. Install with: pip install bitsandbytes")
-                        self.use_quantization = False
-                        self.model = VibeVoiceForConditionalGenerationInference.from_pretrained(
-                            self.model_path,
-                            torch_dtype=load_dtype,
-                            device_map="auto" if self.device != "cpu" else None,
-                            attn_implementation=attn_impl
-                        )
-                else:
-                    self.model = VibeVoiceForConditionalGenerationInference.from_pretrained(
-                        self.model_path,
-                        torch_dtype=load_dtype,
-                        device_map="auto" if self.device != "cpu" else None,
-                        attn_implementation=attn_impl
-                    )
-
-                # Set model to eval and configure inference
-                self.model.eval()
-                self.model.set_ddpm_inference_steps(num_steps=self.default_diffusion_steps)
-
-                # Track memory usage
-                self._update_memory_stats()
-
-            except ImportError as e:
-                error_msg = (
-                    f"{self.provider_name}: Required libraries not installed. "
-                    f"To use VibeVoice, follow these steps:\n"
-                    f"1. Ensure VibeVoice is installed (official repo):\n"
-                    f"   git clone https://github.com/microsoft/VibeVoice.git libs/VibeVoice\n"
-                    f"   cd libs/VibeVoice && pip install -e .\n"
-                    f"2. The {self.variant} model will auto-download on first use from:\n"
-                    f"   {self.model_path}"
-                )
-                logger.error(f"{self.provider_name}: Required libraries not installed: {e}")
-                logger.error(error_msg)
-                self._status = ProviderStatus.NOT_CONFIGURED
-                raise TTSModelLoadError(
-                    "Failed to import required libraries",
-                    provider=self.provider_name,
-                    details={"error": str(e), "suggestion": error_msg}
-                ) from e
-
-            # Set to evaluation mode
-            if self.model:
-                self.model.eval()
-
-                # Register model with resource manager
-                await self._register_managed_model(
-                    resource_manager,
-                    provider=self.provider_name.lower(),
-                    model_instance=self.model,
-                    cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
-                    model_key=f"{self.variant}:{self.model_path}",
-                )
-
-            # Warm up the model
-            await self._warmup_model()
-
-            logger.info(
-                f"{self.provider_name}: Initialized successfully "
-                f"(Device: {self.device}, FP16: {self.use_fp16}, Context: {self.enable_context})"
+            key = f"{variant}:{path}"
+            options = _LoadOptions(
+                str(path), self.device, self.use_fp16,
+                self._compute_use_quantization_for_variant(variant, source.repo),
+                self.default_diffusion_steps, self.config.get("vibevoice_enable_warmup_forward", False),
             )
+            async with hold_tts_engine(tts_model_load_lock(self.provider_key, key)) as run:
+                if epoch != self._load_epoch:
+                    return False
+                model, processor, quantized = await run(self._build_runtime, options, torch_mod)
+                if epoch != self._load_epoch:
+                    return False
+                config = self.MODEL_VARIANTS[variant]
+                self.variant, self.model_path = variant, str(path)
+                self.context_length, self.frame_rate = config["context"], config["frame_rate"]
+                self.model, self.processor, self.use_quantization = model, processor, quantized
+
+            provider = self.provider_name.lower()
+            registered = False
+            try:
+                await self._register_managed_model(
+                    manager, provider=provider, model_instance=model,
+                    cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
+                    model_key=key,
+                )
+                registered = self.model is model and self.processor is processor
+                if not registered:
+                    return False
+            finally:
+                if not registered:
+                    if self.model is model:
+                        self.model = self.processor = None
+                        self._initialized = False
+                        self._status = ProviderStatus.ERROR
+                    await self._unregister_managed_model(provider, key, model_instance=model)
+
+            if quantized:
+                self._calculate_quantization_savings()
+            else:
+                self._memory_stats.update(quantization_savings_gb=0, quantization_savings_percent=0)
+            self._update_memory_stats()
             self._status = ProviderStatus.AVAILABLE
             return True
+
+        except ImportError as exc:
+            logger.error("VibeVoice dependency unavailable: {}", type(exc).__name__)
+            self._status = ProviderStatus.NOT_CONFIGURED
+            return False
 
         except (TTSInsufficientMemoryError, TTSModelLoadError) as e:
             logger.error(f"{self.provider_name}: Initialization failed due to model/memory error: {e}")
@@ -533,126 +531,67 @@ class VibeVoiceAdapter(TTSAdapter):
                 details={"error": str(e), "model_path": self.model_path}
             ) from e
 
+    def _snapshot(self, variant: str) -> _Snapshot:
+        source = self._source if variant == self._source_variant else self.MODEL_VARIANTS[variant]["path"]
+        path = Path(source).expanduser()
+        if path.is_absolute() or str(source).startswith(".") or path.exists():
+            return _Snapshot(path.resolve(), str(source), None, None, self.cache_dir, False)
+        identity = json.dumps([str(source), self.model_revision, variant], separators=(",", ":"))
+        destination = self.model_dir.resolve() / hashlib.sha256(identity.encode()).hexdigest()
+        return _Snapshot(destination, str(source), self.model_revision, identity, self.cache_dir, self.auto_download)
+
     def _check_model_files(self) -> bool:
-        """Check if model files exist locally."""
-        required_files = [
-            "config.json",
-            "model.safetensors",
-            "tokenizer_config.json",
-            "vibe_encoder.pt"
-        ]
+        """Validate the configured source without changing the active runtime."""
+        return self._snapshot(self.variant).complete()
 
-        # If model_path is a local directory, validate there first
-        try_path = None
-        try:
-            mp = Path(self.model_path)
-            if mp.exists() and mp.is_dir():
-                try_path = mp
-        except _VIBEVOICE_NONCRITICAL_EXCEPTIONS:
-            try_path = None
+    def _build_runtime(self, options: _LoadOptions, torch_mod: Any):
+        """Assemble and warm a private model without writing adapter slots."""
+        from vibevoice.modular.modeling_vibevoice_inference import VibeVoiceForConditionalGenerationInference
+        from vibevoice.processor.vibevoice_processor import VibeVoiceProcessor
 
-        search_dir = try_path or self.model_dir
-        if not search_dir.exists():
-            return False
+        processor = VibeVoiceProcessor.from_pretrained(options.path)
+        dtype = torch_mod.float32
+        if options.fp16:
+            dtype = torch_mod.bfloat16 if options.device == "cuda" else torch_mod.float16
+        kwargs = {
+            "device_map": "auto" if options.device != "cpu" else None,
+            "attn_implementation": self._get_best_attention_implementation(),
+        }
+        load = VibeVoiceForConditionalGenerationInference.from_pretrained
+        quantized = options.quantize
+        if quantized:
+            try:
+                from transformers import BitsAndBytesConfig
 
-        for file in required_files:
-            if not (search_dir / file).exists():
-                return False
-
-        # Align model_path to local directory if we validated against model_dir
-        if not try_path:
-            self.model_path = str(self.model_dir)
-        return True
-
-    async def _download_models(self):
-        """Download VibeVoice models if not present with progress tracking"""
-        # If model_path is already a local directory, don't attempt network download
-        try:
-            mp = Path(self.model_path)
-            if mp.exists() and mp.is_dir():
-                logger.info(f"{self.provider_name}: Using existing local model at {mp}")
-                return True
-        except _VIBEVOICE_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        if not self.auto_download:
-            logger.info(f"{self.provider_name}: Auto-download disabled, skipping model download")
-            return False
-
-        # Create directories
-        self.model_dir.mkdir(parents=True, exist_ok=True)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-
-        try:
-            from huggingface_hub import snapshot_download
-            from tqdm import tqdm
-
-            logger.info(f"{self.provider_name}: Downloading {self.variant} model from {self.model_path}...")
-
-            class DownloadProgress:
-                def __init__(self):
-                    self.pbar = None
-                def __call__(self, num_bytes):
-                    if self.pbar is None:
-                        self.pbar = tqdm(unit='B', unit_scale=True, desc="Downloading VibeVoice")
-                    self.pbar.update(num_bytes)
-            progress = DownloadProgress()
-
-            local_dir = snapshot_download(
-                repo_id=self.model_path,
-                revision=self.model_revision,
-                local_dir=str(self.model_dir),
-                cache_dir=str(self.cache_dir),
-                resume_download=True,
-                # No symlinks parameter needed in recent huggingface_hub
-            )  # nosec B615
-            if progress.pbar:
-                progress.pbar.close()
-            logger.info(f"{self.provider_name}: Model download complete at {local_dir}")
-            self.model_path = local_dir
-            return True
-        except ImportError:
-            logger.error(f"{self.provider_name}: huggingface_hub not installed. Run: pip install huggingface-hub")
-            return False
-        except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"{self.provider_name}: Model download failed: {e}")
-            return False
-
-    async def _warmup_model(self):
-        """Warm up the model with a test generation"""
-        if not self.model:
-            return
-
-        try:
-            logger.debug(f"{self.provider_name}: Warming up model...")
-            # Optional, guarded micro-forward to catch lazy init issues
-            if self.config.get("vibevoice_enable_warmup_forward", False) and self.processor:
-                tiny_inputs = self.processor(
-                    text=["Speaker 1: warmup.\n Speech output:\n"],
-                    padding=True,
-                    return_tensors="pt",
-                    return_attention_mask=True,
+                quantization = BitsAndBytesConfig(
+                    load_in_4bit=True, bnb_4bit_compute_dtype=dtype,
+                    bnb_4bit_use_double_quant=True, bnb_4bit_quant_type="nf4",
                 )
-                torch_mod = _get_torch(allow_import=True)
-                if torch_mod is None:
-                    logger.debug(f"{self.provider_name}: skipping warmup forward because torch is unavailable")
-                    return
-                for k, v in tiny_inputs.items():
-                    if torch_mod.is_tensor(v):
-                        tiny_inputs[k] = v.to(self.device)
+                model = load(options.path, quantization_config=quantization, **kwargs)
+            except ImportError:
+                logger.warning("BitsAndBytes unavailable; using standard VibeVoice weights")
+                quantized = False
+        if not quantized:
+            model = load(options.path, torch_dtype=dtype, **kwargs)
+        model.eval()
+        model.set_ddpm_inference_steps(num_steps=options.steps)
+        if options.warmup:
+            try:
+                inputs = processor(
+                    text=["Speaker 1: warmup.\n Speech output:\n"],
+                    padding=True, return_tensors="pt", return_attention_mask=True,
+                )
+                for key, value in inputs.items():
+                    if torch_mod.is_tensor(value):
+                        inputs[key] = value.to(options.device)
                 with torch_mod.no_grad():
-                    _ = self.model.generate(
-                        **tiny_inputs,
-                        max_new_tokens=32,
-                        cfg_scale=1.0,
-                        tokenizer=self.processor.tokenizer,
-                        generation_config={"do_sample": False},
-                        show_progress_bar=False,
-                        verbose=False,
+                    model.generate(
+                        **inputs, max_new_tokens=32, cfg_scale=1.0, tokenizer=processor.tokenizer,
+                        generation_config={"do_sample": False}, show_progress_bar=False, verbose=False,
                     )
-            logger.debug(f"{self.provider_name}: Model warmup complete")
-        except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"{self.provider_name}: Warmup failed: {e}")
+            except _VIBEVOICE_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("VibeVoice warmup failed: {}", type(exc).__name__)
+        return model, processor, quantized
 
     def _build_voice_samples(
         self,
@@ -773,7 +712,7 @@ class VibeVoiceAdapter(TTSAdapter):
         # Check if a different model variant was requested
         requested_model = getattr(request, "model", None) or request.extra_params.get("model")
         requested_variant = self._canonical_variant(requested_model)
-        if requested_variant and requested_variant != self.variant:
+        if requested_variant and not self._ready(requested_variant):
             await self._ensure_model_variant(requested_variant)
         effective_variant = requested_variant or self.variant
 
@@ -969,7 +908,7 @@ class VibeVoiceAdapter(TTSAdapter):
         try:
             async with hold_tts_engine(self._model_state_lock) as run:
                 expected_variant = gen_config.get("model_variant")
-                if expected_variant and expected_variant != self.variant:
+                if expected_variant and not self._ready(expected_variant):
                     await self._reload_model_for_variant(str(expected_variant))
 
                 if not self.model or not self.processor:
@@ -1324,36 +1263,30 @@ class VibeVoiceAdapter(TTSAdapter):
         if variant not in self.MODEL_VARIANTS:
             raise ValueError(f"Invalid variant: {variant}. Must be one of {list(self.MODEL_VARIANTS.keys())}")
 
-        previous_model_key = f"{self.variant}:{self.model_path}"
-        previous_model = self.model
-
-        # Clean up existing model and detach its superseded cache entry before loading the next variant.
-        await self._cleanup_resources()
-        await self._unregister_managed_model(
-            self.provider_name.lower(),
-            previous_model_key,
-            model_instance=previous_model,
-        )
-        del previous_model
-
-        # Update configuration for new variant
-        self.variant = variant
-        variant_config = self.MODEL_VARIANTS[variant]
-        self.model_path = variant_config["path"]
-        self.context_length = variant_config["context"]
-        self.frame_rate = variant_config["frame_rate"]
-        self.use_quantization = self._compute_use_quantization_for_variant(variant, self.model_path)
-
-        # Reinitialize with new variant
-        logger.info(f"Reloading VibeVoice with variant: {variant}")
-        await self.initialize()
+        # State is already held. Detach before the first suspension, even on cancellation.
+        previous = self.model
+        key = f"{self.variant}:{self.model_path}"
+        self._initialized = False
+        self._status = ProviderStatus.INITIALIZING
+        self.model = self.processor = None
+        try:
+            if previous is not None:
+                await self._unregister_managed_model(self.provider_name.lower(), key, model_instance=previous)
+                del previous
+            await self._cleanup_resources()
+            if not await self._initialize_locked(variant):
+                raise TTSModelNotFoundError("VibeVoice model not initialized", provider=self.provider_name)
+            self._initialized = True
+        finally:
+            if not self._initialized and self._status is ProviderStatus.INITIALIZING:
+                self._status = ProviderStatus.ERROR
 
     async def _ensure_model_variant(self, variant: str) -> None:
         """Serialize model variant changes for registry-reused adapters."""
         if variant not in self.MODEL_VARIANTS:
             raise ValueError(f"Invalid variant: {variant}. Must be one of {list(self.MODEL_VARIANTS.keys())}")
         async with self._model_state_lock:
-            if variant == self.variant:
+            if self._ready(variant):
                 return
             logger.info(f"Switching VibeVoice model from {self.variant} to {variant}")
             await self._reload_model_for_variant(variant)
@@ -1450,6 +1383,7 @@ class VibeVoiceAdapter(TTSAdapter):
 
     async def _cleanup_resources(self):
         """Clean up VibeVoice adapter resources with enhanced memory management."""
+        self._load_epoch += 1
         try:
             # Cancel any ongoing generation
             if self._current_generation_task:

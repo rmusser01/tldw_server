@@ -1143,7 +1143,339 @@ async def test_cold_start_torch_preflight_off_loop(monkeypatch, provider):
     assert threads and threading.get_ident() not in threads
 
 
+_CHAT_FAMILIES = {
+    "multi": ("mtl_tts", "ChatterboxMultilingualTTS", "multilingual"),
+    "en": ("tts", "ChatterboxTTS", "standard"),
+    "turbo": ("tts_turbo", "ChatterboxTurboTTS", "turbo"),
+    "vc": ("vc", "ChatterboxVC", None),
+}
+
+
+def _stub_manager(monkeypatch, module, registrations):
+    async def register_model(**kwargs):
+        registrations.append(kwargs)
+
+    async def manager():
+        return types.SimpleNamespace(
+            memory_monitor=types.SimpleNamespace(is_memory_critical=lambda: False),
+            register_model=register_model,
+        )
+
+    monkeypatch.setattr(module, "get_resource_manager", manager)
+
+
+def _chat_loader(monkeypatch, tag, enter, registrations):
+    from tldw_Server_API.app.core.TTS import tts_resource_manager
+    from tldw_Server_API.app.core.TTS.adapters.chatterbox_adapter import ChatterboxAdapter
+
+    _stub_manager(monkeypatch, tts_resource_manager, registrations)
+    module, name, family = _CHAT_FAMILIES[tag]
+
+    def load(*, device):
+        enter(tag)
+        return types.SimpleNamespace(sr=22050, watermarker=None)
+
+    runtime = types.SimpleNamespace(from_pretrained=load)
+    monkeypatch.setitem(sys.modules, f"chatterbox.{module}", types.SimpleNamespace(**{name: runtime}))
+
+    def create():
+        adapter = ChatterboxAdapter({"chatterbox_device": "cpu", "chatterbox_auto_download": True})
+        adapter._initialized = True
+        return adapter, adapter._get_vc_model if not family else lambda: adapter._get_model("en", family)
+
+    return create
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", _CHAT_FAMILIES)
+async def test_chatterbox_concurrent_getters_share_one_registration(monkeypatch, tag):
+    registrations, threads, keys = [], [], []
+    from tldw_Server_API.app.core.TTS.adapters import chatterbox_adapter
+
+    def lock(provider, key):
+        keys.append(key)
+        return tts_utils.tts_model_load_lock(provider, key)
+
+    monkeypatch.setattr(chatterbox_adapter, "tts_model_load_lock", lock, raising=False)
+    adapter, get = _chat_loader(monkeypatch, tag, lambda _: threads.append(threading.get_ident()), registrations)()
+    a, b = await asyncio.wait_for(asyncio.gather(get(), get()), 3)
+    assert len(threads) == 1 and threading.get_ident() not in threads
+    assert a is b is await get()
+    assert adapter.sample_rate == 22050
+    assert set(keys) == {f"{tag}:{adapter.device}"}
+    assert [entry["model_key"] for entry in registrations] == [keys[0]]
+    await registrations[0]["cleanup_callback"]()
+    assert getattr(adapter, f"model_{tag}") is None
+
+
+def _vibe_files(path):
+    path.mkdir(parents=True, exist_ok=True)
+    for name in ("config.json", "model.safetensors", "tokenizer_config.json", "vibe_encoder.pt"):
+        (path / name).write_bytes(b"fixture")
+
+
+def _vibe_loader(monkeypatch, root, stage, enter, registrations):
+    import contextlib
+    from pathlib import Path
+
+    from tldw_Server_API.app.core.TTS.adapters import vibevoice_adapter as mod
+
+    _stub_manager(monkeypatch, mod, registrations)
+    torch = types.SimpleNamespace(no_grad=contextlib.nullcontext, is_tensor=lambda _: False,
+                                  float32="float32", bfloat16="bf16")
+    def get_torch(*, allow_import):
+        if stage == "torch" and allow_import:
+            enter("torch")
+        return torch
+
+    monkeypatch.setattr(mod, "_get_torch", get_torch)
+    monkeypatch.setattr(mod, "_torch_cuda_available", lambda **kwargs: False)
+
+    class Processor:
+        tokenizer = object()
+
+        @classmethod
+        def from_pretrained(cls, path):
+            assert Path(path).is_dir()
+            if stage == "processor":
+                enter(path)
+            return cls()
+
+        def __call__(self, **kwargs):
+            return {}
+
+    class Model:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            if "quantization_config" in kwargs and stage == "fallback":
+                raise ImportError("no bitsandbytes")
+            if stage in ("weights", "quantized", "fallback"):
+                assert ("quantization_config" in kwargs) == (stage == "quantized")
+                enter(path)
+            return cls()
+
+        def eval(self):
+            self.evaluated = True
+
+        def set_ddpm_inference_steps(self, *, num_steps):
+            self.steps = num_steps
+
+        def generate(self, **kwargs):
+            if stage == "warmup":
+                enter("warmup")
+            return types.SimpleNamespace(speech_outputs=[types.SimpleNamespace(
+                cpu=lambda: types.SimpleNamespace(numpy=lambda: np.zeros(2400, dtype=np.float32))
+            )])
+
+    def snapshot(*, local_dir, **kwargs):
+        enter(local_dir)
+        _vibe_files(Path(local_dir))
+        return local_dir
+
+    for module, attr, obj in [
+        ("vibevoice.processor.vibevoice_processor", "VibeVoiceProcessor", Processor),
+        ("vibevoice.modular.modeling_vibevoice_inference", "VibeVoiceForConditionalGenerationInference", Model),
+        ("transformers", "BitsAndBytesConfig", types.SimpleNamespace),
+        ("huggingface_hub", "snapshot_download", snapshot),
+    ]:
+        monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(**{attr: obj}))
+
+    config = {
+        "vibevoice_device": "cuda" if stage in ("quantized", "fallback") else "cpu",
+        "vibevoice_use_quantization": True,
+        "vibevoice_enable_warmup_forward": stage == "warmup",
+        "vibevoice_model_dir": str(root),
+        "vibevoice_cache_dir": str(root / "cache"),
+        "vibevoice_attention_type": "eager",
+        "vibevoice_auto_download": True,
+    }
+    if stage != "snapshot":
+        _vibe_files(root / "local")
+        config["vibevoice_model_path"] = str(root / "local")
+    return lambda **kwargs: mod.VibeVoiceAdapter({**config, **kwargs})
+
+
+def _new_lazy_load(monkeypatch, tmp_path, gate, stage):
+    adapters, registrations = [], []
+    loop_thread = threading.get_ident()
+
+    def enter(path):
+        if threading.get_ident() == loop_thread:
+            gate.started.append("blocked loop")
+            return
+        gate.enter(path)
+        if stage == "snapshot" and len(gate.started) == 1:
+            raise OSError("interrupted snapshot")
+
+    chat = stage in _CHAT_FAMILIES
+    create = (_chat_loader(monkeypatch, stage, enter, registrations) if chat else
+              _vibe_loader(monkeypatch, tmp_path, stage, enter, registrations))
+
+    async def call():
+        if chat:
+            adapter, get = create()
+        else:
+            adapter = create()
+            get = adapter.ensure_initialized
+        adapters.append(adapter)
+        assert await get()
+        assert "blocked loop" not in gate.started
+        assert len(registrations) == 1
+        if chat:
+            assert getattr(adapters[0], f"model_{stage}") is None
+        else:
+            assert adapters[0].model is adapters[0].processor is None
+            assert adapter.model.evaluated and adapter.model.steps == 20
+            assert adapter.use_quantization == (stage == "quantized")
+
+    return call
+
+
+@pytest.mark.asyncio
+async def test_vibevoice_snapshot_identity_and_offline_policy(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    downloads = []
+    create = _vibe_loader(monkeypatch, tmp_path, "snapshot", downloads.append, [])
+    _vibe_files(tmp_path)  # ambiguous legacy root
+    assert not await create(vibevoice_auto_download=False).initialize()
+    local = create(vibevoice_auto_download=False, vibevoice_model_path=str(tmp_path))
+    assert await local.initialize()
+    first = create(vibevoice_model_revision="one")
+    assert await first.initialize()
+    assert Path(first.model_path).parent == tmp_path
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    cached = create(vibevoice_model_dir=str(alias), vibevoice_model_revision="one", vibevoice_auto_download=False)
+    source = cached.model_path
+    assert cached._check_model_files() and cached.model_path == source
+    assert await cached.initialize() and cached.model_path == first.model_path
+    assert len(downloads) == 1
+    for options in (
+        {"vibevoice_model_revision": "two"},
+        {"vibevoice_variant": "7B", "vibevoice_model_revision": "one", "vibevoice_model_path": source},
+    ):
+        assert not await create(**options, vibevoice_auto_download=False).initialize()
+        assert await create(**options).initialize()
+    assert len(set(downloads)) == 3
+    (Path(first.model_path) / "config.json").unlink()
+    assert not await create(vibevoice_model_revision="one", vibevoice_auto_download=False).initialize()
+    assert not await create(vibevoice_model_path=str(tmp_path / "missing")).initialize()
+    assert len(downloads) == 3
+
+
+@pytest.mark.asyncio
+async def test_vibevoice_incomplete_snapshot_never_becomes_loadable(monkeypatch, tmp_path):
+    def fail(path):
+        from pathlib import Path
+        _vibe_files(Path(path))
+        raise OSError("interrupted")
+
+    registrations = []
+    create = _vibe_loader(monkeypatch, tmp_path, "snapshot", fail, registrations)
+    assert not await create().initialize()
+    assert not await create(vibevoice_auto_download=False).initialize()
+    assert not registrations
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["detach", "load", "register"])
+async def test_vibevoice_cancelled_switch_is_retryable(monkeypatch, tmp_path, phase):
+    gate = _Gate()
+    loop_thread = threading.get_ident()
+    registrations = []
+
+    def load(path):
+        if phase == "load" and path == str(tmp_path / "large") and threading.get_ident() != loop_thread:
+            gate.enter(path)
+
+    adapter = _vibe_loader(monkeypatch, tmp_path, "weights", load, registrations)()
+    _vibe_files(tmp_path / "large")
+    monkeypatch.setitem(adapter.MODEL_VARIANTS["7B"], "path", str(tmp_path / "large"))
+    assert await adapter.ensure_initialized()
+    method = "_unregister_managed_model" if phase == "detach" else "_register_managed_model"
+    original = getattr(adapter, method)
+
+    async def block(*args, **kwargs):
+        await original(*args, **kwargs)
+        gate.started.append(phase)
+        await asyncio.Event().wait()
+
+    if phase != "load":
+        monkeypatch.setattr(adapter, method, block)
+    switch = asyncio.create_task(adapter._ensure_model_variant("7B"))
+    try:
+        await _until(lambda: gate.started or switch.done(), "switch")
+        assert gate.started
+        switch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(switch, 2)
+        assert adapter.model is adapter.processor is None
+        assert not adapter._initialized and not adapter._managed_model_registrations
+        monkeypatch.setattr(adapter, method, original)
+        await asyncio.wait_for(adapter._ensure_model_variant("1.5B"), 3)
+        current = adapter.model
+        assert current is not None and adapter.processor is not None
+    finally:
+        gate.release.set()
+    if phase == "load":
+        lock = tts_utils.tts_model_load_lock(adapter.provider_key, f"7B:{tmp_path / 'large'}")
+        await _until(lambda: not lock.locked(), "abandoned variant")
+    assert adapter.model is current and adapter.variant == "1.5B"
+    request = TTSRequest(text="Speaker 1: hello", format=AudioFormat.PCM, stream=True)
+    async def generate():
+        return [chunk async for chunk in adapter._stream_audio_vibevoice(
+            request, "speaker_1", 1, gen_config={"model_variant": "7B"})]
+
+    assert await asyncio.wait_for(generate(), 4)
+    assert adapter.variant == "7B" and adapter.model is not current
+    adapter.processor = None
+    assert await asyncio.wait_for(generate(), 4)
+    assert adapter.processor is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["chatterbox", "vibevoice"])
+@pytest.mark.parametrize("event", ["evict", "cancel"])
+async def test_lazy_load_registration_interruption(monkeypatch, tmp_path, provider, event):
+    from tldw_Server_API.app.core.TTS.tts_exceptions import TTSModelLoadError
+
+    registrations = []
+    if provider == "chatterbox":
+        adapter, load = _chat_loader(monkeypatch, "en", lambda _: None, registrations)()
+        slot = "model_en"
+    else:
+        adapter = _vibe_loader(monkeypatch, tmp_path, "weights", lambda _: None, registrations)()
+        load, slot = adapter.ensure_initialized, "model"
+
+    register = adapter._register_managed_model
+
+    async def interrupt(*args, **kwargs):
+        await register(*args, **kwargs)
+        if event == "cancel":
+            raise asyncio.CancelledError
+        await kwargs["cleanup_callback"]()
+
+    monkeypatch.setattr(adapter, "_register_managed_model", interrupt)
+    if event == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await load()
+    elif provider == "chatterbox":
+        with pytest.raises(TTSModelLoadError):
+            await load()
+    else:
+        assert not await load()
+    assert getattr(adapter, slot) is None
+    assert not adapter._managed_model_registrations
+    monkeypatch.setattr(adapter, "_register_managed_model", register)
+    assert await asyncio.wait_for(load(), 3)
+    assert len(registrations) == 2
+
+
 _NEW_INSTANCE_LOADS = {
+    **{f"chatterbox-{tag}": lambda m, t, g, s=tag: _new_lazy_load(m, t, g, s) for tag in _CHAT_FAMILIES},
+    **{f"vibevoice-{stage}": lambda m, t, g, s=stage: _new_lazy_load(m, t, g, s)
+       for stage in ("torch", "processor", "weights", "quantized", "fallback", "warmup", "snapshot")},
     "dia-processor": lambda m, t, g: _new_cold_start(m, t, g, "dia-processor"),
     "dia-weights": lambda m, t, g: _new_cold_start(m, t, g, "dia-weights"),
     "higgs-engine": lambda m, t, g: _new_cold_start(m, t, g, "higgs-engine"),
