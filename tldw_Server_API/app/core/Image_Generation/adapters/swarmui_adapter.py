@@ -25,7 +25,6 @@ from tldw_Server_API.app.core.Image_Generation.config import (
     resolve_image_generation_model,
 )
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError, ImageGenerationError
-from tldw_Server_API.app.core.Image_Generation.request_validation import effective_inline_max_bytes
 
 
 class SwarmUIAdapter:
@@ -53,22 +52,16 @@ class SwarmUIAdapter:
             raise ImageGenerationError("SwarmUI did not return any images")
 
         if image_ref.startswith("data:"):
-            content, content_type = decode_shared_data_url(image_ref, max_bytes=self._max_output_bytes())
-            content, content_type = validate_and_convert_image_output(
-                content,
-                content_type,
-                output_format,
-                max_bytes=self._max_output_bytes(),
-            )
-            return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
-
-        image_url = self._resolve_image_url(base_url, image_ref)
-        content, content_type = self._fetch_image_bytes(image_url)
+            content, content_type = decode_shared_data_url(image_ref, max_bytes=self._config.acquisition_max_bytes)
+        else:
+            image_url = self._resolve_image_url(base_url, image_ref)
+            content, content_type = self._fetch_image_bytes(image_url)
         content, content_type = validate_and_convert_image_output(
             content,
             content_type,
             output_format,
-            max_bytes=self._max_output_bytes(),
+            max_pixels=self._config.max_pixels,
+            max_bytes=self._config.acquisition_max_bytes,
         )
         return ImageGenResult(content=content, content_type=content_type, bytes_len=len(content))
 
@@ -85,9 +78,6 @@ class SwarmUIAdapter:
         if not token:
             return None
         return {"swarm_token": token}
-
-    def _max_output_bytes(self) -> int:
-        return effective_inline_max_bytes(self._config)
 
     def _ensure_session(self, base_url: str) -> str:
         if self._session_id:
@@ -159,6 +149,7 @@ class SwarmUIAdapter:
     def _post_json(self, url: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             data = fetch_json(
+                max_response_bytes=self._config.acquisition_max_bytes,
                 method="POST",
                 url=url,
                 json=payload,
@@ -226,7 +217,7 @@ class SwarmUIAdapter:
                 url,
                 cookies=self._cookies(),
                 timeout=self._config.swarmui_timeout_seconds or DEFAULT_SWARMUI_TIMEOUT_SECONDS,
-                max_bytes=self._max_output_bytes(),
+                max_bytes=self._config.acquisition_max_bytes,
             )
         except Exception as exc:
             raise ImageGenerationError(f"SwarmUI image fetch failed: {exc}") from exc

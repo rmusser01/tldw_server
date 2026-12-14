@@ -1,8 +1,10 @@
-from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
+import base64
+
 from tldw_Server_API.app.core.Image_Generation.adapters import openrouter_image_adapter as openrouter_module
+from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
 from tldw_Server_API.app.core.Image_Generation.config import ImageGenerationConfig
 
-PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
 
 
 def _make_config(**overrides) -> ImageGenerationConfig:
@@ -144,7 +146,7 @@ def test_openrouter_generate_image_url(monkeypatch):
     monkeypatch.setattr(
         openrouter_module,
         "fetch_image_bytes",
-        lambda url, timeout, **kwargs: (b"\x89PNG\r\n\x1a\nabc", "image/png"),
+        lambda url, timeout, **kwargs: (base64.b64decode(PNG_B64), "image/png"),
     )
 
     adapter = openrouter_module.OpenRouterImageAdapter()

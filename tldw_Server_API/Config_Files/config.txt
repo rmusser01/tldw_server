@@ -33,6 +33,10 @@ max_steps = 50
 max_prompt_length = 2500
 # Override Files.inline_max_bytes for image outputs (bytes).
 inline_max_bytes = 4000000
+# Cap each provider JSON response (including base64 overhead), download, local
+# output file and decoded or converted image. Durable output can exceed the
+# inline threshold. Generated rasters must also fit max_pixels.
+acquisition_max_bytes = 16777216
 
 # stable-diffusion.cpp backend settings
 sd_cpp_binary_path =

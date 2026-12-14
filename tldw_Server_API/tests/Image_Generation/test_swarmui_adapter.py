@@ -1,3 +1,5 @@
+import base64
+
 import pytest
 
 import tldw_Server_API.app.core.Image_Generation.adapters.swarmui_adapter as swarmui_module
@@ -5,7 +7,7 @@ from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequ
 from tldw_Server_API.app.core.Image_Generation.config import ImageGenerationConfig
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGenerationError
 
-PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
+PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
 
 
 def _make_config(**overrides) -> ImageGenerationConfig:
@@ -148,7 +150,7 @@ def test_swarmui_invalid_session_refresh(monkeypatch):
 
     def fake_fetch_image_bytes(url, **kwargs):
         assert url.endswith("/View/local/raw/test.png")
-        return b"\x89PNG\r\n\x1a\nabc", "image/png"
+        return base64.b64decode(PNG_B64), "image/png"
 
     monkeypatch.setattr(swarmui_module, "fetch_json", fake_fetch_json)
     monkeypatch.setattr(swarmui_module, "fetch_shared_image_bytes", fake_fetch_image_bytes)
@@ -165,10 +167,7 @@ def test_swarmui_converts_to_jpg(monkeypatch):
     cfg = _make_config()
     monkeypatch.setattr(swarmui_module, "get_image_generation_config", lambda: cfg)
 
-    png_b64 = (
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="
-    )
-    data_url = f"data:image/png;base64,{png_b64}"
+    data_url = f"data:image/png;base64,{PNG_B64}"
 
     def fake_fetch_json(method, url, json, **kwargs):
         if url.endswith("/API/GetNewSession"):
