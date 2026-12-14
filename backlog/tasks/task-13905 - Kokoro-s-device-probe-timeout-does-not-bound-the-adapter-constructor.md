@@ -1,7 +1,7 @@
 ---
 id: TASK-13905
 title: Kokoro's device probe timeout does not bound the adapter constructor
-status: To Do
+status: In Progress
 labels:
 - tts
 - bug
@@ -22,6 +22,7 @@ KokoroAdapter.__init__ (core/TTS/adapters/kokoro_adapter.py:222-232 on dev e06ee
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 2026-12-14 PR reconciliation: No open PR fixes the Kokoro constructor timeout. #4921 touches streaming only. Stage 1 is independent. Plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md. ADR check: ADR required: no. ADR path: Docs/ADR/011-audio-api-semantics.md. Existing Audio API and in-process ownership contracts stay unchanged. Planning only; offline baseline: 77 passed. Bandit not applicable to documentation.
+Stage 1 started. ADR check: ADR required: no for the bounded probe; ADR-319 applies to shared engines only. Baseline 50 Kokoro tests passed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

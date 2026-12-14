@@ -24,6 +24,7 @@ Thread-offloaded engine calls with no lock, on dev e06eeec68c: index_tts_adapter
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 2026-12-14 PR reconciliation: #4921 and #4980 touch streaming or validation. #5326 improves Qwen3 cleanup but uses a per-stream lock, not shared engine ownership. Stages 2–3 cover IndexTTS2 and Qwen3; coordinate with #5326 before editing the producer. Plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md. ADR check: ADR required: no. ADR path: Docs/ADR/011-audio-api-semantics.md. Existing Audio API and in-process ownership contracts stay unchanged. Planning only; offline baseline: 77 passed. Bandit not applicable to documentation.
+Revised design supersedes initial assessment. ADR check: ADR required: yes. ADR path: Docs/ADR/319-local-tts-engine-retirement.md (Proposed). Shared engine retirement and ordered lifecycle ownership outlive request cancellation. See revised plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
