@@ -8,7 +8,10 @@ import importlib.util
 import json
 from datetime import datetime
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import numpy as np
 from loguru import logger
@@ -30,26 +33,24 @@ class EvaluationReportGenerator:
     def __init__(self):
         """Initialize report generator."""
         self._mpl_ready = False
-        self._plt = None
-        self._PdfPages = None
+        self._Figure: Any = None
+        self._PdfPages: Any = None
 
     def _ensure_matplotlib(self) -> bool:
-        """Lazy-load matplotlib in a non-interactive backend to avoid import-time side effects."""
+        """Load standalone figures only for PDFs, without changing the global pyplot backend."""
         if self._mpl_ready:
-            return bool(self._plt and self._PdfPages)
+            return bool(self._Figure and self._PdfPages)
         try:
-            import matplotlib
-            matplotlib.use("Agg")
-            import matplotlib.pyplot as plt  # type: ignore
             from matplotlib.backends.backend_pdf import PdfPages  # type: ignore
-            self._plt = plt
+            from matplotlib.figure import Figure
+            self._Figure = Figure
             self._PdfPages = PdfPages
             self._mpl_ready = True
             return True
         except Exception as e:
             logger.warning("Matplotlib unavailable for evaluation reports: {}", e)
             self._mpl_ready = True
-            self._plt = None
+            self._Figure = None
             self._PdfPages = None
             return False
 
@@ -94,7 +95,7 @@ class EvaluationReportGenerator:
             metrics = evaluation_results["aggregated_metrics"]
 
             # Overall score
-            if "overall_score" in metrics:
+            if metrics.get("overall_score") is not None:
                 report.append(f"Overall Score: {metrics['overall_score']:.3f}")
 
             # Individual metrics
@@ -160,6 +161,13 @@ class EvaluationReportGenerator:
 
             report.append("")
 
+        if evaluation_results.get("test_runs"):
+            report.append("TEST RESULTS")
+            for run in evaluation_results["test_runs"]:
+                outcome = "Success" if run.get("success") else "Failed"
+                report.append(f"{run.get('test_case_name')} | {run.get('model')} | {outcome}")
+            report.append("")
+
         # Failed Tests
         if "test_runs" in evaluation_results:
             failed_tests = [
@@ -173,6 +181,7 @@ class EvaluationReportGenerator:
 
                 for test in failed_tests[:10]:  # Show first 10
                     report.append(f"Test Case: {test.get('test_case_name', 'Unknown')}")
+                    report.append(f"  Model: {test.get('model')}")
                     report.append(f"  Error: {test.get('error', 'Unknown error')}")
                     report.append("")
 
@@ -310,11 +319,11 @@ class EvaluationReportGenerator:
             output_path: Path to save PDF report
         """
         if not self._ensure_matplotlib():
-            logger.warning("Skipping visual report generation because matplotlib is unavailable")
-            return
-        try:
-            assert self._plt is not None and self._PdfPages is not None  # for type checkers
-            with self._PdfPages(output_path) as pdf:
+            raise RuntimeError("Matplotlib is required for PDF reports")
+        destination = Path(output_path)
+        with TemporaryDirectory(dir=destination.parent) as staging:
+            pending = Path(staging) / "report.pdf"
+            with self._PdfPages(pending) as pdf:
                 # Page 1: Summary
                 self._create_summary_page(evaluation_results, pdf)
 
@@ -337,26 +346,27 @@ class EvaluationReportGenerator:
                 d['Keywords'] = 'Prompt Engineering, Evaluation, LLM'
                 d['CreationDate'] = datetime.utcnow()
 
-            logger.info(f"Visual report saved to {output_path}")
-
-        except Exception as e:
-            logger.error(f"Failed to generate visual report: {e}")
+            if not pending.stat().st_size:
+                raise RuntimeError("PDF renderer produced no output")
+            pending.replace(destination)
+        logger.info("Visual report saved to {}", destination)
 
     def _create_summary_page(self, results: dict[str, Any], pdf: PdfPages):
         """Create summary page for visual report."""
-        fig = self._plt.figure(figsize=(8.5, 11))
+        fig = self._Figure(figsize=(8.5, 11))
 
         # Title
         fig.text(0.5, 0.95, 'Evaluation Report',
                 ha='center', size=20, weight='bold')
 
         # Summary stats
+        overall = results.get("aggregated_metrics", {}).get("overall_score")
         summary_text = [
             f"Evaluation ID: {results.get('evaluation_id', 'N/A')}",
             f"Status: {results.get('status', 'Unknown')}",
             f"Total Tests: {results.get('total_tests', 0)}",
             f"Success Rate: {results.get('success_rate', 0):.1f}%",
-            f"Overall Score: {results.get('aggregated_metrics', {}).get('overall_score', 0):.3f}",
+            f"Overall Score: {overall:.3f}" if overall is not None else "Overall Score: N/A",
             f"Execution Time: {results.get('execution_time_seconds', 0):.2f} seconds"
         ]
 
@@ -379,13 +389,13 @@ class EvaluationReportGenerator:
                   startangle=90)
             ax.set_title('Test Success Rate')
 
-        self._plt.tight_layout()
+        fig.tight_layout()
         pdf.savefig(fig)
-        self._plt.close()
 
     def _create_score_distribution_page(self, results: dict[str, Any], pdf: PdfPages):
         """Create score distribution visualization."""
-        fig, axes = self._plt.subplots(2, 2, figsize=(8.5, 11))
+        fig = self._Figure(figsize=(8.5, 11))
+        axes = fig.subplots(2, 2)
         fig.suptitle('Score Distributions', size=16, weight='bold')
 
         test_runs = results.get("test_runs", [])
@@ -395,6 +405,8 @@ class EvaluationReportGenerator:
         for run in test_runs:
             if "scores" in run:
                 for metric, score in run["scores"].items():
+                    if type(score) not in (int, float) or not np.isfinite(score):
+                        continue
                     if metric not in all_scores:
                         all_scores[metric] = []
                     all_scores[metric].append(score)
@@ -417,13 +429,13 @@ class EvaluationReportGenerator:
         for idx in range(len(all_scores), 4):
             axes[idx // 2, idx % 2].set_visible(False)
 
-        self._plt.tight_layout()
+        fig.tight_layout()
         pdf.savefig(fig)
-        self._plt.close()
 
     def _create_model_comparison_page(self, results: dict[str, Any], pdf: PdfPages):
         """Create model comparison visualization."""
-        fig, axes = self._plt.subplots(2, 2, figsize=(8.5, 11))
+        fig = self._Figure(figsize=(8.5, 11))
+        axes = fig.subplots(2, 2)
         fig.suptitle('Model Comparison', size=16, weight='bold')
 
         comparison = results.get("model_comparison", {})
@@ -475,13 +487,13 @@ class EvaluationReportGenerator:
                 ax.set_title('Model Value')
                 ax.grid(True, alpha=0.3)
 
-        self._plt.tight_layout()
+        fig.tight_layout()
         pdf.savefig(fig)
-        self._plt.close()
 
     def _create_performance_page(self, results: dict[str, Any], pdf: PdfPages):
         """Create performance metrics visualization."""
-        fig, axes = self._plt.subplots(2, 2, figsize=(8.5, 11))
+        fig = self._Figure(figsize=(8.5, 11))
+        axes = fig.subplots(2, 2)
         fig.suptitle('Performance Metrics', size=16, weight='bold')
 
         metrics = results.get("aggregated_metrics", {})
@@ -558,12 +570,40 @@ class EvaluationReportGenerator:
             ax.legend()
             ax.grid(True, alpha=0.3)
 
-        self._plt.tight_layout()
+        fig.tight_layout()
         pdf.savefig(fig)
-        self._plt.close()
 
 ########################################################################################################################
 # Report Manager
+
+def _stored_json(value: Any, default: Any) -> Any:
+    """Decode legacy serialized values only when the repository has not already done so."""
+    if isinstance(value, str) and value.strip():
+        value = json.loads(value)
+    return value if isinstance(value, type(default)) else default
+
+
+def _report_run(run: dict[str, Any]) -> dict[str, Any]:
+    """Map the persisted execution outcome separately from the grading score."""
+    scores = _stored_json(run.get("scores"), {})
+    outputs = _stored_json(run.get("outputs"), {})
+    params = _stored_json(run.get("model_params"), {})
+    program = _stored_json(outputs.get("program_eval"), {})
+    error = run.get("error_message") or outputs.get("error") or program.get("error")
+    if not error and scores.get("sample_error"):
+        error = "Sample error"
+    if not error and scores.get("program_eval_success", program.get("success")) is False:
+        error = "Program evaluation failed"
+    return {
+        **run,
+        "test_case_name": run.get("test_case_name") or str(run["test_case_id"]),
+        "model": run["model_name"],
+        "provider": params.get("provider"),
+        "scores": scores,
+        "error": error or None,
+        "success": not error,
+    }
+
 
 class ReportManager:
     """Manages report generation and storage."""
@@ -578,16 +618,19 @@ class ReportManager:
         self.db = db
         self.generator = EvaluationReportGenerator()
 
-    def generate_report(self, evaluation_id: int, format: str = "text") -> str:
+    def generate_report(
+        self, evaluation_id: int, format: str = "text", *, output_dir: str | Path = "."
+    ) -> str:
         """
         Generate a report for an evaluation.
 
         Args:
             evaluation_id: Evaluation ID
             format: Report format (text, csv, json, pdf)
+            output_dir: Existing destination directory for PDF reports
 
         Returns:
-            Report content or path for PDF
+            Report content or a unique path to a completed PDF
         """
         # Get evaluation results
         results = self._get_evaluation_results(evaluation_id)
@@ -615,7 +658,7 @@ class ReportManager:
             logger.bind(ps_component="ps_reports", evaluation_id=evaluation_id).info("PS report.done format=json")
             return out
         elif format == "pdf":
-            output_path = f"evaluation_{evaluation_id}_report.pdf"
+            output_path = str(Path(output_dir) / f"evaluation_{evaluation_id}_{uuid4().hex}.pdf")
             self.generator.generate_visual_report(results, output_path)
             logger.bind(ps_component="ps_reports", evaluation_id=evaluation_id).info("PS report.done format=pdf path={}", output_path)
             return output_path
@@ -624,58 +667,26 @@ class ReportManager:
 
     def _get_evaluation_results(self, evaluation_id: int) -> dict[str, Any] | None:
         """Get evaluation results from database."""
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        # Get evaluation
-        cursor.execute("""
-            SELECT * FROM prompt_studio_evaluations
-            WHERE id = ?
-        """, (evaluation_id,))
-
-        row = cursor.fetchone()
-        if not row:
+        evaluation = self.db.get_evaluation(evaluation_id)
+        if evaluation is None:
             return None
 
-        evaluation = self.db._row_to_dict(cursor, row)
-
-        # Parse JSON fields
-        test_run_ids = json.loads(evaluation.get("test_run_ids", "[]"))
-        aggregate_metrics = json.loads(evaluation.get("aggregate_metrics", "{}"))
-
-        # Get test runs
-        test_runs = []
-        if test_run_ids:
-            placeholders = ",".join("?" * len(test_run_ids))
-            test_run_ids_clause = f"({placeholders})"
-            fetch_test_runs_sql_template = """
-                SELECT * FROM prompt_studio_test_runs
-                WHERE id IN {test_run_ids_clause}
-            """
-            fetch_test_runs_sql = fetch_test_runs_sql_template.format_map(locals())  # nosec B608
-            cursor.execute(fetch_test_runs_sql, test_run_ids)
-
-            for row in cursor.fetchall():
-                run = self.db._row_to_dict(cursor, row)
-                # Parse JSON fields
-                run["inputs"] = json.loads(run.get("inputs", "{}"))
-                run["outputs"] = json.loads(run.get("outputs", "{}"))
-                run["expected_outputs"] = json.loads(run.get("expected_outputs", "{}"))
-                run["scores"] = json.loads(run.get("scores", "{}"))
-                test_runs.append(run)
-
-        # Build results
-        results = {
+        ids = _stored_json(evaluation.get("test_run_ids"), [])
+        runs = self.db.get_report_runs(evaluation["project_id"], [int(i) for i in ids])
+        test_runs = [_report_run(run) for run in runs]
+        successful = sum(run["success"] for run in test_runs)
+        metrics = _stored_json(evaluation.get("aggregate_metrics"), {})
+        if "average_score" in metrics and "overall_score" not in metrics:
+            metrics = {**metrics, "overall_score": metrics["average_score"]}
+        return {
             "evaluation_id": evaluation_id,
             "status": evaluation.get("status"),
             "total_tests": len(test_runs),
-            "successful_tests": sum(1 for run in test_runs if not run.get("error_message")),
-            "success_rate": (sum(1 for run in test_runs if not run.get("error_message")) / len(test_runs) * 100) if test_runs else 0,
+            "successful_tests": successful,
+            "success_rate": successful / len(test_runs) * 100 if test_runs else 0,
             "test_runs": test_runs,
-            "aggregated_metrics": aggregate_metrics,
+            "aggregated_metrics": metrics,
             "completed_at": evaluation.get("completed_at"),
-            "project_id": evaluation.get("project_id"),
+            "project_id": evaluation["project_id"],
             "prompt_id": evaluation.get("prompt_id"),
         }
-
-        return results

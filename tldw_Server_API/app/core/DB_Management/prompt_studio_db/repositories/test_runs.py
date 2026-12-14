@@ -41,6 +41,34 @@ class TestRunsRepository:
         except DB_ERRORS as exc:
             raise DatabaseError(f"Failed to read test run {run_id}: {exc}") from exc
 
+    def for_report(self, project_id: int, run_ids: list[int]) -> list[dict[str, Any]]:
+        """Fetch saved runs and case names in evaluation order within SQLite parameter limits."""
+        db = self.session
+        ids = list(dict.fromkeys(run_ids))
+
+        def _read() -> list[dict[str, Any]]:
+            runs = {}
+            for start in range(0, len(ids), 500):
+                batch = ids[start:start + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                cursor = db._execute(
+                    "SELECT r.id, r.test_case_id, c.name AS test_case_name, r.model_name, r.model_params, "  # nosec B608 - only parameter placeholders vary
+                    "r.outputs, r.scores, r.execution_time_ms, r.tokens_used, r.cost_estimate, r.error_message "
+                    "FROM prompt_studio_test_runs r LEFT JOIN prompt_studio_test_cases c "
+                    "ON c.id = r.test_case_id AND c.project_id = r.project_id "
+                    f"WHERE r.project_id = ? AND r.id IN ({placeholders})",
+                    (project_id, *batch),
+                )
+                for row in cursor.fetchall():
+                    run = db._row_to_dict(cursor, row)
+                    runs[run["id"]] = run
+            return [runs[i] for i in ids if i in runs]
+
+        try:
+            return run_with_contention_retry(_read)
+        except DB_ERRORS as exc:
+            raise DatabaseError(f"Failed to read report runs for project {project_id}: {exc}") from exc
+
     def list(self, project_id: int, *, page: int = 1, per_page: int = 20) -> dict[str, Any]:
         """Read one bounded page; equal timestamps retain a stable ID order."""
         if page < 1 or not 1 <= per_page <= 100:
