@@ -1,5 +1,5 @@
 ---
-id: TASK-16424
+id: TASK-16432
 title: Keep shortened character replies eligible for strict native forks
 status: Done
 labels:
@@ -28,6 +28,7 @@ Reproduced the strict capture 409 and rejected client recapture. Review caught a
 Verified on dev 22dfbd96c3. 158 server tests passed including SQLite, PostgreSQL, rollback, strict fork and second fork. 447 tests passed in each of shared UI, web and extension. Full frontend typecheck, Ruff, changed-line Black, compilation and diff checks passed. ESLint reported one existing test warning and zero errors. Bandit found 200 test assertions only and no scan errors. The repository-wide pytest run was interrupted during collection after seven minutes on the earlier base.
 PR #5066 review follow-up. Qodo reported exhausted credits. Independent review requested explicit coverage of older servers that leave metadata untouched after saving text.
 The requester waived the human-written Change summary for PR #5066 only. Older servers may save text without trimming cues. Recapture still requires exact equality when metadata revisions are unchanged, and fixing strict forks requires the server update. Added a compatibility regression and verified 448 tests in each of shared UI, WebUI and extension. Full frontend typecheck passed. No new lint or production Bandit findings.
+Renumbered after PR #5060 landed on dev with the same task number. Both original patches replayed unchanged. Regression check for duplicate task IDs reproduced before this correction.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
