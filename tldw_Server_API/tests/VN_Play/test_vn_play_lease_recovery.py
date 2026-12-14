@@ -390,3 +390,22 @@ async def test_visual_resolution_finishes_before_model_event_is_published(player
         "scene_state_changed",
         "turn_completed",
     ]
+
+
+@pytest.mark.asyncio
+async def test_acceptance_projection_does_not_move_live_base(players):
+    first, other, sid = players
+    first.repo.set_scene_state(session_id=sid, owner_user_id=42, scene_version=1)
+
+    class ReplayingAdapter(DeterministicVNPlayTurnAdapter):
+        async def generate_turn(self, context):
+            turn = first.repo.get_turn_request(context.turn_request_id)
+            other.repo.set_scene_state(
+                session_id=sid, owner_user_id=42, last_event_id=turn["input_event_id"], scene_version=0
+            )
+            return await super().generate_turn(context)
+
+    first.adapter = ReplayingAdapter()
+    result = await first.submit_turn(sid, input_text="rain", client_scene_version=1, idempotency_key="replay")
+    assert result.scene_version == 2
+    assert first.get_session(sid).active_turn_request_id is None
