@@ -1,0 +1,161 @@
+"""Voice command validation and spoken responses through the configured MCP runtime."""
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from tldw_Server_API.app.api.v1.endpoints import voice_assistant
+from tldw_Server_API.app.core.MCP_unified.adapters.tldw_runtime import build_default_runtime_dependencies
+from tldw_Server_API.app.core.MCP_unified.modules.base import BaseModule, ModuleConfig
+from tldw_Server_API.app.core.MCP_unified.modules.registry import ModuleRegistry
+from tldw_Server_API.app.core.MCP_unified.server import MCPServer
+from tldw_Server_API.app.core.VoiceAssistant.registry import VoiceCommandRegistry
+from tldw_Server_API.app.core.VoiceAssistant.router import VoiceCommandRouter
+from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionType, VoiceCommand, VoiceIntent, VoiceSessionContext
+
+
+class _BookSearch(BaseModule):
+    """A read-only catalog that only exists in this server's private registry."""
+
+    async def on_initialize(self) -> None:
+        pass
+
+    async def on_shutdown(self) -> None:
+        pass
+
+    async def check_health(self) -> dict[str, bool]:
+        return {"ok": True}
+
+    async def get_tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "books.search",
+                "description": "Search a fixed local catalog",
+                "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}},
+                "annotations": {"readOnlyHint": True},
+            }
+        ]
+
+    async def execute_tool(self, tool_name: str, arguments: dict[str, Any], context: Any = None) -> dict:
+        books = ["Dune", "Foundation", "Solaris", "Neuromancer"]
+        return {"results": [{"title": title} for title in books[: arguments["limit"]]]}
+
+
+class _ReaderPolicy:
+    async def check_permission(self, user_id, *args, **kwargs) -> bool:
+        return str(user_id) == "42"
+
+
+@pytest.fixture
+async def catalog(fresh_services, monkeypatch):
+    dependencies = build_default_runtime_dependencies()
+    dependencies.module_registry = ModuleRegistry()
+    dependencies.rbac_policy = _ReaderPolicy()
+    server = MCPServer(dependencies=dependencies)
+    fresh_services.mcp_server = server
+    await server.module_registry.register_module("books", _BookSearch, ModuleConfig(name="books"))
+    try:
+        registry = VoiceCommandRegistry()
+        command = VoiceCommand(
+            id="catalog",
+            name="Catalog",
+            user_id=0,
+            phrases=["find books"],
+            action_type=ActionType.MCP_TOOL,
+            action_config={"tool_name": "books.search"},
+        )
+        registry.register_command(command)
+        router = VoiceCommandRouter(registry=registry)
+        monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_router", lambda: router)
+        monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_registry", lambda: registry)
+        monkeypatch.setattr(voice_assistant, "get_voice_command_db", lambda *args, **kwargs: command)
+        requests = AsyncMock(wraps=server.protocol.process_request)
+        monkeypatch.setattr(server.protocol, "process_request", requests)
+        yield router, requests
+    finally:
+        await server.module_registry.unregister_module("books")
+        await server.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_validation_and_spoken_search_use_the_configured_catalog_and_caller(catalog):
+    router, requests = catalog
+    validation = await voice_assistant.validate_voice_command(
+        "catalog",
+        current_user=SimpleNamespace(id=42),
+        persona_id=None,
+        db=None,
+    )
+    assert validation.valid
+    assert requests.await_count == 1
+    session = VoiceSessionContext(session_id="library", user_id=42)
+    for limit, speech in (
+        (0, "I didn't find any results."),
+        (1, "I found one result: Dune"),
+        (4, "I found 4 results. The top results are: Dune, Foundation, Solaris"),
+    ):
+        intent = VoiceIntent(
+            action_type=ActionType.MCP_TOOL,
+            raw_text="find books",
+            action_config={"tool_name": "books.search"},
+            entities={"limit": limit},
+        )
+        result = await router._execute_mcp_tool(intent, session)
+        assert result.success and result.response_text == speech
+        assert result.result_data["tool"] == "books.search"
+        assert len(result.result_data["content"][0]["json"]["results"]) == limit
+    assert [call.args[0].method for call in requests.await_args_list] == ["tools/list"] + ["tools/call"] * 3
+    assert {(call.args[1].user_id, call.args[1].client_id) for call in requests.await_args_list} == {
+        ("42", "voice_assistant")
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_validation_refuses_a_tool_the_caller_cannot_use(catalog):
+    _, requests = catalog
+    validation = await voice_assistant.validate_voice_command(
+        "catalog",
+        current_user=SimpleNamespace(id=43),
+        persona_id=None,
+        db=None,
+    )
+    assert not validation.valid
+    assert requests.await_args.args[1].user_id == "43"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("payload", "speech"),
+    [
+        ({"results": []}, "I didn't find any results."),
+        ({"results": [{"title": None, "name": "Book"}]}, "I found one result: Book"),
+        ({"note_id": "n1"}, "I've created the note for you."),
+        ({"status": "ok"}, "Done."),
+    ],
+)
+def test_json_content_formats_like_an_unwrapped_result(payload, speech):
+    router = VoiceCommandRouter()
+    content = [{"type": "text", "text": "preface"}, {"type": "json", "json": payload}]
+    assert router._format_tool_result("books.search", {"content": content}) == speech
+    assert router._format_tool_result("books.search", payload) == speech
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_tool_error_content_does_not_announce_success(monkeypatch):
+    from tldw_Server_API.app.core.Tools.tool_executor import ToolExecutor
+
+    envelope = {"isError": True, "content": [{"type": "json", "json": {"status": "failed"}}]}
+    monkeypatch.setattr(ToolExecutor, "execute", AsyncMock(return_value=envelope))
+    intent = VoiceIntent(
+        action_type=ActionType.MCP_TOOL, raw_text="search", action_config={"tool_name": "books.search"}
+    )
+    session = VoiceSessionContext(session_id="library", user_id=42)
+    result = await VoiceCommandRouter()._execute_mcp_tool(intent, session)
+    assert not result.success
+    assert "couldn't complete" in result.response_text
+    assert result.result_data == envelope
