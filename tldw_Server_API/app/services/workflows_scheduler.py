@@ -22,7 +22,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypeGuard, TypedDict
 from uuid import uuid4
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -115,7 +115,7 @@ def _is_saved_target(workflow_id: int, tenant_id: str, user_id: str) -> bool:
             db.close()
 
 
-def _requires_workflow_id(workflow_id: int | None, inputs: dict[str, Any]) -> bool:
+def _requires_workflow_id(workflow_id: int | None, inputs: dict[str, Any]) -> TypeGuard[int]:
     """Validate the discriminator before storing or submitting a schedule."""
     if not isinstance(inputs, dict):
         raise InvalidScheduleTarget("Schedule inputs must be an object")
@@ -952,7 +952,7 @@ class _WFRecurringScheduler:
             await validate_schedule_target(s.workflow_id, payload["inputs"], s.tenant_id, str(owner_user_id))
         except InvalidScheduleTarget:
             db.set_history(schedule_id, last_status="skipped_invalid_target", next_run_at=_next_run_iso(s))
-            return
+            return None
         # Record last_run_at and pending status
         try:
             from datetime import timezone
