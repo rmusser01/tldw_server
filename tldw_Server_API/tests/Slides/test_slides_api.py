@@ -2422,38 +2422,71 @@ def test_slides_generate_from_media_rejects_needs_revision_before_persist(
     assert len(list_resp.json()["presentations"]) == 0
 
 
+@pytest.fixture
+def document_media(slides_client, tmp_path):
+    """Mount the production media session on a temporary SQLite library."""
+    from tldw_Server_API.app.core.DB_Management.media_db.api import MediaDbFactory
+
+    factory = MediaDbFactory.for_sqlite_path(str(tmp_path / "Media.db"), client_id="1")
+    session = factory.for_request()
+
+    async def media_session():
+        request_session = factory.for_request()
+        try:
+            yield request_session
+        finally:
+            request_session.release_context_connection()
+
+    slides_client.app.dependency_overrides[get_media_db_for_user] = media_session
+    try:
+        yield session
+    finally:
+        session.release_context_connection()
+        factory.close()
+
+
+@pytest.mark.parametrize(
+    "body,latest,transcript,expected",
+    [
+        ("Stale body", "Latest edit", None, "Latest edit"),
+        ("", "Latest edit", None, "Latest edit"),
+        ("Stale body", "Latest edit", "Recorded speech", "Recorded speech"),
+        ("Stored body", "   ", None, "Stored body"),
+    ],
+)
 def test_slides_generate_from_document_media_uses_document_content(
-    slides_client_with_sources, monkeypatch
+    slides_client, document_media, monkeypatch, body, latest, transcript, expected
 ):
-    client, _, fake_media = slides_client_with_sources
-    fake_media.media[1] = {"id": 1, "title": "Document Media", "type": "document"}
-    monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.slides.get_latest_transcription",
-        lambda _db, _media_id: None,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.media_db.api.get_document_version",
-        lambda db_instance, media_id, version_number=None, include_content=True: {
-            "content": "Document body content for slide generation."
-        },
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Slides.slides_generator.perform_chat_api_call",
-        _build_llm_stub("Document Deck"),
-    )
-    resp = client.post(
+    from tldw_Server_API.app.core.DB_Management.media_db import api, legacy_transcripts
+    from tldw_Server_API.app.core.Slides import slides_generator
+
+    media_id, _, _ = document_media.add_media_with_keywords(title="Source", media_type="document", content=body)
+    api.create_document_version(document_media, media_id, "Earlier edit")
+    api.create_document_version(document_media, media_id, latest)
+    if transcript:
+        legacy_transcripts.upsert_transcript(document_media, media_id, transcript, "test-model")
+    monkeypatch.setattr(slides_generator, "is_test_mode", lambda: True)
+
+    resp = slides_client.post(
         "/api/v1/slides/generate/from-media",
-        json={
-            "media_id": 1,
-            "title_hint": "Document Deck",
-            "theme": "black",
-        },
+        json={"media_id": media_id, "title_hint": "Document Deck", "theme": "black"},
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["title"] == "Document Deck"
     assert data["source_type"] == "media"
-    assert data["source_ref"] == 1
+    assert data["source_ref"] == media_id
+    assert data["slides"][1]["content"] == f"- {expected}"
+
+
+def test_slides_generate_from_media_deleted(slides_client, document_media):
+    media_id, _, _ = document_media.add_media_with_keywords(title="Removed", media_type="document", content="Body")
+    document_media.create_document_version(media_id, "Saved edit")
+    assert document_media.soft_delete_media(media_id)
+
+    resp = slides_client.post("/api/v1/slides/generate/from-media", json={"media_id": media_id})
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "media_not_found"
 
 
 def test_slides_generate_from_chat_missing_conversation(slides_client_with_sources):

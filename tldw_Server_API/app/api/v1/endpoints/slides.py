@@ -1187,7 +1187,7 @@ def _resolve_media_source_text(
 
     try:
         latest_document = _api.get_document_version(
-            db_instance=media_db,
+            media_db,
             media_id=media_id,
             version_number=None,
             include_content=True,

@@ -53,6 +53,8 @@ Common params:
 - `enable_chunking`, `chunk_size_tokens`, `summary_tokens`
 - `provider`, `model`, `temperature`, `max_tokens`
 
+Media generation uses the latest transcript when it contains text. Otherwise it reads the latest saved document version and falls back to the media body if that version is empty or unavailable. Deleted and trashed items return `404 media_not_found`.
+
 RAG generation explicitly searches `media_db`, `notes`, and `chats` sources.
 Streaming generation is not yet supported; these existing structured generation endpoints return a full presentation payload synchronously. Standalone generation uses the separate asynchronous Jobs transport below.
 
