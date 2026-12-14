@@ -34,6 +34,7 @@ Track C of inner-loop engineering guardrails: deduplicate CLAUDE.md into a conci
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no — deduplicating CLAUDE.md, tightening AGENTS.md/PR template, and adding diff-scoped suppression/TODO/Bandit local/pre-commit guards operationalize existing documented policies without changing required GitHub CI lane architecture.
 Renumbered from TASK-16428 to TASK-16446 to avoid collisions with open PRs.
+PR #5127 review. Mypy 1.20.1 rejected the prescribed double dash after a type ignore code. The guard and spec now require a second comment marker for the reason. Verified the rejected and accepted forms with mypy and a failing then passing guard regression. Eight guard and 256 workflow, task and documentation checks passed. Ruff and mypy clean, Bandit only test assertions. No new ADR. Preserve default mypy and the Bandit phase when reconciling with #5125 after #5126.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

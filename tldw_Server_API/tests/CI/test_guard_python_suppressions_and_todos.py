@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-import subprocess
+import shutil
+import subprocess  # nosec B404 - local Git fixture only
 from pathlib import Path
 
 from Helper_Scripts.checks import guard_python_suppressions_and_todos as guard
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("Git is required for the comment guard fixtures")
+    proc = subprocess.run(  # nosec B603 - fixed fixture arguments without a shell
+        [git, *args], cwd=cwd, check=True, capture_output=True, text=True
+    )
     return proc.stdout.strip()
 
 
@@ -69,6 +75,9 @@ def test_type_ignore_requires_code_and_reason(tmp_path: Path) -> None:
     assert guard.run_guard(repo, base_ref=base_sha) == 1
 
     target.write_text("x: int = 'a'  # type: ignore[assignment] -- dynamic adapter payload\n", encoding="utf-8")
+    assert guard.run_guard(repo, base_ref=base_sha) == 1
+
+    target.write_text("x: int = 'a'  # type: ignore[assignment]  # dynamic adapter payload\n", encoding="utf-8")
     assert guard.run_guard(repo, base_ref=base_sha) == 0
 
 

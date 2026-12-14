@@ -8,7 +8,7 @@ literals never false-positive) under ``tldw_Server_API/`` and
 - ``# noqa`` must include explicit rule code(s) and a reason after ``--`` or
   ``-`` (e.g. ``# noqa: F401 -- re-exported public symbol``).
 - ``# type: ignore`` must include explicit bracketed code(s) and a reason
-  after ``--`` or ``-`` (e.g. ``# type: ignore[arg-type] -- third-party stub``).
+  after a second ``#`` (e.g. ``# type: ignore[arg-type]  # third-party stub``).
 - ``# nosec`` must include at least one explicit Bandit rule ID (``B\\d{3}``).
 - ``TODO``, ``FIXME``, and ``XXX`` markers must reference a task, issue, or
   ADR (``TASK-\\d+``, ``#\\d+``, or ``ADR-\\d+``).
@@ -42,7 +42,7 @@ _NOQA_VALID_RE = re.compile(
 
 _TYPE_IGNORE_RE = re.compile(r"\btype\s*:\s*ignore(?P<rest>.*)")
 _TYPE_IGNORE_VALID_RE = re.compile(
-    r"^\s*\[[^\]]+\]\s+(?:--|-)\s*\S+",
+    r"^\s*\[[\w-]+(?:\s*,\s*[\w-]+)*\]\s+#\s*[^#\s]",
 )
 
 _NOSEC_RE = re.compile(r"\bnosec\b(?P<rest>.*)", re.IGNORECASE)
@@ -197,7 +197,7 @@ def check_source_comments(rel_path: str, source: str, added_lines: set[int] | No
                     path=rel_path,
                     line=line_no,
                     rule="type-ignore-reason",
-                    message="# type: ignore must specify error code(s) and a reason (e.g. `# type: ignore[arg-type] -- <reason>`)",
+                    message="# type: ignore must specify error code(s) and a reason (e.g. `# type: ignore[arg-type]  # <reason>`)",
                     comment=comment_text,
                 )
             )
