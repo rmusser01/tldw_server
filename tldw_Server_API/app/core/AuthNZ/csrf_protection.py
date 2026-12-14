@@ -92,6 +92,8 @@ class CSRFTokenManager:
             "/api/v1/auth/magic-link/verify",
             "/api/v1/auth/forgot-password",
             "/api/v1/auth/reset-password",
+            # MFA sign-in completion: before any session; acts only on the challenge token in its body.
+            "/api/v1/auth/mfa/login",
             "/api/v1/health",  # Health checks
             "/docs",  # API documentation
             "/openapi.json",  # OpenAPI schema
