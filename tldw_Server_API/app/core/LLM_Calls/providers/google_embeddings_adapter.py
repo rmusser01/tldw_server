@@ -167,7 +167,7 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         allow_query_key_fallback = not credentials_resolved and self._allow_query_key_fallback(base, api_key)
         texts = inputs if isinstance(inputs, list) else [inputs]
         size = self._batch_size(request)
-        rows = []
+        rows: list[dict[str, Any]] = []
         try:
             for method, payload, expected in self._requests(
                 texts,
@@ -218,7 +218,7 @@ class GoogleEmbeddingsAdapter(EmbeddingsProvider):
         except ValueError as exc:
             raise EmbeddingsUpstreamError(400, str(exc)) from None
         base = str(request.get("base_url") or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
-        rows = []
+        rows: list[dict[str, Any]] = []
         for method, payload, expected in self._requests(
             texts,
             model_resource=f"models/{raw_model}",
