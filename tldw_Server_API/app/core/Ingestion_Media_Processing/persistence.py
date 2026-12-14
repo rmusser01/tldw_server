@@ -16,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from io import BufferedReader
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -2870,7 +2871,7 @@ async def cleanup_superseded_original_files(
 class _OriginalFileReader:
     """Digest the sequential copy made by the storage backend, including short reads."""
 
-    def __init__(self, source: BinaryIO) -> None:
+    def __init__(self, source: BufferedReader) -> None:
         self._source = source
         self.digest = hashlib.sha256()
         self._rewound = False
@@ -2919,7 +2920,8 @@ async def _hash_and_store_original_file(
     if handle is None:
         raise InputError("Original file path rejected outside temp directory.")
     try:
-        reader = _OriginalFileReader(handle)
+        # The safe opener uses open/fdopen with default buffering in binary read mode.
+        reader = _OriginalFileReader(cast(BufferedReader, handle))
         storage_path = await storage.store(
             user_id=user_id,
             media_id=media_id,
