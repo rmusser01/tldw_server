@@ -98,6 +98,7 @@ def fingerprint_text(text: str, *, version: str = FINGERPRINT_VERSION) -> str:
 def build_prompt_cost_envelope(
     messages: Sequence[Mapping[str, Any]],
     *,
+    tools: Sequence[Mapping[str, Any]] | None = None,
     world_book_text: str | None = None,
     retrieval_text: str | None = None,
     version: str = FINGERPRINT_VERSION,
@@ -124,6 +125,10 @@ def build_prompt_cost_envelope(
                 metadata={"message_index": index},
             )
         )
+
+    if tools:
+        # Tool schemas may be deeper than the bounded message diagnostics.
+        segments.append(_text_segment("tools", "retrieval_tool", _canonical_json(tools), version=version))
 
     if world_book_text:
         segments.append(_text_segment("world_book", "world_book", world_book_text, version=version))
@@ -253,7 +258,11 @@ def _message_segment_kind(role: str | None, index: int, last_user_index: int | N
 
 
 def _message_text_for_estimate(message: Mapping[str, Any]) -> str:
-    return _extract_text(message.get("content"))
+    text = _extract_text(message.get("content"))
+    if message.get("tool_calls") or message.get("function_call"):
+        # Keep counting the call even when the assistant also includes a short preamble.
+        return canonicalize_messages([{**message, "content": text}])
+    return text
 
 
 def _extract_text(content: Any) -> str:
