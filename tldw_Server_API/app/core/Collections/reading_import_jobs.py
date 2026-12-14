@@ -24,8 +24,8 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 
 READING_IMPORT_DOMAIN = "reading"
 READING_IMPORT_JOB_TYPE = "reading_import"
@@ -170,6 +170,12 @@ def _resolve_user_id(job: dict[str, Any], payload: dict[str, Any]) -> int:
     return int(owner)
 
 
+def _read_staged_import(path: Path) -> bytes:
+    """Bound the actual read even if a staged file has grown since admission."""
+    with path.open("rb") as stream:
+        return stream.read(MAX_READING_IMPORT_BYTES + 1)
+
+
 async def handle_reading_import_job(job: dict[str, Any]) -> dict[str, Any]:
     payload = _parse_payload(job.get("payload"))
     user_id = _resolve_user_id(job, payload)
@@ -182,7 +188,7 @@ async def handle_reading_import_job(job: dict[str, Any]) -> dict[str, Any]:
 
     job_uuid = str(UUID(str(job["uuid"])))
     import_path = await asyncio.to_thread(_job_input_path, user_id, job_uuid, str(file_token))
-    raw_bytes = await asyncio.to_thread(import_path.read_bytes)
+    raw_bytes = await asyncio.to_thread(_read_staged_import, import_path)
     if not raw_bytes:
         raise ReadingImportJobError("reading_import_empty")
     if len(raw_bytes) > MAX_READING_IMPORT_BYTES:

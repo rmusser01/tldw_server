@@ -1,12 +1,12 @@
-from unittest.mock import MagicMock
-from types import SimpleNamespace
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import reading
-
 
 pytestmark = pytest.mark.unit
 
@@ -275,7 +275,7 @@ async def test_import_reading_items_sanitizes_file_read_log(monkeypatch):
     class _UnreadableUpload:
         filename = "reading.csv"
 
-        async def read(self):
+        async def read(self, size: int = -1) -> bytes:
             raise RuntimeError("import read exploded at /private/uploads/reading.csv")
 
     monkeypatch.setattr(reading, "logger", logger_stub)
@@ -298,12 +298,6 @@ async def test_import_reading_items_sanitizes_file_read_log(monkeypatch):
 async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
     logger_stub = MagicMock()
 
-    class _Upload:
-        filename = "reading.csv"
-
-        async def read(self):
-            return b"url,title\nhttps://example.test,Example"
-
     class _StagedPath:
         name = "reading-import-token.csv"
 
@@ -322,7 +316,7 @@ async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.import_reading_items(
-            file=_Upload(),
+            file=UploadFile(file=BytesIO(b"url,title\nhttps://example.test,Example"), filename="reading.csv"),
             source="auto",
             merge_tags=True,
             current_user=SimpleNamespace(id=42),
@@ -337,12 +331,6 @@ async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
 @pytest.mark.asyncio
 async def test_import_reading_items_sanitizes_staged_cleanup_log(monkeypatch):
     logger_stub = MagicMock()
-
-    class _Upload:
-        filename = "reading.csv"
-
-        async def read(self):
-            return b"url,title\nhttps://example.test,Example"
 
     class _StagedPath:
         name = "reading-import-token.csv"
@@ -362,7 +350,7 @@ async def test_import_reading_items_sanitizes_staged_cleanup_log(monkeypatch):
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.import_reading_items(
-            file=_Upload(),
+            file=UploadFile(file=BytesIO(b"url,title\nhttps://example.test,Example"), filename="reading.csv"),
             source="auto",
             merge_tags=True,
             current_user=SimpleNamespace(id=42),
