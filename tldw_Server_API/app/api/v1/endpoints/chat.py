@@ -95,6 +95,7 @@ from tldw_Server_API.app.api.v1.API_Deps.document_chat_scope import (
     require_linked_document_chat,
 )
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.utils.chat_message_images import read_messages_with_images
 from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
     NOTES_SYNC_EXCEPTIONS,
     notes_sync_http_error,
@@ -112,6 +113,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationTreePagination,
     ConversationTreeResponse,
     ConversationUpdateRequest,
+    SharedConversationMessage,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_knowledge_schemas import (
     KnowledgeSaveRequest,
@@ -1976,7 +1978,7 @@ class SharedConversationResolveResponse(BaseModel):
     permission: Literal["view"]
     shared_by_user_id: str
     expires_at: datetime
-    messages: list[dict[str, Any]]
+    messages: list[SharedConversationMessage]
 
 
 @router.post(
@@ -2976,6 +2978,34 @@ async def revoke_conversation_share_link(
     return ConversationShareLinkRevokeResponse(success=True, share_id=share_id)
 
 
+def _read_shared_conversation_messages(
+    db: CharactersRAGDB, conversation_id: str, limit: int
+) -> list[SharedConversationMessage]:
+    """Project a bounded page without storage fields or duplicate primary images."""
+    rows, urls = read_messages_with_images(db, conversation_id, limit=limit, include_image_details=False)
+    metadata = db.get_message_metadata_map([row["id"] for row in rows])
+    messages = []
+    for row in rows:
+        message_id = row["id"]
+        extra = metadata.get(message_id, {}).get("extra")
+        context = extra.get("rag_context") if isinstance(extra, dict) else None
+        messages.append(
+            SharedConversationMessage(
+                id=message_id,
+                conversation_id=conversation_id,
+                parent_message_id=row.get("parent_message_id"),
+                sender=row["sender"],
+                role=map_sender_to_role(row["sender"], character_name=None),
+                content=row.get("content") or "",
+                timestamp=row["timestamp"],
+                has_image=bool(urls[message_id]),
+                images=urls[message_id],
+                rag_context=context if isinstance(context, dict) else None,
+            )
+        )
+    return messages
+
+
 @router.get(
     "/shared/conversations/{share_token}",
     response_model=SharedConversationResolveResponse,
@@ -3032,13 +3062,9 @@ async def resolve_conversation_share_token(
     if link_expires_at is None or datetime.now(timezone.utc) > link_expires_at:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="Share link expired")
 
-    messages = db.get_messages_with_rag_context(
-        conversation_id,
-        limit=limit,
-        offset=0,
-        include_rag_context=True,
+    messages = await await_owned_worker(
+        asyncio.to_thread(_read_shared_conversation_messages, db, conversation_id, limit)
     )
-    safe_messages = messages if isinstance(messages, list) else []
 
     return SharedConversationResolveResponse(
         conversation_id=conversation_id,
@@ -3047,7 +3073,7 @@ async def resolve_conversation_share_token(
         permission="view",
         shared_by_user_id=shared_by_user_id,
         expires_at=link_expires_at,
-        messages=safe_messages,
+        messages=messages,
     )
 
 
