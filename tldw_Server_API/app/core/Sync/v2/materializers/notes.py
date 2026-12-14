@@ -7,7 +7,10 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    KeywordPublicationCommittedCleanupError,
+)
 
 from ..errors import SyncMaterializationContractError
 from ..models import (
@@ -19,7 +22,7 @@ from ..models import (
     validate_notes_note_upsert_payload,
 )
 from ..store import SyncV2Store
-from .base import MaterializationResult
+from .base import MaterializationResult, require_outside_product_publication
 from .guarded_product_mutation import GuardedProductMutation
 from .satisfied_tombstone import is_foreign_device_tombstone, satisfied_result, unheld_tombstone_outcome
 
@@ -82,6 +85,7 @@ class NotesMaterializer:
             raise SyncMaterializationContractError()
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
+        require_outside_product_publication(self.note_db)
         if envelope.server_cursor is None:
             return MaterializationResult(
                 status="failed",
@@ -153,7 +157,10 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            self.project_product(envelope, object_revision=object_revision, conn=None)
+            try:
+                self.project_product(envelope, object_revision=object_revision, conn=None)
+            except KeywordPublicationCommittedCleanupError:
+                logger.warning("Notes product projection committed but checkout cleanup failed")
             deleted = envelope.operation == "tombstone"
 
             store.upsert_object_state(
@@ -213,16 +220,21 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, None)
         object_hash = envelope.payload_hash or ""
         try:
-            outcome = unheld_tombstone_outcome(
-                store,
-                envelope,
-                delete_copy=lambda: self.note_db.tombstone_unsynced_note_from_sync(
-                    note_id=object_id,
-                    sync_client_id=_projection_client_id(self.note_db),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                ),
-            )
+            try:
+                outcome = unheld_tombstone_outcome(
+                    store,
+                    envelope,
+                    delete_copy=lambda: self.note_db.tombstone_unsynced_note_from_sync(
+                        note_id=object_id,
+                        sync_client_id=_projection_client_id(self.note_db),
+                        object_revision=object_revision,
+                        object_hash=object_hash,
+                    ),
+                )
+            except KeywordPublicationCommittedCleanupError:
+                # Only the local delete settles a publication, after the other-dataset check.
+                logger.warning("Notes product tombstone committed but checkout cleanup failed")
+                outcome = "deleted"
             if outcome == "foreign":
                 conflict = _conflict_result(reason="missing_server_object", envelope=envelope, current_state=None)
                 store.mark_envelope_apply_status(

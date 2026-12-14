@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,12 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 pytestmark = pytest.mark.integration
@@ -98,22 +105,6 @@ class _FailingJobManager:
         raise RuntimeError("study suggestions backend exploded at /private/study-jobs.db")
 
 
-class _FailingFlashcardDeckDB:
-    flashcard_store = property(lambda self: self)  # the fake defines the flashcard methods itself
-    def __init__(self) -> None:
-        self.deleted_deck_ids: list[int] = []
-
-    def get_deck_by_name(self, name: str) -> None:
-        return None
-
-    def add_deck(self, name: str, description: str) -> int:
-        return 42
-
-    def add_flashcards_bulk(self, flashcards: list[dict[str, Any]]) -> None:
-        raise RuntimeError("flashcard insert failed at /private/study-suggestions.db")
-
-    def soft_delete_deck_by_id(self, deck_id: int) -> None:
-        self.deleted_deck_ids.append(int(deck_id))
 
 
 def _test_user() -> User:
@@ -478,25 +469,113 @@ def test_flashcard_suggestions_enqueue_failure_log_is_sanitized(monkeypatch):
     assert "/private/study-jobs.db" not in warning_text  # nosec B101
 
 
-def test_flashcard_follow_up_insert_failure_log_is_sanitized(monkeypatch):
-    endpoints_mod, _quizzes_mod, _flashcards_mod, _snapshot_service_mod, _jobs_mod, _actions_mod = _load_modules()
+@pytest.mark.parametrize("engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_flashcard_follow_up_atomic_publication(tmp_path, request, engine, monkeypatch):
+    endpoints, *_ = _load_modules()
+    backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "follow-up.db"), client_id="1", backend=backend)
+    request.addfinalizer(db.close_all_connections)
+    db.merge_keywords(
+        source_keyword_id=db.add_keyword("old"),
+        target_keyword_id=db.add_keyword("canonical"),
+        expected_source_version=1,
+    )
+    store = db.flashcard_store
+    insert = store.add_flashcards_bulk
+    pending = []
     logger = _LoggerStub()
-    monkeypatch.setattr(endpoints_mod, "logger", logger)
-    note_db = _FailingFlashcardDeckDB()
+    monkeypatch.setattr(endpoints, "logger", logger)
 
-    with pytest.raises(RuntimeError, match="flashcard insert failed"):
-        endpoints_mod._persist_flashcard_deck(
-            note_db=note_db,
-            snapshot_row={"id": 99},
-            selected_topics=["renal basics"],
-            raw_flashcards=[{"front": "What filters blood?", "back": "Kidney."}],
+    def persist():
+        return endpoints._persist_flashcard_deck(
+            db, snapshot_row={"id": 99}, selected_topics=["topic"],
+            raw_flashcards=[
+                {"front": "One", "back": "First", "tags": ["old", "canonical"]},
+                {"front": "Two", "back": "Second", "tags": "extra"},
+            ],
         )
 
-    assert note_db.deleted_deck_ids == [42]  # nosec B101
-    assert logger.warnings == ["Flashcard follow-up generation cleanup deleted deck after insert failure"]  # nosec B101
-    warning_text = "\n".join(logger.warnings)
-    assert "flashcard insert failed" not in warning_text  # nosec B101
-    assert "/private/study-suggestions.db" not in warning_text  # nosec B101
+    def check_cards(ids):
+        for uid, tag in zip(ids, ["canonical", "extra"], strict=True):
+            tags = json.loads(store.get_flashcard(uid)["tags_json"])
+            assert sorted(tags) == [tag, "topic"]
+            assert sorted(row["keyword"] for row in store.get_keywords_for_flashcard(uid)) == sorted(tags)
+
+    def fail_after_insert(cards):
+        pending.extend(insert(cards))
+        check_cards(pending)
+        raise RuntimeError("flashcard insert failed at /private/study-suggestions.db")
+
+    name = endpoints.build_follow_up_flashcard_deck_name(db, snapshot_id=99, selected_topics=["topic"])
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "add_flashcards_bulk", fail_after_insert)
+        with pytest.raises(RuntimeError, match="flashcard insert failed"):
+            persist()
+    with chacha_operation(independent=True):
+        assert store.get_deck_by_name(name, include_deleted=True) is None
+        for uid in pending:
+            assert store.get_flashcard(uid) is None
+            assert store.get_keywords_for_flashcard(uid) == []
+        assert db.get_keyword_by_text("topic") is None
+        assert db.get_keyword_by_text("extra") is None
+
+    assert logger.warnings == []
+    deck_id = int(persist())
+    with chacha_operation(independent=True):
+        assert store.get_deck_by_name(name)["id"] == deck_id
+        cards = sorted(store.list_flashcards(deck_id=deck_id), key=lambda card: card["front"])
+        assert [card["front"] for card in cards] == ["One", "Two"]
+        check_cards([card["uuid"] for card in cards])
+
+
+def test_flashcard_follow_up_retries_name_conflict_in_fresh_transaction(db, monkeypatch):
+    endpoints, *_ = _load_modules()
+    existing = db.flashcard_store.add_deck("Claimed")
+    candidates = iter(["Claimed", "Available"])
+    monkeypatch.setattr(endpoints, "build_follow_up_flashcard_deck_name", lambda *a, **kw: next(candidates))
+    deck_id = endpoints._persist_flashcard_deck(
+        db, snapshot_row={"id": 99}, selected_topics=["topic"],
+        raw_flashcards=[{"front": "One", "back": "First"}],
+    )
+    with chacha_operation(independent=True):
+        assert db.flashcard_store.get_deck_by_name("Available")["id"] == int(deck_id)
+        assert db.flashcard_store.count_flashcards(deck_id=existing) == 0
+        assert db.flashcard_store.count_flashcards(deck_id=int(deck_id)) == 1
+
+
+def test_flashcard_follow_up_rejects_partial_batch(db, monkeypatch):
+    endpoints, *_ = _load_modules()
+    store = db.flashcard_store
+    insert = store.add_flashcards_bulk
+    monkeypatch.setattr(store, "add_flashcards_bulk", lambda cards: insert(cards[:1]))
+    with pytest.raises(CharactersRAGDBError, match="Incomplete follow-up"):
+        endpoints._persist_flashcard_deck(
+            db, snapshot_row={"id": 99}, selected_topics=["topic"],
+            raw_flashcards=[{"front": "One", "back": "First"}, {"front": "Two", "back": "Second"}],
+        )
+    with chacha_operation(independent=True):
+        assert store.list_decks(include_deleted=True) == []
+        assert store.list_flashcards(include_deleted=True) == []
+        assert db.get_keyword_by_text("topic") is None
+
+
+def test_flashcard_follow_up_committed_cleanup_returns_deck(db, monkeypatch):
+    endpoints, *_ = _load_modules()
+    publication = db._keyword_publication
+
+    @contextmanager
+    def fail_cleanup():
+        with publication() as conn:
+            yield conn
+        raise KeywordPublicationCommittedCleanupError("Injected after commit")
+
+    monkeypatch.setattr(db, "_keyword_publication", fail_cleanup)
+    deck_id = endpoints._persist_flashcard_deck(
+        db, snapshot_row={"id": 99}, selected_topics=["topic"],
+        raw_flashcards=[{"front": "One", "back": "First"}],
+    )
+    with chacha_operation(independent=True):
+        assert db.flashcard_store.count_flashcards(deck_id=int(deck_id)) == 1
 
 
 def test_review_session_end_completes_session_and_enqueues_suggestions(

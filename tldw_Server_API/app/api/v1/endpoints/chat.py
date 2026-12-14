@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
 from typing import Any, Callable, Literal
@@ -73,7 +73,6 @@ from tldw_Server_API.app.core.Utils.base64url import SignatureMismatchError, ver
 from tldw_Server_API.app.core.Utils.image_validation import (
     get_max_base64_bytes,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 # Import new modules for integration
 
@@ -209,11 +208,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import (
-    db_transaction,
-)
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,
@@ -3551,32 +3548,15 @@ def _replace_conversation_keywords(
             source="chat-api",
         )
         return
-    existing = db.get_keywords_for_conversation(conversation_id)
-    existing_map = {normalize_keyword_identity(str(k.get("keyword") or "")): int(k["id"]) for k in existing if k.get("id")}
-    target_map: dict[str, str] = {}
-    for keyword in keywords:
-        if keyword is not None and str(keyword).strip():
-            target_map.setdefault(normalize_keyword_identity(str(keyword)), str(keyword).strip())
-
-    for key, kw_id in existing_map.items():
-        if key not in target_map:
-            try:
-                db.unlink_conversation_from_keyword(conversation_id, kw_id)
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Failed to unlink keyword {} from {}: {}", kw_id, conversation_id, exc)
-
-    for key, original in target_map.items():
-        if key in existing_map:
-            continue
-        try:
-            kw = db.get_keyword_by_text(original)
-            if not kw:
-                kw_id = db.add_keyword(original)
-                kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
-            if kw and kw.get("id") is not None:
-                db.link_conversation_to_keyword(conversation_id, int(kw["id"]))
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning("Failed to link keyword {} to {}: {}", original, conversation_id, exc)
+    with db._keyword_publication() as conn:
+        desired = {row["id"] for row in db.keyword_store.resolve_desired_keywords(conn, keywords)}
+        existing = {row["id"] for row in db.get_keywords_for_conversation(conversation_id)}
+        for keyword_id in sorted(existing - desired):
+            if not db.unlink_conversation_from_keyword(conversation_id, keyword_id):
+                raise CharactersRAGDBError("Conversation keyword unlink did not change the relationship")
+        for keyword_id in sorted(desired - existing):
+            if not db.link_conversation_to_keyword(conversation_id, keyword_id):
+                raise CharactersRAGDBError("Conversation keyword link did not change the relationship")
 
 
 _KNOWLEDGE_QA_SHARE_LINKS_SETTINGS_KEY = "knowledge_qa_share_links"
@@ -3952,40 +3932,39 @@ async def save_chat_knowledge(
                     }
                 )
         else:
-            # Preserve the pre-Sync transaction contract when the dataset is inactive.
-            async with db_transaction(db):
-                note_id = db.add_note(
-                    title=note_title,
-                    content=payload.snippet,
-                    conversation_id=payload.conversation_id,
-                    message_id=payload.message_id,
-                )
-
-                if payload.tags:
-                    for tag in payload.tags:
-                        try:
-                            kw = db.get_keyword_by_text(tag)
-                            if not kw:
-                                kw_id = db.add_keyword(tag)
-                                kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
-                            if kw and kw.get("id") is not None and note_id is not None:
-                                db.link_note_to_keyword(note_id, int(kw["id"]))
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as kw_err:
-                            logger.warning(f"Keyword attach failed for '{tag}' on note {note_id}: {kw_err}")
-
-                if payload.make_flashcard:
-                    flashcard_id = db.flashcard_store.add_flashcard(
-                        {
-                            "front": flashcard_front,
-                            "back": flashcard_back,
-                            "notes": f"From {safe_title}",
-                            "source_ref_type": "note",
-                            "source_ref_id": note_id,
-                            "conversation_id": payload.conversation_id,
-                            "message_id": payload.message_id,
-                            "model_type": "basic",
-                        }
+            try:
+                with db._keyword_publication() as conn:
+                    note_id = db.add_note(
+                        title=note_title,
+                        content=payload.snippet,
+                        conversation_id=payload.conversation_id,
+                        message_id=payload.message_id,
+                        conn=conn,
                     )
+                    if not note_id:
+                        raise CharactersRAGDBError("Snippet note creation returned no ID")
+                    if payload.tags:
+                        for keyword in db.keyword_store.resolve_desired_keywords(conn, payload.tags):
+                            if not db.link_note_to_keyword(note_id, keyword["id"]):
+                                raise CharactersRAGDBError("Snippet keyword link was not created")
+
+                    if payload.make_flashcard:
+                        flashcard_id = db.flashcard_store.add_flashcard(
+                            {
+                                "front": flashcard_front,
+                                "back": flashcard_back,
+                                "notes": f"From {safe_title}",
+                                "source_ref_type": "note",
+                                "source_ref_id": note_id,
+                                "conversation_id": payload.conversation_id,
+                                "message_id": payload.message_id,
+                                "model_type": "basic",
+                            }
+                        )
+                        if not flashcard_id:
+                            raise CharactersRAGDBError("Snippet flashcard creation returned no ID")
+            except KeywordPublicationCommittedCleanupError:
+                logger.warning("Chat knowledge save committed but checkout cleanup failed")
 
         return KnowledgeSaveResponse(
             note_id=note_id,
@@ -4363,17 +4342,52 @@ async def update_chat_conversation(
             "source",
         }
         update_data = {k: v for k, v in update_fields.items() if k in allowed_fields}
-        db.update_conversation(conversation_id, update_data, payload.version)
+        # Sync owns its capture; only local keyword edits compose the two writers.
+        local_replace = "keywords" in payload.model_fields_set and keyword_coordinator is None
+        result = None
+        try:
+            with db._keyword_publication() if local_replace else nullcontext():
+                db.update_conversation(conversation_id, update_data, payload.version)
 
-        if "keywords" in payload.model_fields_set:
-            _replace_conversation_keywords(
-                db,
-                conversation_id,
-                keywords_payload or [],
-                owner_user_id=current_user.id,
-                coordinator=keyword_coordinator,
-                preflighted=True,
-            )
+                if "keywords" in payload.model_fields_set:
+                    _replace_conversation_keywords(
+                        db,
+                        conversation_id,
+                        keywords_payload or [],
+                        owner_user_id=current_user.id,
+                        coordinator=keyword_coordinator,
+                        preflighted=True,
+                    )
+
+                updated = db.get_conversation_by_id(conversation_id) or conversation
+                keyword_rows = db.get_keywords_for_conversation(conversation_id)
+                keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
+                try:
+                    message_count = db.count_messages_for_conversation(conversation_id)
+                except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                    message_count = 0
+
+                result = ConversationListItem(
+                    id=updated.get("id") or conversation_id,
+                    **_scoped_conversation_fields(updated),
+                    **_conversation_assistant_identity_fields(updated, db=db, user_id=str(current_user.id)),
+                    title=updated.get("title"),
+                    state=updated.get("state") or "in-progress",
+                    topic_label=updated.get("topic_label"),
+                    bm25_norm=None,
+                    last_modified=_coerce_datetime(updated.get("last_modified")) or datetime.now(timezone.utc),
+                    created_at=_coerce_datetime(updated.get("created_at")) or datetime.now(timezone.utc),
+                    message_count=message_count,
+                    keywords=keywords_list,
+                    cluster_id=updated.get("cluster_id"),
+                    source=updated.get("source"),
+                    external_ref=updated.get("external_ref"),
+                    version=updated.get("version") or payload.version + 1,
+                )
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
+                raise
+            logger.warning("Conversation update committed but checkout cleanup failed")
 
         if topic_label_changed:
             try:
@@ -4383,31 +4397,7 @@ async def update_chat_conversation(
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("Conversation clustering skipped after manual topic update: {}", exc)
 
-        updated = db.get_conversation_by_id(conversation_id) or conversation
-        keyword_rows = db.get_keywords_for_conversation(conversation_id)
-        keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
-        try:
-            message_count = db.count_messages_for_conversation(conversation_id)
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-            message_count = 0
-
-        return ConversationListItem(
-            id=updated.get("id") or conversation_id,
-            **_scoped_conversation_fields(updated),
-            **_conversation_assistant_identity_fields(updated, db=db, user_id=str(current_user.id)),
-            title=updated.get("title"),
-            state=updated.get("state") or "in-progress",
-            topic_label=updated.get("topic_label"),
-            bm25_norm=None,
-            last_modified=_coerce_datetime(updated.get("last_modified")) or datetime.now(timezone.utc),
-            created_at=_coerce_datetime(updated.get("created_at")) or datetime.now(timezone.utc),
-            message_count=message_count,
-            keywords=keywords_list,
-            cluster_id=updated.get("cluster_id"),
-            source=updated.get("source"),
-            external_ref=updated.get("external_ref"),
-            version=updated.get("version") or payload.version + 1,
-        )
+        return result
     except (ConflictError, InputError) as exc:
         raise map_db_error_to_http(exc) from exc
     except NOTES_SYNC_EXCEPTIONS as exc:

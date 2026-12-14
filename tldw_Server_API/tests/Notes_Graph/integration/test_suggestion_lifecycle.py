@@ -33,6 +33,12 @@ def _scope(db: CharactersRAGDB, conn) -> None:
         conn.execute("SELECT set_config('app.current_dataset_id', ?, true)", (DATASET_ID,))
 
 
+def _read_graph_row(db: CharactersRAGDB, statement: str, params: tuple[object, ...] = ()):
+    with db.transaction(preserve_existing=True) as conn:
+        _scope(db, conn)
+        return conn.execute(statement, params).fetchone()
+
+
 def _note_fingerprint(db: CharactersRAGDB, note_id: str) -> str:
     note = db.get_note_by_id(note_id, include_deleted=True)
     assert note is not None
@@ -196,9 +202,10 @@ def _exercise_target_and_restore_lifecycle(db: CharactersRAGDB) -> None:
         state="pending",
     )
     assert db.update_note(target, {"title": "Target changed"}, expected_version=1)
-    row = db.execute_query(
+    row = _read_graph_row(
+        db,
         "SELECT state,revision,decision_reason FROM note_graph_suggestions WHERE id='pending-target'"
-    ).fetchone()
+    )
     assert (row["state"], int(row["revision"]), row["decision_reason"]) == (
         "stale",
         2,
@@ -207,9 +214,10 @@ def _exercise_target_and_restore_lifecycle(db: CharactersRAGDB) -> None:
 
     assert db.soft_delete_note(target, expected_version=2)
     assert db.restore_note(target, expected_version=3)
-    restored = db.execute_query(
+    restored = _read_graph_row(
+        db,
         "SELECT state,revision FROM note_graph_suggestions WHERE id='pending-target'"
-    ).fetchone()
+    )
     assert (restored["state"], int(restored["revision"])) == ("stale", 2)
 
 
@@ -233,10 +241,11 @@ def _exercise_source_and_target_suggestion_state_matrix(db: CharactersRAGDB) -> 
             )
             changed_note = source if role == "source" else target
             assert db.update_note(changed_note, {"content": "changed"}, expected_version=1)
-            row = db.execute_query(
+            row = _read_graph_row(
+                db,
                 "SELECT state,revision,decision_reason FROM note_graph_suggestions WHERE id=?",
                 (suggestion_id,),
-            ).fetchone()
+            )
             assert (row["state"], int(row["revision"]), row["decision_reason"]) == (
                 "stale",
                 2,
@@ -260,9 +269,10 @@ def _exercise_sync_and_soft_delete_entry_points(db: CharactersRAGDB) -> None:
         expected_product_version=1,
         projection_timestamp=(NOW + timedelta(minutes=1)).isoformat(),
     )
-    assert db.execute_query(
+    assert _read_graph_row(
+        db,
         "SELECT state FROM note_graph_suggestion_runs WHERE id='run-sync'"
-    ).fetchone()["state"] == "stale"
+    )["state"] == "stale"
 
     for index, operation in enumerate(("soft_delete_note", "delete_note")):
         source = f"20000000-0000-4000-8000-{index + 10:012d}"
@@ -278,10 +288,11 @@ def _exercise_sync_and_soft_delete_entry_points(db: CharactersRAGDB) -> None:
             assert db.soft_delete_note(source, expected_version=1)
         else:
             assert db.delete_note(source, expected_version=1, hard_delete=False)
-        assert db.execute_query(
+        assert _read_graph_row(
+            db,
             "SELECT state FROM note_graph_suggestion_runs WHERE id=?",
             (f"run-delete-entry-{index}",),
-        ).fetchone()["state"] == "stale"
+        )["state"] == "stale"
 
 
 def _exercise_accepting_target_fence(db: CharactersRAGDB) -> None:
@@ -307,10 +318,11 @@ def _exercise_accepting_target_fence(db: CharactersRAGDB) -> None:
         )
 
     assert db.soft_delete_note(target, expected_version=1)
-    row = db.execute_query(
+    row = _read_graph_row(
+        db,
         "SELECT state,revision,acceptance_lease_token,acceptance_lease_expires_at "
         "FROM note_graph_suggestions WHERE id='accepting-target'"
-    ).fetchone()
+    )
     assert (row["state"], int(row["revision"])) == ("stale", 2)
     assert row["acceptance_lease_token"] is None
     assert row["acceptance_lease_expires_at"] is None
@@ -335,9 +347,10 @@ def _exercise_tag_membership_does_not_invalidate(db: CharactersRAGDB) -> None:
     assert keyword_id is not None
     assert db.link_note_to_keyword(source, keyword_id)
     assert _note_fingerprint(db, source) == before
-    sibling = db.execute_query(
+    sibling = _read_graph_row(
+        db,
         "SELECT state,revision FROM note_graph_suggestions WHERE id='tag-sibling'"
-    ).fetchone()
+    )
     assert (sibling["state"], int(sibling["revision"])) == ("pending", 1)
 
 
@@ -382,20 +395,24 @@ def _exercise_hard_delete_cascades(db: CharactersRAGDB) -> None:
             (db.client_id, DATASET_ID, source, _note_fingerprint(db, source)),
         )
     assert db.delete_note(source, hard_delete=True)
-    assert db.execute_query(
+    assert _read_graph_row(
+        db,
         "SELECT COUNT(*) AS count FROM note_graph_suggestion_runs WHERE id='run-delete'"
-    ).fetchone()["count"] == 0
-    assert db.execute_query(
+    )["count"] == 0
+    assert _read_graph_row(
+        db,
         "SELECT COUNT(*) AS count FROM note_graph_suggestions WHERE id='delete-suggestion'"
-    ).fetchone()["count"] == 0
-    assert db.execute_query(
+    )["count"] == 0
+    assert _read_graph_row(
+        db,
         "SELECT COUNT(*) AS count FROM note_graph_suggestion_evidence "
         "WHERE suggestion_id='delete-suggestion'"
-    ).fetchone()["count"] == 0
-    assert db.execute_query(
+    )["count"] == 0
+    assert _read_graph_row(
+        db,
         "SELECT COUNT(*) AS count FROM note_graph_suggestion_operation_receipts "
         "WHERE id='delete-receipt'"
-    ).fetchone()["count"] == 0
+    )["count"] == 0
 
 
 def _exercise_lifecycle_contract(db: CharactersRAGDB) -> None:
@@ -446,12 +463,14 @@ def _exercise_invalidation_rollback(db: CharactersRAGDB, monkeypatch: pytest.Mon
         1,
         False,
     )
-    run = db.execute_query(
+    run = _read_graph_row(
+        db,
         "SELECT state,revision FROM note_graph_suggestion_runs WHERE id='run-rollback'"
-    ).fetchone()
-    suggestion = db.execute_query(
+    )
+    suggestion = _read_graph_row(
+        db,
         "SELECT state,revision FROM note_graph_suggestions WHERE id='suggestion-rollback'"
-    ).fetchone()
+    )
     assert (run["state"], int(run["revision"])) == ("succeeded", 1)
     assert (suggestion["state"], int(suggestion["revision"])) == ("pending", 1)
 
@@ -775,13 +794,14 @@ def _publish_related(
 
 
 def _accepting_snapshot(db: CharactersRAGDB, suggestion_id: str) -> tuple[object, ...]:
-    row = db.execute_query(
-        "SELECT state,revision,acceptance_lease_token,acceptance_lease_expires_at,"
-        "decision_receipt_id FROM note_graph_suggestions WHERE id=?",
-        (suggestion_id,),
-    ).fetchone()
+    with db.transaction() as conn:
+        row = conn.execute(
+            "SELECT state,revision,acceptance_lease_token,acceptance_lease_expires_at,"
+            "decision_receipt_id FROM note_graph_suggestions WHERE id=?",
+            (suggestion_id,),
+        ).fetchone()
     assert row is not None
-    return tuple(row)
+    return tuple(dict(row).values())
 
 
 def _exercise_accepting_duplicate_activation(db: CharactersRAGDB) -> None:
@@ -1550,9 +1570,10 @@ def _exercise_reverse_and_tag_activation(db: CharactersRAGDB) -> None:
         now=NOW,
     )
     assert tag_result.state.value == "succeeded"
-    renamed_row = db.execute_query(
-        "SELECT normalized_tag,display_tag FROM note_graph_suggestions WHERE id='renamed-tag'"
-    ).fetchone()
+    with db.transaction() as conn:
+        renamed_row = conn.execute(
+            "SELECT normalized_tag,display_tag FROM note_graph_suggestions WHERE id='renamed-tag'"
+        ).fetchone()
     assert (renamed_row["normalized_tag"], renamed_row["display_tag"]) == (
         "deep research",
         "Deep Research",
@@ -1608,10 +1629,12 @@ def _exercise_reverse_and_tag_activation(db: CharactersRAGDB) -> None:
     )
     assert deleted_result.state.value == "succeeded"
     assert deleted_result.suggestion_count == 1
-    assert [str(row["id"]) for row in db.execute_query(
-        "SELECT id FROM note_graph_suggestions WHERE run_id=? ORDER BY id",
-        (deleted_publishing.id,),
-    ).fetchall()] == ["surviving-tag"]
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT id FROM note_graph_suggestions WHERE run_id=? ORDER BY id",
+            (deleted_publishing.id,),
+        ).fetchall()
+    assert [str(row["id"]) for row in rows] == ["surviving-tag"]
 
     member_id = db.add_keyword("Already Present")
     member = db.get_keyword_by_id(member_id)

@@ -339,9 +339,8 @@ def test_replay_requires_original_current_persona(
 def test_replay_returns_current_metadata_and_allows_archive(creation_db: CharactersRAGDB) -> None:
     """Title edits and archival do not change the accepted binding or recreate it."""
     first = _start(creation_db)
-    with creation_db.transaction():
-        creation_db.update_conversation(first.conversation["id"], {"title": "Edited"}, first.conversation["version"])
-        creation_db.workspace_store.update_workspace("ws", {"archived": True}, 2)
+    creation_db.update_conversation(first.conversation["id"], {"title": "Edited"}, first.conversation["version"])
+    creation_db.workspace_store.update_workspace("ws", {"archived": True}, 2)
     replay = _start(creation_db)
     assert (replay.replayed, replay.conversation["id"], replay.conversation["title"]) == (
         True, first.conversation["id"], "Edited",
@@ -356,8 +355,8 @@ def test_replay_returns_current_metadata_and_allows_archive(creation_db: Charact
 def test_deleted_chat_precedes_revocation_and_never_recreates(creation_db: CharactersRAGDB, hard: bool) -> None:
     """Deletion is 410 even when current profile admission would also fail."""
     first = _start(creation_db)
-    with creation_db.transaction() as conn:
-        conn.execute("UPDATE persona_profiles SET is_active = ? WHERE id = ?", (False, "persona-a"))
+    with creation_db._keyword_publication() as conn:
+        conn.execute("UPDATE persona_profiles SET is_active = FALSE WHERE id = ?", ("persona-a",))
         if hard:
             creation_db.hard_delete_conversation(first.conversation["id"])
         else:
@@ -376,7 +375,9 @@ def test_workspace_authority_precedes_receipt_target_disclosure(creation_db: Cha
         "access": ("client_id", "other"), "deleted": ("deleted", True),
         "closing": ("native_chat_admission_closed", True), "system": ("system_operation_state", "staged"),
     }[gate]
-    with creation_db.transaction() as conn:
+    if type(value) is bool and creation_db.backend_type.value == "sqlite":
+        value = int(value)
+    with creation_db._keyword_publication() as conn:
         creation_db.soft_delete_conversation(first.conversation["id"], first.conversation["version"])
         # Column comes only from the fixed test-owned schema map above.
         conn.execute(f"UPDATE workspaces SET {column} = ? WHERE id = ?", (value, "ws"))  # nosec B608
@@ -500,23 +501,24 @@ def test_typed_default_failure_has_exact_strict_mapping(
 def test_replay_rejects_changed_or_invalid_binding(creation_db: CharactersRAGDB, mutation: str) -> None:
     """Digest/current tombstone authority cannot be replaced by a newly valid identity."""
     first = _start(creation_db)
-    with creation_db.transaction() as conn:
-        if mutation == "binding":
-            creation_db.update_conversation(first.conversation["id"], {"assistant_id": "persona-b"},
-                                            first.conversation["version"])
-        elif mutation == "scope":
-            creation_db.upsert_conversation_from_sync(
-                conversation_id=first.conversation["id"], title="Moved", sync_client_id="user-1",
-                object_revision=1, object_hash="ignored", scope_type="global",
-                assistant_kind="persona", assistant_id="persona-a", persona_memory_mode="read_only",
-            )
-            assert creation_db.get_conversation_by_id(first.conversation["id"])["scope_type"] == "global"
-        elif mutation == "invalidated":
-            conn.execute("UPDATE workspace_chat_startup_receipts SET invalidated_at = ? WHERE conversation_id = ?",
-                         ("2026-09-27T00:00:00Z", first.conversation["id"]))
-        else:
-            conn.execute("UPDATE conversations SET assistant_startup_json = ? WHERE id = ?",
-                         ("not-json", first.conversation["id"]))
+    if mutation == "binding":
+        creation_db.update_conversation(first.conversation["id"], {"assistant_id": "persona-b"},
+                                        first.conversation["version"])
+    elif mutation == "scope":
+        creation_db.upsert_conversation_from_sync(
+            conversation_id=first.conversation["id"], title="Moved", sync_client_id="user-1",
+            object_revision=1, object_hash="ignored", scope_type="global",
+            assistant_kind="persona", assistant_id="persona-a", persona_memory_mode="read_only",
+        )
+        assert creation_db.get_conversation_by_id(first.conversation["id"])["scope_type"] == "global"
+    else:
+        with creation_db.transaction() as conn:
+            if mutation == "invalidated":
+                conn.execute("UPDATE workspace_chat_startup_receipts SET invalidated_at = ? WHERE conversation_id = ?",
+                             ("2026-09-27T00:00:00Z", first.conversation["id"]))
+            else:
+                conn.execute("UPDATE conversations SET assistant_startup_json = ? WHERE id = ?",
+                             ("not-json", first.conversation["id"]))
     with pytest.raises(WorkspaceStartupError) as caught:
         _start(creation_db)
     assert (caught.value.status_code, caught.value.code) == (409, "workspace_chat_startup_changed")
@@ -526,8 +528,7 @@ def test_create_delete_cycles_do_not_recycle_lifetime_capacity(creation_db: Char
     """Deleted conversations free live-chat quota, not the permanent key budget."""
     for index in range(2):
         accepted = _start(creation_db, idempotency_key=f"key-{index}", receipt_limit=2, chat_limit=1)
-        with creation_db.transaction():
-            creation_db.hard_delete_conversation(accepted.conversation["id"])
+        creation_db.hard_delete_conversation(accepted.conversation["id"])
     assert _counts(creation_db) == (2, 0)
     with pytest.raises(WorkspaceStartupError) as caught:
         _start(creation_db, idempotency_key="unseen", receipt_limit=2, chat_limit=1)
@@ -597,9 +598,9 @@ def test_deleted_hint_becoming_live_cannot_skip_persona_admission(
 ) -> None:
     """A changed lock hint cannot grant replay when no current Persona was admitted."""
     first = _start(creation_db)
-    with creation_db.transaction() as conn:
+    with creation_db._keyword_publication() as conn:
         creation_db.soft_delete_conversation(first.conversation["id"], first.conversation["version"])
-        conn.execute("UPDATE persona_profiles SET is_active = ? WHERE id = ?", (False, "persona-a"))
+        conn.execute("UPDATE persona_profiles SET is_active = FALSE WHERE id = ?", ("persona-a",))
     lock = creation_db.workspace_chat_startups.lock_conversation
 
     def resurrect_between_reads(conversation_id: str, *, conn: Any) -> Any:

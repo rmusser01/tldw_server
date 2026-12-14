@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Notes.wikilinks import (
@@ -292,7 +293,7 @@ class NoteGraphProjectionStore:
         ]
         if not requested:
             return {}
-        execute = conn.execute if conn is not None else self._db.execute_query
+        execute = conn.execute if conn is not None else partial(self._db.execute_query, read_only=True)
         candidates = self._title_candidates(
             execute,
             [normalize_wikilink_title(title) for title in requested],
@@ -388,7 +389,8 @@ class NoteGraphProjectionStore:
         key = normalize_wikilink_title(title)
         if not key:
             return ()
-        candidates = self._title_candidates(self._db.execute_query, [key], exclude_note_id=None)
+        read = partial(self._db.execute_query, read_only=True)
+        candidates = self._title_candidates(read, [key], exclude_note_id=None)
         return tuple(sorted(candidate.note_id for candidate in candidates.get(key, ())))
 
     def list_title_referrers(
@@ -436,6 +438,7 @@ class NoteGraphProjectionStore:
         total_row = self._db.execute_query(
             f"SELECT COUNT(*) AS referrer_count {source}",  # nosec B608 - fixed fragments; values stay bound.
             tuple(params),
+            read_only=True,
         ).fetchone()
         total = int(total_row["referrer_count"]) if total_row else 0
         if total == 0:
@@ -450,7 +453,7 @@ class NoteGraphProjectionStore:
         page_params.append(limit + 1)
         notes = tuple(
             WikilinkTitleReferrer(str(row["id"]), str(row["title"] or ""), int(row["version"]))
-            for row in self._db.execute_query(page_query, tuple(page_params)).fetchall()
+            for row in self._db.execute_query(page_query, tuple(page_params), read_only=True).fetchall()
         )
         return WikilinkTitleReferrerPage(total, notes[:limit], has_more=len(notes) > limit)
 

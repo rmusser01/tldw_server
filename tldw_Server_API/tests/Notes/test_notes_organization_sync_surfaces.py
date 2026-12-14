@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     NotesOrganizationDomainsIncompleteError,
     NotesOrganizationNotReadyError,
+    NotesOrganizationPreflightError,
     NotesOrganizationVersionConflictError,
 )
 from tldw_Server_API.app.core.Sync.v2.server_origin import capture_server_origin_mutation
@@ -426,7 +427,62 @@ def test_auto_tag_background_worker_uses_active_sync_authority(tmp_path, monkeyp
     )
 
     assert result.updated is True
-    assert "notes.keyword_link" in _domains(sync_store)
+    dataset = sync_store.list_datasets_for_user("user-1")[0]
+    links = sync_store.list_envelopes_after(dataset.dataset_id, 0, domains=["notes.keyword_link"], limit=100)
+    assert links and all(link.apply_status == "applied" for link in links)
+    assert {link.payload["subject_id"] for link in links} == {conversation_id}
+    assert {link.payload["keyword_sync_id"] for link in links} == {
+        row["sync_id"] for row in db.get_keywords_for_conversation(conversation_id)
+    }
+
+
+def test_workspace_auto_tag_cannot_capture_links_into_ready_personal_sync(tmp_path, monkeypatch) -> None:
+    db, sync_store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    db.workspace_store.upsert_workspace("billing", "Billing")
+    conversation_id = db.add_conversation(
+        {"title": "Billing", "scope_type": "workspace", "workspace_id": "billing"}
+    )
+    assert conversation_id is not None
+    for content in ("invoice payment", "invoice charge", "payment receipt"):
+        db.add_message({"conversation_id": conversation_id, "sender": "user", "content": content})
+
+    with pytest.raises(NotesOrganizationPreflightError) as caught:
+        auto_tag_conversation(db, conversation_id, owner_user_id="user-1", trigger_clustering=False)
+
+    assert str(caught.value.__cause__) == "Required dependency is missing: chat.conversation"
+    dataset = sync_store.list_datasets_for_user("user-1")[0]
+    assert sync_store.list_envelopes_after(dataset.dataset_id, 0, limit=100) == []
+    assert db.get_keywords_for_conversation(conversation_id) == []
+    assert db.get_conversation_by_id(conversation_id)["workspace_id"] == "billing"
+
+
+@pytest.mark.parametrize("state", ["partial", "initializing", "failed"])
+@pytest.mark.parametrize("branch", ["insufficient", "no_messages", "manual"])
+def test_workspace_auto_tag_skip_and_manual_do_not_require_sync_readiness(tmp_path, monkeypatch, state, branch):
+    db, sync_store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    db.workspace_store.upsert_workspace("sync-workspace", "Workspace")
+    conversation_id = db.add_conversation({"title": "Billing", "scope_type": "workspace", "workspace_id": "sync-workspace"})
+    if branch == "manual":
+        for content in ("invoice", "payment", "receipt"):
+            db.add_message({"conversation_id": conversation_id, "sender": "user", "content": content})
+        conversation = db.get_conversation_by_id(conversation_id)
+        assert db.update_conversation(conversation_id, {"topic_label": "Manual", "topic_label_source": "manual"}, conversation["version"])
+    before = db.get_conversation_by_id(conversation_id)
+    _make_notes_sync_not_ready(service, monkeypatch, state)
+    result = auto_tag_conversation(db, conversation_id, owner_user_id="user-1", force=branch == "no_messages", trigger_clustering=False)
+    assert result.updated is False
+    assert result.reason == {"insufficient": "insufficient_new_messages", "no_messages": "no_messages", "manual": "manual_override"}[branch]
+    after = db.get_conversation_by_id(conversation_id)
+    if branch == "manual":
+        assert after["topic_label"] == "Manual"
+        assert after["topic_last_tagged_message_id"]
+        assert after["version"] == before["version"] + 1
+    else:
+        assert after == before
+    assert db.get_keywords_for_conversation(conversation_id) == []
+    assert _domains(sync_store) == []
 
 
 def test_openwebui_folder_import_uses_active_sync_authority(tmp_path, monkeypatch) -> None:

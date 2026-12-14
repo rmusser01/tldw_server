@@ -23,7 +23,12 @@ from tldw_Server_API.app.api.v1.schemas.study_suggestions import (
     SuggestionStatusResponse,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.StudySuggestions import snapshot_service
 from tldw_Server_API.app.core.StudySuggestions.actions import (
@@ -45,7 +50,6 @@ from tldw_Server_API.app.core.StudySuggestions.actions import (
     resolve_selected_topic_labels,
     resolve_selected_topic_normalization_version,
     resolve_selected_topic_semantic_keys,
-    soft_delete_deck,
 )
 from tldw_Server_API.app.core.StudySuggestions.jobs import (
     STUDY_SUGGESTIONS_DOMAIN,
@@ -344,54 +348,41 @@ def _persist_flashcard_deck(
     selected_topics: list[str],
     raw_flashcards: list[Any],
 ) -> str:
-    """Synchronous: create deck and insert generated flashcards."""
-
-    # Retry deck creation on name conflict (TOCTOU race under concurrent workers).
-    max_retries = 3
-    deck_id = None
-    for attempt in range(max_retries):
+    """Publish the deck, generated cards and keyword links in one transaction."""
+    snapshot_id = int(snapshot_row["id"])
+    retries_left = 2
+    while True:
         deck_name = build_follow_up_flashcard_deck_name(
-            note_db,
-            snapshot_id=int(snapshot_row["id"]),
-            selected_topics=selected_topics,
+            note_db, snapshot_id=snapshot_id, selected_topics=selected_topics,
         )
+        deck_id = None
+        result = None
         try:
-            deck_id = note_db.flashcard_store.add_deck(
-                deck_name,
-                description=f"Generated from study suggestion snapshot {int(snapshot_row['id'])}.",
-            )
-            break
-        except ConflictError:
-            if attempt == max_retries - 1:
+            with note_db._keyword_publication():
+                deck_id = note_db.flashcard_store.add_deck(
+                    deck_name,
+                    description=f"Generated from study suggestion snapshot {snapshot_id}.",
+                )
+                payloads = build_flashcard_generation_payload(
+                    deck_id=deck_id, selected_topics=selected_topics, raw_flashcards=raw_flashcards,
+                )
+                if not payloads:
+                    raise CharactersRAGDBError("No valid follow-up flashcards")  # noqa: TRY003
+                card_ids = note_db.flashcard_store.add_flashcards_bulk(payloads)
+                if len(card_ids) != len(payloads):
+                    raise CharactersRAGDBError("Incomplete follow-up flashcard batch")  # noqa: TRY003
+                result = str(deck_id)
+            return result
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
                 raise
-            continue
-    if deck_id is None:
-        raise ConflictError(  # noqa: TRY003
-            "Failed to create deck after retries",
-            entity="decks",
-            identifier=f"snapshot:{int(snapshot_row['id'])}",
-        )
-    flashcard_payloads = build_flashcard_generation_payload(
-        deck_id=int(deck_id),
-        selected_topics=selected_topics,
-        raw_flashcards=raw_flashcards,
-    )
-    try:
-        note_db.flashcard_store.add_flashcards_bulk(flashcard_payloads)
-    except Exception:
-        try:
-            soft_delete_deck(note_db, deck_id=int(deck_id))
-        except Exception as cleanup_exc:
-            logger.warning(
-                "Flashcard follow-up generation cleanup failed deck_id={} snapshot_id={} error_type={}",
-                deck_id,
-                snapshot_row["id"],
-                type(cleanup_exc).__name__,
-            )
-        else:
-            logger.warning("Flashcard follow-up generation cleanup deleted deck after insert failure")
-        raise
-    return str(deck_id)
+            logger.warning("Study Suggestions deck committed but keyword publication cleanup failed")
+            return result
+        except ConflictError as exc:
+            # Only retry a concurrent deck-name claim, after the failed scope has exited.
+            if deck_id is not None or exc.entity != "decks" or not retries_left:
+                raise
+            retries_left -= 1
 
 
 async def _dispatch_follow_up_action(

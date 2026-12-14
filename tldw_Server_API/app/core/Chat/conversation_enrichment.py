@@ -7,14 +7,20 @@ import threading
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
+    CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationBusyError,
+    KeywordPublicationCommittedCleanupError,
+    NotFoundError,
 )
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
@@ -135,56 +141,6 @@ def _extract_keywords(texts: list[str], max_keywords: int) -> list[str]:
     return [token for token, _ in ranked[:max_keywords]]
 
 
-def _replace_conversation_keywords(
-    db: CharactersRAGDB,
-    conversation_id: str,
-    keywords: list[str],
-    *,
-    owner_user_id: int | str,
-    coordinator=None,
-    preflighted: bool = False,
-) -> None:
-    if not preflighted:
-        coordinator = active_coordinator(db, user_id=owner_user_id)
-    if coordinator is not None:
-        replace_keywords(
-            coordinator,
-            subject_type="conversation",
-            subject_id=conversation_id,
-            keywords=keywords,
-            source="conversation-enrichment",
-        )
-        return
-    existing = db.get_keywords_for_conversation(conversation_id)
-    existing_map = {
-        str(k.get("keyword") or "").strip().lower(): int(k.get("id"))
-        for k in existing
-        if k.get("id")
-    }
-    target = {str(k).strip() for k in keywords if k is not None and str(k).strip()}
-    target_map = {t.lower(): t for t in target}
-
-    for key, kw_id in existing_map.items():
-        if key not in target_map:
-            try:
-                db.unlink_conversation_from_keyword(conversation_id, kw_id)
-            except Exception as exc:
-                logger.warning("Failed to unlink keyword {} from {}: {}", kw_id, conversation_id, exc)
-
-    for key, original in target_map.items():
-        if key in existing_map:
-            continue
-        try:
-            kw = db.get_keyword_by_text(original)
-            if not kw:
-                kw_id = db.add_keyword(original)
-                kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
-            if kw and kw.get("id") is not None:
-                db.link_conversation_to_keyword(conversation_id, int(kw["id"]))
-        except Exception as exc:
-            logger.warning("Failed to link keyword {} to {}: {}", original, conversation_id, exc)
-
-
 def _load_recent_message_texts(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -229,6 +185,84 @@ def _update_conversation_with_retry(
     return False
 
 
+def _replace_local_workspace_keywords(
+    db: CharactersRAGDB, conn: Any, conversation_id: str, keywords: list[str],
+) -> list[str]:
+    """Resolve aliases before changing any links and return the actual survivor names."""
+    rows = db.keyword_store.resolve_desired_keywords(conn, keywords)
+    if rows is None:
+        raise CharactersRAGDBError("Keyword resolution failed")
+    desired = {row["id"] for row in rows}
+    existing = {row["id"] for row in db.get_keywords_for_conversation(conversation_id)}
+    for key in sorted(existing - desired):
+        if not db.unlink_conversation_from_keyword(conversation_id, key):
+            raise CharactersRAGDBError("Keyword unlink failed")
+    for key in sorted(desired - existing):
+        if not db.link_conversation_to_keyword(conversation_id, key):
+            raise CharactersRAGDBError("Keyword link failed")
+    return [row["keyword"] for row in rows]
+
+
+def _available_workspace(db: CharactersRAGDB, parent: dict | None) -> bool:
+    """Deletion closes chat admission before the parent and children are trashed."""
+    return bool(
+        parent and not parent["native_chat_admission_closed"]
+        and (db.backend_type == BackendType.SQLITE or parent["client_id"] == db.owner_user_id)
+    )
+
+
+def _publish_local_tags(
+    db: CharactersRAGDB, conversation: dict, update: dict, keywords: list[str] | None,
+    checkout: object,
+) -> AutoTagResult:
+    """Revalidate the snapshot under parent-first locks and publish one local unit."""
+    cid = conversation["id"]
+
+    def skipped(reason: str) -> AutoTagResult:
+        return AutoTagResult(cid, False, reason, None, [])
+
+    if db.get_connection().in_transaction or db._connection_state().conn is not checkout:
+        return skipped("borrowed_transaction")
+    try:
+        with db._keyword_publication() as conn:
+            if conversation.get("scope_type") == "workspace":
+                parent = db.workspace_store.get_workspace(conversation["workspace_id"], conn=conn, for_update=True)
+                if not _available_workspace(db, parent):
+                    return skipped("workspace_unavailable")
+            state = db.conversation_resume_store.get_roleplay_resume_state(
+                cid, conn=conn, lock_for_update=True,
+                owner_client_id=db.owner_user_id if db.backend_type == BackendType.POSTGRESQL else None,
+            )
+            current = db.get_conversation_by_id(cid)
+            if not current or any(
+                current[k] != conversation[k] for k in ("scope_type", "workspace_id", "client_id", "source_incarnation_id")
+            ):
+                return skipped("identity_changed")
+            if state["history_version"] != conversation["history_version"]:
+                return skipped("stale_history")
+            if (
+                current["version"] != conversation["version"]
+                or current.get("topic_label_source") != conversation.get("topic_label_source")
+            ):
+                return skipped("stale_conversation")
+            if not db.update_conversation(cid, update, current["version"]):
+                raise CharactersRAGDBError("Topic update failed")
+            if keywords is not None:
+                keywords = _replace_local_workspace_keywords(db, conn, cid, keywords)
+    except KeywordPublicationBusyError:
+        return skipped("publication_busy")
+    except NotFoundError:
+        return skipped("identity_changed")
+    except KeywordPublicationCommittedCleanupError:
+        logger.warning("Tagging committed but the checkout was discarded for {}", cid)
+    except (CharactersRAGDBError, InputError) as exc:
+        logger.warning("Local tagging failed for {}: {}", cid, type(exc).__name__)
+        return skipped("publication_failed")
+    if keywords is None:
+        return skipped("manual_override")
+    return AutoTagResult(cid, True, "updated", update.get("topic_label"), keywords)
+
+
 def auto_tag_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -238,68 +272,68 @@ def auto_tag_conversation(
     min_new_messages: int = AUTO_TAG_MIN_NEW_MESSAGES,
     trigger_clustering: bool = True,
 ) -> AutoTagResult:
-    conversation = db.get_conversation_by_id(conversation_id)
-    if not conversation:
-        return AutoTagResult(conversation_id, False, "missing_conversation", None, [])
+    """Read a stable input, compute outside the transaction, then publish through the appropriate authority."""
+    with db._tagging_read_snapshot() as checkout:
+        if checkout is None:
+            return AutoTagResult(conversation_id, False, "borrowed_transaction", None, [])
+        conversation = db.get_conversation_by_id(conversation_id)
+        if not conversation:
+            return AutoTagResult(conversation_id, False, "missing_conversation", None, [])
+        workspace = conversation.get("scope_type") == "workspace"
+        # SQLite client_id is writer attribution, not account identity.
+        if workspace and (
+            db.owner_user_id != str(owner_user_id)
+            or (db.backend_type == BackendType.POSTGRESQL and conversation["client_id"] != db.owner_user_id)
+        ):
+            return AutoTagResult(conversation_id, False, "identity_changed", None, [])
+        if workspace and not _available_workspace(
+            db, db.workspace_store.get_workspace(conversation["workspace_id"]),
+        ):
+            return AutoTagResult(conversation_id, False, "workspace_unavailable", None, [])
+        new_messages = db.count_messages_since(conversation_id, conversation.get("topic_last_tagged_message_id"))
+        if not force and new_messages < min_new_messages:
+            return AutoTagResult(conversation_id, False, "insufficient_new_messages", None, [])
+        latest_message = db.get_latest_message_for_conversation(conversation_id)
+        if not latest_message:
+            return AutoTagResult(conversation_id, False, "no_messages", None, [])
+        manual = not force and (conversation.get("topic_label_source") or "").strip().lower() == "manual"
+        texts = [] if manual else _load_recent_message_texts(db, conversation_id, AUTO_TAG_MESSAGE_WINDOW)
 
-    new_messages = db.count_messages_since(
-        conversation_id,
-        conversation.get("topic_last_tagged_message_id"),
-    )
-    if not force and new_messages < min_new_messages:
-        return AutoTagResult(conversation_id, False, "insufficient_new_messages", None, [])
-
-    latest_message = db.get_latest_message_for_conversation(conversation_id)
-    if not latest_message:
-        return AutoTagResult(conversation_id, False, "no_messages", None, [])
-
-    topic_source = (conversation.get("topic_label_source") or "").strip().lower()
-    manual_override = topic_source == "manual"
-
-    now = datetime.now(timezone.utc).isoformat()
-    last_message_id = latest_message.get("id")
-    last_message_id = str(last_message_id) if last_message_id else None
-
-    if manual_override and not force:
-        _update_conversation_with_retry(
-            db,
-            conversation_id,
-            {
-                "topic_last_tagged_at": now,
-                "topic_last_tagged_message_id": last_message_id,
-            },
-        )
+    update = {
+        "topic_last_tagged_at": datetime.now(timezone.utc).isoformat(),
+        "topic_last_tagged_message_id": str(latest_message["id"]) if latest_message.get("id") else None,
+    }
+    if manual:
+        if workspace:
+            return _publish_local_tags(db, conversation, update, None, checkout)
+        _update_conversation_with_retry(db, conversation_id, update)
         return AutoTagResult(conversation_id, False, "manual_override", None, [])
 
-    texts = _load_recent_message_texts(db, conversation_id, AUTO_TAG_MESSAGE_WINDOW)
     keywords = _extract_keywords(texts, AUTO_TAG_MAX_KEYWORDS)
-
     title = conversation.get("title")
     topic_label = title.strip() if isinstance(title, str) and title.strip() else None
     if not topic_label and keywords:
         topic_label = keywords[0].replace("-", " ").title()
-
+    update.update(topic_label=topic_label, topic_label_source="auto")
     keyword_coordinator = active_coordinator(db, user_id=owner_user_id)
+    if keyword_coordinator is None:
+        result = _publish_local_tags(db, conversation, update, keywords, checkout)
+        if result.updated and trigger_clustering:
+            try:
+                schedule_conversation_clustering(db)
+            except Exception as exc:
+                logger.warning("Postcommit clustering failed for {}: {}", conversation_id, type(exc).__name__)
+        return result
 
-    update_ok = _update_conversation_with_retry(
-        db,
-        conversation_id,
-        {
-            "topic_label": topic_label,
-            "topic_label_source": "auto",
-            "topic_last_tagged_at": now,
-            "topic_last_tagged_message_id": last_message_id,
-        },
-    )
+    update_ok = _update_conversation_with_retry(db, conversation_id, update)
 
     if update_ok:
-        _replace_conversation_keywords(
-            db,
-            conversation_id,
-            keywords,
-            owner_user_id=owner_user_id,
-            coordinator=keyword_coordinator,
-            preflighted=True,
+        replace_keywords(
+            keyword_coordinator,
+            subject_type="conversation",
+            subject_id=conversation_id,
+            keywords=keywords,
+            source="conversation-enrichment",
         )
 
     if trigger_clustering and update_ok:

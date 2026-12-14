@@ -7,12 +7,18 @@ tracking, tags, and export.
 """
 
 import asyncio
+import json
 import re
 from typing import Any
 
 from loguru import logger
 
-from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from ....DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    KeywordPublicationCommittedCleanupError,
+)
 from ....Utils.keyword_identity import dedupe_keywords
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
@@ -605,81 +611,61 @@ class FlashcardsModule(BaseModule):
                 logger.debug("Failed to close Flashcards DB connections; details redacted")
 
     async def _create_card(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
-        return await asyncio.to_thread(self._create_card_sync, context, args)
+        return await asyncio.to_thread(self._create_cards_sync, context, [args], bulk=False)
 
-    def _create_card_sync(self, context: Any, args: dict[str, Any]) -> dict[str, Any]:
-        db = self._open_db(context)
-        try:
-            workspace_id = self._workspace_id_from_context(context)
-            model_type = args.get("model_type", "basic")
-            is_cloze = model_type == "cloze"
-            deck_id = args.get("deck_id")
-            deck = db.flashcard_store.get_deck(deck_id)
-            if deck is None:
-                raise ValueError(f"Deck not found: {deck_id}")
-            self._assert_deck_workspace(deck, workspace_id)
-            card_data = {
-                "front": args.get("front"),
-                "back": args.get("back"),
-                "deck_id": deck_id,
-                "notes": args.get("notes"),
-                "extra": args.get("extra"),
-                "is_cloze": is_cloze,
+    async def _create_cards_bulk(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
+        return await asyncio.to_thread(self._create_cards_sync, context, args["cards"], bulk=True)
+
+    def _create_cards_sync(
+        self, context: Any, cards: list[dict[str, Any]], *, bulk: bool,
+    ) -> dict[str, Any]:
+        """Keep deck checks, card writes and the MCP result on one checkout."""
+        workspace_id = self._workspace_id_from_context(context)
+        prepared = []
+        for card in cards:
+            model_type = card.get("model_type", "basic")
+            data = {
+                "front": card.get("front"),
+                "back": card.get("back"),
+                "deck_id": card.get("deck_id"),
+                "notes": card.get("notes"),
+                "extra": card.get("extra"),
+                "is_cloze": model_type == "cloze",
                 "model_type": model_type,
                 "reverse": model_type == "basic_reverse",
             }
-            tags = args.get("tags")
-            if tags:
-                import json
-                card_data["tags_json"] = json.dumps(tags)
-            card_uuid = db.flashcard_store.add_flashcard(card_data)
-            card = db.flashcard_store.get_flashcard(card_uuid)
-            return {"card_uuid": card_uuid, "success": True, "card": card}
-        finally:
-            try:
-                db.close_all_connections()
-            except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
-                logger.debug("Failed to close Flashcards DB connections; details redacted")
+            if card.get("tags"):
+                data["tags_json"] = json.dumps(card["tags"])
+            prepared.append(data)
 
-    async def _create_cards_bulk(self, args: dict[str, Any], context: Any) -> dict[str, Any]:
-        return await asyncio.to_thread(self._create_cards_bulk_sync, context, args)
-
-    def _create_cards_bulk_sync(self, context: Any, args: dict[str, Any]) -> dict[str, Any]:
         db = self._open_db(context)
+        result = None
         try:
-            workspace_id = self._workspace_id_from_context(context)
-            cards_input = args.get("cards", [])
-            cards_data = []
-            for card_args in cards_input:
-                model_type = card_args.get("model_type", "basic")
-                is_cloze = model_type == "cloze"
-                deck_id = card_args.get("deck_id")
-                deck = db.flashcard_store.get_deck(deck_id)
-                if deck is None:
-                    raise ValueError(f"Deck not found: {deck_id}")
-                self._assert_deck_workspace(deck, workspace_id)
-                card_data = {
-                    "front": card_args.get("front"),
-                    "back": card_args.get("back"),
-                    "deck_id": deck_id,
-                    "notes": card_args.get("notes"),
-                    "extra": card_args.get("extra"),
-                    "is_cloze": is_cloze,
-                    "model_type": model_type,
-                    "reverse": model_type == "basic_reverse",
-                }
-                tags = card_args.get("tags")
-                if tags:
-                    import json
-                    card_data["tags_json"] = json.dumps(tags)
-                cards_data.append(card_data)
-
-            card_uuids = db.flashcard_store.add_flashcards_bulk(cards_data)
-            return {
-                "card_uuids": card_uuids,
-                "count": len(card_uuids),
-                "success": True,
-            }
+            tagged = any("tags_json" in data for data in prepared)
+            with db._keyword_publication() if tagged else db.transaction():
+                store = db.flashcard_store
+                for deck_id in dict.fromkeys(data["deck_id"] for data in prepared):
+                    deck = store.get_deck(deck_id)
+                    if deck is None:
+                        raise ValueError(f"Deck not found: {deck_id}")
+                    self._assert_deck_workspace(deck, workspace_id)
+                if bulk:
+                    ids = store.add_flashcards_bulk(prepared)
+                    if len(ids) != len(prepared) or not all(ids):
+                        raise CharactersRAGDBError("Incomplete flashcard creation result")
+                    result = {"card_uuids": ids, "count": len(ids), "success": True}
+                else:
+                    uid = store.add_flashcard(prepared[0])
+                    saved = store.get_flashcard(uid) if uid else None
+                    if not saved:
+                        raise CharactersRAGDBError("Created flashcard not found")
+                    result = {"card_uuid": uid, "success": True, "card": saved}
+            return result
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
+                raise
+            logger.warning("MCP flashcard creation committed but checkout cleanup failed")
+            return result
         finally:
             try:
                 db.close_all_connections()
@@ -691,37 +677,50 @@ class FlashcardsModule(BaseModule):
 
     def _update_card_sync(self, context: Any, args: dict[str, Any]) -> dict[str, Any]:
         db = self._open_db(context)
+        result = None
         try:
             card_uuid = args.get("card_uuid")
-            updates = args.get("updates", {})
+            updates = dict(args.get("updates", {}))
             expected_version = args.get("expected_version")
             tags = args.get("tags")
             workspace_id = self._workspace_id_from_context(context)
 
-            card = db.flashcard_store.get_flashcard(card_uuid)
-            self._assert_card_workspace(card, workspace_id)
+            tagged = tags is not None or "tags_json" in updates
+            with db._keyword_publication() if tagged else db.transaction():
+                card = db.flashcard_store.get_flashcard(card_uuid)
+                self._assert_card_workspace(card, workspace_id)
+                if workspace_id is not None:
+                    if not card or (expected_version is not None and expected_version != card["version"]):
+                        raise ValueError(f"Card not found or version conflict: {card_uuid}")
+                    expected_version = card["version"]
 
-            if "deck_id" in updates and workspace_id is not None:
-                destination_deck = db.flashcard_store.get_deck(updates["deck_id"])
-                if destination_deck is None:
-                    raise ValueError(f"Deck not found: {updates['deck_id']}")
-                self._assert_deck_workspace(destination_deck, workspace_id)
+                if "deck_id" in updates and workspace_id is not None:
+                    destination_deck = db.flashcard_store.get_deck(updates["deck_id"])
+                    if destination_deck is None:
+                        raise ValueError(f"Deck not found: {updates['deck_id']}")
+                    self._assert_deck_workspace(destination_deck, workspace_id)
 
-            # Handle model_type changes
-            if "model_type" in updates:
-                model_type = updates["model_type"]
-                updates["is_cloze"] = model_type == "cloze"
-                updates["reverse"] = model_type == "basic_reverse"
+                # Handle model_type changes
+                if "model_type" in updates:
+                    model_type = updates["model_type"]
+                    updates["is_cloze"] = model_type == "cloze"
+                    updates["reverse"] = model_type == "basic_reverse"
 
-            success = db.flashcard_store.update_flashcard(
-                card_uuid=card_uuid,
-                updates=updates,
-                expected_version=expected_version,
-                tags=tags,
-            )
-            if not success:
-                raise ValueError(f"Card not found or version conflict: {card_uuid}")
-            return {"card_uuid": card_uuid, "success": True, "updated_fields": list(updates.keys())}
+                success = db.flashcard_store.update_flashcard(
+                    card_uuid=card_uuid,
+                    updates=updates,
+                    expected_version=expected_version,
+                    tags=tags,
+                )
+                if not success:
+                    raise ValueError(f"Card not found or version conflict: {card_uuid}")
+                result = {"card_uuid": card_uuid, "success": True, "updated_fields": list(updates.keys())}
+            return result
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
+                raise
+            logger.warning("Flashcard update committed but publication cleanup failed")
+            return result
         except ConflictError as exc:
             raise ValueError(str(exc)) from exc
         finally:
@@ -793,13 +792,27 @@ class FlashcardsModule(BaseModule):
             tags = args.get("tags", [])
             workspace_id = self._workspace_id_from_context(context)
 
-            card = db.flashcard_store.get_flashcard(card_uuid)
-            self._assert_card_workspace(card, workspace_id)
             norm_tags = dedupe_keywords(tags)[:50]
-            success = db.flashcard_store.set_flashcard_tags(card_uuid, norm_tags)
-            if not success:
-                raise ValueError(f"Card not found: {card_uuid}")
-            return {"card_uuid": card_uuid, "tags": norm_tags, "success": True}
+            saved_tags = None
+            try:
+                with db._keyword_publication():
+                    card = db.flashcard_store.get_flashcard(card_uuid)
+                    if not card:
+                        raise ValueError(f"Card not found: {card_uuid}")
+                    self._assert_card_workspace(card, workspace_id)
+                    if not db.flashcard_store.set_flashcard_tags(card_uuid, norm_tags):
+                        raise ValueError(f"Card not found: {card_uuid}")
+                    updated = db.flashcard_store.get_flashcard(card_uuid)
+                    if not updated:
+                        raise ValueError(f"Card not found: {card_uuid}")
+                    self._assert_card_workspace(updated, workspace_id)
+                    # The ordered mirror contains the survivor names, not the requested aliases.
+                    saved_tags = json.loads(updated["tags_json"])
+            except KeywordPublicationCommittedCleanupError:
+                if saved_tags is None:
+                    raise
+                logger.warning("MCP flashcard tags committed but checkout cleanup failed")
+            return {"card_uuid": card_uuid, "tags": saved_tags, "success": True}
         finally:
             try:
                 db.close_all_connections()

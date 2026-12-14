@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 
 pytestmark = pytest.mark.unit
@@ -19,6 +20,64 @@ def _build_app(db: CharactersRAGDB) -> TestClient:
     app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id="user-1")
     return TestClient(app)
+
+
+@pytest.mark.parametrize("engine", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_local_knowledge_save_settles_note_tags_and_card(tmp_path, request, monkeypatch, engine):
+    backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "knowledge.db"), client_id="1", backend=backend)
+    request.addfinalizer(db.close_all_connections)
+    monkeypatch.setattr(chat_router, "active_coordinator", lambda *args, **kwargs: None)
+    client = _build_app(db)
+    client.app.add_middleware(ChaChaOperationMiddleware)
+    client.app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    conversation = db.add_conversation({"title": "Research"})
+    message = db.add_message({"conversation_id": conversation, "sender": "user", "content": "Question"})
+    payload = {
+        "conversation_id": conversation, "message_id": message, "snippet": "Answer",
+        "tags": ["Alpha", "Beta"], "make_flashcard": True,
+        "flashcard_front": "Question", "flashcard_back": "Answer",
+    }
+    path = "/api/v1/chat/knowledge/save"
+    store = db.flashcard_store
+    add_card = store.add_flashcard
+    pending = []
+
+    def interrupt_after_insert(fields):
+        card_id = add_card(fields)
+        note_id = fields["source_ref_id"]
+        pending.append((note_id, card_id, {k["keyword"] for k in db.get_keywords_for_note(note_id)}))
+        raise RuntimeError("Injected after card insert")
+
+    with client:
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "add_flashcard", interrupt_after_insert)
+            response = client.post(path, json=payload)
+        assert response.status_code == 500, response.text
+        assert len(pending) == 1, response.text
+        note_id, card_id, tags = pending[0]
+        assert tags == {"Alpha", "Beta"}
+        with db.transaction():
+            assert db.get_note_by_id(note_id) is None
+            assert db.get_keywords_for_note(note_id) == []
+            assert store.get_flashcard(card_id) is None
+            assert all(db.get_keyword_by_text(tag) is None for tag in tags)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "link_note_to_keyword", lambda *args, **kwargs: False)
+            assert client.post(path, json=payload).status_code == 500
+        with db.transaction():
+            assert db.count_notes() == 0
+            assert all(db.get_keyword_by_text(tag) is None for tag in tags)
+
+        saved = client.post(path, json=payload)
+        assert saved.status_code == 201, saved.text
+        result = saved.json()
+        with db.transaction():
+            note = db.get_note_by_id(result["note_id"])
+            assert note["message_id"] == message and note["conversation_id"] == conversation
+            assert {k["keyword"] for k in db.get_keywords_for_note(note["id"])} == tags
+            assert store.get_flashcard(result["flashcard_id"])["source_ref_id"] == note["id"]
 
 
 def test_knowledge_save_creates_note_with_backlinks(tmp_path):

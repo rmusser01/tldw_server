@@ -84,6 +84,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
     WorkspaceSourceSavedViewConflictError,
     WorkspaceSourceSavedViewNotFoundError,
 )
@@ -1221,6 +1222,9 @@ async def delete_workspace(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid_user_id")
     try:
         db.workspace_store.delete_workspace(workspace_id, ws["version"])
+    except KeywordPublicationCommittedCleanupError:
+        # The store only exposes this after the final cascade commits, not after admission closure.
+        logger.warning("Workspace {} was deleted but database checkout cleanup failed", workspace_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to delete workspace") from exc
     try:

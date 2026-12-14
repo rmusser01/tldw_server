@@ -81,10 +81,10 @@ def test_postgres_web_clipper_reads_bind_authenticated_owner() -> None:
     db._backend = _PostgresBackend()
     db._uses_shared_content_backend = False
     db.client_id = "owner-a"
-    calls: list[tuple[str, tuple[object, ...]]] = []
+    calls: list[tuple[str, tuple[object, ...], bool]] = []
 
-    def _execute_query(query: str, params: tuple[object, ...]) -> _EmptyCursor:
-        calls.append((query, params))
+    def _execute_query(query: str, params: tuple[object, ...], *, read_only: bool = False) -> _EmptyCursor:
+        calls.append((query, params, read_only))
         return _EmptyCursor()
 
     db.execute_query = _execute_query
@@ -95,9 +95,11 @@ def test_postgres_web_clipper_reads_bind_authenticated_owner() -> None:
     assert db.workspace_store.list_note_clipper_workspace_placements("shared-clip") == []
 
     assert len(calls) == 3
-    for query, params in calls:
+    for query, params, read_only in calls:
         assert "client_id = ?" in query
         assert params[0] == "owner-a"
+        if "FROM note_clipper_documents" in query:
+            assert read_only
 
 
 def test_web_clipper_workspace_placement_upsert_is_idempotent(db):

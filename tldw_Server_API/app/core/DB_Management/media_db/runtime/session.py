@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import Callable
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -14,7 +14,6 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.factory import (
     DatabaseBackendFactory,
-    is_factory_managed_backend,
     release_managed_backend,
 )
 
@@ -148,13 +147,12 @@ class MediaDbFactory:
         backend = self.backend
         if backend is None:
             return
-        self.backend = None
         # Retirement removes the registry entry while central cleanup owns the pool.
-        if (
-            getattr(backend, "backend_type", None) == BackendType.SQLITE
-            and (getattr(backend, "_retired", False) or is_factory_managed_backend(backend))
-        ):
-            release_managed_backend(backend)
+        managed = False
+        if getattr(backend, "backend_type", None) == BackendType.SQLITE:
+            managed = release_managed_backend(backend) or getattr(backend, "_retired", False)
+        self.backend = None
+        if managed:
             return
         try:
             backend.get_pool().close_all()

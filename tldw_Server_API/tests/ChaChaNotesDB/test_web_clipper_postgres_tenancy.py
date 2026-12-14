@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, SchemaError
 
 # Runs under `pg_restricted_backend`, whose role is NOSUPERUSER NOBYPASSRLS.
@@ -499,7 +500,7 @@ def test_postgres_capture_promotes_owned_source_and_retries(pg_restricted_backen
 
     from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-    from tldw_Server_API.app.core.WebClipper.schemas import WebClipperSaveRequest
+    from tldw_Server_API.app.core.WebClipper.schemas import WebClipperSaveRequest, WebClipperSaveResponse
     from tldw_Server_API.app.core.WebClipper.service import WebClipperService
 
     db = CharactersRAGDB(db_path=":memory:", client_id="910001", backend=pg_restricted_backend)
@@ -534,16 +535,27 @@ def test_postgres_capture_promotes_owned_source_and_retries(pg_restricted_backen
         },
     )
     try:
-        db.workspace_store.upsert_workspace(workspace, "Owned capture")
+        with chacha_operation():
+            db.workspace_store.upsert_workspace(workspace, "Owned capture")
         service = WebClipperService(db=db, media_db=media, user_id=910001, promote_workspace_sources=True)
+
+        # A request ends before the next save, including any intervening source reads.
+        def save(payload: WebClipperSaveRequest) -> WebClipperSaveResponse:
+            with chacha_operation():
+                return service.save_clip(payload)
+
+        def list_sources():
+            with chacha_operation():
+                return db.workspace_store.list_workspace_sources(workspace)
+
         try:
-            first = service.save_clip(request)
-            retry = service.save_clip(request)
+            first = save(request)
+            retry = save(request)
         except DatabaseError:
             pytest.fail(f"PostgreSQL capture write failed: {diagnostics}")
         assert first.status == retry.status == "saved", (first.warnings, retry.warnings, diagnostics)
         assert first.note.id == retry.note.id
-        sources = db.workspace_store.list_workspace_sources(workspace)
+        sources = list_sources()
         assert len(sources) == 1
         assert sources[0]["id"] == f"web-clipper:{clip}"
         assert sources[0]["selected"] is True
@@ -562,11 +574,11 @@ def test_postgres_capture_promotes_owned_source_and_retries(pg_restricted_backen
             descriptor["refresh_of"] = previous_clip
             descriptor["content_sha256"] = hashlib.sha256(refreshed_text.encode("utf-8")).hexdigest()
             refreshed_request = WebClipperSaveRequest.model_validate(payload)
-            refreshed = service.save_clip(refreshed_request)
-            retried = service.save_clip(refreshed_request)
+            refreshed = save(refreshed_request)
+            retried = save(refreshed_request)
             assert refreshed.status == retried.status == "saved"
             assert refreshed.note.id == retried.note.id != first.note.id
-            sources = db.workspace_store.list_workspace_sources(workspace)
+            sources = list_sources()
             source = next(row for row in sources if row["id"] == f"web-clipper:{refreshed_request.clip_id}")
             media_id = int(source["media_id"])
             assert media_id not in media_ids
@@ -583,15 +595,15 @@ def test_postgres_capture_promotes_owned_source_and_retries(pg_restricted_backen
             media_ids.add(media_id)
             media_uuids.add(media_uuid)
             previous_clip = refreshed_request.clip_id
-        assert len(db.workspace_store.list_workspace_sources(workspace)) == 3
-        assert service.save_clip(request).note.id == first.note.id
+        assert len(list_sources()) == 3
+        assert save(request).note.id == first.note.id
         retried_version = media_db_api.get_document_version(media, original_media_id, 1)
         assert (retried_version["uuid"], retried_version["content"], retried_version["safe_metadata"]) == (
             original_version["uuid"],
             original_version["content"],
             original_version["safe_metadata"],
         )
-        assert len(db.workspace_store.list_workspace_sources(workspace)) == 3
+        assert len(list_sources()) == 3
     finally:
         logger.remove(sink)
         db.close_connection()

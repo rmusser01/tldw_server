@@ -151,6 +151,7 @@ def capture_server_origin_mutation_batch(
         raise SyncStoreError("Sync server-origin mutation batch must contain at least one step")
     if len(plan) > SYNC_MUTATION_GROUP_MAX_SIZE:
         raise SyncStoreError("Sync server-origin mutation batch exceeds the 1000-step limit")
+    service._require_outside_product_publication(step.domain for step in plan)
     normalized_key = idempotency_key.strip()
     if not normalized_key:
         raise SyncStoreError("Sync server-origin mutation batch requires an idempotency key")
@@ -971,7 +972,7 @@ def _materialize_group_guarded(
             envelope.mutation_group_id or "",
         )
         current = group[index]
-        if materialization.status == "skipped" and current.apply_status != "applied":
+        if materialization.status == "skipped" and current.apply_status not in {"applied", "superseded"}:
             if current.server_cursor is None:
                 raise SyncIdempotencyConflictError(
                     "Sync stored mutation group step has no server cursor"

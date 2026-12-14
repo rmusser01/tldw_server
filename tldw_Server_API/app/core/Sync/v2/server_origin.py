@@ -136,6 +136,7 @@ def capture_server_origin_mutation(
     unresolved conflict still refuses it.
     """
 
+    service._require_outside_product_publication((domain,))
     dataset = _active_default_personal_dataset(service, user_id)
     if domain not in dataset.domains:
         raise SyncStoreError(f"Sync domain is not enrolled for this dataset: {domain}")
@@ -348,6 +349,7 @@ def capture_applied_server_origin_write(
     domains = list(dict.fromkeys(domain for domain, _object_id in claims))
     if not domains:
         raise SyncStoreError("Sync applied capture requires at least one claimed object")
+    service._require_outside_product_publication(domains)
     dataset = _active_default_personal_dataset(service, user_id)
     if not server_frontend_mutation_enabled_for_policy(dataset.encryption_policy):
         raise SyncServerOriginMutationNotSupportedError(dataset, domains[0])

@@ -297,11 +297,11 @@ def test_studio_scope_resolution_occurs_inside_the_write_transaction(
     assert all(conn is not None for conn in seen_connections)  # nosec B101
 
 
-def test_add_and_update_note_accept_explicit_transaction_connection(
+def test_add_and_update_note_use_explicit_admitted_connection(
     db: CharactersRAGDB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with db.transaction() as conn:
+    with db._keyword_publication() as conn:
         monkeypatch.setattr(
             db,
             "transaction",

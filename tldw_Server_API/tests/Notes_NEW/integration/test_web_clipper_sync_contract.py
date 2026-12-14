@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationDomainsIncompleteError,
     NotesOrganizationNotReadyError,
 )
-from tldw_Server_API.app.core.WebClipper.schemas import WebClipperSaveRequest
+from tldw_Server_API.app.core.WebClipper.schemas import WebClipperEnrichmentPayload, WebClipperSaveRequest
 from tldw_Server_API.app.core.WebClipper.service import WebClipperService
 from tldw_Server_API.tests.Sync.notes_organization_test_support import (
     build_ready_notes_sync_stack,
@@ -293,6 +293,38 @@ def test_active_retry_repairs_sidecar_after_post_projection_write_failure(
     assert [
         envelope.client_envelope_id for envelope in _clip_envelopes(sync_store)
     ] == changed_envelope_ids
+
+
+def test_active_inline_enrichment_captures_a_canonical_note_update(tmp_path, monkeypatch):
+    db, sync_store, sync_service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, sync_service)
+    clipper = WebClipperService(db=db, user_id="user-1")
+    saved = clipper.save_clip(_request())
+    assert saved.note is not None
+
+    result = clipper.persist_enrichment(
+        saved.clip_id,
+        WebClipperEnrichmentPayload(
+            clip_id=saved.clip_id,
+            enrichment_type="ocr",
+            status="complete",
+            inline_summary="Extracted evidence",
+            source_note_version=saved.note.version,
+        ),
+    )
+
+    assert result.inline_applied
+    dataset = sync_store.list_datasets_for_user("user-1")[0]
+    [envelope] = [
+        envelope for envelope in sync_store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+        if envelope.routing_metadata.get("source") == "web-clipper-enrichment"
+    ]
+    assert (envelope.domain, envelope.object_id, envelope.object_revision) == (
+        "notes.note", saved.note.id, saved.note.version + 1,
+    )
+    assert "Extracted evidence" in envelope.payload["content"]
+    document = db.get_note_clipper_document_by_clip_id(saved.clip_id)
+    assert document is not None and document["source_note_version"] == result.source_note_version
 
 
 @pytest.mark.parametrize(
