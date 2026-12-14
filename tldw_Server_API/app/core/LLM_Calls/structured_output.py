@@ -66,9 +66,14 @@ class StructuredOutputOptions:
         return str(self.parse_mode or "lenient").strip().lower() == "strict"
 
 
-# Skip whole JSON strings, including escaped quotes. Consume escape pairs even
-# outside strings so an unterminated string cannot restart at each escaped quote.
-_THINK_TOKENS = re.compile(r'\\["\\]|"(?:[^"\\\x00-\x1f]|\\.)*"|</?think>', re.IGNORECASE)
+# Consume escape pairs even in prose so a broken string cannot restart at each
+# escaped quote. A quoted tag can be an example in prose. Other strings must
+# end at a JSON or wrapper boundary, so an unmatched quote in reasoning cannot
+# pair with the opening quote of the answer's first key and hide </think>.
+_THINK_TOKENS = re.compile(
+    r'\\["\\]|"</?think>"|"(?:[^"\\\x00-\x1f]|\\.)*"(?=\s*(?:[:,\]}]|```|</?think>|$))|</?think>',
+    re.IGNORECASE,
+)
 
 
 def _strip_think_tags(text: str) -> str:
