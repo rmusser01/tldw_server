@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import inspect
 import math
 import os
 import queue
@@ -246,6 +247,38 @@ class MLXSession:
     warmup_completed: bool = False
 
 
+def _keyword_support(fn: Callable[..., Any]) -> tuple[set[str], bool]:
+    """Return explicit keyword parameters and whether the callable accepts extra options."""
+    try:
+        parameters = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        # Opaque extension callables get a single attempt with the requested controls.
+        return set(), True
+    names = {
+        p.name
+        for p in parameters
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    return names, any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters)
+
+
+def _generate_once(
+    session: MLXSession, prompt: str, *, streaming: bool = False, warmup: bool = False, **controls: Any
+) -> Any:
+    """Filter before dispatch. A TypeError from generation must never trigger a second run."""
+    fn = session.generate_stream_fn if streaming else session.generate_fn
+    names, variadic = _keyword_support(fn)
+    options = {key: value for key, value in controls.items() if variadic or key in names}
+    # Wrappers may forward arbitrary keywords to a narrower sampling function.
+    if warmup and "temp" in names:
+        options["temp"] = 0.1
+    if "verbose" in names:
+        options["verbose"] = False
+    if not streaming and "stream" in names:
+        options["stream"] = False
+    return fn(session.model, session.tokenizer, prompt, **options)
+
+
 class MLXSessionRegistry:
     """Singleton-ish registry holding the active MLX model/session."""
 
@@ -264,17 +297,25 @@ class MLXSessionRegistry:
         max_concurrent = max(1, int(max_concurrent))
         with self._worker_pool_lock:
             if max_concurrent == self._max_concurrent:
-                set_gauge("mlx_max_concurrent", float(max_concurrent))
                 return
             if self._inflight or self._worker_pool.active_count:
                 raise ChatProviderError(
                     provider="mlx",
                     message="MLX concurrency cannot change while requests are active",
                 )
+            sema = threading.BoundedSemaphore(max_concurrent)
+            pool = BoundedDaemonPool(max_concurrent)
             self._max_concurrent = max_concurrent
-            self._sema = threading.BoundedSemaphore(max_concurrent)
-            self._worker_pool = BoundedDaemonPool(max_concurrent)
-        set_gauge("mlx_max_concurrent", float(max_concurrent))
+            self._sema = sema
+            self._worker_pool = pool
+
+    def _publish_session_gauges(self) -> None:
+        """Publish the current snapshot under the same lock as the lifecycle change."""
+        with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
+            set_gauge("mlx_active_sessions", float(self._session is not None))
+            set_gauge("mlx_requests_inflight", float(self._inflight))
+            set_gauge("mlx_max_concurrent", float(self._max_concurrent))
+            set_gauge("mlx_queue_depth", 0.0)
 
     def start_worker(
         self,
@@ -360,6 +401,9 @@ class MLXSessionRegistry:
             model_path = model_path.strip() or None
         if not model_path:
             raise ChatBadRequestError(provider="mlx", message="model_path is required")
+        with self._lock:
+            self._load_generation += 1
+            load_generation = self._load_generation
         self._ensure_metrics()
         start = time.time()
         settings = _default_settings()
@@ -367,13 +411,6 @@ class MLXSessionRegistry:
             for k, v in overrides.items():
                 if v is not None:
                     settings[k] = v
-
-        prev_session: MLXSession | None = None
-        load_generation: int
-        with self._lock:
-            prev_session = self._session
-            self._load_generation += 1
-            load_generation = self._load_generation
 
         mlx_mod = self._import_mlx()
         load_fn = getattr(mlx_mod, "load", None)
@@ -415,7 +452,7 @@ class MLXSessionRegistry:
                     self._warmup(session)
                     session.warmup_completed = True
                 except Exception as warm_err:
-                    logger.warning(f"MLX warmup failed: {warm_err}")
+                    logger.warning("MLX warmup failed error_type={}", type(warm_err).__name__)
                     # On warmup failure, keep previous model and surface error
                     raise
 
@@ -424,6 +461,7 @@ class MLXSessionRegistry:
                 if load_generation == self._load_generation:
                     self._set_concurrency(settings.get("max_concurrent", 1))
                     self._session = session
+                    self._publish_session_gauges()
                     applied = True
             try:
                 duration = time.time() - start
@@ -434,18 +472,12 @@ class MLXSessionRegistry:
                 )
                 status = "success" if applied else "superseded"
                 increment_counter("mlx_load_total", labels={"model": model_path, "status": status})
-                if applied:
-                    set_gauge("mlx_active_sessions", 1.0)
-                    set_gauge("mlx_requests_inflight", float(self._inflight))
-                    set_gauge("mlx_queue_depth", 0.0)
             except _MLX_NONCRITICAL_EXCEPTIONS:
                 pass
             return self.status()
         except Exception as exc:
-            # Restore prior session on failure
-            with self._lock:
-                if load_generation == self._load_generation:
-                    self._session = prev_session
+            # Nothing was published before load and warmup completed. A failure
+            # must never restore a snapshot over a newer load or an unload.
             try:
                 duration = time.time() - start
                 observe_histogram(
@@ -464,54 +496,38 @@ class MLXSessionRegistry:
         """Best-effort warmup/compile to avoid first-token stalls."""
         if not callable(session.generate_fn):
             return
-        prompt = "Hello"
-        try:
-            session.generate_fn(session.model, session.tokenizer, prompt, max_tokens=1, temp=0.1, verbose=False)
-        except TypeError:
-            # Fallback without kwargs if the signature differs
-            session.generate_fn(session.model, session.tokenizer, prompt)
+        _generate_once(session, "Hello", warmup=True, max_tokens=1)
 
     def unload(self) -> dict[str, Any]:
+        """Invalidate pending loads without releasing capacity held by running requests."""
         with self._lock:
+            self._load_generation += 1
             self._session = None
-        try:
-            set_gauge("mlx_active_sessions", 0.0)
-            set_gauge("mlx_requests_inflight", 0.0)
-            set_gauge("mlx_queue_depth", 0.0)
-        except _MLX_NONCRITICAL_EXCEPTIONS:
-            pass
+            self._publish_session_gauges()
         return {"status": "unloaded"}
 
     @contextlib.contextmanager
     def session_scope(self) -> Iterable[MLXSession]:
+        """Acquire a session and its capacity atomically with respect to model swaps."""
         self._ensure_metrics()
-        # Snapshot the current semaphore so that concurrency updates
-        # (which swap out self._sema) do not affect in-flight contexts.
-        sema = self._sema
-        acquired = sema.acquire(blocking=False)
-        if not acquired:
-            raise ChatRateLimitError(provider="mlx", message="MLX busy (max concurrency reached)")
-        counted = False
+        lease = None
         try:
             with self._lock:
-                if not self._session:
-                    raise ChatBadRequestError(provider="mlx", message="No active MLX model; load one first")
                 session = self._session
+                if session is None:
+                    raise ChatBadRequestError(provider="mlx", message="No active MLX model; load one first")
+                if not self._sema.acquire(blocking=False):
+                    raise ChatRateLimitError(provider="mlx", message="MLX busy (max concurrency reached)")
+                lease = self._sema
                 self._inflight += 1
-                counted = True
-                try:
+                with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
                     set_gauge("mlx_requests_inflight", float(self._inflight))
-                    set_gauge("mlx_queue_depth", 0.0)
-                except _MLX_NONCRITICAL_EXCEPTIONS:
-                    pass
             yield session
         finally:
-            if acquired:
-                with contextlib.suppress(ValueError):
-                    sema.release()
-            if counted:
+            if lease is not None:
                 with self._lock:
-                    self._inflight = max(0, self._inflight - 1)
+                    lease.release()
+                    self._inflight -= 1
                     with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
                         set_gauge("mlx_requests_inflight", float(self._inflight))
 
@@ -579,6 +595,11 @@ def get_active_mlx_tokenizer(model_id: str | None = None) -> tuple[Any, str] | N
     return get_mlx_registry().get_active_tokenizer(model_id=model_id)
 
 
+# Older tokenizers require temporary mutation. Plain renders must use the
+# same lock, even when a swap reuses a tokenizer from a previous session.
+_LEGACY_TEMPLATE_LOCK = threading.RLock()
+
+
 def _messages_to_prompt(
     messages: Any,
     tokenizer: Any,
@@ -590,16 +611,21 @@ def _messages_to_prompt(
     if system_message:
         msgs = [{"role": "system", "content": system_message}] + list(msgs)
     try:
-        if hasattr(tokenizer, "apply_chat_template"):
-            if template_override and hasattr(tokenizer, "chat_template"):
-                original_template = getattr(tokenizer, "chat_template", None)
+        render = getattr(tokenizer, "apply_chat_template", None)
+        if callable(render):
+            names, variadic = _keyword_support(render)
+            if "chat_template" in names or (variadic and not hasattr(tokenizer, "chat_template")):
+                options = {"chat_template": template_override} if template_override else {}
+                return render(msgs, tokenize=False, add_generation_prompt=True, **options)
+            with _LEGACY_TEMPLATE_LOCK:
+                if not template_override or not hasattr(tokenizer, "chat_template"):
+                    return render(msgs, tokenize=False, add_generation_prompt=True)
+                original_template = tokenizer.chat_template
                 try:
                     tokenizer.chat_template = template_override
-                    return tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                    return render(msgs, tokenize=False, add_generation_prompt=True)
                 finally:
-                    with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
-                        tokenizer.chat_template = original_template
-            return tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                    tokenizer.chat_template = original_template
     except _MLX_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug(
             "MLX chat template application failed; falling back error_type={}",
@@ -675,17 +701,7 @@ class MLXChatAdapter(ChatProvider):
                     prompt_template or session.config.get("prompt_template"),
                 )
                 start_time = time.time()
-                try:
-                    output = session.generate_fn(
-                        session.model,
-                        session.tokenizer,
-                        prompt,
-                        stream=False,
-                        verbose=False,
-                        **generate_kwargs,
-                    )
-                except TypeError:
-                    output = session.generate_fn(session.model, session.tokenizer, prompt)
+                output = _generate_once(session, prompt, **generate_kwargs)
                 content = output if isinstance(output, str) else str(output)
                 created = int(time.time())
                 tokens = len(str(content).split())
@@ -778,20 +794,7 @@ class MLXChatAdapter(ChatProvider):
                         stream_failed = False
                         streamed_any = False
                         try:
-                            try:
-                                stream = session.generate_stream_fn(
-                                    session.model,
-                                    session.tokenizer,
-                                    prompt,
-                                    verbose=False,
-                                    **generate_kwargs,
-                                )
-                            except TypeError:
-                                stream = session.generate_stream_fn(
-                                    session.model,
-                                    session.tokenizer,
-                                    prompt,
-                                )
+                            stream = _generate_once(session, prompt, streaming=True, **generate_kwargs)
                             total_tokens = 0
                             for chunk in stream:
                                 if stop_event.is_set():
@@ -821,6 +824,9 @@ class MLXChatAdapter(ChatProvider):
                                     return
                             put_item("done")
                             return
+                        except TypeError:
+                            # An internal generator error is not a missing streaming capability.
+                            raise
                         except _MLX_NONCRITICAL_EXCEPTIONS as exc:
                             stream_failed = True
                             logger.error(
@@ -837,17 +843,7 @@ class MLXChatAdapter(ChatProvider):
                             put_item(_WORKER_PROVIDER_ERROR)
                             return
 
-                    try:
-                        output = session.generate_fn(
-                            session.model,
-                            session.tokenizer,
-                            prompt,
-                            stream=False,
-                            verbose=False,
-                            **generate_kwargs,
-                        )
-                    except TypeError:
-                        output = session.generate_fn(session.model, session.tokenizer, prompt)
+                    output = _generate_once(session, prompt, **generate_kwargs)
                     content = output if isinstance(output, str) else str(output)
                     tokens = len(content.split())
                     try:
