@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from tldw_Server_API.app.core.Embeddings.cache_keys import CacheKeyFn, derive_cache_keys
 from tldw_Server_API.app.core.Embeddings.preparation import BackendIdentityResolver
 from tldw_Server_API.app.core.Embeddings.request_types import (
     EmbeddingDomainError,
@@ -16,7 +17,6 @@ from tldw_Server_API.app.core.Embeddings.vector_processing import (
     EmbeddingVectorProcessor,
 )
 
-CacheKeyFn = Callable[[str, str, str, int | None, str | None], str]
 ProviderPreflight = Callable[[str, str], Awaitable[None]]
 
 
@@ -112,24 +112,18 @@ class EmbeddingProviderAttempt:
         """Execute one provider/model attempt while preserving input order."""
         plan = prepared.execution_plan
         read_identity = self._backend_identity_resolver(provider, model)
+        texts = prepared.normalized_input.texts
+        keys = await derive_cache_keys(texts, self._cache_key_fn, provider, model, plan.dimensions, read_identity)
         results: list[list[float] | None] = []
-        miss_indices: list[int] = []
-        miss_texts: list[str] = []
+        miss_indices: dict[str, list[int]] = {}
 
-        for index, text in enumerate(prepared.normalized_input.texts):
-            key = self._cache_key_fn(
-                text,
-                provider,
-                model,
-                plan.dimensions,
-                read_identity,
-            )
-            cached = await self._cache.get(key)
+        # Keep per-position lookups for hit accounting and LRU order.
+        for index, text in enumerate(texts):
+            cached = await self._cache.get(keys[text])
             cached_vector = self._vector_processor.validate_cached_vector(cached)
             if cached_vector is None:
                 results.append(None)
-                miss_indices.append(index)
-                miss_texts.append(text)
+                miss_indices.setdefault(text, []).append(index)
                 continue
             results.append(
                 self._vector_processor.process_cached_vector(
@@ -143,7 +137,8 @@ class EmbeddingProviderAttempt:
 
         embeddings_from_adapter = False
         pending_cache_writes: list[tuple[str, list[float]]] = []
-        if miss_texts:
+        if miss_indices:
+            miss_texts = list(miss_indices)
             try:
                 output = await self._executor.create(
                     miss_texts,
@@ -169,22 +164,16 @@ class EmbeddingProviderAttempt:
                 dimension_policy=prepared.effective_dimension_policy,
             )
             write_identity = self._backend_identity_resolver(provider, model)
-            for index, text, vector, cache_vector in zip(
-                miss_indices,
-                miss_texts,
-                processed_misses,
-                cache_vectors,
-            ):
-                results[index] = vector
+            if not embeddings_from_adapter and write_identity != read_identity:
+                # Credential refresh can switch the backend during execution.
+                keys = await derive_cache_keys(
+                    miss_texts, self._cache_key_fn, provider, model, plan.dimensions, write_identity
+                )
+            for text, vector, cache_vector in zip(miss_texts, processed_misses, cache_vectors, strict=True):
+                for index in miss_indices[text]:
+                    results[index] = vector
                 if not embeddings_from_adapter:
-                    key = self._cache_key_fn(
-                        text,
-                        provider,
-                        model,
-                        plan.dimensions,
-                        write_identity,
-                    )
-                    pending_cache_writes.append((key, cache_vector))
+                    pending_cache_writes.append((keys[text], cache_vector))
 
         vectors = self._vector_processor.validate_vector_count(
             results,
@@ -194,12 +183,13 @@ class EmbeddingProviderAttempt:
         )
         for key, vector in pending_cache_writes:
             await self._cache.set(key, vector)
+        misses = sum(map(len, miss_indices.values()))
         return ProviderAttemptSuccess(
             vectors=vectors,
             provider=provider,
             model=model,
-            cache_hits=len(results) - len(miss_indices),
-            cache_misses=len(miss_indices),
+            cache_hits=len(results) - misses,
+            cache_misses=misses,
             embeddings_from_adapter=embeddings_from_adapter,
         )
 

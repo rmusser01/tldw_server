@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 
 from tldw_Server_API.app.core.Embeddings.provider_attempt import (
@@ -9,8 +12,8 @@ from tldw_Server_API.app.core.Embeddings.provider_attempt import (
     ProviderCallFailure,
 )
 from tldw_Server_API.app.core.Embeddings.request_types import (
-    EmbeddingExecutionPlan,
     EmbeddingExecutionError,
+    EmbeddingExecutionPlan,
     EmbeddingExecutorOutput,
     EmbeddingPolicyDecision,
     EmbeddingProviderError,
@@ -269,7 +272,6 @@ async def test_provider_attempt_cache_keys_exclude_plan_identity_and_namespace()
     runtime_identity = "runtime:openai:text-embedding-3-small"
     assert cache_key_calls == [
         ("one", "openai", "text-embedding-3-small", 2, runtime_identity),
-        ("one", "openai", "text-embedding-3-small", 2, runtime_identity),
     ]
     observed_keys = cache.get_keys + [key for key, _ in cache.set_calls]
     assert all("stale-plan" not in key for key in observed_keys)
@@ -507,3 +509,81 @@ async def test_provider_attempt_non_provider_failures_propagate_without_call_fai
         )
 
     assert exc_info.value is original
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("warm", [False, True])
+async def test_provider_attempt_coalesces_misses_and_counts_original_positions(warm: bool) -> None:
+    """Derive one key per distinct input, preserving original cache accounting."""
+    cache = RecordingCache({"a|openai|model": [1.0]} if warm else {})
+    executor = RecordingExecutor(vectors=[[2.0]] if warm else [[1.0], [2.0]])
+    keys = []
+
+    def derive(*args) -> str:
+        keys.append(args)
+        return _cache_key(*args)
+
+    attempt = EmbeddingProviderAttempt(
+        cache_key_fn=derive,
+        cache=cache,
+        executor=executor,
+        backend_identity_resolver=lambda *_: None,
+    )
+    result = await attempt.execute(_prepared(["a", "b", "b", "a"]), provider="openai", model="model")
+
+    assert isinstance(result, ProviderAttemptSuccess)
+    assert result.vectors == [[1.0], [2.0], [2.0], [1.0]]
+    assert result.vectors[1] is not result.vectors[2]
+    assert (result.cache_hits, result.cache_misses) == ((2, 2) if warm else (0, 4))
+    assert [args[0] for args in keys] == ["a", "b"]
+    assert executor.calls[0]["texts"] == (["b"] if warm else ["a", "b"])
+    assert len(cache.set_calls) == (1 if warm else 2)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_provider_key_derivation_allows_event_loop_heartbeat() -> None:
+    """The loop must be able to release a blocked derivation while it runs."""
+    loop = asyncio.get_running_loop()
+    heartbeat = threading.Event()
+
+    def derive(*args) -> str:
+        loop.call_soon_threadsafe(heartbeat.set)
+        if not heartbeat.wait(timeout=2):
+            pytest.fail("cache key derivation stalled the event loop")
+        return _cache_key(*args)
+
+    attempt = EmbeddingProviderAttempt(
+        cache_key_fn=derive,
+        cache=RecordingCache(),
+        executor=RecordingExecutor(vectors=[[1.0]]),
+        backend_identity_resolver=lambda *_: None,
+    )
+    await attempt.execute(_prepared(["a"]), provider="openai", model="model")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_provider_attempt_coalesces_across_key_derivation_chunks() -> None:
+    """Preserve first occurrence order and reuse a text after many distinct keys."""
+    texts = [str(i) for i in range(100)]
+    derived = []
+
+    def derive(*args) -> str:
+        derived.append(args[0])
+        return _cache_key(*args)
+
+    executor = RecordingExecutor(vectors=[[float(t)] for t in texts])
+    attempt = EmbeddingProviderAttempt(
+        cache_key_fn=derive,
+        cache=RecordingCache(),
+        executor=executor,
+        backend_identity_resolver=lambda *_: None,
+    )
+    inputs = texts + texts[::-1]
+    result = await attempt.execute(_prepared(inputs), provider="openai", model="model")
+    assert isinstance(result, ProviderAttemptSuccess)
+    assert result.vectors == [[float(t)] for t in inputs]
+    assert derived == texts
+    assert executor.calls[0]["texts"] == texts
