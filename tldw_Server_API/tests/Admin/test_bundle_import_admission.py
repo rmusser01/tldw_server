@@ -255,3 +255,16 @@ def test_expanded_limit_survives_route_manifest_inspection(tmp_path, monkeypatch
         response = client.post("/backups/bundles/import", files={"file": ("b.zip", archive.read_bytes())})
     assert response.status_code == 413
     assert response.json()["detail"] == "bundle_limit_exceeded"
+
+
+def test_archive_reader_bounds_none_from_current_offset(tmp_path, monkeypatch):
+    from tldw_Server_API.app.services import admin_bundle_archive as archive
+
+    monkeypatch.setattr(archive, "_CHUNK_BYTES", 4)
+    path = tmp_path / "input.bin"
+    path.write_bytes(b"12345")
+    with archive._ArchiveReader(io.FileIO(path, "rb")) as reader:
+        with pytest.raises(BundleImportError, match="bundle_limit_exceeded"):
+            reader.read(None)
+        reader.seek(1)
+        assert reader.read(None) == b"2345"

@@ -11,7 +11,7 @@ import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import Any, BinaryIO
+from typing import IO, Any
 
 from tldw_Server_API.app.core.exceptions import BundleImportError
 
@@ -41,8 +41,8 @@ def check_budget(size: int, limit: int) -> None:
 class _ArchiveReader(io.BufferedReader):
     """Bound ZipFile's directory allocation before infolist can count the entries."""
 
-    def read(self, size: int = -1) -> bytes:
-        if size < 0:
+    def read(self, size: int | None = -1) -> bytes:
+        if size is None or size < 0:
             size = max(0, os.fstat(self.fileno()).st_size - self.tell())
         check_budget(size, _CHUNK_BYTES)
         return super().read(size)
@@ -101,7 +101,7 @@ def open_bundle(path: str, *, importing: bool = True) -> Iterator[zipfile.ZipFil
         raise BundleImportError("invalid_bundle", error_code="invalid_bundle") from exc
 
 
-def chunks(source: BinaryIO, size: int) -> Iterator[bytes]:
+def chunks(source: IO[bytes], size: int) -> Iterator[bytes]:
     """Enforce each member's allocation, whose sum has already passed admission."""
     remaining = size
     while block := source.read(min(_CHUNK_BYTES, remaining + 1)):

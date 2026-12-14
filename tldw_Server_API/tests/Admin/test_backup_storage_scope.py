@@ -46,6 +46,8 @@ def storage_scope(tmp_path, monkeypatch):
     monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path / "backups"))
     monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    # The integration DSN otherwise takes precedence when tests select individual content fields.
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
     monkeypatch.delenv("CONTENT_DB_MODE", raising=False)
     monkeypatch.delenv("JOBS_DB_URL", raising=False)
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
