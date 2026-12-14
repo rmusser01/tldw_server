@@ -978,31 +978,10 @@ class MCTSOptimizer:
         return best_score, best_prompt_id
 
     def _create_ephemeral_prompt_version(self, *, base_prompt: dict[str, Any], system_text: str, user_text: str) -> int:
-        # Compute next version number for the same prompt name within the project to avoid collisions
-        new_name = f"{base_prompt['name']} (MCTS)"
-        select_sql = """
-            SELECT COALESCE(MAX(version_number), 0)
-            FROM prompt_studio_prompts
-            WHERE project_id = ? AND name = ?
-        """
-        with self.db.transaction() as conn:
-            cursor = self.db._cursor_exec(conn, select_sql, (base_prompt["project_id"], new_name))
-            row = cursor.fetchone()
-            if row is not None and row[0] is not None:
-                next_version = int(row[0]) + 1
-            else:
-                next_version = int(base_prompt.get("version_number") or 0) + 1
-
-            candidate = self.db.create_prompt(
-                base_prompt["project_id"],
-                new_name,
-                signature_id=base_prompt.get("signature_id"),
-                system_prompt=system_text,
-                user_prompt=user_text,
-                version_number=next_version,
-                parent_version_id=base_prompt["id"],
-            )
-            return candidate["id"]
+        candidate = self.db.create_optimizer_variant(
+            base_prompt["id"], "MCTS", system_prompt=system_text, user_prompt=user_text
+        )
+        return candidate["id"]
 
     async def _evaluate_prompt(
         self,
