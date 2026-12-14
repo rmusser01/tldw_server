@@ -159,7 +159,8 @@ class LlamaCppSupervisor:
         )
         self._validate_profile_launch_definition(profile)
         self._validate_runtime_port_available(profile)
-        return await self._store_upsert(profile)
+        async with self._store_lock:
+            return await disk_call(self.store.upsert, profile, create_only=True)
 
     async def update_profile(self, profile_id: str, request: LlamaCppProfileUpdateInput) -> LlamaCppProfile:
         async with self._lock_for(profile_id):
@@ -171,7 +172,6 @@ class LlamaCppSupervisor:
         request: LlamaCppProfileUpdateInput,
     ) -> LlamaCppProfile:
         self._guard_snapshots(profile_id)
-        existing = self._require_profile(profile_id)
         updates = {field: getattr(request, field) for field in request.model_fields_set}
         if "server_args" in updates and updates["server_args"] is not None:
             updates["server_args"] = dict(updates["server_args"])
@@ -179,10 +179,7 @@ class LlamaCppSupervisor:
             updates["restart_policy"] = dict(updates["restart_policy"])
         if "tags" in updates and updates["tags"] is not None:
             updates["tags"] = list(updates["tags"])
-        profile = LlamaCppProfile.model_validate(existing.model_dump(mode="python") | updates)
-        self._validate_profile_launch_definition(profile)
-        self._validate_runtime_port_available(profile)
-        return await self._store_upsert(profile)
+        return await self._store_update(profile_id, updates, validate_launch=True)
 
     async def delete_profile(self, profile_id: str) -> bool:
         async with self._lock_for(profile_id):
@@ -215,7 +212,7 @@ class LlamaCppSupervisor:
         self._guard_snapshots(profile_id)
         profile = self._require_profile(profile_id)
         if not profile.enabled:
-            profile = await self._store_upsert(profile.model_copy(update={"enabled": True}))
+            profile = await self._store_update(profile_id, {"enabled": True})
         self._paused.discard(profile_id)
         runner = self._runner_for(profile_id)
         async with self._start_lock:
@@ -238,7 +235,15 @@ class LlamaCppSupervisor:
                     if launch not in self._snapshot_launches:
                         self._snapshot_launches.append(launch)
             if profile.last_runtime_failure:
-                await self._store_upsert(profile.model_copy(update={"last_runtime_failure": {}}))
+                # A different supervisor may have recorded a newer failure during startup.
+                await self._store_update(
+                    profile_id,
+                    lambda current: (
+                        {"last_runtime_failure": {}}
+                        if current.last_runtime_failure == profile.last_runtime_failure
+                        else {}
+                    ),
+                )
             return runtime
 
     async def stop_profile(self, profile_id: str, disable: bool = False) -> LlamaCppRuntime:
@@ -246,7 +251,7 @@ class LlamaCppSupervisor:
             self._guard_snapshots(profile_id, stop=True)
             profile = self._require_profile(profile_id)
             if disable and profile.enabled:
-                await self._store_upsert(profile.model_copy(update={"enabled": False}))
+                await self._store_update(profile_id, {"enabled": False})
             self._paused.discard(profile_id)
             runner = self._runners.get(profile_id)
             if runner is None:
@@ -265,7 +270,7 @@ class LlamaCppSupervisor:
                 if runtime.pid is not None or runtime.state == LlamaCppRuntimeState.RUNNING:
                     await runner.stop()
             if profile.enabled:
-                await self._store_upsert(profile.model_copy(update={"enabled": False}))
+                await self._store_update(profile_id, {"enabled": False})
             self._paused.add(profile_id)
             return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.PAUSED, message="Paused")
 
@@ -274,7 +279,7 @@ class LlamaCppSupervisor:
             self._guard_snapshots(profile_id)
             profile = self._require_profile(profile_id)
             if not profile.enabled:
-                await self._store_upsert(profile.model_copy(update={"enabled": True}))
+                await self._store_update(profile_id, {"enabled": True})
             self._paused.discard(profile_id)
             return await self._start_profile_unlocked(profile_id)
 
@@ -319,23 +324,20 @@ class LlamaCppSupervisor:
     ) -> LlamaCppRuntime:
         """Persist bounded failure metadata for one managed runtime profile."""
         async with self._lock_for(profile_id):
-            profile = self._require_profile(profile_id)
-            metadata = self._failure_metadata(
-                profile=profile,
-                runtime=runtime,
-                error=error,
-                restart_count=restart_count,
+            updated = await self._store_update(
+                profile_id,
+                lambda current: {
+                    "last_runtime_failure": self._failure_metadata(
+                        profile=current, runtime=runtime, error=error, restart_count=restart_count
+                    )
+                },
             )
-            updated = await self._store_upsert(profile.model_copy(update={"last_runtime_failure": metadata}))
             return self.runtime_from_last_failure(updated)
 
     async def clear_runtime_failure(self, profile_id: str) -> LlamaCppProfile:
         """Clear durable failure metadata for one managed runtime profile."""
         async with self._lock_for(profile_id):
-            profile = self._require_profile(profile_id)
-            if not profile.last_runtime_failure:
-                return profile
-            return await self._store_upsert(profile.model_copy(update={"last_runtime_failure": {}}))
+            return await self._store_update(profile_id, {"last_runtime_failure": {}})
 
     def runtime_from_last_failure(self, profile: LlamaCppProfile) -> LlamaCppRuntime:
         """Build runtime status from a profile's durable failure metadata."""
@@ -520,35 +522,7 @@ class LlamaCppSupervisor:
     ) -> LlamaCppProfile:
         self._guard_snapshots(DEFAULT_PROFILE_ID)
         model_path = llamacpp_inventory_service.resolve_model_id(model_id)
-        existing = self.store.get(DEFAULT_PROFILE_ID)
-        host, port = self._resolve_default_host_port(server_args)
-        if existing is None:
-            profile = LlamaCppProfile(
-                profile_id=DEFAULT_PROFILE_ID,
-                name=DEFAULT_PROFILE_NAME,
-                enabled=True,
-                model_id=model_id,
-                model_path=str(model_path),
-                host=host,
-                port=port,
-                port_policy=LlamaCppPortPolicy.EXPLICIT,
-                server_args=dict(server_args),
-            )
-        else:
-            profile = existing.model_copy(
-                update={
-                    "enabled": True,
-                    "model_id": model_id,
-                    "model_path": str(model_path),
-                    "host": host,
-                    "port": port,
-                    "port_policy": LlamaCppPortPolicy.EXPLICIT,
-                    "server_args": dict(server_args),
-                }
-            )
-        self._validate_profile_launch_definition(profile)
-        self._validate_runtime_port_available(profile)
-        return await self._store_upsert(profile)
+        return await self._save_default_profile(model_id, model_path, server_args)
 
     async def ensure_default_profile_from_path(
         self,
@@ -577,35 +551,27 @@ class LlamaCppSupervisor:
             resolved_model_path = Path(model_path).expanduser().resolve()
         except (OSError, RuntimeError, ValueError) as exc:
             raise ServerError("Model path could not be resolved.") from exc
-        existing = self.store.get(DEFAULT_PROFILE_ID)
+        return await self._save_default_profile(None, resolved_model_path, server_args)
+
+    async def _save_default_profile(
+        self, model_id: str | None, model_path: Path, server_args: dict[str, object]
+    ) -> LlamaCppProfile:
+        """Update only the launch fields owned by the legacy default-profile bridge."""
         host, port = self._resolve_default_host_port(server_args)
-        if existing is None:
-            profile = LlamaCppProfile(
-                profile_id=DEFAULT_PROFILE_ID,
-                name=DEFAULT_PROFILE_NAME,
-                enabled=True,
-                model_id=None,
-                model_path=str(resolved_model_path),
-                host=host,
-                port=port,
-                port_policy=LlamaCppPortPolicy.EXPLICIT,
-                server_args=dict(server_args),
-            )
-        else:
-            profile = existing.model_copy(
-                update={
-                    "enabled": True,
-                    "model_id": None,
-                    "model_path": str(resolved_model_path),
-                    "host": host,
-                    "port": port,
-                    "port_policy": LlamaCppPortPolicy.EXPLICIT,
-                    "server_args": dict(server_args),
-                }
-            )
-        self._validate_profile_launch_definition(profile)
-        self._validate_runtime_port_available(profile)
-        return await self._store_upsert(profile)
+        return await self._store_update(
+            DEFAULT_PROFILE_ID,
+            {
+                "enabled": True,
+                "model_id": model_id,
+                "model_path": str(model_path),
+                "host": host,
+                "port": port,
+                "port_policy": LlamaCppPortPolicy.EXPLICIT,
+                "server_args": dict(server_args),
+            },
+            validate_launch=True,
+            default=LlamaCppProfile(profile_id=DEFAULT_PROFILE_ID, name=DEFAULT_PROFILE_NAME),
+        )
 
     async def start_default_by_model(self, model_id: str, server_args: dict[str, object]) -> LlamaCppRuntime:
         async with self._lock_for(DEFAULT_PROFILE_ID):
@@ -663,13 +629,37 @@ class LlamaCppSupervisor:
             self._runners[profile_id] = runner
         return runner
 
-    async def _store_upsert(self, profile: LlamaCppProfile) -> LlamaCppProfile:
+    async def _store_update(
+        self,
+        profile_id: str,
+        changes: dict[str, Any] | Callable[[LlamaCppProfile], dict[str, Any]],
+        *,
+        validate_launch: bool = False,
+        default: LlamaCppProfile | None = None,
+    ) -> LlamaCppProfile:
+        """Reapply edits to the latest definition if another supervisor won the write.
+
+        Runner checks stay on their owning event loop. The store compares the
+        validated snapshot under its file lock before publishing the result.
+        """
         async with self._store_lock:
-            return await asyncio.to_thread(self.store.upsert, profile)
+            for _ in range(3):
+                existing = await disk_call(self.store.get, profile_id)
+                current = existing or default
+                if current is None:
+                    raise LlamaCppProfileNotFoundError(f"Llama.cpp profile '{profile_id}' was not found.")
+                updates = changes(current) if callable(changes) else changes
+                profile = LlamaCppProfile.model_validate(current.model_dump(mode="python") | updates)
+                if validate_launch:
+                    self._validate_profile_launch_definition(profile)
+                    self._validate_runtime_port_available(profile)
+                if profile == existing or await disk_call(self.store.replace_if_unchanged, profile, existing):
+                    return profile
+        raise LlamaCppProfileConflictError(f"Llama.cpp profile '{profile_id}' changed concurrently. Retry the update.")
 
     async def _store_delete(self, profile_id: str) -> bool:
         async with self._store_lock:
-            return await asyncio.to_thread(self.store.delete, profile_id)
+            return await disk_call(self.store.delete, profile_id)
 
     def _resolve_default_host_port(self, server_args: dict[str, object]) -> tuple[str, int]:
         host = str(server_args.get("host") or self.config.default_host or "127.0.0.1")
