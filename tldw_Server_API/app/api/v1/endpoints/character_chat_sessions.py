@@ -10025,64 +10025,54 @@ async def export_lorebook_diagnostics(
 ):
     """Iterate assistant messages and collect lorebook_diagnostics from message metadata."""
     scope = _resolve_chat_scope(scope_type, workspace_id)
-    conversation = db.get_conversation_by_id(chat_id)
-    _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+    return await run_in_threadpool(_lorebook_diagnostics_page, db, chat_id, current_user.id, scope, page, size, order)
 
+
+def _lorebook_diagnostics_page(
+    db: CharactersRAGDB,
+    chat_id: str,
+    user_id: int | str,
+    scope: ConversationScopeParams,
+    page: int,
+    size: int,
+    order: Literal["asc", "desc"],
+) -> LorebookDiagnosticExportResponse:
+    """Read only participant names and the requested diagnostic projection."""
+    conversation = _verify_chat_ownership(db.get_conversation_by_id(chat_id), user_id, chat_id, scope)
     character_id = conversation.get("character_id")
-    settings_row = db.get_conversation_settings(chat_id)
+    settings = _extract_settings(db.get_conversation_settings(chat_id))
+    ids = _normalize_participant_character_ids(settings, character_id)
+    names = db.character_store.get_character_names_by_ids(ids)
+    participants = [
+        str(names[pid] or f"Character {pid}").strip() or f"Character {pid}" for pid in ids if pid in names
+    ] or ["Assistant"]
+    aliases = _normalize_sender_aliases(participants)
 
-    # Fetch all messages ordered by timestamp
-    messages = db.get_messages_for_conversation(chat_id, limit=10000, order_by_timestamp="ASC")
-    history_messages = [msg for msg in messages if not msg.get("deleted")]
-    turn_context = _resolve_chat_turn_context(
-        db=db,
-        conversation=conversation,
-        settings_row=settings_row,
-        history_messages=history_messages,
+    def is_assistant(sender: str) -> bool:
+        return _map_sender_to_role_with_participants(sender, participants[0], aliases) == "assistant"
+
+    total, rows = db.message_store.get_lorebook_diagnostics_page(
+        chat_id,
+        client_id=conversation["client_id"],
+        scope_type=scope.scope_type,
+        workspace_id=scope.workspace_id,
+        is_assistant=is_assistant,
+        limit=size,
+        offset=(page - 1) * size,
+        newest_first=order == "desc",
     )
-    participant_aliases = turn_context.get("participant_aliases") or set()
-    primary_character_name = str(turn_context.get("primary_character_name") or "")
-
-    # Filter assistant messages that have lorebook diagnostics
-    turns_with_diags: list[DiagnosticTurnEntry] = []
-    turn_counter = 0
-    for msg in messages:
-        role = _map_sender_to_role_with_participants(
-            msg.get("sender"),
-            primary_character_name,
-            participant_aliases,
+    page_items = []
+    for row in rows:
+        timestamp = row["timestamp"]
+        page_items.append(
+            DiagnosticTurnEntry(
+                message_id=row["message_id"],
+                timestamp=timestamp.isoformat() if isinstance(timestamp, datetime) else timestamp,
+                turn_number=row["turn_number"],
+                message_preview=row["message_preview"] or "",
+                diagnostics=row["diagnostics"],
+            )
         )
-        if role != "assistant":
-            continue
-        turn_counter += 1
-
-        meta = db.get_message_metadata(msg["id"])
-        if not meta:
-            continue
-        extra = meta.get("extra")
-        if not isinstance(extra, dict):
-            continue
-        diags = extra.get("lorebook_diagnostics")
-        if not diags or not isinstance(diags, list):
-            continue
-
-        content = msg.get("content") or ""
-        timestamp = msg.get("timestamp")
-        if isinstance(timestamp, datetime):
-            timestamp = timestamp.isoformat()
-        turns_with_diags.append(DiagnosticTurnEntry(
-            message_id=msg["id"],
-            timestamp=timestamp,
-            turn_number=turn_counter,
-            message_preview=content[:120],
-            diagnostics=diags,
-        ))
-
-    # Pagination (allow newest-first retrieval without changing default behavior).
-    ordered_turns = turns_with_diags if order == "asc" else list(reversed(turns_with_diags))
-    total = len(turns_with_diags)
-    start = (page - 1) * size
-    page_items = ordered_turns[start:start + size]
 
     return LorebookDiagnosticExportResponse(
         chat_id=chat_id,
