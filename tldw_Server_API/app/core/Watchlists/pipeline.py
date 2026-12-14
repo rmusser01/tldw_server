@@ -824,7 +824,8 @@ async def run_watchlist_job(
         completed: dict[int, dict[str, Any]] = {}
 
         async def _article(url: str) -> dict[str, Any] | None:
-            return await controls.fetch(url, lambda: _maybe_await(fetch_site_article(url)))
+            article: dict[str, Any] | None = await controls.fetch(url, lambda: _maybe_await(fetch_site_article(url)))
+            return article
 
         async def _process_source(src: SourceRow) -> None:
             nonlocal _debug_count, history_pages_total, history_any_stop, history_used
@@ -1691,8 +1692,8 @@ async def run_watchlist_job(
                 if deferred.seconds:
                     now = datetime.now(timezone.utc)
                     remaining = (datetime.max.replace(tzinfo=timezone.utc) - now).days * 86400
-                    until = now + timedelta(seconds=min(deferred.seconds, remaining))
-                    db.update_source_scrape_meta(int(src.id), status=source_status, defer_until=until.isoformat())
+                    deadline = now + timedelta(seconds=min(deferred.seconds, remaining))
+                    db.update_source_scrape_meta(int(src.id), status=source_status, defer_until=deadline.isoformat())
             except (*_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS, NetworkError) as e:
                 logger.debug(
                     "Source processing failed (id={}) error_type={}",
