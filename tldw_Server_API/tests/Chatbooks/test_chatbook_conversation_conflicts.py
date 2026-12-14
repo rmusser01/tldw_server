@@ -348,6 +348,45 @@ def test_another_owners_identical_chat_is_not_a_reimport(open_db, service, tmp_p
     assert _local_titles(service) == [SHARED_TITLE]
 
 
+@pytest.mark.parametrize("kind", ["note", "conversation"])
+def test_exact_import_title_candidates_read_only_live_ids(service, monkeypatch, kind):
+    db = service.db
+    title = 'Notes: "item" (1) + 100%_done'
+    if kind == "note":
+        lookup = service._get_note_by_title
+        item_id = db.add_note(title, "Large body" * 1000)
+    else:
+        lookup = service._get_conversation_by_name
+        item_id = _add_local_chat(db, title)
+
+    statements = []
+    execute = db.execute_query
+
+    def record(sql, *args, **kwargs):
+        statements.append(" ".join(sql.lower().split()))
+        return execute(sql, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "execute_query", record)
+        for candidate in ("Other", title + " (1)", title + " (2)"):
+            assert lookup(candidate) is None
+        found = lookup(title)
+        assert found and found["id"] == item_id
+        assert "content" not in found
+
+    reads = [sql for sql in statements if f"from {kind}s " in sql]
+    assert len(reads) == 4
+    for sql in reads:
+        assert "title =" in sql and "limit" in sql
+        assert "content" not in sql and "*" not in sql and "match" not in sql
+    assert not any("fts" in sql for sql in statements)
+    if kind == "note":
+        assert db.delete_note(item_id)
+    else:
+        assert db.soft_delete_conversation(item_id, expected_version=1)
+    assert lookup(title) is None
+
+
 def test_an_import_without_a_title_match_reads_no_messages(service, tmp_path, monkeypatch):
     _add_local_chat(service.db, "Something else", *TURNS)
     fetched = _count_message_fetches(service, monkeypatch)
