@@ -367,7 +367,7 @@ def _truncate_segments_payload(payload: dict[str, Any], *, max_bytes: int) -> di
     if overhead + sum(sizes) + max(0, len(sizes) - 1) <= max_bytes:
         return payload
 
-    candidate = {"segments": [], "summary": payload.get("summary"), "truncated": True}
+    candidate: dict[str, Any] = {"segments": [], "summary": payload.get("summary"), "truncated": True}
     remaining = max_bytes - _size_bytes(candidate)
     kept: set[int] = set()
 
