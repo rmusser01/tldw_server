@@ -875,3 +875,16 @@ def test_default_service_wires_first_slice_adapter_registry():
         "figshare",
         "osf",
     }.issubset(service.adapter_names)
+
+
+def test_filter_snapshot_only_expands_dataclass_instances():
+    """A class used as custom filter metadata follows the normal string fallback."""
+    from dataclasses import dataclass
+
+    from tldw_Server_API.app.core.Research.discovery.payloads import to_jsonable
+
+    @dataclass
+    class Rule:
+        year: int
+
+    assert to_jsonable([Rule(2025), Rule]) == [{"year": 2025}, str(Rule)]

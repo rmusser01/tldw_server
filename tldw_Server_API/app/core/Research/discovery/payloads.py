@@ -18,7 +18,7 @@ class FilterBoundsError(ValueError):
 
 def to_jsonable(value: Any) -> Any:
     """Convert dataclasses and JSON-like values into snapshot-safe values."""
-    if is_dataclass(value):
+    if is_dataclass(value) and not isinstance(value, type):
         return to_jsonable(asdict(value))
     if isinstance(value, Mapping):
         return {str(key): to_jsonable(item) for key, item in value.items()}
