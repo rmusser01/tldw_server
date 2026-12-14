@@ -1403,25 +1403,16 @@ async def test_voice_intent_adapter_sanitizes_parser_errors(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_notes_adapter_create_production_mode(monkeypatch):
-    """Test notes adapter create in production mode with mocked service."""
+    """The runtime owns the borrowed database after the action finishes."""
+    from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+
     monkeypatch.delenv("TEST_MODE", raising=False)
-
-    # Mock the NotesInteropService
     mock_note = {"id": "real-note-123", "title": "Created Note", "content": "Content", "version": 1}
-
-    mock_service = MagicMock()
-    mock_service.add_note.return_value = "real-note-123"
-    mock_service.get_note_by_id.return_value = mock_note
-
-    # Mock the import
-    import tldw_Server_API.app.core.Notes.Notes_Library as notes_lib
-    monkeypatch.setattr(notes_lib, "NotesInteropService", lambda **kwargs: mock_service)
-
-    # Mock DatabasePaths
-    from pathlib import Path
-    import tldw_Server_API.app.core.DB_Management.db_path_utils as db_utils
-    monkeypatch.setattr(db_utils.DatabasePaths, "get_user_base_directory", lambda uid: Path("/tmp/test_db"))  # nosec B108
-
+    db = MagicMock(client_id="1")
+    db.add_note.return_value = mock_note["id"]
+    db.get_note_by_id.return_value = mock_note
+    provider = AsyncMock(return_value=db)
+    monkeypatch.setattr(chacha_db_provider, "get_chacha_db_for_user_id", provider)
     from tldw_Server_API.app.core.Workflows.adapters.knowledge import run_notes_adapter
 
     config = {
@@ -1435,8 +1426,9 @@ async def test_notes_adapter_create_production_mode(monkeypatch):
 
     assert result.get("success") is True
     assert result.get("note") == mock_note
-    mock_service.add_note.assert_called_once()
-    mock_service.close_all_user_connections.assert_called_once()
+    provider.assert_awaited_once_with(1)
+    db.add_note.assert_called_once()
+    db.close_all_connections.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1554,18 +1546,10 @@ async def test_notes_adapter_handles_exception(monkeypatch):
     """Test notes adapter hides backend exception details."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
-    # Mock to raise exception
-    def mock_raise(*args, **kwargs):
-        raise RuntimeError("Database connection failed at /private/notes.db")
+    from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
 
-    import tldw_Server_API.app.core.Notes.Notes_Library as notes_lib
-    monkeypatch.setattr(notes_lib, "NotesInteropService", mock_raise)
-
-    # Mock DatabasePaths
-    from pathlib import Path
-    import tldw_Server_API.app.core.DB_Management.db_path_utils as db_utils
-    monkeypatch.setattr(db_utils.DatabasePaths, "get_user_base_directory", lambda uid: Path("/tmp/test"))  # nosec B108
-
+    provider = AsyncMock(side_effect=RuntimeError("Database connection failed at /private/notes.db"))
+    monkeypatch.setattr(chacha_db_provider, "get_chacha_db_for_user_id", provider)
     from tldw_Server_API.app.core.Workflows.adapters.knowledge import run_notes_adapter
 
     config = {"action": "create", "title": "Test", "content": "Content"}
@@ -1678,19 +1662,15 @@ def test_knowledge_adapters_have_config_models():
 
 
 @pytest.mark.asyncio
-async def test_notes_adapter_user_id_from_inputs(monkeypatch):
-    """Test notes adapter resolves user_id from inputs."""
-    monkeypatch.setenv("TEST_MODE", "1")
-
+async def test_notes_adapter_does_not_treat_user_id_input_as_owner(monkeypatch):
+    """Simulation follows the same owner rule as production."""
+    from tldw_Server_API.app.core.AuthNZ import settings
     from tldw_Server_API.app.core.Workflows.adapters.knowledge import run_notes_adapter
 
-    config = {"action": "list"}
-    context = {"inputs": {"user_id": "42"}}
-
-    result = await run_notes_adapter(config, context)
-
-    # Should succeed without error about missing user_id
-    assert "error" not in result or result["error"] != "missing_user_id"
+    monkeypatch.setenv("TEST_MODE", "1")
+    monkeypatch.setattr(settings, "is_single_user_mode", lambda: False)
+    result = await run_notes_adapter({"action": "list"}, {"inputs": {"user_id": "42"}})
+    assert result == {"error": "missing_user_id"}  # nosec B101
 
 
 @pytest.mark.asyncio
