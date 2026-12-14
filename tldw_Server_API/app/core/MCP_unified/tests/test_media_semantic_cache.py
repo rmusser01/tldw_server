@@ -113,6 +113,11 @@ async def test_hybrid_precomputed_page_and_fts_fallback_keep_defaults(module, se
     assert provider.config.max_results == 20  # nosec B101
 
 
+async def test_user_db_without_its_context_cannot_reuse_a_provider(module):
+    db = module._open_media_db(scope())
+    assert module._get_semantic_retriever(db, None) is None
+
+
 async def test_db_eviction_retires_matching_provider_and_reopens(module, clock, monkeypatch):
     def create(**kwargs):
         return SimpleNamespace(media_db=kwargs["media_db"], close=Mock())

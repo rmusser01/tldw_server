@@ -17,13 +17,14 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from cachetools import TTLCache
+from cachetools import TTLCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
 from fastapi import HTTPException
 from loguru import logger
 
@@ -135,7 +136,7 @@ class MediaModule(BaseModule):
                 )
 
             # TTLCache expires entries in insertion order and bounds live results by LRU.
-            self._media_cache = TTLCache(
+            self._media_cache: MutableMapping[tuple[str | None, str], dict[str, Any]] = TTLCache(
                 maxsize=max(1, int(self.config.settings.get("cache_max_size", 256))),
                 ttl=float(self.config.settings.get("cache_ttl", 300)),
                 timer=time.monotonic,
@@ -1148,8 +1149,9 @@ class MediaModule(BaseModule):
         index_namespace = kwargs.get("index_namespace")
         query_vector = kwargs.get("query_vector")
 
+        db_path: str | None = getattr(dbi, "db_path_str", None)
         cache_payload = {
-            "db_path": getattr(dbi, "db_path_str", None),
+            "db_path": db_path,
             "query": query,
             "search_type": search_type,
             "limit": limit,
@@ -1172,7 +1174,7 @@ class MediaModule(BaseModule):
             cache_payload["query_vector"] = query_vector
 
         digest = self._make_cache_key("search_media", cache_payload)
-        cache_key = (cache_payload["db_path"], digest)
+        cache_key = (db_path, digest)
         with self._media_cache_lock:
             generation = self._media_cache_generation
             cached = self._media_cache.get(cache_key)
@@ -1379,7 +1381,10 @@ class MediaModule(BaseModule):
             # A worker may have evicted this handle since _open_media_db.
             if dbi is not self.db:
                 # Use the DB cache key even if the adapter normalized its path.
-                retriever_key = (str(context.db_paths["media"]), user_key)
+                db_paths = getattr(context, "db_paths", None)
+                if not isinstance(db_paths, dict) or not db_paths.get("media"):
+                    return None
+                retriever_key = (str(db_paths["media"]), user_key)
                 current = self._user_db_cache.get(retriever_key)
                 if current is None or current[0] is not dbi:
                     return None
