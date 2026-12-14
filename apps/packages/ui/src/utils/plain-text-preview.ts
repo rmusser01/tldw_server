@@ -149,18 +149,27 @@ export const toPlainPreview = (markdown: string, options: PlainPreviewOptions = 
     const source = lines[index]
     const line = source.trim()
     const fence = FENCE_LINE.exec(source.replace(/^ {1,3}/, ''))?.[0]
+    let literal: string | undefined
     if (openFence) {
       if (fence === line && fence.startsWith(openFence)) {
         openFence = undefined
         continue
       }
-      const text = line.slice(0, scanLimit).trimEnd()
-      if (!text || (skip && comparable(text) === skip)) continue
-      return clip(text, maxLength, line.length > scanLimit)
+      literal = line
+    } else if (fence) {
+      // Backtick info strings cannot contain backticks. A tilde fence can.
+      if (fence[0] !== '`' || !line.includes('`', fence.length)) {
+        openFence = fence
+        continue
+      }
+      // A standalone code span ends on this line and cannot affect the next.
+      if (!line.endsWith(fence)) continue
+      literal = line.slice(fence.length, -fence.length).trim()
     }
-    if (fence) {
-      openFence = fence
-      continue
+    if (literal !== undefined) {
+      const text = literal.slice(0, scanLimit).trimEnd()
+      if (!text || (skip && comparable(text) === skip)) continue
+      return clip(text, maxLength, literal.length > scanLimit)
     }
     if (!line || isMarkupOnlyLine(line)) continue
     const text = markdownLineToPlainText(line.slice(0, scanLimit), options.preserveSearchText)

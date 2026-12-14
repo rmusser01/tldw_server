@@ -54,6 +54,17 @@ describe("toPlainPreview", () => {
     expect(toPlainPreview(lines.join("\n"))).toBe(expected)
   })
 
+  it("keeps a single-line code span literal without opening a fenced block", () => {
+    const markdown = ["```**title**```", "# Details"].join("\n")
+    expect(toPlainPreview(markdown)).toBe("**title**")
+    expect(toPlainPreview(markdown, { skipLine: "title" })).toBe("Details")
+  })
+
+  it("does not treat backticks in an info string as a backtick fence", () => {
+    expect(toPlainPreview("```example `span`\n**Next**")).toBe("Next")
+    expect(toPlainPreview("~~~example `span`\n**Next**\n~~~")).toBe("**Next**")
+  })
+
   it("clips literal code to the requested preview length", () => {
     expect(toPlainPreview("```c\n#include <stdio.h>\n```", { maxLength: 10 })).toBe(
       "#include <…"
