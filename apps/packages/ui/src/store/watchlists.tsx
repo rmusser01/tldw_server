@@ -1,7 +1,11 @@
 import { createWithEqualityFn } from "zustand/traditional"
-import type { WatchlistTab } from "@/types/watchlists"
+import type { ScrapedItem, WatchlistTab } from "@/types/watchlists"
+
+type AlertSeed = { title: string; sourceId: number }
 
 interface WatchlistsViewState {
+  reportSelection: { generation: number; page: number; queueRun: number | null; items: ScrapedItem[] } | null
+  alertSeed: AlertSeed | null
   activeTab: WatchlistTab
   selectedWatchlistId: number | null
   selectedGroupId: number | null
@@ -43,6 +47,8 @@ export interface SetSelectedWatchlistOptions {
 }
 
 interface WatchlistsViewActions {
+  setAlertSeed: (seed: AlertSeed | null) => void
+  setReportSelection: (selection: WatchlistsViewState["reportSelection"]) => void
   setActiveTab: (tab: WatchlistTab) => void
   setSelectedWatchlistId: (id: number | null, options?: SetSelectedWatchlistOptions) => void
   setSelectedGroupId: (id: number | null) => void
@@ -88,6 +94,8 @@ const initialPages = { sourcesPage: 1, jobsPage: 1, runsPage: 1, outputsPage: 1 
 
 const watchlistScopedResetState = {
   ...initialPages,
+  reportSelection: null,
+  alertSeed: null,
   selectedGroupId: null,
   selectedTagName: null,
   sourcesSearch: "",
@@ -126,7 +134,9 @@ const initialState: WatchlistsViewState = {
 
 export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & WatchlistsViewActions>()((set) => ({
   ...initialState,
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setReportSelection: (reportSelection) => set({ reportSelection }),
+  setAlertSeed: (alertSeed) => set({ alertSeed }),
+  setActiveTab: (activeTab) => set(activeTab === "alerts" ? { activeTab } : { activeTab, alertSeed: null }),
   setSelectedWatchlistId: (selectedWatchlistId, options) =>
     set((state) => {
       if (state.selectedWatchlistId === selectedWatchlistId) {
@@ -142,6 +152,8 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
       }
       return {
         ...initialPages,
+        alertSeed: null,
+        reportSelection: null,
         selectedWatchlistId,
         runsJobFilter:
           options?.preserveFilters || state.selectedWatchlistId == null
