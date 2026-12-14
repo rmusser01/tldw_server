@@ -63,6 +63,8 @@ _PLAINTEXT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
 
+_SUMMARY_FAILURES: tuple[type[BaseException], ...] = (SummaryProviderError, *_PLAINTEXT_NONCRITICAL_EXCEPTIONS)
+
 
 def _ensure_secure_xml_support() -> None:
     """Ensure defusedxml is available for safe XML handling."""
@@ -536,7 +538,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
                             current_chunk_metadata['analysis'] = None
                             result["warnings"].append(f"Analysis failed for chunk {i+1}: provider returned no analysis.")
                             logging.debug(f"Analysis yielded empty result for chunk {i+1}/{len(processed_chunks)} of {doc_path}.")
-                    except (SummaryProviderError, *_PLAINTEXT_NONCRITICAL_EXCEPTIONS) as exc:
+                    except _SUMMARY_FAILURES as exc:
                         current_chunk_metadata['analysis'] = None
                         result["warnings"].append(f"Analysis failed for chunk {i+1}: {summary_failure_code(exc)}")
 
@@ -568,7 +570,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
                          else:
                              log_counter("document_recursive_analysis_success", labels={"file_path": str(doc_path)})
 
-                    except (SummaryProviderError, *_PLAINTEXT_NONCRITICAL_EXCEPTIONS) as exc:
+                    except _SUMMARY_FAILURES as exc:
                          rec_summ_err = summary_failure_code(exc)
                          final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive analysis failed: {str(rec_summ_err)}")
