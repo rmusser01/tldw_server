@@ -1286,7 +1286,8 @@ def _replace_builtin_template(db: MediaDbLike, existing: dict[str, Any], package
                 existing["version"],
             ),
         )
-        return cursor.rowcount == 1
+        changed: int = cursor.rowcount
+        return changed == 1
 
 
 def lookup_section_for_offset(
