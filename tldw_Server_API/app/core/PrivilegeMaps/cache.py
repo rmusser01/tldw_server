@@ -74,11 +74,8 @@ class DistributedPrivilegeCache:
         self._metrics_labels: dict[str, str] = {}
         self._init_metrics()
 
-        if self._redis is not None:
-            self._bootstrap_generation()
-            self._start_pubsub_listener()
-        else:
-            self._set_generation_gauge()
+        self._bootstrap_generation()
+        self._start_pubsub_listener()
         self._update_entry_gauge()
 
     def get(self, key: str) -> Any | None:
@@ -203,6 +200,9 @@ class DistributedPrivilegeCache:
             return None
 
     def _bootstrap_generation(self) -> None:
+        if self._redis is None:
+            self._set_generation_gauge()
+            return
         try:
             raw = self._redis.get(self._generation_key())
             if raw is None:
@@ -223,6 +223,8 @@ class DistributedPrivilegeCache:
 
     def _poll_generation(self, force: bool) -> None:
         """Refresh the generation unless an invalidation arrived during the read."""
+        if self._redis is None:
+            return
         now = time.time()
         if not force and (now - self._last_generation_sync) < self._generation_poll_interval:
             return
