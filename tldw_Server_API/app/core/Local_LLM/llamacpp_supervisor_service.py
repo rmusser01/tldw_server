@@ -278,21 +278,32 @@ class LlamaCppSupervisor:
             self._paused.discard(profile_id)
             return await self._start_profile_unlocked(profile_id)
 
-    def list_runtimes(self) -> list[LlamaCppRuntime]:
-        return [self.get_runtime(profile.profile_id) for profile in self.list_profiles()]
+    def list_runtimes(self, profiles: list[LlamaCppProfile] | None = None) -> list[LlamaCppRuntime]:
+        """Resolve statuses in store order from a single profile snapshot."""
+        if profiles is None:
+            profiles = self.list_profiles()
+        return [self.runtime_for_profile(profile) for profile in profiles]
+
+    def runtime_for_profile(self, profile: LlamaCppProfile) -> LlamaCppRuntime:
+        """Prefer current process state over the supplied durable profile."""
+        return self._resolve_runtime(profile.profile_id, profile)
 
     def get_runtime(self, profile_id: str) -> LlamaCppRuntime:
+        """Look up a single runtime, loading its profile only if needed."""
+        return self._resolve_runtime(profile_id)
+
+    def _resolve_runtime(self, profile_id: str, profile: LlamaCppProfile | None = None) -> LlamaCppRuntime:
+        """Consult the store only for inactive runtimes without a snapshot."""
         if profile_id in self._paused:
             return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.PAUSED, message="Paused")
         runner = self._runners.get(profile_id)
         if runner is not None:
             return runner.status()
-        profile = self.store.get(profile_id)
-        if profile is not None:
-            if profile.last_runtime_failure:
-                return self.runtime_from_last_failure(profile)
-            return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.DEFINED)
-        raise LlamaCppProfileNotFoundError(f"Llama.cpp profile '{profile_id}' was not found.")
+        if profile is None:
+            profile = self._require_profile(profile_id)
+        if profile.last_runtime_failure:
+            return self.runtime_from_last_failure(profile)
+        return LlamaCppRuntime(profile_id=profile_id, state=LlamaCppRuntimeState.DEFINED)
 
     def is_profile_paused(self, profile_id: str) -> bool:
         """Return True when a profile is paused in the current process."""
