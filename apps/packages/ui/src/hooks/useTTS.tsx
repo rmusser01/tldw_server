@@ -1,5 +1,5 @@
 import { browser } from "wxt/browser"
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   getElevenLabsModel,
   getElevenLabsVoiceId,
@@ -9,10 +9,7 @@ import {
 } from "@/services/tts"
 import { splitMessageContent } from "@/utils/tts"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
-import {
-  interruptBrowserSpeech,
-  registerInterruptibleBrowserSpeech
-} from "@/services/browser-speech"
+import { registerInterruptibleBrowserSpeech } from "@/services/browser-speech"
 import { useAntdNotification } from "./useAntdNotification"
 import { useTranslation } from "react-i18next"
 import { isChromiumTarget } from "@/config/platform"
@@ -36,13 +33,12 @@ export interface VoiceOptions {
   isRevisionCurrent?: () => boolean
 }
 
-let browserSpeechOwner: symbol | null = null
+// An explicit foreground request can retire the previous hook's utterance.
+// Idle hooks and stale cleanup must never clear the shared native queue.
+let browserSpeechOwner: (() => void) | null = null
 
 export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   const [isSpeaking, setIsSpeaking] = useState(false)
-  const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(
-    null
-  )
   // Refs (stable across renders) let cancel()/unmount always free the in-flight
   // segment: the current object URL, the current audio element, and a settler
   // that resolves the pending playAudio() promise so speak()'s loop unwinds.
@@ -52,7 +48,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   // Every async provider result and playback callback belongs to one speech call.
   // Cancelling or starting another call permanently retires that authority.
   const speechGenerationRef = useRef(0)
-  const browserSpeech = useRef<symbol | null>(null)
+  const browserSpeech = useRef<(() => void) | null>(null)
   const notification = useAntdNotification()
   const { t } = useTranslation("playground")
 
@@ -109,9 +105,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         const tag = Object.prototype.toString.call(value)
         if (
           tag === "[object ArrayBuffer]" &&
-          typeof (value as any).slice === "function"
+          typeof (value as ArrayBuffer).slice === "function"
         ) {
-          return (value as any).slice(0)
+          return (value as ArrayBuffer).slice(0)
         }
         if (
           Array.isArray(value) &&
@@ -120,7 +116,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
           return new Uint8Array(value).buffer
         }
         if (typeof value === "object") {
-          const record = value as Record<string, any>
+          const record = value as Record<string, unknown>
           if (
             typeof record.byteLength === "number" &&
             typeof record.slice === "function"
@@ -239,14 +235,14 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
             : synthesis?.speaking || synthesis?.pending
           if (busy || browserSpeechOwner || !isCurrent()) return
         } else {
-          interruptBrowserSpeech()
+          browserSpeechOwner?.()
         }
-        const owner = Symbol()
+        const owner = () => cancel()
         await new Promise<void>((resolve, reject) => {
           let done = false
           let cleanup = () => {}
           const release = preserveBrowserSpeech
-            ? registerInterruptibleBrowserSpeech(cancel)
+            ? registerInterruptibleBrowserSpeech(owner)
             : undefined
           const finish = (error?: Error) => {
             if (done) return
@@ -355,7 +351,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         if (!isCurrent()) return
 
         const resolvedBuffer = await resolveArrayBuffer(
-          (currentAudioData as any)?.buffer ?? currentAudioData
+          currentAudioData?.buffer ?? currentAudioData
         )
         if (!isCurrent()) return
         if (!resolvedBuffer) {
@@ -415,7 +411,6 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         }
 
         currentAudioRef.current = audio
-        setAudioElement(audio)
 
         let settleSegment: (() => void) | null = null
         const playAudio = () =>
@@ -523,11 +518,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       if (!isCurrent()) return
       currentAudioRef.current = null
       setIsSpeaking(false)
-      setAudioElement(null)
     } catch (error) {
       if (!isCurrent()) return
       cancel()
-      // eslint-disable-next-line no-console
       console.error("[tldw][tts] Playback failed", error, debugMeta)
       notification.error({
         message: t("tts.playErrorTitle", "Error"),
@@ -542,7 +535,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
     }
   }
 
-  const cancel = () => {
+  const cancel = useCallback(() => {
     const ownsBrowserSpeech =
       browserSpeech.current !== null && browserSpeech.current === browserSpeechOwner
     speechGenerationRef.current++
@@ -562,21 +555,18 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       currentUrlRef.current = null
     }
 
-    // Prefer the ref (stable) so unmount can stop the latest audio even when the
-    // captured `audioElement` state closure is stale.
-    const activeAudio = currentAudioRef.current || audioElement
+    const activeAudio = currentAudioRef.current
     if (activeAudio) {
       try {
         activeAudio.pause()
         activeAudio.currentTime = 0
       } catch {}
       currentAudioRef.current = null
-      setAudioElement(null)
       setIsSpeaking(false)
       return
     }
 
-    if (!preserveBrowserSpeech || ownsBrowserSpeech) {
+    if (ownsBrowserSpeech) {
       browserSpeechOwner = null
       if (isChromiumTarget && browser.runtime?.id && browser.tts) {
         browser.tts.stop()
@@ -585,13 +575,9 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
       }
     }
     setIsSpeaking(false)
-  }
-
-  useEffect(() => {
-    return () => {
-      cancel()
-    }
   }, [])
+
+  useEffect(() => cancel, [cancel])
 
   return {
     speak,

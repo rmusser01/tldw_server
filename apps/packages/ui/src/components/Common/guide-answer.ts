@@ -7,7 +7,7 @@ import {
   parseProviderQualifiedModelSelection,
   resolveApiProviderForModel
 } from "@/utils/resolve-api-provider"
-import { isElementAvailable, resolveTargetElement } from "./tutorial-target"
+import { resolveGuideTarget } from "./tutorial-target"
 
 type Question = {
   pathname: string
@@ -43,8 +43,8 @@ export async function askGuide({
   const targets = getTutorialsForRoute(pathname, { completedTutorialIds }).flatMap(
     (tutorial) =>
       tutorial.steps.flatMap((step, stepIndex) => {
-        const element = resolveTargetElement(step.target)
-        if (!element || !isElementAvailable(element)) return []
+        const element = resolveGuideTarget(step)
+        if (!element) return []
         return [{ tutorialId: tutorial.id, stepIndex, step, element }]
       })
   )
@@ -112,11 +112,7 @@ export async function askGuide({
   const message: string = reply.message.trim()
   if (reply.target === null) return { message }
   const selected = targets[labels.indexOf(reply.target)]
-  if (
-    !selected ||
-    !isElementAvailable(selected.element) ||
-    resolveTargetElement(selected.step.target) !== selected.element
-  ) {
+  if (!selected || resolveGuideTarget(selected.step) !== selected.element) {
     throw new Error("Guide target unavailable")
   }
   const point: GuidePoint = {

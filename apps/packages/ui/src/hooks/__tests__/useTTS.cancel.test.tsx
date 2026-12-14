@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { useTTS } from "@/hooks/useTTS"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
 import { getVoice } from "@/services/tts"
-import { speakBrowserUtterance } from "@/services/browser-speech"
+import { interruptBrowserSpeech, speakBrowserUtterance } from "@/services/browser-speech"
 
 const mocks = vi.hoisted(() => ({
   runtime: {} as { id?: string },
@@ -454,4 +454,102 @@ describe("useTTS cancel-during-playback", () => {
       expect(result.current.isSpeaking).toBe(false)
     }
   )
+
+  it("lets foreground speech replace the previous owner without stale cleanup stopping it", async () => {
+    mocks.runtime.id = "extension-id"
+    const context = {
+      provider: "browser" as const,
+      utterance: "Read aloud",
+      normalizeText: (s: string) => s,
+      playbackSpeed: 1,
+      supported: true
+    }
+    vi.mocked(resolveTtsProviderContext)
+      .mockResolvedValueOnce(context)
+      .mockResolvedValueOnce(context)
+    const first = renderHook(() => useTTS())
+    const next = renderHook(() => useTTS())
+    let firstSpeech!: Promise<void>
+    act(() => {
+      firstSpeech = first.result.current.speak({ utterance: "First" })
+    })
+    await waitFor(() => expect(mocks.browserSpeak).toHaveBeenCalledOnce())
+    mocks.browserStop.mockClear()
+    let nextSpeech!: Promise<void>
+    act(() => {
+      nextSpeech = next.result.current.speak({ utterance: "Next" })
+    })
+    await waitFor(() => expect(mocks.browserSpeak).toHaveBeenCalledTimes(2))
+    expect(mocks.browserStop).toHaveBeenCalledOnce()
+    first.unmount()
+    await firstSpeech
+    expect(mocks.browserStop).toHaveBeenCalledOnce()
+    next.unmount()
+    await nextSpeech
+    expect(mocks.browserStop).toHaveBeenCalledTimes(2)
+  })
+
+  it("stops the current browser owner after switching from audio playback", async () => {
+    mocks.runtime.id = "extension-id"
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:old")
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
+    const play = vi.spyOn(HangingAudio.prototype, "play")
+    vi.stubGlobal("Audio", HangingAudio)
+    const { result } = renderHook(() => useTTS({ preserveBrowserSpeech: true }))
+    let audio!: Promise<void>
+    act(() => {
+      audio = result.current.speak({ utterance: "Clip" })
+    })
+    await waitFor(() => expect(play).toHaveBeenCalledOnce())
+    vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+      provider: "browser",
+      utterance: "Browser",
+      normalizeText: (s: string) => s,
+      playbackSpeed: 1,
+      supported: true
+    })
+    let browser!: Promise<void>
+    act(() => {
+      browser = result.current.speak({ utterance: "Browser" })
+    })
+    await waitFor(() => expect(mocks.browserSpeak).toHaveBeenCalledOnce())
+    act(() => interruptBrowserSpeech())
+    expect(mocks.browserStop).toHaveBeenCalledOnce()
+    act(() => result.current.cancel())
+    await Promise.all([audio, browser])
+    expect(mocks.browserStop).toHaveBeenCalledOnce()
+  })
+
+  it("keeps guide speech playing when an idle message unmounts", async () => {
+    const queue: string[] = []
+    vi.stubGlobal("SpeechSynthesisUtterance", class {
+      constructor(readonly text: string) {}
+    })
+    vi.stubGlobal("speechSynthesis", {
+      speaking: false,
+      pending: false,
+      speak: (utterance: SpeechSynthesisUtterance) => queue.push(utterance.text),
+      getVoices: () => [],
+      cancel: () => queue.splice(0)
+    })
+    vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+      provider: "browser",
+      utterance: "Guide",
+      normalizeText: (s: string) => s,
+      playbackSpeed: 1,
+      supported: true
+    })
+    const idle = renderHook(() => useTTS())
+    const guide = renderHook(() => useTTS({ preserveBrowserSpeech: true }))
+    let speaking!: Promise<void>
+    act(() => {
+      speaking = guide.result.current.speak({ utterance: "Guide" })
+    })
+    await waitFor(() => expect(queue).toEqual(["Guide"]))
+    idle.unmount()
+    expect(queue).toEqual(["Guide"])
+    guide.unmount()
+    await speaking
+    expect(queue).toEqual([])
+  })
 })
