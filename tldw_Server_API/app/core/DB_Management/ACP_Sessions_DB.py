@@ -1829,12 +1829,13 @@ class ACPSessionsDB:
 
     def _occupied_slots(self, user_id: int) -> int:
         """Count both active sessions and pending slots in one snapshot."""
-        return self._get_conn().execute(
+        count = self._get_conn().execute(
             "SELECT (SELECT COUNT(*) FROM sessions WHERE user_id = ? AND status = 'active') "
             "+ COALESCE((SELECT SUM(slots) FROM session_reservations "
             "WHERE user_id = ? AND expires_at > unixepoch()), 0)",
             (user_id, user_id),
         ).fetchone()[0]
+        return int(count)
 
     def check_session_quota(self, user_id: int, slots: int = 1) -> dict[str, Any] | None:
         """Return the established quota error if the request does not fit."""

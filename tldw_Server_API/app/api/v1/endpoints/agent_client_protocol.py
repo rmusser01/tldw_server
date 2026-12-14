@@ -3090,7 +3090,7 @@ async def _create_admitted_session(
             pass
 
         # Convert the reservation to a session before emitting any event.
-        persisted_record = await store.register_session(
+        persisted_record: SessionRecord | None = await store.register_session(
             reservation_id=token,
             session_id=session_id,
             user_id=int(user.id),
