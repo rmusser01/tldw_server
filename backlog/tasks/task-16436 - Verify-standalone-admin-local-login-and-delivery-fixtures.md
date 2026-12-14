@@ -27,12 +27,13 @@ Local Python fixtures: 22 passed across test_mfa_login_sqlite and test_complianc
 Hosted billing TASK-16426, deployed factor policy TASK-16427, relay and callback delivery TASK-16428, provider sandbox TASK-16429, deployment load and memory TASK-16435. See TASK-16073.87 and TASK-16073.88 for local browser and scale evidence. ADR required: no. Exercises existing contracts without changing architecture or CI policy (ADR-106).
 Renumbered from TASK-16431 for PR #5073 to avoid a collision with the merge queue.
 Review on dev 394d76138b for PR #5073 verified 14 login and MFA UI tests and 12 database, role, export and audit tests. ESLint passed and Ruff and Bandit showed no new findings. Deployed checks remain separate.
+TASK-16073.89 follow-up on PR #5073 supersedes the earlier receiver setup caveat. The controlled receiver module now registers the existing recovery matrix fixture. Default pytest passed all six cases, and the four retry/terminal combinations also passed in isolation. PR #4684 remains untouched.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Verified local enrollment, SMTP submission, callbacks and provider fixtures. Fixed the browser login handoff under TASK-16434. The controlled receiver matrix needs explicit fixture ordering pending TASK-16073.89. Five deployment checks remain open.
+Verified local enrollment, SMTP submission, callbacks and provider fixtures. TASK-16434 fixed MFA login. TASK-16073.89 made the controlled receiver checks pass under default pytest settings. Five deployment checks remain open in TASK-16426 through TASK-16429 and TASK-16435.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
