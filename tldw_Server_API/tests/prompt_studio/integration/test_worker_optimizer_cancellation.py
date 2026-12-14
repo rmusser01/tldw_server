@@ -30,12 +30,17 @@ def _seed_run(db: Any, strategy: str) -> tuple[int, int]:
     return row["id"], prompt_id
 
 
-@pytest.mark.parametrize("transition", ["running", "completed", "failed"])
+@pytest.mark.parametrize("transition", ["running", "completed", "completed_legacy", "failed"])
 async def test_cancel_wins_just_before_worker_transition(
     prompt_studio_dual_backend_db, monkeypatch: pytest.MonkeyPatch, transition: str
 ) -> None:
     _, db = prompt_studio_dual_backend_db
     run_id, _ = _seed_run(db, "bootstrap")
+    if transition == "completed_legacy":
+        # Some adapters return the transition tuple through the original entry point.
+        monkeypatch.setattr(db, "complete_optimization", db.complete_optimization_with_transition)
+        monkeypatch.setattr(db, "complete_optimization_with_transition", None)
+        transition = "completed"
     set_status = db.set_optimization_status
     calls = []
 
