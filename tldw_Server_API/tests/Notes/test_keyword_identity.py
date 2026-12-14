@@ -17,7 +17,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
+from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
+    KeywordCollectionCreate,
+    KeywordCollectionUpdate,
+    NoteCreate,
+    NoteUpdate,
+)
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
@@ -255,7 +262,6 @@ def test_request_keyword_lists_dedupe_by_identity_and_keep_first_casing() -> Non
     )
     from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import ConversationUpdateRequest
     from tldw_Server_API.app.api.v1.schemas.chat_knowledge_schemas import KnowledgeSaveRequest
-    from tldw_Server_API.app.api.v1.schemas.notes_schemas import NoteCreate, NoteUpdate
 
     raw = ["Foo", "foo", "Straße", "STRASSE", "Éclair", "éclair"]
     expected = ["Foo", "Straße", "Éclair"]
@@ -266,3 +272,40 @@ def test_request_keyword_lists_dedupe_by_identity_and_keep_first_casing() -> Non
     assert NoteUpdate.model_validate({"keywords": raw}).normalized_keywords == expected
     assert _normalize_import_keywords(raw) == expected
     assert _normalize_keyword_tokens(raw) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("request_model", "required"),
+    [
+        (NoteCreate, {"content": "Body"}),
+        (NoteUpdate, {}),
+        (KeywordCollectionCreate, {"name": "Research"}),
+        (KeywordCollectionUpdate, {}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("payload", "normalized"),
+    [
+        pytest.param({}, None, id="omitted"),
+        pytest.param({"keywords": None}, None, id="null"),
+        pytest.param({"keywords": " Beta, ,Alpha,beta "}, ["Beta", "Alpha"], id="comma-delimited"),
+        pytest.param({"keywords": [" Foo ", "foo", "Straße", "STRASSE"]}, ["Foo", "Straße"], id="list"),
+        pytest.param({"keywords": []}, None, id="empty-list"),
+        pytest.param({"keywords": " , "}, None, id="blank"),
+        pytest.param({"keywords": [" " + "x" * 100]}, ["x" * 100], id="limit-after-trim"),
+        pytest.param({"keywords": "ok," + "x" * 101}, ValidationError, id="overlong-string"),
+        pytest.param({"keywords": ["ok", "x" * 101]}, ValidationError, id="overlong-list"),
+    ],
+)
+def test_keyword_request_preserves_input_and_normalizes_membership(
+    request_model, required, payload, normalized
+) -> None:
+    if normalized is ValidationError:
+        with pytest.raises(ValidationError, match="Keyword entries must be 100 characters or fewer"):
+            request_model.model_validate(required | payload)
+        return
+
+    parsed = request_model.model_validate(required | payload)
+    assert parsed.model_dump(exclude_unset=True) == required | payload
+    assert parsed.normalized_keywords == normalized

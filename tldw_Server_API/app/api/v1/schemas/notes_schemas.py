@@ -48,9 +48,20 @@ def _split_keywords(value: Any) -> list[str] | None:
     raise ValueError("Keywords must be a list of strings or a comma-separated string.")
 
 
-def _dedupe_keywords(parts: list[str] | None) -> list[str] | None:
-    """Drop empties and keyword-identity duplicates, keeping the first-seen casing."""
-    return (dedupe_keywords(parts) or None) if parts is not None else None
+class _KeywordInput(BaseModel):
+    """Validate the original input while each request declares its own field and description."""
+
+    @field_validator("keywords", mode="before", check_fields=False)
+    @classmethod
+    def validate_keywords(cls, value: Any) -> Any:
+        if any(len(part) > 100 for part in _split_keywords(value) or []):
+            raise ValueError("Keyword entries must be 100 characters or fewer.")
+        return value
+
+    @property
+    def normalized_keywords(self) -> list[str] | None:
+        """Keep first-seen spelling and order. Field presence distinguishes omission from clearing."""
+        return dedupe_keywords(_split_keywords(getattr(self, "keywords", None)) or []) or None
 
 
 def _normalize_folder_paths(value: Any) -> list[str] | None:
@@ -143,7 +154,7 @@ class ResearchWorkspaceNoteWrite(BaseModel):
         return self
 
 
-class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
+class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite, _KeywordInput):
     # Override to allow optional title when auto_title is used
     title: str | None = Field(
         None,
@@ -171,28 +182,10 @@ class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
     title_max_len: int = Field(250, ge=1, le=500, description="Max title length when auto-generating.")
     language: str | None = Field(None, description="Optional language hint for title generation.")
 
-    # Normalize keywords input to a clean list of strings (if provided)
-    @field_validator("keywords", mode="before")
-    @classmethod
-    def validate_keywords(cls, value: Any):
-        parts = _split_keywords(value)
-        if parts is None:
-            return value
-        for part in parts:
-            if not part:
-                continue
-            if len(part) > 100:
-                raise ValueError("Keyword entries must be 100 characters or fewer.")
-        return value
-
     @field_validator("folder_paths", mode="before")
     @classmethod
     def validate_folder_paths(cls, value: Any):
         return _normalize_folder_paths(value)
-
-    @property
-    def normalized_keywords(self) -> list[str] | None:
-        return _dedupe_keywords(_split_keywords(getattr(self, 'keywords', None)))
 
     @property
     def normalized_folder_paths(self) -> list[str] | None:
@@ -210,7 +203,7 @@ class NoteCreate(NoteBase, NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
         return result
 
 
-class NoteUpdate(NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
+class NoteUpdate(NoteProvenanceWrite, ResearchWorkspaceNoteWrite, _KeywordInput):
     title: str | None = Field(None, min_length=1, max_length=255, description="New title for the note")
     content: str | None = Field(None, min_length=1, max_length=5000000, description="New content for the note (max 5MB)")
     conversation_id: str | None = Field(None, description="Optional conversation ID backlink")
@@ -223,30 +216,11 @@ class NoteUpdate(NoteProvenanceWrite, ResearchWorkspaceNoteWrite):
         default=None,
         description="Optional ordered relative folder paths to attach to the note.",
     )
-    # Ensure at least one field is provided for update, or handle in endpoint if empty update is no-op
-    # Pydantic v2: model_validator
-
-    @field_validator("keywords", mode="before")
-    @classmethod
-    def validate_keywords(cls, value: Any):
-        parts = _split_keywords(value)
-        if parts is None:
-            return value
-        for part in parts:
-            if not part:
-                continue
-            if len(part) > 100:
-                raise ValueError("Keyword entries must be 100 characters or fewer.")
-        return value
 
     @field_validator("folder_paths", mode="before")
     @classmethod
     def validate_folder_paths(cls, value: Any):
         return _normalize_folder_paths(value)
-
-    @property
-    def normalized_keywords(self) -> list[str] | None:
-        return _dedupe_keywords(_split_keywords(getattr(self, 'keywords', None)))
 
     @property
     def normalized_folder_paths(self) -> list[str] | None:
@@ -408,31 +382,14 @@ class KeywordCollectionBase(BaseModel):
     )
 
 
-class KeywordCollectionCreate(KeywordCollectionBase):
+class KeywordCollectionCreate(KeywordCollectionBase, _KeywordInput):
     keywords: str | list[str] | None = Field(
         default=None,
         description="Optional keywords for initial collection membership."
     )
 
-    @field_validator("keywords", mode="before")
-    @classmethod
-    def validate_keywords(cls, value: Any):
-        parts = _split_keywords(value)
-        if parts is None:
-            return value
-        for part in parts:
-            if not part:
-                continue
-            if len(part) > 100:
-                raise ValueError("Keyword entries must be 100 characters or fewer.")
-        return value
 
-    @property
-    def normalized_keywords(self) -> list[str] | None:
-        return _dedupe_keywords(_split_keywords(getattr(self, 'keywords', None)))
-
-
-class KeywordCollectionUpdate(BaseModel):
+class KeywordCollectionUpdate(_KeywordInput):
     name: str | None = Field(None, min_length=1, max_length=255, description="Updated collection name")
     parent_id: int | None = Field(
         default=None,
@@ -443,23 +400,6 @@ class KeywordCollectionUpdate(BaseModel):
         default=None,
         description="Optional full keyword list to sync for this collection."
     )
-
-    @field_validator("keywords", mode="before")
-    @classmethod
-    def validate_keywords(cls, value: Any):
-        parts = _split_keywords(value)
-        if parts is None:
-            return value
-        for part in parts:
-            if not part:
-                continue
-            if len(part) > 100:
-                raise ValueError("Keyword entries must be 100 characters or fewer.")
-        return value
-
-    @property
-    def normalized_keywords(self) -> list[str] | None:
-        return _dedupe_keywords(_split_keywords(getattr(self, 'keywords', None)))
 
 
 class KeywordCollectionResponse(BaseModel):
