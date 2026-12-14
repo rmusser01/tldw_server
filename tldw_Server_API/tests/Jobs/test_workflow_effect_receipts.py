@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.Jobs.operations.workflow_contracts import (
     encode_workflow_receipt,
     workflow_effect_fingerprint,
 )
+from tldw_Server_API.tests.Jobs.parity.scenarios import _as_utc_datetime
 
 
 def test_earlier_effect_survives_later_transition_and_archive(workflow_case):
@@ -366,7 +367,7 @@ def test_first_effect_lifecycle_counters_events_and_consumed_fence(workflow_case
     assert workflow_case.counters() == (0, int(status == "queued"))
     assert workflow_case.snapshot()[2] == 2
     if status == "queued":
-        assert datetime.fromisoformat(str(row["available_at"])).replace(tzinfo=timezone.utc) == effect.not_before_at
+        assert _as_utc_datetime(row["available_at"]) == effect.not_before_at
     else:
         assert row["completion_token"] == effect.effect_key
 
@@ -622,7 +623,7 @@ def test_original_schedule_uses_jobs_database_time_comparison(workflow_case, off
 
     workflow_case.admit()
     with workflow_case.connection() as conn:
-        now = workflow_store(workflow_case.manager.backend).database_now(conn)
+        now = _as_utc_datetime(workflow_store(workflow_case.manager.backend).database_now(conn))
     effect = replace(
         workflow_case.effect("a" * 64, WorkflowAction.CONTINUE), not_before_at=now + timedelta(seconds=offset)
     )
@@ -634,5 +635,4 @@ def test_original_schedule_uses_jobs_database_time_comparison(workflow_case, off
             (workflow_case.root.job_uuid,),
         ).fetchone()[0]
     assert count == due
-    stored = datetime.fromisoformat(str(workflow_case.job_row()["available_at"]))
-    assert stored.replace(tzinfo=timezone.utc) == effect.not_before_at
+    assert _as_utc_datetime(workflow_case.job_row()["available_at"]) == effect.not_before_at
