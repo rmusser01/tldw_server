@@ -17,7 +17,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, overload
 
 from loguru import logger
 
@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
 from tldw_Server_API.app.core.Infrastructure.redis_factory import create_sync_redis_client
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 
+_REDIS_ERRORS: tuple[type[Exception], ...]
 try:
     from redis.exceptions import RedisError
 
@@ -638,7 +639,7 @@ class L3RemoteCache:
 
     def get_entry(self, key: str) -> _CacheHit | None:
         """Load the original deadline alongside the value, even with subsecond TTL remaining."""
-        if not self.enabled:
+        if not self.enabled or self.redis_client is None:
             return None
 
         full_key = f"{self.key_prefix}{key}"
@@ -686,7 +687,7 @@ class L3RemoteCache:
         self, key: str, value: Any, ttl: Optional[int] = None, *, expires_at: float | None = None
     ) -> bool:
         """Set value in cache"""
-        if not self.enabled:
+        if not self.enabled or self.redis_client is None:
             return False
         if ttl is not None and ttl <= 0:
             return False
@@ -721,19 +722,23 @@ class L3RemoteCache:
 
     def _trim_writes(self, full_key: str) -> None:
         """Bound the policy namespace without scanning unrelated Redis keys."""
+        client = self.redis_client
+        limit = self.max_entries
+        if client is None or limit is None:
+            return
         index = f"{self.key_prefix}__writes"
         sequence = f"{self.key_prefix}__sequence"
-        order = self.redis_client.incr(sequence)
-        self.redis_client.zadd(index, {full_key: order})
-        self.redis_client.expire(sequence, self.default_ttl)
-        self.redis_client.expire(index, self.default_ttl)
-        for old_key in self.redis_client.zrange(index, 0, -self.max_entries - 1):
-            self.redis_client.delete(old_key)
-            self.redis_client.zrem(index, old_key)
+        order = client.incr(sequence)
+        client.zadd(index, {full_key: order})
+        client.expire(sequence, self.default_ttl)
+        client.expire(index, self.default_ttl)
+        for old_key in client.zrange(index, 0, -limit - 1):
+            client.delete(old_key)
+            client.zrem(index, old_key)
 
     def clear(self):
         """Clear all cache entries with our prefix"""
-        if not self.enabled:
+        if not self.enabled or self.redis_client is None:
             return
 
         try:
@@ -769,7 +774,7 @@ class L3RemoteCache:
         }
 
         # Add Redis info if available
-        if self.enabled:
+        if self.enabled and self.redis_client is not None:
             try:
                 info = self.redis_client.info('memory')
                 stats['memory_used_mb'] = info.get('used_memory', 0) / (1024 * 1024)
@@ -945,7 +950,7 @@ class MultiTierCache:
                 self.l2._remove_entry(key)
 
         # Remove from L3
-        if self.l3.enabled:
+        if self.l3.enabled and self.l3.redis_client is not None:
             full_key = f"{self.l3.key_prefix}{key}"
             try:
                 self.l3.redis_client.delete(full_key)
@@ -974,7 +979,7 @@ class MultiTierCache:
             'total_entries': (
                 len(self.l1.cache) +
                 len(self.l2.index) +
-                (self.l3.redis_client.dbsize() if self.l3.enabled else 0)
+                (self.l3.redis_client.dbsize() if self.l3.enabled and self.l3.redis_client is not None else 0)
             )
         }
 
@@ -992,6 +997,14 @@ def _service_cache(directory: Path, ttl: int, maximum: int) -> MultiTierCache:
         "l2_dir": directory / f"service-{ttl}-{maximum}",
         "redis_prefix": f"emb:service:{ttl}:{maximum}:",
     })
+
+
+@overload
+def get_multi_tier_cache(policy: None = None) -> MultiTierCache: ...
+
+
+@overload
+def get_multi_tier_cache(policy: Any) -> MultiTierCache | None: ...
 
 
 def get_multi_tier_cache(policy: Any = None) -> MultiTierCache | None:
