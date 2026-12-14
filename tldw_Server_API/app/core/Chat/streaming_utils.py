@@ -2263,6 +2263,11 @@ class StreamingResponseHandler:
                                         alternative = getattr(self.text_transform, "alternative", None)
                                         if not primary and callable(alternative):
                                             text_piece = await alternative(index, text_piece)
+                                            if finish_reason is not None:
+                                                # Keep the held tail after the final content in this same frame.
+                                                pending = getattr(self.text_transform, "alternatives", None)
+                                                if isinstance(pending, dict):
+                                                    text_piece += pending.pop(index, "")
                                         elif self.text_transform:
                                             text_piece = await _apply_text_transform(self.text_transform, text_piece)
                                             if complete_choices:

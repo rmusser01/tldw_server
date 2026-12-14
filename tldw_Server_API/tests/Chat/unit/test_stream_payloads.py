@@ -160,7 +160,7 @@ async def test_per_call_overflow_never_settles_a_truncated_invocation(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finished", [True, False])
+@pytest.mark.parametrize("finished", [True, False, "inline"])
 async def test_moderation_tail_never_crosses_choice_boundaries(monkeypatch, finished):
     from types import SimpleNamespace
 
@@ -174,7 +174,9 @@ async def test_moderation_tail_never_crosses_choice_boundaries(monkeypatch, fini
     monkeypatch.setattr(pipeline._moderation_pipeline, "_out_transform", holdback)
     transform = pipeline._ChoiceTransform(state)
     chunks = [event(choice("A"), choice("X", 1)), event(choice("B"), choice("Y", 1))]
-    if finished:
+    if finished == "inline":
+        chunks[-1] = event(choice("B"), {**choice("Y", 1), "finish_reason": "stop"})
+    elif finished:
         chunks.append(event({"index": 1, "delta": {}, "finish_reason": "stop"}))
     saved, choices, _ = await collect([*chunks, DONE], text_transform=transform)
     assert saved == [("AB", None, None)]
