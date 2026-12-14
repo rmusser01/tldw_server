@@ -8,6 +8,7 @@ import hmac
 import json
 import secrets
 import string
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, Optional
@@ -32,11 +33,26 @@ else:
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candidates
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
-from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo, MFAAlreadySetError
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.Utils.app_services import app_services
 
 _DB_POOL_NOT_INITIALIZED = "MFAService database pool not initialized"
+
+
+def mfa_required_by_admin(user: Mapping[str, Any] | None) -> bool:
+    """Whether an administrator flagged the account (``metadata.require_mfa``).
+
+    ``user["metadata"]`` is a dict or a JSON string. A missing or unreadable value reads as not flagged: the
+    only writer is the admin route, which stores a JSON bool.
+    """
+    metadata = (user or {}).get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return False
+    return isinstance(metadata, dict) and metadata.get("require_mfa") is True
 
 #######################################################################################################################
 #
@@ -320,6 +336,7 @@ class MFAService:
         backup_codes: list[str],
         *,
         conn: Any | None = None,
+        only_if_unset: bool = False,
     ) -> bool:
         """
         Enable MFA for a user
@@ -331,6 +348,7 @@ class MFAService:
             conn: A connection inside the caller's transaction. The write then joins that transaction, through a
                 repository on the current pool, so its backend matches the connection even when this instance
                 holds an older pool.
+            only_if_unset: Write only while the user has no secret; otherwise ``MFAAlreadySetError`` is raised.
 
         Returns:
             True if successfully enabled
@@ -350,11 +368,14 @@ class MFAService:
                 backup_codes_json=backup_codes_json,
                 updated_at=datetime.now(timezone.utc),
                 conn=conn,
+                only_if_unset=only_if_unset,
             )
 
             logger.info(f"MFA enabled for user {user_id}")
             return True
 
+        except MFAAlreadySetError:
+            raise
         except Exception as e:
             logger.error(f"Failed to enable MFA: {e}")
             return False

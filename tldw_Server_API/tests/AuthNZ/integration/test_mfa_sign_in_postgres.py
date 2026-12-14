@@ -9,6 +9,9 @@ from tldw_Server_API.tests.AuthNZ.integration.test_identity_write_limits_postgre
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_mfa_sign_in_sqlite import (  # noqa: F401 - collected here
     test_a_failed_mfa_lookup_on_password_sign_in_fails_closed,
+    test_a_link_to_an_account_that_must_enrol_is_refused_unspent,
+    test_admin_required_mfa_enrols_at_password_sign_in,
+    test_an_enrolment_challenge_dies_with_a_password_reset,
     test_wrong_mfa_codes_count_across_the_link_and_mfa_login,
 )
 

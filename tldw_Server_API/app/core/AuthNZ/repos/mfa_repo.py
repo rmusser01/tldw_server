@@ -10,8 +10,13 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.profile_version import (
     ProfileVersionNotFound,
+    UserWriteResult,
     VersionedUserWriteGateway,
 )
+
+
+class MFAAlreadySetError(Exception):
+    """A conditional ``set_mfa_config`` found a secret already stored and wrote nothing."""
 
 
 @dataclass
@@ -75,6 +80,7 @@ class AuthnzMfaRepo:
         backup_codes_json: str,
         updated_at: datetime,
         conn: Any | None = None,
+        only_if_unset: bool = False,
     ) -> None:
         """
         Enable MFA for a user by updating the TOTP secret, backup codes,
@@ -82,15 +88,19 @@ class AuthnzMfaRepo:
 
         With ``conn`` the update runs on that connection, inside the caller's transaction, and none is opened
         here: turning MFA on checks the lock and the password on the same transaction (TASK-15680).
-        """
 
-        async def _write(target: Any) -> None:
+        With ``only_if_unset`` the write needs ``totp_secret IS NULL``; when it wrote nothing, ``MFAAlreadySetError``
+        is raised (two completions of an enrolment at sign-in cannot both win).
+        """
+        unset = " AND totp_secret IS NULL" if only_if_unset else ""
+
+        async def _write(target: Any) -> UserWriteResult:
             gateway = VersionedUserWriteGateway(
                 "postgres" if self._is_postgres_backend() else "sqlite"
             )
             if self._is_postgres_backend():
                 ts = self._normalize_datetime_for_postgres(updated_at)
-                await gateway.execute_update(
+                return await gateway.execute_update(
                     target,
                     user_id=user_id,
                     profile_visible_fields=("two_factor_enabled",),
@@ -101,12 +111,11 @@ class AuthnzMfaRepo:
                         two_factor_enabled = TRUE,
                         backup_codes = $2,
                         updated_at = $3
-                    WHERE id = $4
-                    """,
+                    WHERE id = $4""" + unset,
                     parameters=(encrypted_secret, backup_codes_json, ts, user_id),
                 )
             else:
-                await gateway.execute_update(
+                return await gateway.execute_update(
                     target,
                     user_id=user_id,
                     profile_visible_fields=("two_factor_enabled",),
@@ -117,8 +126,7 @@ class AuthnzMfaRepo:
                         two_factor_enabled = 1,
                         backup_codes = ?,
                         updated_at = ?
-                    WHERE id = ?
-                    """,
+                    WHERE id = ?""" + unset,
                     parameters=(
                         encrypted_secret,
                         backup_codes_json,
@@ -129,10 +137,14 @@ class AuthnzMfaRepo:
 
         try:
             if conn is not None:
-                await _write(conn)
+                written = await _write(conn)
             else:
                 async with self.db_pool.transaction() as own:
-                    await _write(own)
+                    written = await _write(own)
+            if only_if_unset and not written.affected_user_ids:
+                raise MFAAlreadySetError(f"User {user_id} already has an MFA secret")
+        except MFAAlreadySetError:
+            raise
         except ProfileVersionNotFound:
             msg = f"User {user_id} not found during set_mfa_config"
             logger.warning(msg)
