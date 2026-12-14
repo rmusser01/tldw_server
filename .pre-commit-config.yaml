@@ -40,6 +40,14 @@ repos:
         entry: python3 Helper_Scripts/checks/check_python_syntax.py
         language: system
         types: [python]
+      - id: ruff-diff-ratchet
+        name: Ruff diff-ratchet on staged backend Python files (ADR-324)
+        entry: python Helper_Scripts/ci/check_python_static_ratchet.py --tool ruff --staged
+        language: python
+        additional_dependencies: ["ruff==0.15.10"]
+        files: ^(?:tldw_Server_API|apps/mcp-unified/src/mcp_unified)/.*\.py$
+        pass_filenames: false
+        stages: [pre-commit, pre-push]
       # Pre-push only: reproduce the gating CI lanes (compileall + guards +
       # pytest on changed tests). The runner auto-uses .venv, so it never runs
       # against system Python. Enable with:
