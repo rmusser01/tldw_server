@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from tldw_Server_API.app.core.Chat.chat_orchestrator import chat_api_call
 
@@ -31,7 +31,7 @@ def test_ollama_accepts_system_message_kwarg_and_inserts_message():
 
     captured_payload = {}
 
-    def fake_request(_method, _url, **kwargs):
+    def fake_request(**kwargs):
         json = kwargs.get("json")
         captured_payload.clear()
         if json:
@@ -42,12 +42,9 @@ def test_ollama_accepts_system_message_kwarg_and_inserts_message():
         "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters.load_settings",
         return_value=fake_settings,
     ), patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters._hc_create_client"
-    ) as mock_client_cls:
-        mock_client = MagicMock()
-        mock_client.request.side_effect = fake_request
-        mock_client.close.return_value = None
-        mock_client_cls.return_value = mock_client
+        "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters._LocalAdapterBase.http_fetcher",
+        new=staticmethod(fake_request),
+    ):
 
         system_text = "You are a helpful assistant."
         chat_api_call(

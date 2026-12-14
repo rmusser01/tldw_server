@@ -540,9 +540,8 @@ def _chat_with_openai_compatible_local_server(
 
         return stream_generator()
 
-    session = None
+    # Shared fetch owns the pooled client. Only the response belongs to this call.
     try:
-        session = create_session()
         attempts = max(1, int(api_retries) + 1)
         base_ms = max(50, int(api_retry_delay * 1000))
         policy = _HC_RetryPolicy(attempts=attempts, backoff_base_ms=base_ms)
@@ -551,7 +550,6 @@ def _chat_with_openai_compatible_local_server(
             method="POST",
             url=full_api_url,
             configured_endpoint=configured_endpoint_scope,
-            client=session,
             headers=headers,
             json=payload,
             timeout=timeout,
@@ -581,13 +579,6 @@ def _chat_with_openai_compatible_local_server(
             exc,
             phase="nonstream_request",
         )
-    finally:
-        if session is not None:
-            _close_local_provider_resource(
-                session,
-                safe_provider_name,
-                phase="nonstream_client_close",
-            )
 
 
 def _local_llm_request(

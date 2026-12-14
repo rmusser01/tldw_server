@@ -39,30 +39,16 @@ def test_llamacpp_strict_filter_drops_top_k_from_payload_non_streaming():
 
     captured_payload = {}
 
-    class FakeClient:
-        def __init__(self):
-            self.closed = False
-
-        def request(self, _method, _url, **kwargs):  # noqa: ANN001
-            json = kwargs.get("json")
-            captured_payload.clear()
-            if json:
-                captured_payload.update(json)
-            return DummyResponse({})
-
-        def stream(self, *args, **kwargs):  # noqa: ANN001
-            raise AssertionError("Streaming should not be invoked in this test")
-
-        def close(self):
-
-            self.closed = True
+    def fake_request(**kwargs):
+        captured_payload.update(kwargs["json"])
+        return DummyResponse({})
 
     with patch(
         "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters.load_settings",
         return_value=fake_settings,
     ), patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters._hc_create_client",
-        side_effect=lambda **_kwargs: FakeClient(),
+        "tldw_Server_API.app.core.LLM_Calls.providers.local_adapters._LocalAdapterBase.http_fetcher",
+        new=staticmethod(fake_request),
     ):
 
         response = chat_api_call(
