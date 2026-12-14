@@ -166,6 +166,24 @@ result = await runner.run_single_test(
 print(f"Score: {result['scores']['aggregate_score']}")
 ```
 
+#### Grading named outputs
+
+`run_single_test` uses the expected fields saved with each generated or
+signature-based case. Return a JSON object with those names. Each matching
+field contributes an equal share of the score. For example, matching only
+`sentiment` in `{"sentiment": "positive", "confidence": 0.85}` earns 0.5.
+Extra top-level fields are ignored. Missing fields score zero, even when the
+reference is null. Object key order is immaterial, array order matters, and
+booleans are distinct from numbers.
+
+A single named field also accepts its value directly, including plain text for
+a translation. A malformed multi-field answer records `invalid_structured_output`.
+An empty reference or blank field name records `unsupported_expected_output`
+as a sample error. The stored run retains the original answer.
+
+Scalar `response` cases retain the text-overlap grader. Reviewed cases and
+explicit Python program evaluations keep their separate grading rules.
+
 ### 6. Optimize Prompt
 ```python
 from prompt_studio.optimization_engine import OptimizationEngine
