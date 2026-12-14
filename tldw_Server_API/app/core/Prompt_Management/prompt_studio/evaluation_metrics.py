@@ -2,6 +2,7 @@
 # Calculate evaluation metrics for prompt testing
 
 from difflib import SequenceMatcher
+from statistics import median
 from typing import Any, Optional
 
 
@@ -124,7 +125,8 @@ class EvaluationMetrics:
             results: List of test results
 
         Returns:
-            Aggregate metrics dictionary
+            Aggregate metrics including the arithmetic median. Empty runs retain
+            the zero-valued summary and omit the undefined median.
         """
         if not results:
             return {
@@ -158,7 +160,7 @@ class EvaluationMetrics:
             "pass_rate": passed / len(results),
             "min_score": min(scores),
             "max_score": max(scores),
-            "median_score": sorted(scores)[len(scores) // 2] if scores else 0.0
+            "median_score": median(scores),
         }
 
     @staticmethod
