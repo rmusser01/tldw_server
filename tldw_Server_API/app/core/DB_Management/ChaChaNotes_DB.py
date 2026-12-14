@@ -872,7 +872,7 @@ class BackendManagedTransaction:
         return False
 
 
-def _moodboard_modified_expr(backend_type: BackendType, column: str) -> str:
+def _utc_timestamp_expr(backend_type: BackendType, column: str) -> str:
     """Normalize SQLite's stored offsets; PostgreSQL uses native TIMESTAMPTZ."""
     return f"tldw_utc_timestamp({column})" if backend_type == BackendType.SQLITE else column
 
@@ -2538,12 +2538,14 @@ class CharactersRAGDB:
         self, session_id: str, user_id: int, *, activity: str, previous: str, target: str
     ) -> bool:
         """Claim a specific snapshot for a command or cancel its pending confirmation."""
+        # Older SQLite rows can spell the same instant with different UTC offsets.
+        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
         with self.transaction() as conn:
             row = conn.execute(
-                """UPDATE voice_sessions SET state = ?, pending_intent = NULL
-                   WHERE session_id = ? AND user_id = ? AND last_activity = ? AND state = ?
-                   RETURNING session_id""",
-                (target, session_id, user_id, activity, previous),
+                f"""UPDATE voice_sessions SET state = ?, pending_intent = NULL
+                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = ?
+                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
+                (target, session_id, user_id, utc_iso_sort_key(activity), previous),
             ).fetchone()
             return row is not None
 
@@ -2552,13 +2554,15 @@ class CharactersRAGDB:
         history: str, pending: str | None, result: str | None, last_activity: str,
     ) -> None:
         """Finish a claimed turn without recreating a session deleted during the action."""
+        # Older SQLite rows can spell the same instant with different UTC offsets.
+        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
         with self.transaction() as conn:
             row = conn.execute(
-                """UPDATE voice_sessions SET state = ?, context = ?, conversation_history = ?,
+                f"""UPDATE voice_sessions SET state = ?, context = ?, conversation_history = ?,
                           pending_intent = ?, last_action_result = ?, last_activity = ?
-                   WHERE session_id = ? AND user_id = ? AND last_activity = ? AND state = 'processing'
-                   RETURNING session_id""",
-                (state, context, history, pending, result, last_activity, session_id, user_id, activity),
+                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = 'processing'
+                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
+                (state, context, history, pending, result, last_activity, session_id, user_id, utc_iso_sort_key(activity)),
             ).fetchone()
             if row is None:
                 raise CharactersRAGDBError("Voice session changed during command")
@@ -6253,7 +6257,7 @@ class CharactersRAGDB:
                 f"AND ({' OR '.join(selectors)}))"
             )
 
-        modified = _moodboard_modified_expr(self.backend_type, f"{note_alias}.last_modified")
+        modified = _utc_timestamp_expr(self.backend_type, f"{note_alias}.last_modified")
         for operator, bound in ((">=", updated_after), ("<=", updated_before)):
             if bound:
                 where_clauses.append(f"{modified} {operator} ?")
@@ -6326,7 +6330,7 @@ class CharactersRAGDB:
         query = (
             f"SELECT DISTINCT n.* FROM notes n {' '.join(joins)} "  # nosec B608
             f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
+            f"ORDER BY {_utc_timestamp_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
         )
         cursor = self.execute_query(query, tuple(params))
         return [dict(row) for row in cursor.fetchall()]
@@ -6407,7 +6411,7 @@ class CharactersRAGDB:
             "    ELSE 'manual' "
             "  END AS membership_source "
             "FROM collapsed "
-            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'last_modified')} DESC, id DESC "
+            f"ORDER BY {_utc_timestamp_expr(self.backend_type, 'last_modified')} DESC, id DESC "
             "LIMIT ? OFFSET ?"
         )
         page_params = (*union_params, limit, offset)

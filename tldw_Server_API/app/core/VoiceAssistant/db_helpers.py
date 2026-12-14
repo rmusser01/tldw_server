@@ -4,7 +4,7 @@
 #######################################################################################################################
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from loguru import logger
@@ -210,6 +210,10 @@ def save_voice_session(
     Returns:
         The session ID
     """
+    # PostgreSQL interprets naive timestamps in its connection zone.
+    activity = session.last_activity
+    if activity.tzinfo is None:
+        activity = activity.replace(tzinfo=timezone.utc)
     context = json.dumps(session.metadata)
     history = json.dumps(session.conversation_history)
     pending = session.pending_intent.model_dump_json() if session.pending_intent else None
@@ -218,7 +222,7 @@ def save_voice_session(
         db.complete_voice_turn(
             session.session_id, session.user_id, activity=expected_activity,
             state=session.state.value, context=context, history=history, pending=pending,
-            result=result, last_activity=session.last_activity.isoformat(),
+            result=result, last_activity=activity.isoformat(),
         )
         return session.session_id
 
@@ -247,7 +251,7 @@ def save_voice_session(
                 pending,
                 result,
                 session.created_at.isoformat(),
-                session.last_activity.isoformat(),
+                activity.isoformat(),
             ),
         )
 
@@ -1023,12 +1027,11 @@ def _row_to_voice_session(row: dict[str, Any]) -> VoiceSessionContext:
     if isinstance(last_activity, str):
         last_activity = datetime.fromisoformat(last_activity)
 
-    # We write naive UTC. PostgreSQL attaches its connection zone on input,
-    # so keep the original wall time for expiry and conditional writes.
+    # The in-memory expiry clock is naive UTC. Convert offsets before removing the zone.
     if created_at and created_at.tzinfo:
-        created_at = created_at.replace(tzinfo=None)
+        created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
     if last_activity and last_activity.tzinfo:
-        last_activity = last_activity.replace(tzinfo=None)
+        last_activity = last_activity.astimezone(timezone.utc).replace(tzinfo=None)
 
     return VoiceSessionContext(
         session_id=row["session_id"],

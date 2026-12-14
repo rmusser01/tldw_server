@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -210,6 +210,24 @@ async def socket_frames(*messages):
     socket = DummyWebSocket(list(messages))
     await voice_assistant.websocket_voice_assistant(socket)
     return socket.sent_json
+
+
+@pytest.mark.parametrize("offset", [0, -5])
+async def test_resume_claims_the_stored_instant_across_utc_offsets(voice, offset):
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    stored = db_helpers.get_voice_session(db, session_id)
+    stored.last_activity = stored.last_activity.replace(tzinfo=timezone.utc).astimezone(
+        timezone(timedelta(hours=offset))
+    )
+    db_helpers.save_voice_session(db, stored)
+
+    result = await command(client, "yes", session_id)
+    assert result["session_id"] == session_id
+    assert result["success"]
+    router._execute_llm_chat.assert_awaited_once()
+    assert db_helpers.get_voice_session(db, session_id).pending_intent is None
 
 
 async def test_fresh_socket_and_rest_workers_restore_and_confirm(voice, ws_voice):
