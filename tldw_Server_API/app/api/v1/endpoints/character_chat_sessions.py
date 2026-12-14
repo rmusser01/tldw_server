@@ -5036,6 +5036,8 @@ async def create_chat_session(
     except InputError as e:
         logger.warning("Invalid chat-session creation input: {}", e)
         raise map_db_error_to_http(e) from e
+    except ConflictError as e:
+        raise map_db_error_to_http(e) from e
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Error creating chat session: {e}", exc_info=True)
         raise HTTPException(
@@ -8357,8 +8359,28 @@ async def update_chat_session(
             except Exception as sync_exc:
                 raise _chat_sync_http_error(sync_exc) from sync_exc
         else:
-            # db.update_conversation updates metadata and bumps version even if payload is empty
-            db.update_conversation(chat_id, allowed_update, expected_version)
+            with db._keyword_publication() as conn:
+                # Admit the parent before locking the conversation, as deletion
+                # claims the parent before walking scoped children.
+                if scope.scope_type == "workspace":
+                    db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                resume_state = db.conversation_resume_store.get_roleplay_resume_state(
+                    chat_id, conn=conn, lock_for_update=True,
+                    owner_client_id=str(current_user.id),
+                )
+                _verify_chat_ownership(
+                    resume_state.get("conversation"), current_user.id, chat_id, scope,
+                )
+                # Metadata updates advance the version even for an empty payload.
+                db.update_conversation(chat_id, allowed_update, expected_version)
+                updated_conv = db.get_conversation_by_id(chat_id)
+                messages = db.get_messages_for_conversation(chat_id, limit=1000)
+                updated_conv['message_count'] = len(messages) if messages else 0
+                return _convert_db_conversation_to_response(
+                    _attach_conversation_assistant_names(db, updated_conv, str(current_user.id)),
+                    resume_state=db.conversation_resume_store.get_roleplay_resume_state(chat_id, conn=conn),
+                    db=db, user_id=str(current_user.id),
+                )
 
         # Retrieve updated conversation
         updated_conv = db.get_conversation_by_id(chat_id)
@@ -8380,7 +8402,7 @@ async def update_chat_session(
         # Optimistic locking or state conflicts
         logger.warning(f"Conflict updating chat session {chat_id}: {e}")
         raise map_db_error_to_http(e) from e
-    except CharactersRAGDBError as e:
+    except (CharactersRAGDBError, NotFoundError) as e:
         logger.error(f"DB error updating chat session {chat_id}: {e}", exc_info=True)
         raise map_db_error_to_http(e, default_detail="Failed to update chat session") from e
     except HTTPException:
@@ -8530,6 +8552,8 @@ def _update_chat_settings_sync(
         )
 
         with db.transaction() as conn:
+            if scope.scope_type == "workspace":
+                db._lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 chat_id,
                 conn=conn,
@@ -8641,6 +8665,8 @@ def _update_chat_settings_sync(
         )
     except HTTPException:
         raise
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc) from exc
     except ConflictError as exc:
         logger.warning(f"Concurrent settings update for {chat_id}: {exc}")
         raise map_db_error_to_http(exc) from exc

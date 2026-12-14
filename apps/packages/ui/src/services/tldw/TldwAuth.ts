@@ -22,6 +22,7 @@ import {
 } from "@/services/tldw/verified-principal-reuse"
 import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
 import { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } from "@/services/settings/tts-backend-preferences"
+import { clearCloneRecovery } from "@/services/shared-clone-recovery"
 
 export interface LoginCredentials {
   username: string
@@ -63,6 +64,7 @@ export const EMAIL_LINK_TIMEOUT_MS = 60_000
 
 const emitLogoutPrincipalBoundary = (): void => {
   void clearFlashcardsGenerateHandoffs().catch(() => console.warn("Could not clear private Flashcards transfers during sign-out."))
+  clearCloneRecovery()
   if (typeof window === "undefined") return
   window.dispatchEvent(
     new CustomEvent("tldw:auth-principal-changed", {

@@ -27,6 +27,7 @@ describe("workspace split-key persistence storage adapter", () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     localStorage.clear()
   })

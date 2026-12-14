@@ -3985,10 +3985,23 @@ class WorkspaceStore:
             "reviewed_by_user_id": actor if state == "reviewed" else None,
         }
 
+    def lock_workspace_for_content_write(
+        self, conn: Any, workspace_id: str, *, exclusive: bool = False,
+    ) -> None:
+        """Fence child writes against deletion while permitting staged clone targets."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        lock = (" FOR UPDATE" if exclusive else " FOR SHARE") if postgres else ""
+        row = conn.execute(
+            "SELECT id FROM workspaces WHERE id = ? AND client_id = ? "
+            "AND deleted = FALSE AND native_chat_admission_closed = FALSE" + lock,  # nosec B608 - fixed lock suffix
+            (workspace_id, self._ctx.client_id),
+        ).fetchone()
+        if row is None:
+            raise ConflictError("Workspace not found or deleted.", entity="workspaces", entity_id=workspace_id)
+
     def _lock_source_workspace(self, conn: Any, workspace_id: str) -> None:
         """Serialize source-set edits with the conditional Research exchange."""
-        if self._ctx.backend_type == BackendType.POSTGRESQL:
-            conn.execute("SELECT id FROM workspaces WHERE id=? FOR UPDATE", (workspace_id,)).fetchone()
+        self.lock_workspace_for_content_write(conn, workspace_id, exclusive=True)
 
     def add_workspace_source(self, workspace_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Add a source to a workspace."""
@@ -4370,6 +4383,7 @@ class WorkspaceStore:
 
         placeholders = ", ".join("?" for _ in normalized_ids)
         with self._ctx.transaction() as conn:
+            self._lock_source_workspace(conn, workspace_id)
             rows = conn.execute(
                 f"SELECT id FROM workspace_sources WHERE workspace_id = ? AND id IN ({placeholders})",  # nosec B608  # Placeholders are generated "?" tokens; IDs remain bound parameters.
                 (workspace_id, *normalized_ids),
@@ -5820,6 +5834,7 @@ class WorkspaceStore:
             schema_version,
         )
         with self._ctx.transaction() as conn:
+            self.lock_workspace_for_content_write(conn, workspace_id)
             conn.execute(query, params)
             self._insert_workspace_artifact_version(
                 conn,
@@ -5936,6 +5951,7 @@ class WorkspaceStore:
         """Append an export reference without creating a new artifact content version."""
         for _attempt in range(3):
             with self._ctx.transaction() as conn:
+                self.lock_workspace_for_content_write(conn, workspace_id)
                 artifact_row = conn.execute(
                     "SELECT artifact_version_id, export_refs_json FROM workspace_artifacts "
                     "WHERE workspace_id = ? AND id = ?",
@@ -6104,6 +6120,7 @@ class WorkspaceStore:
         query = f"UPDATE workspace_artifacts SET {', '.join(set_clauses)} WHERE workspace_id = ? AND id = ? AND version = ?"  # nosec B608
         params.extend([workspace_id, artifact_id, expected_version])
         with self._ctx.transaction() as conn:
+            self.lock_workspace_for_content_write(conn, workspace_id)
             prior = None
             if record_studio_history:
                 prior = research_studio_history.before_edit(self._ctx.db, conn, existing, updates)
@@ -6140,6 +6157,7 @@ class WorkspaceStore:
     def delete_workspace_artifact(self, workspace_id: str, artifact_id: str) -> None:
         """Hard-delete a workspace artifact."""
         with self._ctx.transaction() as conn:
+            self.lock_workspace_for_content_write(conn, workspace_id)
             conn.execute(
                 "DELETE FROM workspace_artifact_versions WHERE workspace_id = ? AND artifact_id = ?",
                 (workspace_id, artifact_id),
@@ -6167,6 +6185,7 @@ class WorkspaceStore:
             now,
         )
         with self._ctx.transaction() as conn:
+            self.lock_workspace_for_content_write(conn, workspace_id)
             if self._ctx.backend_type == BackendType.POSTGRESQL:
                 cursor = conn.execute(query + " RETURNING id", params)
                 inserted = cursor.fetchone()
@@ -6268,6 +6287,7 @@ class WorkspaceStore:
         )
         params.extend([workspace_id, note_id, expected_version, self._ctx.owner_user_id])
         with self._ctx.transaction() as conn:
+            self.lock_workspace_for_content_write(conn, workspace_id)
             updated = conn.execute(query, tuple(params)).fetchone()
             if updated is None:
                 raise ConflictError(  # noqa: TRY003
@@ -6281,6 +6301,7 @@ class WorkspaceStore:
         """Soft-delete a workspace note."""
         now = self._ctx.utc_now_iso()
         with self._ctx.transaction() as conn:
+            self.lock_workspace_for_content_write(conn, workspace_id)
             if expected_version is not None:
                 lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 native = conn.execute(

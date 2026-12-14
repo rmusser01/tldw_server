@@ -2087,6 +2087,21 @@ Retain the draft's clone, UI and message fences. Repeat native and SQLite
 acceptance on the resulting tree; the local shard guard still flags eight
 unrelated files. No release, route activation or merge is authorized here.
 
+#### Integration worktree checkpoint (2026-12-14, in progress)
+
+- Preserved the eight draft commits through a merge of `332a95cd288` into
+  `20d7234e3a8`. All 42 conflicted paths resolved. ADR assessment: no new
+  decision. Follow ADR-312/313: race the first admission lock, not a borrowed
+  delete. After admission closes durably, PostgreSQL may refuse a writer
+  immediately. The cascade remains a separate publication.
+- Python 3.12.13, SQLite 3.50.4 and native PostgreSQL via psycopg 3.3.9:
+  `int-race03` (4 passed) and `int-send01` (6 passed). Scoped checks:
+  `int-bound03` (20 passed), `int-cloneunit01` (49 passed).
+- UI runs: `store02` 295, `mgr02` 66, `owned05` 13, `header05` 132,
+  `route02` 131 passed. These are focused results, not a full suite.
+- Publish remains blocked pending current dev integration and a complete
+  two-backend rerun, including the wider API, Sync and workspace UI gates.
+
 ## Dependencies And Parallelism
 
 Execution is sequential across the shared production boundary: Task 1 -> Task 2

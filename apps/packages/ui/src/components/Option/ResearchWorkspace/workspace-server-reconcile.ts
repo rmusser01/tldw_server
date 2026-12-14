@@ -52,11 +52,13 @@ export interface ResearchWorkspaceServerReconcileInput {
     remember: (witness: SourceLayoutWitness) => void
   }
   onWorkspaceReady?: () => void
+  isCurrent?: () => boolean
 }
 
 const DEFAULT_RESEARCH_WORKSPACE_NAME = "Research Workspace"
 const MAX_RECONCILE_ERROR_MESSAGES = 5
-const OMITTED_RECONCILE_ERRORS_MESSAGE = "Additional workspace sync errors omitted."
+const OMITTED_RECONCILE_ERRORS_MESSAGE =
+  "Additional workspace sync errors omitted."
 
 const describeReconcileError = (error: unknown): string => {
   if (error instanceof Error && error.message.trim()) {
@@ -137,7 +139,8 @@ export const reconcileResearchWorkspaceServerState = async ({
   sources,
   selectedSourceIds,
   layout,
-  onWorkspaceReady
+  onWorkspaceReady,
+  isCurrent = () => true
 }: ResearchWorkspaceServerReconcileInput): Promise<ResearchWorkspaceServerReconcileResult> => {
   const result: ResearchWorkspaceServerReconcileResult = {
     workspaceReady: false,
@@ -148,6 +151,7 @@ export const reconcileResearchWorkspaceServerState = async ({
     errors: []
   }
 
+  if (!isCurrent()) return result
   const scopedArgs: [] | [ScopedRequestOptions] = layout ? [layout.options] : []
   const previous = layout?.previous
   if (previous && (previous.workspaceId !== workspaceId || previous.scopeKey !== layout?.scopeKey)) {
@@ -162,6 +166,7 @@ export const reconcileResearchWorkspaceServerState = async ({
           name: normalizeWorkspaceName(workspaceName),
           study_materials_policy: "workspace"
         }, ...scopedArgs)
+    if (!isCurrent()) return result
     result.workspaceReady = true
     onWorkspaceReady?.()
   } catch (error) {
@@ -173,8 +178,10 @@ export const reconcileResearchWorkspaceServerState = async ({
   }
 
   let existingSources: WorkspaceSourceApiResponse[] = []
+  if (!isCurrent()) return result
   try {
     existingSources = await client.getWorkspaceSources(workspaceId, ...scopedArgs)
+    if (!isCurrent()) return result
     result.sourceRowsChecked = true
   } catch (error) {
     appendReconcileError(
@@ -237,6 +244,7 @@ export const reconcileResearchWorkspaceServerState = async ({
     : undefined
 
   for (const [position, source] of sources.entries()) {
+    if (!isCurrent()) return result
     const sourceRequest = buildSourceCreateRequest(
       source,
       position,
@@ -273,6 +281,7 @@ export const reconcileResearchWorkspaceServerState = async ({
     }
   }
 
+  if (!isCurrent()) return result
   if (!selectedSourceIdSet || !client.updateWorkspaceSourceSelection || !editedSelection) {
     if (!result.errors.length) remember(observed)
     return result

@@ -55,7 +55,7 @@ _MESSAGE_LIMIT_LOCKS: dict[str, threading.RLock] = {}
 _MESSAGE_LIMIT_LOCKS_GUARD = threading.Lock()
 
 
-def _get_message_limit_lock(conversation_id: str) -> threading.RLock:
+def get_message_publication_lock(conversation_id: str) -> threading.RLock:
     """Serialize per-conversation message-limit preflight and insert in this process."""
     with _MESSAGE_LIMIT_LOCKS_GUARD:
         return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
@@ -1233,7 +1233,7 @@ def post_character_turn(
     try:
         # Take the quota lock before the database write lock, as standalone user posts do.
         # The user writer below re-enters the same lock.
-        with _get_message_limit_lock(conversation_id), db.transaction() as conn:
+        with get_message_publication_lock(conversation_id), db.transaction() as conn:
             if is_cancelled():
                 raise asyncio.CancelledError
             if not db.conversation_store.lock_owned_global_conversation(conversation_id, owner_id, conn=conn):
@@ -1275,8 +1275,17 @@ def post_message_to_conversation(
     owner_user_id: int | str | None = None,
     *,
     metadata_extra: dict[str, Any] | None = None,
+    original_files: list[dict[str, Any]] | None = None,
+    conn: Any | None = None,
 ) -> Optional[str]:
-    """Post a new message to a specified conversation."""
+    """Post a new message to a specified conversation.
+
+    With ``conn`` from the current ``db.transaction()``, the caller owns publication locks, admission, cap validation,
+    commit/rollback, and postcommit enrichment. This mode propagates metadata
+    failures and never takes the process lock or schedules side effects.
+    Exceptions must reach the transaction owner; nested transactions are not
+    savepoints and must not be caught followed by a partial commit.
+    """
 
     if not conversation_id:
         logger.error("Cannot post message: conversation_id is required.")
@@ -1290,7 +1299,7 @@ def post_message_to_conversation(
         logger.error("Cannot post message: sender name could not be determined.")
         raise InputError("sender name could not be determined for message.")
 
-    if not message_content and not image_data:
+    if not message_content and not image_data and not original_files:
         logger.error("Cannot post message: Message must have text content or image data.")
         raise InputError("Message must have text content or image data.")
 
@@ -1331,7 +1340,26 @@ def post_message_to_conversation(
         "image_mime_type": image_mime_type,
     }
 
-    limit_context = _get_message_limit_lock(conversation_id) if is_user_message else nullcontext()
+    if conn is not None:
+        db.require_managed_transaction_connection(conn)
+        db._require_keyword_publication(conn)
+        if original_files:
+            msg_payload["original_files"] = original_files
+        created_id = db.add_message(msg_payload, conn=conn)
+        if not created_id:
+            raise CharactersRAGDBError("Message publication returned no message ID")
+        if metadata_extra is not None and not db.set_message_metadata_extra(
+            created_id, metadata_extra, conn=conn, _advance_history=False,
+        ):
+            raise CharactersRAGDBError("Message publication failed to preserve references")
+        conversation = db.get_conversation_by_id(conversation_id)
+        if not conversation or not isinstance(conversation.get("version"), int):
+            raise CharactersRAGDBError("Message publication lost its conversation version")
+        if not db.update_conversation(conversation_id, {}, conversation["version"]):
+            raise CharactersRAGDBError("Message publication failed to update conversation metadata")
+        return created_id
+
+    limit_context = get_message_publication_lock(conversation_id) if is_user_message else nullcontext()
     try:
         with limit_context:
             if is_user_message:

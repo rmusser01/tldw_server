@@ -518,12 +518,16 @@ it.each(["current", "persisted", "inactive"])(
           }),
         }),
       );
+      // Reset starts unhydrated; complete hydration before exercising the disk write.
+      useWorkspaceStore.setState({ storeHydrated: true });
+      await flushWorkspacePersistence();
       // Await the public native persistence write; the earlier identical-ID tombstone suppressed it.
       const persistence = useWorkspaceStore.persist.getOptions();
       await persistence.storage!.setItem(persistence.name, {
         state: persistence.partialize!(useWorkspaceStore.getState()),
         version: persistence.version,
       });
+      await flushWorkspacePersistence();
       await useWorkspaceStore.persist.rehydrate();
     }
     if (display === "inactive") {
