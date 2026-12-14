@@ -160,9 +160,10 @@ async def evaluate_propositions_async(
 ) -> PropositionEvalResult:
     """Run a bounded scoring call and drain the worker before propagating cancellation."""
     stop = threading.Event()
-    return await await_bounded_sync_call(
+    result: PropositionEvalResult = await await_bounded_sync_call(
         lambda: evaluate_propositions(extracted, reference, method, threshold, cancel_event=stop),
         pool=SYNC_ADAPTER_CALL_POOL,
         exhaustion_message="Proposition scoring capacity is exhausted",
         cancel_event=stop,
     )
+    return result

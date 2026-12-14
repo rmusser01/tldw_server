@@ -570,9 +570,10 @@ async def _estimate_proposition_tokens(pairs: list[tuple[list[str], list[str]]])
         return sum(_estimate_tokens_from_texts("\n".join(ex), "\n".join(ref)) for ex, ref in pairs)
 
     try:
-        return await await_bounded_sync_call(
+        tokens: int = await await_bounded_sync_call(
             estimate, pool=SYNC_ADAPTER_CALL_POOL, exhaustion_message="Proposition tokenization capacity is exhausted"
         )
+        return tokens
     except DaemonCapacityError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
