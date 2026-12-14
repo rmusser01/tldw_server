@@ -597,3 +597,17 @@ def test_tool_preflight_rechecks_runtime_after_owned_database_await(tmp_path, mo
             assert outcome.get("reason_code") == "SESSION_NOT_FOUND"  # nosec B101
     finally:
         release.set()
+
+
+def test_escaped_truncation_keys_round_trip_with_counts(transcript_db):
+    db, _, session = transcript_db
+    payload = {"label": "hidden", "😀" * 10000: "oversized"}
+    turn = SessionManager().prepare_turn(role="user", content="bounded", metadata=payload)
+    save(transcript_db, turn)
+    saved = db.persona_transcript_store.get_persona_transcript(session, user_id="1")["turns"][0]
+    assert saved == turn
+    summary = saved["metadata"]
+    assert summary["key_count"] == 2
+    assert summary["retained_keys"] == ["label"]
+    assert summary["_retention"]["metadata_truncated"] is True
+    assert len(json.dumps(summary, ensure_ascii=True, sort_keys=True)) <= storage.MAX_METADATA_CHARS
