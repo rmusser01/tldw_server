@@ -229,3 +229,16 @@ def test_audio_stt_requests_bucket_unknown_models_into_single_series(monkeypatch
         assert registry._cumulative_series_dropped.get("audio_stt_requests_total", 0) == 0  # nosec B101
     finally:
         metrics_manager._metrics_registry = None
+
+
+def test_counter_window_is_half_open_and_detached_from_registry():
+    """Snapshot callers can only edit copies of retained observations."""
+    registry = metrics_manager.MetricsRegistry()
+    name = "http_requests_total"
+    for timestamp in [10, 20, 30]:
+        registry.increment(name, labels={"method": "GET"})
+        registry.values[name][-1].timestamp = timestamp
+    snapshot = registry.get_counter_window((name,), start=10, end=30)
+    assert [v.timestamp for v in snapshot[name].samples] == [10, 20]
+    snapshot[name].samples[0].labels["method"] = "POST"
+    assert registry.get_metric_stats(name, {"method": "GET"})["count"] == 3

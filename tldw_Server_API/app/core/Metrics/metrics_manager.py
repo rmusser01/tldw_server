@@ -55,6 +55,14 @@ class MetricValue:
     labels: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class CounterWindow:
+    """Detached increments and coverage for a single local counter."""
+
+    samples: tuple[MetricValue, ...]
+    complete: bool
+
+
 class MetricsRegistry:
     """Registry for all application metrics."""
 
@@ -96,6 +104,8 @@ class MetricsRegistry:
         self.instruments: dict[str, Any] = {}
         # Rolling window of metric samples; size configurable via METRICS_RING_BUFFER_MAXLEN_OR_UNBOUNDED.
         self.values: dict[str, deque] = defaultdict(lambda: deque(maxlen=buffer_maxlen))
+        # Registration and the most recent lost sample bound read-only history.
+        self._counter_history_start: dict[str, float] = {}
         self._latest_gauges: dict[str, dict[tuple[tuple[str, str], ...], MetricValue]] = defaultdict(dict)
         # Cumulative aggregates for Prometheus export (monotonic counters, full histograms).
         self._cumulative_counters: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(dict)
@@ -1934,6 +1944,8 @@ class MetricsRegistry:
                 self._persistent_metric_definitions[normalized_name] = self._clone_metric_definition(candidate)
 
             self.metrics[normalized_name] = candidate
+            if candidate.type == MetricType.COUNTER:
+                self._counter_history_start[normalized_name] = time.time()
 
             # Create OpenTelemetry instrument
             if OTEL_AVAILABLE and self.meter and getattr(self.telemetry, "config", None) and self.telemetry.config.enable_metrics:
@@ -2101,6 +2113,17 @@ class MetricsRegistry:
                         )
                         self._cumulative_series_warned.add(metric_name)
                     store_sample = False
+
+            if definition.type == MetricType.COUNTER:
+                if not store_sample:
+                    self._counter_history_start[metric_name] = time.time()
+                else:
+                    ring = self.values[metric_name]
+                    if len(ring) == ring.maxlen:
+                        # A previously dropped series can be newer than this eviction.
+                        self._counter_history_start[metric_name] = max(
+                            self._counter_history_start[metric_name], ring[0].timestamp
+                        )
 
             if store_sample:
                 # Store value for aggregation only when the series is admitted.
@@ -2306,6 +2329,32 @@ class MetricsRegistry:
             self._last_http_rate_sample = (now, total)
         if previous and now > previous[0] and total >= previous[1]:
             self.set_gauge("http_requests_per_second", (total - previous[1]) / (now - previous[0]))
+
+    def get_counter_window(
+        self, names: tuple[str, ...], *, start: float, end: float
+    ) -> dict[str, CounterWindow]:
+        """Read registered counter increments in [start, end) from one snapshot.
+
+        Absent counters are omitted. Copy the rings under the writer lock, then
+        filter and detach labels outside it so readers cannot edit live history.
+        """
+        with self._lock:
+            rings = {
+                name: (tuple(self.values.get(key, ())), self._counter_history_start[key])
+                for name in names
+                if (key := self._normalize_metric_name(name)) in self._counter_history_start
+            }
+        return {
+            name: CounterWindow(
+                samples=tuple(
+                    MetricValue(item.value, item.timestamp, item.labels.copy())
+                    for item in items
+                    if start <= item.timestamp < end
+                ),
+                complete=since < start,
+            )
+            for name, (items, since) in rings.items()
+        }
 
     def get_gauge_samples(
         self, name: str, start: float, end: float, *, labels: dict[str, str] | None = None,
@@ -2542,6 +2591,7 @@ class MetricsRegistry:
             self.instruments.clear()
             self.callbacks.clear()
             self.values.clear()
+            self._counter_history_start.clear()
             self._latest_gauges.clear()
             self._cumulative_counters.clear()
             self._cumulative_histograms.clear()
