@@ -30,57 +30,79 @@ def validate_archive_members(
     allow_video_members: bool = False,
 ) -> list[str]:
     """Validate archive member names and size limits without extracting files."""
-    normalized_members: list[str] = []
-    seen_members: set[str] = set()
-    total_uncompressed_size = 0
+    with open_visual_archive(archive_path) as archive:
+        return list(
+            index_archive_members(
+                archive,
+                native=True,
+                max_member_size_bytes=max_member_size_bytes,
+                max_archive_size_bytes=max_archive_size_bytes,
+                max_members=max_members,
+                allow_video_members=allow_video_members,
+            )
+        )
 
+
+@contextmanager
+def open_visual_archive(archive_path: Path | BinaryIO) -> Iterator[zipfile.ZipFile]:
+    """Translate ZIP errors consistently for both visual formats."""
     try:
         with zipfile.ZipFile(archive_path, "r") as archive:
-            if max_members is not None and len(archive.infolist()) > max_members:
-                raise ValueError("too_many_archive_members")
-            for info in archive.infolist():
-                raw_member_name = getattr(info, "orig_filename", info.filename)
-                if info.is_dir():
-                    _validate_directory_member_name(raw_member_name)
-                    continue
-                normalized_name = normalize_member_name(raw_member_name)
-                if normalized_name in seen_members:
-                    raise ValueError(f"duplicate_archive_member: {normalized_name}")
-                if _is_zip_symlink(info):
-                    raise ValueError(f"unsafe_archive_member: symlink:{normalized_name}")
-                if info.flag_bits & 0x1:
-                    raise ValueError(
-                        f"unsupported_archive_member: encrypted:{normalized_name}"
-                    )
-
-                _validate_top_level_member(normalized_name)
-
-                member_limit = max_member_size_bytes
-                if (
-                    allow_video_members
-                    and max_member_size_bytes == DEFAULT_MAX_MEMBER_SIZE_BYTES
-                    and normalized_name.startswith("assets/persona_visuals/")
-                    and normalized_name.endswith(".webm")
-                ):
-                    member_limit = MAX_VISUAL_VIDEO_BYTES
-                if info.file_size > member_limit:
-                    raise ValueError(f"archive_member_too_large: {normalized_name}")
-
-                total_uncompressed_size += info.file_size
-                if total_uncompressed_size > max_archive_size_bytes:
-                    raise ValueError("archive_too_large")
-
-                seen_members.add(normalized_name)
-                normalized_members.append(normalized_name)
+            yield archive
     except zipfile.BadZipFile as exc:
         raise ValueError("invalid_archive: bad_zip_file") from exc
 
-    missing_members = REQUIRED_MEMBERS - seen_members
-    if missing_members:
-        raise ValueError(
-            f"missing_required_archive_member: {sorted(missing_members)[0]}"
-        )
-    return normalized_members
+
+def index_archive_members(
+    archive: zipfile.ZipFile,
+    *,
+    native: bool,
+    max_member_size_bytes: int = DEFAULT_MAX_MEMBER_SIZE_BYTES,
+    max_archive_size_bytes: int = DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
+    max_members: int | None = None,
+    allow_video_members: bool = False,
+) -> dict[str, zipfile.ZipInfo]:
+    """Validate each original name once and retain its exact entry for reads."""
+    entries = archive.infolist()
+    if max_members is not None and len(entries) > max_members:
+        raise ValueError("too_many_archive_members")
+    members: dict[str, zipfile.ZipInfo] = {}
+    total = 0
+    for info in entries:
+        raw = getattr(info, "orig_filename", info.filename)
+        if info.is_dir():
+            _validate_directory_member_name(raw, native=native)
+            continue
+        name = normalize_member_name(raw)
+        if name in members:
+            raise ValueError(f"duplicate_archive_member: {name}")
+        if _is_zip_symlink(info):
+            raise ValueError(f"unsafe_archive_member: symlink:{name}")
+        if info.flag_bits & 0x1:
+            raise ValueError(f"unsupported_archive_member: encrypted:{name}")
+        if native:
+            _validate_top_level_member(name)
+        limit = max_member_size_bytes
+        if (
+            native
+            and allow_video_members
+            and limit == DEFAULT_MAX_MEMBER_SIZE_BYTES
+            and name.startswith("assets/persona_visuals/")
+            and name.endswith(".webm")
+        ):
+            limit = MAX_VISUAL_VIDEO_BYTES
+        if info.file_size > limit:
+            raise ValueError(f"archive_member_too_large: {name}")
+        total += info.file_size
+        if total > max_archive_size_bytes:
+            raise ValueError("archive_too_large")
+        members[name] = info
+
+    if native:
+        missing = REQUIRED_MEMBERS - members.keys()
+        if missing:
+            raise ValueError(f"missing_required_archive_member: {sorted(missing)[0]}")
+    return members
 
 
 @contextmanager
@@ -102,12 +124,12 @@ def staged_video_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> Iter
         yield path
 
 
-def _validate_directory_member_name(member_name: str) -> None:
+def _validate_directory_member_name(member_name: str, *, native: bool) -> None:
     if not member_name.endswith("/"):
         raise ValueError("unsafe_archive_member: invalid_directory")
     normalized_name = normalize_member_name(member_name[:-1])
     parts = PurePosixPath(normalized_name).parts
-    if not parts or parts[0] not in ALLOWED_TOP_LEVEL_DIRS:
+    if native and (not parts or parts[0] not in ALLOWED_TOP_LEVEL_DIRS):
         raise ValueError(f"unexpected_archive_member: {normalized_name}")
 
 

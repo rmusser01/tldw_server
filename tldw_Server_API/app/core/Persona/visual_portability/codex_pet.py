@@ -25,7 +25,9 @@ from tldw_Server_API.app.core.Persona.visuals import validate_visual_manifest
 from .archive import (
     DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
     DEFAULT_MAX_MEMBER_SIZE_BYTES,
+    index_archive_members,
     normalize_member_name,
+    open_visual_archive,
 )
 from .constants import ASSET_BYTES_STATUS_PRESENT
 from .fingerprints import sha256_bytes
@@ -50,6 +52,7 @@ _IMAGE_VALIDATION_ERRORS = (
     OSError,
     ValueError,
     UnidentifiedImageError,
+    Image.DecompressionBombError,
 )
 
 
@@ -61,6 +64,7 @@ class CodexPetArchivePayload:
     pack: dict[str, Any]
     assets: list[dict[str, Any]]
     asset_files: dict[str, bytes]
+    resolved_required_states: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -90,10 +94,8 @@ def load_codex_pet_archive(archive_path: Path) -> CodexPetArchivePayload:
     """Validate and translate one Codex pet archive into Persona Visual records."""
     archive_path = Path(archive_path)
     logger.debug("Loading Codex pet archive: {}", archive_path)
-    validate_codex_pet_archive_members(archive_path)
-    logger.debug("Validated Codex pet archive member constraints: {}", archive_path)
-    with zipfile.ZipFile(archive_path, "r") as archive:
-        members = _archive_members_by_normalized_name(archive)
+    with open_visual_archive(archive_path) as archive:
+        members = index_archive_members(archive, native=False)
         pet_manifest_path = _codex_pet_manifest_path(members)
         logger.debug("Resolved Codex pet manifest path: {}", pet_manifest_path)
         pet_payload = _read_json_member(
@@ -124,7 +126,7 @@ def load_codex_pet_archive(archive_path: Path) -> CodexPetArchivePayload:
         display_name=title,
         sprite_path=sprite.path,
     )
-    validate_visual_manifest(
+    validation = validate_visual_manifest(
         visual_manifest,
         available_asset_ids={CODEX_PET_ASSET_ID},
         available_asset_dimensions={
@@ -161,6 +163,7 @@ def load_codex_pet_archive(archive_path: Path) -> CodexPetArchivePayload:
         pack=pack,
         assets=[asset],
         asset_files={sprite.path: sprite.content},
+        resolved_required_states=validation.resolved_required_states,
     )
 
 
@@ -171,50 +174,16 @@ def validate_codex_pet_archive_members(
     max_archive_size_bytes: int = DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
 ) -> list[str]:
     """Validate Codex pet archive members without extracting files."""
-    normalized_members: list[str] = []
-    seen_members: set[str] = set()
-    total_uncompressed_size = 0
-
-    try:
-        with zipfile.ZipFile(archive_path, "r") as archive:
-            for info in archive.infolist():
-                raw_member_name = info.filename
-                if info.is_dir():
-                    _validate_directory_member_name(raw_member_name)
-                    continue
-                normalized_name = normalize_member_name(raw_member_name)
-                if normalized_name in seen_members:
-                    raise ValueError(f"duplicate_archive_member: {normalized_name}")
-                if _is_zip_symlink(info):
-                    raise ValueError(f"unsafe_archive_member: symlink:{normalized_name}")
-                if info.flag_bits & 0x1:
-                    raise ValueError(
-                        f"unsupported_archive_member: encrypted:{normalized_name}"
-                    )
-                if info.file_size > max_member_size_bytes:
-                    raise ValueError(f"archive_member_too_large: {normalized_name}")
-
-                total_uncompressed_size += info.file_size
-                if total_uncompressed_size > max_archive_size_bytes:
-                    raise ValueError("archive_too_large")
-
-                seen_members.add(normalized_name)
-                normalized_members.append(normalized_name)
-    except zipfile.BadZipFile as exc:
-        raise ValueError("invalid_archive: bad_zip_file") from exc
-
-    if not any(PurePosixPath(member).name in _MANIFEST_FILENAMES for member in seen_members):
+    with open_visual_archive(archive_path) as archive:
+        members = index_archive_members(
+            archive,
+            native=False,
+            max_member_size_bytes=max_member_size_bytes,
+            max_archive_size_bytes=max_archive_size_bytes,
+        )
+    if not any(PurePosixPath(member).name in _MANIFEST_FILENAMES for member in members):
         raise ValueError("missing_required_archive_member: pet.json")
-    return normalized_members
-
-
-def _archive_members_by_normalized_name(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
-    members: dict[str, zipfile.ZipInfo] = {}
-    for info in archive.infolist():
-        if info.is_dir():
-            continue
-        members[normalize_member_name(info.filename)] = info
-    return members
+    return list(members)
 
 
 def _codex_pet_manifest_path(members: Mapping[str, zipfile.ZipInfo]) -> str:
@@ -263,13 +232,19 @@ def _read_codex_pet_sprite(
     content = archive.read(members[sprite_path])
     mime_type = _sprite_mime_type(sprite_path)
     try:
-        with Image.open(io.BytesIO(content)) as image:
-            image.load()
-            width, height = image.size
+        image = Image.open(io.BytesIO(content))
     except _IMAGE_VALIDATION_ERRORS as exc:
         raise ValueError(f"malformed_codex_pet_sprite: {sprite_path}") from exc
-    if (width, height) != (CODEX_PET_SHEET_WIDTH, CODEX_PET_SHEET_HEIGHT):
-        raise ValueError("unsupported_codex_pet_spritesheet_dimensions")
+    with image:
+        width, height = image.size
+        if (width, height) != (CODEX_PET_SHEET_WIDTH, CODEX_PET_SHEET_HEIGHT):
+            raise ValueError("unsupported_codex_pet_spritesheet_dimensions")
+        if image.format != PurePosixPath(sprite_path).suffix[1:].upper():
+            raise ValueError("unsupported_codex_pet_sprite_type")
+        try:
+            image.load()
+        except _IMAGE_VALIDATION_ERRORS as exc:
+            raise ValueError(f"malformed_codex_pet_sprite: {sprite_path}") from exc
     return _CodexPetSprite(
         path=sprite_path,
         content=content,
@@ -461,14 +436,3 @@ def _row_animation(row: int) -> dict[str, Any]:
         "preview_frame": 0,
         "alignment": {"x": 0.5, "y": 1.0},
     }
-
-
-def _validate_directory_member_name(member_name: str) -> None:
-    if not member_name.endswith("/"):
-        raise ValueError("unsafe_archive_member: invalid_directory")
-    normalize_member_name(member_name[:-1])
-
-
-def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
-    unix_file_type = (info.external_attr >> 16) & 0o170000
-    return unix_file_type == 0o120000

@@ -177,6 +177,9 @@ Important invariants:
 - Generated candidates are review artifacts until accepted.
 - Imported packs are previewed and committed through Jobs-backed portability
   flows.
+- Codex Pet preview requires a 1,536 × 1,872 pixel atlas whose image format
+  matches its PNG or WebP extension. Import validates the manifest again
+  after assigning destination asset IDs.
 - Draft, review, and archived packs do not affect the live Buddy until explicit
   activation.
 - Activation validates the manifest before marking a pack active.
