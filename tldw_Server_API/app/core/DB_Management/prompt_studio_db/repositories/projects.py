@@ -133,7 +133,8 @@ class ProjectsRepository:
 
         def _read() -> dict[str, Any]:
             cursor = self.session._execute(query, (project_id,) * 6)
-            return self.session._row_to_dict(cursor, cursor.fetchone())
+            counts: dict[str, Any] = self.session._row_to_dict(cursor, cursor.fetchone())
+            return counts
 
         try:
             return run_with_contention_retry(_read)
