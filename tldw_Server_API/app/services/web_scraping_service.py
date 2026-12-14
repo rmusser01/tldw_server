@@ -526,7 +526,7 @@ async def ingest_web_content_orchestrate(
         base_url = urls[0]
         by_level = scrape_method == ScrapeMethod.URL_LEVEL
         level = (getattr(request, "url_level", None) or 2) if by_level else None
-        max_depth = level if by_level else (getattr(request, "max_depth", None) or 3)
+        max_depth = level if level is not None else (getattr(request, "max_depth", None) or 3)
         requested_max_pages = getattr(request, "max_pages", None)
 
         custom_cookies_list = parse_cookies()
