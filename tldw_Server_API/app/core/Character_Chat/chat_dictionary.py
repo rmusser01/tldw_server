@@ -66,7 +66,7 @@ from tldw_Server_API.app.core.Character_Chat.dictionary_metadata import (
 from tldw_Server_API.app.core.Character_Chat.regex_safety import (
     safe_compile_regex as _safe_compile_regex,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -1077,7 +1077,7 @@ class ChatDictionaryService:
 
     def _normalize_all_entry_sort_orders(self, conn: Any) -> None:
         """Normalize sort_order values to a contiguous 1..N sequence per dictionary."""
-        dict_rows = conn.execute("SELECT id FROM chat_dictionaries").fetchall()
+        dict_rows = conn.execute("SELECT id FROM chat_dictionaries WHERE deleted = ?", (False,)).fetchall()
         dictionary_ids: list[int] = []
         for row in dict_rows:
             if isinstance(row, dict):
@@ -1097,7 +1097,7 @@ class ChatDictionaryService:
         """Normalize a single dictionary's entry order to contiguous sort_order values."""
         rows = conn.execute(
             """
-            SELECT id
+            SELECT id, sort_order
             FROM dictionary_entries
             WHERE dictionary_id = ?
             ORDER BY COALESCE(sort_order, id), id
@@ -1106,17 +1106,11 @@ class ChatDictionaryService:
         ).fetchall()
 
         for index, row in enumerate(rows, start=1):
-            if isinstance(row, dict):
-                entry_id = row.get("id")
-            elif hasattr(row, "_mapping"):
-                entry_id = row._mapping.get("id")
-            else:
-                entry_id = row[0] if row else None
-            if entry_id is None:
+            if row["sort_order"] == index:
                 continue
             conn.execute(
                 "UPDATE dictionary_entries SET sort_order = ? WHERE id = ?",
-                (index, int(entry_id)),
+                (index, int(row["id"])),
             )
 
     # --- Dictionary CRUD Operations ---
@@ -2440,6 +2434,18 @@ class ChatDictionaryService:
 
         return entries
 
+    def _entry_for_write(self, conn: Any, entry_id: int) -> Optional[dict[str, Any]]:
+        """Lock the entry and its live parent through the write and revision."""
+        query = (
+            "SELECT e.dictionary_id, e.key, e.is_regex FROM dictionary_entries e "
+            "JOIN chat_dictionaries d ON d.id = e.dictionary_id WHERE e.id = ? AND d.deleted = ?"
+        )
+        # ChaCha starts SQLite writes with BEGIN IMMEDIATE.
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = conn.execute(query, (entry_id, False)).fetchone()
+        return dict(row) if row is not None else None
+
     def update_entry(
         self,
         entry_id: int,
@@ -2515,21 +2521,15 @@ class ChatDictionaryService:
                 updates.append("case_sensitive = ?")
                 params.append(bool(case_sensitive))
 
-            if not updates:
-                return True
-
-            updates.append("updated_at = CURRENT_TIMESTAMP")
-            params.append(entry_id)
-
-            with self.db.transaction() as conn:
-                # SQLite begins an immediate transaction. PostgreSQL locks this entry
-                # so a partial edit validates the same pair it will actually store.
-                query = "SELECT dictionary_id, key, is_regex FROM dictionary_entries WHERE id = ?"
-                if self.db.backend_type == BackendType.POSTGRESQL:
-                    query += " FOR UPDATE"
-                current = conn.execute(query, (entry_id,)).fetchone()
+            with self.db.savepoint_transaction() as conn:
+                current = self._entry_for_write(conn, entry_id)
                 if current is None:
                     return False
+                if not updates:
+                    return True
+
+                updates.append("updated_at = CURRENT_TIMESTAMP")
+                params.append(entry_id)
                 if pattern is not None or entry_type is not None:
                     effective_regex = entry_type == "regex" if entry_type is not None else bool(current["is_regex"])
                     if effective_regex:
@@ -2571,29 +2571,21 @@ class ChatDictionaryService:
             True if deleted successfully
         """
         try:
-            with self._connection() as conn:
-                dictionary_id_row = conn.execute(
-                    "SELECT dictionary_id FROM dictionary_entries WHERE id = ?",
-                    (entry_id,),
-                ).fetchone()
-                if isinstance(dictionary_id_row, dict):
-                    dictionary_id_for_entry = dictionary_id_row.get("dictionary_id")
-                elif hasattr(dictionary_id_row, "_mapping"):
-                    dictionary_id_for_entry = dictionary_id_row._mapping.get("dictionary_id")
-                else:
-                    dictionary_id_for_entry = dictionary_id_row[0] if dictionary_id_row else None
+            with self.db.savepoint_transaction() as conn:
+                current = self._entry_for_write(conn, entry_id)
+                if current is None:
+                    return False
 
                 cursor = conn.execute("DELETE FROM dictionary_entries WHERE id = ?", (entry_id,))
 
                 if cursor.rowcount > 0:
-                    if record_snapshot and dictionary_id_for_entry is not None:
+                    if record_snapshot:
                         self._create_dictionary_version_snapshot(
                             conn,
-                            int(dictionary_id_for_entry),
+                            int(current["dictionary_id"]),
                             change_type="entry_delete",
                             summary=f"Deleted entry {int(entry_id)}",
                         )
-                    conn.commit()
                     logger.info(f"Deleted dictionary entry {entry_id}")
                     self._invalidate_cache()
                     return True
@@ -2602,6 +2594,54 @@ class ChatDictionaryService:
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error deleting dictionary entry: {e}")
             raise CharactersRAGDBError(f"Error deleting dictionary entry: {e}") from e
+
+    def bulk_edit_entries(self, entry_ids: list[int], operation: str, group_name: Optional[str] = None) -> list[int]:
+        """Return failed IDs in request order and commit one revision per changed dictionary."""
+        if operation == "delete":
+            statement = "DELETE FROM dictionary_entries WHERE id = ?"
+            values: tuple[Any, ...] = ()
+        elif operation in ("activate", "deactivate"):
+            statement = "UPDATE dictionary_entries SET enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+            values = (operation == "activate",)
+        elif operation == "group" and group_name:
+            statement = "UPDATE dictionary_entries SET group_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+            values = (group_name,)
+        else:
+            raise InputError("Invalid bulk dictionary entry operation")
+
+        failed_ids: list[int] = []
+        affected: dict[int, int] = {}
+        with self.db.savepoint_transaction() as conn:
+            for entry_id in entry_ids:
+                # PostgreSQL requires rollback to a savepoint after a failed statement.
+                conn.execute("SAVEPOINT dictionary_entry_edit")
+                try:
+                    current = self._entry_for_write(conn, entry_id)
+                    if current is None or not conn.execute(statement, (*values, entry_id)).rowcount:
+                        failed_ids.append(entry_id)
+                        continue
+                    dictionary_id = int(current["dictionary_id"])
+                    affected[dictionary_id] = affected.get(dictionary_id, 0) + 1
+                except (CharactersRAGDBError, DatabaseError, InputError, sqlite3.Error, OverflowError):
+                    conn.execute("ROLLBACK TO SAVEPOINT dictionary_entry_edit")
+                    logger.warning("Bulk dictionary entry operation failed")
+                    failed_ids.append(entry_id)
+                finally:
+                    conn.execute("RELEASE SAVEPOINT dictionary_entry_edit")
+
+            for dictionary_id, count in affected.items():
+                revision = self._create_dictionary_version_snapshot(
+                    conn,
+                    dictionary_id,
+                    change_type=f"bulk_{operation}",
+                    summary=f"Bulk {operation} applied to {count} entries",
+                )
+                if revision is None:
+                    raise CharactersRAGDBError("Could not snapshot dictionary edits")
+
+        if affected:
+            self._invalidate_cache()
+        return failed_ids
 
     def reorder_entries(
         self,
