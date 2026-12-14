@@ -60,6 +60,7 @@ class VoiceIntent(BaseModel):
 
     Contains the detected intent type, extracted entities, and confidence score.
     """
+    confirmation_key: str | None = Field(default=None, description="Command revision and scope awaiting confirmation")
     command_id: Optional[str] = Field(
         default=None,
         description="Matched command ID (if keyword/pattern match)"
