@@ -5,6 +5,7 @@ import calendar
 import errno
 import html
 import json
+import math
 import os
 import secrets
 import stat
@@ -483,8 +484,15 @@ def _read_store_strict(
             value[key] = item
         return value
 
+    def finite_number(token: str) -> float:
+        """Reject both nonstandard JSON constants and exponents that overflow to infinity."""
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("system ops store contains a non-finite number")
+        return value
+
     try:
-        data = json.loads(text, object_pairs_hook=object_hook)
+        data = json.loads(text, object_pairs_hook=object_hook, parse_float=finite_number, parse_constant=finite_number)
     except (ValueError, RecursionError):
         raise ValueError("system ops store must contain valid JSON") from None
     if not isinstance(data, dict):
@@ -520,7 +528,7 @@ def _load_store(path: Path | None = None) -> dict[str, Any]:
 
 
 def _atomic_write_store(path: Path, store: dict[str, Any]) -> None:
-    payload = json.dumps(store, indent=2, sort_keys=False).encode("utf-8")
+    payload = json.dumps(store, indent=2, sort_keys=False, allow_nan=False).encode("utf-8")
     if len(payload) > _STRICT_STORE_MAX_BYTES:
         raise ValueError("system ops store exceeds size limit")
     publish_admin_file(path, payload)

@@ -54,6 +54,10 @@ def _publish(enabled: bool = True) -> None:
         b'{"incidents":{}}',
         b'{"maintenance":{"enabled":"no"}}',
         b'{"incidents":[],"incidents":[]}',
+        b'{"incidents":[{"value":NaN}]}',
+        b'{"incidents":[{"value":Infinity}]}',
+        b'{"incidents":[{"value":-Infinity}]}',
+        b'{"incidents":[{"value":1e999}]}',
     ],
 )
 def test_invalid_snapshot_cannot_become_defaults_or_be_rewritten(store: Path, payload: bytes) -> None:
@@ -111,6 +115,24 @@ def test_failed_publication_keeps_every_legacy_section(store: Path, monkeypatch:
     assert saved["maintenance"]["enabled"] is False
     for name in initial.keys() - {"maintenance"}:
         assert saved[name] == initial[name]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_number_cannot_replace_a_valid_snapshot(store: Path, value: float) -> None:
+    """Never publish a numeric value the strict reader cannot round-trip."""
+    _publish()
+    before = store.read_bytes()
+    with pytest.raises(ValueError):
+        with ops._locked_store(write=True) as data:
+            data["incidents"].append({"value": value})
+    assert store.read_bytes() == before
+
+
+def test_finite_number_preserved_when_publishing_maintenance(store: Path) -> None:
+    """Finite fractional values in existing sections survive ordinary updates."""
+    store.write_bytes(b'{"incidents":[{"value":1.25e2}]}')
+    _publish()
+    assert json.loads(store.read_bytes())["incidents"] == [{"value": 125.0}]
 
 
 def test_publisher_cannot_make_snapshot_unreadable(store: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,14 +303,17 @@ def test_crashed_holder_releases_and_independent_updates_survive(store: Path) ->
     assert sorted(i["id"] for i in json.loads(store.read_bytes())["incidents"]) == ["0", "1"]
 
 
-def test_admin_reads_and_writes_return_recoverable_error(store: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("payload", ['{"secret":"sensitive"', '{"secret":"sensitive","value":1e999}'])
+def test_admin_reads_and_writes_return_recoverable_error(
+    store: Path, monkeypatch: pytest.MonkeyPatch, payload: str
+) -> None:
     from fastapi.testclient import TestClient
 
     from tldw_Server_API.app.main import app
 
     user = AuthPrincipal(kind="user", user_id=42, roles=["admin"], permissions=["*"])
     monkeypatch.setitem(app.dependency_overrides, auth_deps.get_auth_principal, lambda: user)
-    store.write_text('{"secret":"sensitive"')
+    store.write_text(payload)
     with TestClient(app, raise_server_exceptions=False) as client:
         for method, path, body in (
             ("GET", "maintenance", None),
@@ -299,4 +324,4 @@ def test_admin_reads_and_writes_return_recoverable_error(store: Path, monkeypatc
             assert response.status_code == 503, response.text
             assert "sensitive" not in response.text
             assert "system_ops_store_unavailable" in response.text
-    assert store.read_text() == '{"secret":"sensitive"'
+    assert store.read_text() == payload
