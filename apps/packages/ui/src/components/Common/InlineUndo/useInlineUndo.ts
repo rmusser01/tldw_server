@@ -18,7 +18,7 @@ export type InlineUndoOffer = {
    * "Restored 1 of 2 notes." when part of a bulk Undo failed.
    */
   onUndo: () => Promise<UndoOutcome> | UndoOutcome
-  /** Announced after a successful Undo that returned no message. */
+  /** Announced after a successful Undo that returned no message. Use an empty value if the caller announces the restore. */
   restoredMessage?: string
   /** A second action next to Undo, such as "View Trash". The offer closes after it. */
   secondaryAction?: { label: string; onClick: () => void }

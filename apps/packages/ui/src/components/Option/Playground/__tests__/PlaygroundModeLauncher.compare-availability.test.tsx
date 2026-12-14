@@ -61,7 +61,7 @@ const baseProps = (
   compareFeatureEnabled,
   onToggleCompare: vi.fn(),
   selectedCharacterName: null,
-  onOpenActorSettings: vi.fn(),
+  onOpenCharacterScene: vi.fn(),
   onModeAnnouncement: vi.fn(),
   t: (key: string, fallback?: string) => fallback || key
 })
@@ -72,7 +72,7 @@ describe("PlaygroundModeLauncher compare availability", () => {
     render(<PlaygroundModeLauncher {...baseProps(false)} />)
 
     expect(screen.queryByRole("button", { name: /Compare models/i })).toBeNull()
-    expect(screen.getByRole("button", { name: /Character \/ Scene/i })).toBeEnabled()
+    expect(screen.getByRole("button", { name: /Character & scene/i })).toBeEnabled()
   })
 
   it("offers Compare models once compare is enabled", () => {

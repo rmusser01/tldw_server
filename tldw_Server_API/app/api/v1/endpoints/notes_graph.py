@@ -2,7 +2,7 @@ import asyncio
 import uuid as _uuid_mod
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, TypeVar
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -216,6 +216,24 @@ _enforce_graph_request_rate_limit._tldw_rate_limit_resources = (
 )
 
 
+_GraphRead = TypeVar("_GraphRead")
+
+
+async def _read_graph_off_loop(read: Callable[[], _GraphRead], db: CharactersRAGDB) -> _GraphRead:
+    """Run a blocking graph read while preserving request-owned connection state."""
+
+    def run() -> _GraphRead:
+        try:
+            return read()
+        finally:
+            try:
+                _release_worker_checkout(db)
+            except Exception:  # noqa: BLE001 - a failed release must not fail a completed read
+                logger.warning("Notes graph worker database release failed")
+
+    return await run_in_threadpool(run)
+
+
 async def _generate_graph_off_loop(
     service: NoteGraphService,
     req: NoteGraphRequest,
@@ -223,16 +241,7 @@ async def _generate_graph_off_loop(
 ) -> NoteGraphResponse:
     """Build the graph on a worker thread so its database reads do not block the event loop (W7-2)."""
 
-    def build() -> NoteGraphResponse:
-        try:
-            return service.generate_graph(req)
-        finally:
-            try:
-                _release_worker_checkout(db)
-            except Exception:  # noqa: BLE001 - a failed release must not fail a built graph
-                logger.warning("Notes graph worker database release failed")
-
-    return await run_in_threadpool(build)
+    return await _read_graph_off_loop(lambda: service.generate_graph(req), db)
 
 
 def _release_worker_checkout(db: CharactersRAGDB) -> None:
@@ -681,6 +690,36 @@ async def list_orphan_notes(
                 "message": str(exc),
             },
         ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.
+        raise _link_error(exc) from exc
+
+
+@router.get(
+    "/graph/hub",
+    summary="The live note with the most note-to-note relationships",
+    tags=["notes", "notes-graph"],
+)
+async def get_graph_hub_note(
+    dataset_id: str | None = Query(default=None),
+    current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _: None = Depends(rbac_rate_limit("notes.graph.read")),
+    __: None = Depends(RequirePermission(NOTES_GRAPH_READ)),
+    ___: None = Depends(TokenScopeGuard("notes", require_if_present=True, endpoint_id="notes.graph.read")),
+) -> dict[str, str | None]:
+    """Where the graph opens when no note is open; null when nothing is linked or the projection rebuilds."""
+
+    try:
+        owner_id = str(current_user.id_str)
+        service = NoteGraphService(
+            user_id=owner_id,
+            dataset_id=_graph_dataset_key(user_id=owner_id, dataset_id=dataset_id),
+            db=db,
+            cache=_GRAPH_CACHE,
+        )
+        return {"note_id": await _read_graph_off_loop(service.most_linked_note_id, db)}
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - use the established graph/link mapping.

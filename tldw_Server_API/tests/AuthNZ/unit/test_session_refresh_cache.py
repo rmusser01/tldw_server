@@ -381,6 +381,9 @@ async def test_validate_session_rewrites_legacy_hash(monkeypatch):
 
             return AcquireCtx(self._conn)
 
+        async def execute(self, query, *args):
+            return await self._conn.execute(query, *args)
+
     stub_conn = LegacyConn(session_id=777, user_id=42, stored_hash=legacy_hash)
     stub_pool = PoolStub(stub_conn)
 

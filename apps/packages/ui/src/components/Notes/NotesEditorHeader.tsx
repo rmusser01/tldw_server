@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react'
-import { Button, Dropdown, Tooltip, Typography, theme } from 'antd'
+import { Button, Tooltip, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { MenuButton } from '@/components/a11y/MenuButton'
 import { useMobile } from '@/hooks/useMediaQuery'
 import { useTutorialStore } from '@/store/tutorials'
 import type { SaveIndicatorState } from './notes-manager-types'
@@ -22,7 +23,8 @@ import {
   MessageSquare as MessageSquareIcon,
   MoreHorizontal,
   PanelRight as PanelRightIcon,
-  Printer as PrinterIcon
+  Printer as PrinterIcon,
+  ChevronDown as ChevronDownIcon
 } from 'lucide-react'
 
 interface NotesEditorHeaderProps {
@@ -50,6 +52,7 @@ interface NotesEditorHeaderProps {
   canDelete: boolean
   isDirty?: boolean
   saveIndicator?: SaveIndicatorState
+  announceSavedStatus?: boolean
   hideInlineRetry?: boolean
   hideSecondaryActions?: boolean
   lastSavedAt?: string | null
@@ -75,6 +78,7 @@ interface NotesEditorHeaderProps {
   showInspectorToggle?: boolean
   inspectorOpen?: boolean
   onToggleInspector?: () => void
+  inspectorToggleRef?: React.Ref<HTMLButtonElement>
 }
 
 const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
@@ -102,6 +106,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   canDelete,
   isDirty,
   saveIndicator = 'idle',
+  announceSavedStatus,
   hideInlineRetry = false,
   hideSecondaryActions = false,
   lastSavedAt,
@@ -126,6 +131,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   showInspectorToggle = false,
   inspectorOpen = false,
   onToggleInspector,
+  inspectorToggleRef,
 }) => {
   const { t } = useTranslation(['option', 'common'])
   const { token } = theme.useToken()
@@ -138,9 +144,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     selectedId == null
       ? t('option:notesSearch.newNoteTitle', { defaultValue: 'New note' })
       : title ||
-        t('option:notesSearch.untitledNote', {
-          defaultValue: `Note ${selectedId}`
-        })
+        t('option:notesSearch.untitledNote', { defaultValue: 'Untitled note' })
   // Raw ids stay in the tooltip; an unresolved chat reads "Linked chat" (XP-14).
   const conversationDisplayText =
     backlinkConversationLabel ||
@@ -151,6 +155,40 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
       : null
   // The editor's save state machine already folds in unsaved edits (NS-06).
   const displayedSaveState = saveIndicator
+
+  const studyMenuItems: MenuProps['items'] = useMemo(() => [
+    {
+      key: 'notes-studio',
+      label: t('option:notesSearch.notesStudioAction', { defaultValue: 'Notes Studio' }),
+      icon: (<SparklesIcon className="w-4 h-4" />),
+      disabled: !canOpenNotesStudio
+    },
+    {
+      key: 'flashcards',
+      label: t('option:notesSearch.generateFlashcardsAction', { defaultValue: 'Generate flashcards' }),
+      icon: (<SparklesIcon className="w-4 h-4" />),
+      disabled: !canGenerateFlashcards
+    },
+    ...(onGenerateQuiz
+      ? [{
+          key: 'generate-quiz',
+          label: t('option:notesSearch.generateQuizAction', { defaultValue: 'Generate quiz' }),
+          icon: (<SparklesIcon className="w-4 h-4" />),
+          disabled: !canGenerateFlashcards
+        }]
+      : []),
+    ...(onCreateStudyPack
+      ? [{
+          key: 'study-pack',
+          label: t('option:notesSearch.createStudyPackAction', { defaultValue: 'Create study pack' }),
+          icon: (<SparklesIcon className="w-4 h-4" />),
+          disabled: !canCreateStudyPack,
+          extra: canCreateStudyPack
+            ? undefined
+            : t('option:notesSearch.createStudyPackNeedsSave', { defaultValue: 'Save and title first' })
+        }]
+      : [])
+  ], [canCreateStudyPack, canGenerateFlashcards, canOpenNotesStudio, onCreateStudyPack, onGenerateQuiz, t])
 
   const overflowMenuItems: MenuProps['items'] = useMemo(() => {
     const items: MenuProps['items'] = []
@@ -187,12 +225,14 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     if (!editorDisabled) {
       const createChildren: MenuProps['items'] = []
 
-      if (isMobileViewport && onSaveAndNew) {
+      // Below 1280 px the header button hides and this item stands in, so the header fits one row (R2-WRI-02).
+      if (onSaveAndNew && (isMobileViewport || !hideSecondaryActions)) {
         createChildren.push({
           key: 'save-and-new',
           label: t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' }),
           icon: (<FilePlusIcon className="w-4 h-4" />),
-          disabled: !canSave || isSaving
+          disabled: !canSave || isSaving,
+          className: 'min-[1440px]:!hidden'
         })
       }
 
@@ -262,24 +302,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
       }
 
       // --- AI group ---
-      const aiChildren: MenuProps['items'] = [
-        {
-          key: 'notes-studio',
-          label: t('option:notesSearch.notesStudioAction', {
-            defaultValue: 'Notes Studio'
-          }),
-          icon: (<SparklesIcon className="w-4 h-4" />),
-          disabled: !canOpenNotesStudio
-        },
-        {
-          key: 'flashcards',
-          label: t('option:notesSearch.generateFlashcardsAction', {
-            defaultValue: 'Generate flashcards'
-          }),
-          icon: (<SparklesIcon className="w-4 h-4" />),
-          disabled: !canGenerateFlashcards
-        }
-      ]
+      // Desktop has the study actions in the header's Study menu (R2-TSK-06).
+      const aiChildren: MenuProps['items'] = isMobileViewport ? [...studyMenuItems] : []
 
       if (onChatAboutNote) {
         aiChildren.push({
@@ -292,33 +316,13 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         })
       }
 
-      if (onGenerateQuiz) {
-        aiChildren.push({
-          key: 'generate-quiz',
-          label: t('option:notesSearch.generateQuizAction', {
-            defaultValue: 'Generate quiz'
-          }),
-          icon: (<SparklesIcon className="w-4 h-4" />),
-          disabled: !canGenerateFlashcards
+      if (aiChildren.length > 0) {
+        items.push({
+          type: 'group' as const,
+          label: t('option:notesSearch.overflowGroupAI', { defaultValue: 'AI' }),
+          children: aiChildren
         })
       }
-
-      if (isMobileViewport) {
-        aiChildren.push({
-          key: 'study-pack',
-          label: t('option:notesSearch.createStudyPackAction', {
-            defaultValue: 'Create study pack'
-          }),
-          icon: (<SparklesIcon className="w-4 h-4" />),
-          disabled: !canCreateStudyPack
-        })
-      }
-
-      items.push({
-        type: 'group' as const,
-        label: t('option:notesSearch.overflowGroupAI', { defaultValue: 'AI' }),
-        children: aiChildren
-      })
     }
 
     // --- Export group ---
@@ -412,6 +416,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     onTogglePin,
     onChatAboutNote,
     onGenerateQuiz,
+    studyMenuItems,
     t
   ])
 
@@ -496,6 +501,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           ) : null}
           <NotesSaveStatus
             state={displayedSaveState}
+            announceSaved={announceSavedStatus}
             lastSavedAt={lastSavedAt}
             onRetry={onSave}
             hideInlineRetry={hideInlineRetry}
@@ -599,7 +605,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
               disabled={!canSave || isSaving}
               aria-description={saveUnavailableReason || undefined}
               icon={(<FilePlusIcon className="w-4 h-4" />)}
-              className={touchTargetClass}
+              className={`${touchTargetClass} max-[1439px]:!hidden`}
               data-testid="notes-save-and-new-button"
             >
               {t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' })}
@@ -682,30 +688,20 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           </div>
         )}
 
-        {!isMobileViewport && !hideSecondaryActions && onCreateStudyPack ? (
-          <Tooltip
-            title={
-              canCreateStudyPack
-                ? t('option:notesSearch.createStudyPack', {
-                    defaultValue: 'Create study pack'
-                  })
-                : t('option:notesSearch.createStudyPackDisabledTooltip', {
-                    defaultValue: 'Save and title this note before creating a study pack'
-                  })
-            }
-          >
-            <Button
-              size={toolbarButtonSize}
-              onClick={onCreateStudyPack}
-              disabled={!canCreateStudyPack}
-              className="whitespace-nowrap"
-              data-testid="notes-create-study-pack-button"
-            >
-              {t('option:notesSearch.createStudyPack', {
-                defaultValue: 'Create study pack'
-              })}
-            </Button>
-          </Tooltip>
+        {!isMobileViewport && !hideSecondaryActions ? (
+          <MenuButton menu={{ items: studyMenuItems, onClick: handleOverflowMenuClick }}>
+            {(triggerProps) => (
+              <Button
+                {...triggerProps}
+                size={toolbarButtonSize}
+                className="whitespace-nowrap"
+                data-testid="notes-study-menu-button"
+              >
+                {t('option:notesSearch.studyMenuLabel', { defaultValue: 'Study' })}
+                <ChevronDownIcon className="w-3 h-3" aria-hidden="true" />
+              </Button>
+            )}
+          </MenuButton>
         ) : null}
 
         {showInspectorToggle && onToggleInspector ? (
@@ -726,38 +722,41 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
                 defaultValue: 'Toggle note inspector'
               })}
               data-testid="notes-inspector-toggle"
+              ref={inspectorToggleRef}
               onClick={onToggleInspector}
             />
           </Tooltip>
         ) : null}
 
         {/* Overflow "More actions" menu */}
-        <Dropdown
-          trigger={['click']}
+        <MenuButton
           menu={{
             items: overflowMenuItems,
             onClick: handleOverflowMenuClick
           }}
         >
-          <Tooltip
-            title={t('option:notesSearch.moreActionsTooltip', {
-              defaultValue: 'More actions'
-            })}
-          >
-            <Button
-              size={toolbarButtonSize}
-              icon={(<MoreHorizontal className="w-4 h-4" />)}
-              className={touchTargetIconOnlyClass}
-              aria-label={t('option:notesSearch.moreActionsTooltip', {
+          {(triggerProps) => (
+            <Tooltip
+              title={t('option:notesSearch.moreActionsTooltip', {
                 defaultValue: 'More actions'
               })}
-              data-testid="notes-overflow-menu-button"
-              onClick={() => {
-                useTutorialStore.getState().endTutorial()
-              }}
-            />
-          </Tooltip>
-        </Dropdown>
+            >
+              <Button
+                {...triggerProps}
+                size={toolbarButtonSize}
+                icon={(<MoreHorizontal className="w-4 h-4" />)}
+                className={touchTargetIconOnlyClass}
+                aria-label={t('option:notesSearch.moreActionsTooltip', {
+                  defaultValue: 'More actions'
+                })}
+                data-testid="notes-overflow-menu-button"
+                onClick={() => {
+                  useTutorialStore.getState().endTutorial()
+                }}
+              />
+            </Tooltip>
+          )}
+        </MenuButton>
       </div>
     </div>
   )
