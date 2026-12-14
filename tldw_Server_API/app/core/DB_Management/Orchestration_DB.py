@@ -1682,25 +1682,31 @@ class OrchestrationDB:
     # ------------------------------------------------------------------
 
     def get_project_summary(self, project_id: int) -> dict[str, Any]:
-        self._ensure_schema()
-        conn = self._get_conn()
-        rows = conn.execute(
-            "SELECT t.status, COUNT(*) as cnt FROM tasks t "
-            "JOIN projects p ON p.id = t.project_id "
-            "WHERE t.project_id = ? AND p.user_id = ? "
-            "GROUP BY t.status",
-            (project_id, self._user_id),
-        ).fetchall()
-        status_counts: dict[str, int] = {}
-        total = 0
-        for r in rows:
-            status_counts[r["status"]] = r["cnt"]
-            total += r["cnt"]
-        return {
-            "project_id": project_id,
-            "total_tasks": total,
-            "status_counts": status_counts,
+        """Return an empty summary for a project with no visible tasks."""
+        return self.get_project_summaries([project_id])[project_id]
+
+    def get_project_summaries(self, project_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Group visible task counts for the filtered page, including empty projects."""
+        summaries: dict[int, dict[str, Any]] = {
+            pid: {"project_id": pid, "total_tasks": 0, "status_counts": {}} for pid in project_ids
         }
+        if not summaries:
+            return summaries
+        self._ensure_schema()
+        rows = self._get_conn().execute(
+            """
+            SELECT t.project_id, t.status, COUNT(*) AS cnt
+              FROM tasks t JOIN projects p ON p.id = t.project_id
+             WHERE p.user_id = ? AND t.project_id IN (SELECT value FROM json_each(?))
+             GROUP BY t.project_id, t.status
+            """,
+            (self._user_id, json.dumps(list(summaries))),
+        )
+        for row in rows:
+            summary = summaries[row["project_id"]]
+            summary["status_counts"][row["status"]] = row["cnt"]
+            summary["total_tasks"] += row["cnt"]
+        return summaries
 
     # ------------------------------------------------------------------
     # Lifecycle

@@ -121,6 +121,10 @@ async def test_get_task_run_history_includes_acp_session_drillthrough(monkeypatc
     run = db.create_run(task.id, agent_type="codex", session_id="session-success")
     db.complete_run(run.id, result_summary="Implemented dispatch work", token_usage={"input_tokens": 10})
 
+    from tldw_Server_API.app.core.DB_Management import ACP_Audit_DB
+
+    audit = ACP_Audit_DB.ACPAuditDB(db_path=str(tmp_path / "audit.db"))
+    monkeypatch.setattr(ACP_Audit_DB, "get_acp_audit_db", lambda: audit)
     _clear_acp_audit_events()
     acp_mod._acp_record_audit_event(
         action="orchestration_task_completed",
@@ -162,12 +166,7 @@ async def test_get_task_run_history_includes_acp_session_drillthrough(monkeypatc
     async def fake_store():
         return _RunHistorySessionStore({"session-success": session})
 
-    def fake_audit_events(*, session_id: str):
-        with acp_mod._ACP_AUDIT_LOCK:
-            return [dict(event) for event in acp_mod._ACP_AUDIT_EVENTS if event.get("session_id") == session_id]
-
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(acp_mod, "_acp_list_audit_events", fake_audit_events)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -193,6 +192,7 @@ async def test_get_task_run_history_includes_acp_session_drillthrough(monkeypatc
         assert enriched_run["failure_context"] is None
     finally:
         _clear_acp_audit_events()
+        audit.close()
         db.close()
 
 
@@ -214,6 +214,10 @@ async def test_get_task_run_history_redacted_mode_omits_support_unsafe_text(monk
         reviewer="codex",
     )
 
+    from tldw_Server_API.app.core.DB_Management import ACP_Audit_DB
+
+    audit = ACP_Audit_DB.ACPAuditDB(db_path=str(tmp_path / "audit.db"))
+    monkeypatch.setattr(ACP_Audit_DB, "get_acp_audit_db", lambda: audit)
     _clear_acp_audit_events()
     acp_mod._acp_record_audit_event(
         action="orchestration_task_completed",
@@ -265,12 +269,7 @@ async def test_get_task_run_history_redacted_mode_omits_support_unsafe_text(monk
     async def fake_store():
         return _RunHistorySessionStore({"session-redacted": session})
 
-    def fake_audit_events(*, session_id: str):
-        with acp_mod._ACP_AUDIT_LOCK:
-            return [dict(event) for event in acp_mod._ACP_AUDIT_EVENTS if event.get("session_id") == session_id]
-
     monkeypatch.setattr("tldw_Server_API.app.core.Agent_Orchestration.db_factory.get_orchestration_db", lambda _user_id: db)
-    monkeypatch.setattr(acp_mod, "_acp_list_audit_events", fake_audit_events)
     monkeypatch.setattr(
         "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
         fake_store,
@@ -322,6 +321,7 @@ async def test_get_task_run_history_redacted_mode_omits_support_unsafe_text(monk
         )
     finally:
         _clear_acp_audit_events()
+        audit.close()
         db.close()
 
 
@@ -456,8 +456,12 @@ class _RunHistorySessionStore(_NoopSessionStore):
     def __init__(self, sessions):
         self.sessions = sessions
 
-    async def get_session(self, session_id):
-        return self.sessions.get(session_id)
+    async def get_run_sessions(self, session_ids, user_id):
+        return {
+            key: self.sessions[key]
+            for key in session_ids
+            if key in self.sessions and self.sessions[key].user_id == user_id
+        }
 
 
 class _RegisterFailingSessionStore(_NoopSessionStore):
