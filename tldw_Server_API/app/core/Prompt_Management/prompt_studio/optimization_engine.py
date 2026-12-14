@@ -1159,14 +1159,17 @@ class OptimizationEngine:
             None,
         )
         if callable(complete_with_transition):
-            return complete_with_transition(
+            transition: tuple[dict[str, Any], bool] = complete_with_transition(
                 optimization_id,
                 **completion_kwargs,
             )
+            return transition
         row = self.db.complete_optimization(
             optimization_id,
             **completion_kwargs,
         )
+        if isinstance(row, tuple):
+            return row
         # Legacy adapters may have no return value or no transition flag.
         return row or {}, not row or row.get("status") == "completed"
 
