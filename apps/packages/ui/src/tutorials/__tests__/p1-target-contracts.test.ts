@@ -111,9 +111,12 @@ describe("P0/P1 tutorial selector contracts", () => {
   it("keeps required playground tutorial anchors in source", () => {
     const formContent = [
       "PlaygroundForm.tsx", "ChatModelSelectorDropdown.tsx", "PlaygroundToolsPopover.tsx",
-      "PlaygroundSendControl.tsx", "PlaygroundMcpControl.tsx"
+      "PlaygroundSendControl.tsx", "ToolsModelToolsRow.tsx"
     ].map(file => readSource(`components/Option/Playground/${file}`)).join("\n")
-    const toolbarContent = readSource("components/Option/Playground/ComposerToolbar.tsx")
+    // The Tools rows hold Search & Context and Web search; the toolbar keeps dictation.
+    const toolbarContent = [
+      "ComposerToolbar.tsx", "hooks/useComposerToolsRows.tsx"
+    ].map(file => readSource(`components/Option/Playground/${file}`)).join("\n")
     const textareaContent = readSource("components/Option/Playground/ComposerTextarea.tsx")
     const promptSelectContent = readSource("components/Common/PromptSelect.tsx")
     const headerContent = readSource("components/Layouts/ChatHeader.tsx")

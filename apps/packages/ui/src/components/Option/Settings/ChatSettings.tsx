@@ -15,6 +15,7 @@ import {
 } from "@/types/chat-settings"
 import { BetaTag } from "@/components/Common/Beta"
 import { SettingRow } from "@/components/Common/SettingRow"
+import { NewChatDefaultsSettings } from "./NewChatDefaultsSettings"
 import { useChatSettings } from "@/hooks/useChatSettings"
 import { useSetting } from "@/hooks/useSetting"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
@@ -548,6 +549,8 @@ export const ChatSettings = () => {
       <ComposerStyleSettings />
 
       <div className="border-b border-border" />
+
+      <NewChatDefaultsSettings />
 
       <SettingRow
         label={t("generalSettings.settings.copilotResumeLastChat.label")}

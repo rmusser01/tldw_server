@@ -131,8 +131,9 @@ export function buildAntdThemeConfig(
     firstReadableColor([tokens.textSubtle, tokens.textMuted, tokens.text], pageSurfaces)
   )
 
+  const isCompact = layout?.density === "compact"
   const algorithms: MappingAlgorithm[] = [isDark ? theme.darkAlgorithm : theme.defaultAlgorithm]
-  if (layout?.density === "compact") {
+  if (isCompact) {
     algorithms.push(theme.compactAlgorithm)
   }
   algorithms.push(
@@ -177,6 +178,7 @@ export function buildAntdThemeConfig(
       lineWidthFocus: 2,
       fontFamily: typography?.fontFamily ?? "Arimo",
       fontSize: typography?.fontSizeBody ?? 14,
+      ...(!isCompact && { controlHeightSM: 28 }),
       ...(shape && {
         borderRadius: shape.radiusMd,
         borderRadiusLG: shape.radiusLg,

@@ -65,7 +65,7 @@ describe('NotesSidebar tag limit (W7-4)', () => {
   afterEach(cleanup)
 
   it('stops picking at 20 tags with Inbox and the saved filter, and says why', async () => {
-    renderWithFilter(tags(15, 's'), tags(4, 'p'), { listViewMode: 'inbox' })
+    renderWithFilter(tags(15, 's'), tags(4, 'p'), { inboxScope: true })
 
     expect(screen.getByTestId('notes-tag-limit-notice')).toHaveTextContent(
       'Up to 20 tags can filter the list at once, counting Inbox and the saved filter. Remove a tag to pick another.'
@@ -85,7 +85,7 @@ describe('NotesSidebar tag limit (W7-4)', () => {
 
   // No picked tag to remove: the saved filter alone (with Inbox) fills the cap.
   it('says the saved filter fills the limit when no tag is picked', () => {
-    renderWithFilter(tags(19, 's'), [], { listViewMode: 'inbox' })
+    renderWithFilter(tags(19, 's'), [], { inboxScope: true })
 
     expect(screen.getByTestId('notes-tag-limit-notice')).toHaveTextContent(
       'Up to 20 tags can filter the list at once, counting Inbox and the saved filter. The saved filter leaves no room for more, so clear it to pick tags.'

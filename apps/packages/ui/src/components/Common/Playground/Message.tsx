@@ -50,6 +50,7 @@ import { useFeedback } from "@/hooks/useFeedback"
 import { useImplicitFeedback } from "@/hooks/useImplicitFeedback"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { getSourceFeedbackKey } from "@/utils/feedback"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ChatScope } from "@/types/chat-scope"
@@ -113,6 +114,7 @@ import {
 import type { DynamicUISurface } from "@/types/dynamic-ui"
 import { useChatReplyAnnouncer } from "./ChatReplyAnnouncer"
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
+import { AnswerNotes } from "./AnswerNotes"
 import { VisualIdentityImage } from "@/components/Common/VisualIdentity/VisualIdentityImage"
 import {
   CHAT_CHARACTER_IMAGE_OPACITY_ALPHA,
@@ -375,6 +377,10 @@ type Props = {
   onMessageSteeringForceNarrateChange?: (enabled: boolean) => void
   onClearMessageSteering?: () => void
   metadataExtra?: MessageMetadataExtra
+  /** /chat shows what happened to the answer's web search and interactive request; the side panel doesn't. */
+  showAnswerNotes?: boolean
+  /** Offered on the last answer whose web search failed: asks its question again with web search on. */
+  onRetryWithWebSearch?: () => void
   dynamicUISurface?: DynamicUISurface
   onDynamicUIAction?: (payload: unknown) => void
   researchActions?: MessageResearchActions
@@ -503,7 +509,8 @@ const PlaygroundMessageImpl = (props: Props) => {
   )
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
   const { t } = useTranslation(["common", "playground"])
-  const { message: messageApi } = App.useApp()
+  const { message: appMessage } = App.useApp()
+  const messageApi = useAnnouncingMessage(appMessage)
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
   const [developerToolsEnabled] = useChatDeveloperTools()
@@ -2321,6 +2328,7 @@ const PlaygroundMessageImpl = (props: Props) => {
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
+        ariaLabel={messageAriaLabel}
         onDelete={props.onDeleteMessage ? handleDelete : undefined}
         variants={props.variants}
         activeVariantIndex={resolvedVariantIndex}
@@ -3025,7 +3033,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                       message={replaceUserDisplayNamePlaceholders(props.message, userDisplayName, shouldUseCharacterIdentity ? props.characterIdentity?.name ?? "" : "")}
                       className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                       searchQuery={props.searchQuery}
-                      codeBlockVariant="compact"
+                      variant="compact"
                       artifactContextId={`${mermaidArtifactBaseContextId}-greeting`}
                       enableMermaidArtifactActions={enableAssistantMermaidDiagrams}
                       enableMermaidDiagrams={enableAssistantMermaidDiagrams}
@@ -3427,6 +3435,24 @@ const PlaygroundMessageImpl = (props: Props) => {
               comment={skillComment}
               onDismiss={() => setSkillComment(null)}
             />
+          )}
+
+          {props.isBot && props.showAnswerNotes && (
+            <div className={props.messageView ? "order-10" : undefined}>
+              <AnswerNotes
+                sources={props.sources}
+                metadataExtra={props.metadataExtra}
+                onShowSources={() => {
+                  setSourcesExpanded(true)
+                  requestAnimationFrame(() =>
+                    articleRef.current
+                      ?.querySelector<HTMLElement>('[data-testid="message-sources"]')
+                      ?.scrollIntoView?.({ block: "nearest" })
+                  )
+                }}
+                onRetryWithWebSearch={props.onRetryWithWebSearch}
+              />
+            </div>
           )}
 
           {props.isBot && props?.sources && props?.sources.length > 0 && (

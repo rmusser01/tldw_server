@@ -616,7 +616,6 @@ vi.mock("../hooks", () => ({
     handleOpenStartupTemplatePreview: vi.fn(),
     handleApplyStartupTemplate: vi.fn(),
     handleDeleteStartupTemplate: vi.fn(),
-    handleTemplateSelect: vi.fn(),
     promptSummaryLabel: "Prompt"
   }),
   usePlaygroundAttachments: () => ({
@@ -751,20 +750,12 @@ vi.mock("../ComposerToolbar", () => ({
   )
 }))
 
-vi.mock("../PlaygroundModeLauncher", () => ({
-  PlaygroundModeLauncher: () => null
-}))
-
 // Voice left Modes (CC-08); More tools' Voice settings carries the reason.
 vi.mock("../PlaygroundToolsPopover", () => ({
   PlaygroundToolsPopover: (props: { voiceChatUnavailableReason?: string | null }) => {
     capturedToolsPopoverProps = props
     return null
   }
-}))
-
-vi.mock("../PlaygroundMcpControl", () => ({
-  PlaygroundMcpControl: () => null
 }))
 
 vi.mock("../PlaygroundSendControl", () => ({

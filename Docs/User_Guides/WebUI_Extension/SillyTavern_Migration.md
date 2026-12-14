@@ -14,7 +14,7 @@ In an empty chat, open **Explore chat modes → Character chat / role-play**. If
 
 1. Choose the original card. For JSON, expand **Greetings and prompt fields** to check the opening, alternate greetings and instructions. The preview identifies embedded World Info. For PNG, the server reads the metadata when you save. Export the saved card as V3 JSON if you want to inspect it or import its embedded book.
 2. Select **Save card to library** in the empty picker. Focus returns to the saved character. Choose that character when you want to use it. Saving the card leaves your draft in place and sends no message.
-3. In role-play setup, **AI plays** names the character or AI persona. **You play** shows your role in the scene draft. A regular chat can use this role with a compatible prompt overlay. Tracked character chats use their saved character prompt. The imported transcript supplies the player name used for `{{user}}` in its saved character prompt.
+3. In **Character & scene**, **AI plays** names the character or AI persona. **You play** shows your role in the scene draft. A regular chat can use this role with a compatible prompt overlay. Tracked character chats use their saved character prompt. The imported transcript supplies the player name used for `{{user}}` in its saved character prompt.
 
 ## Activate the lore you want
 
@@ -24,7 +24,7 @@ Use **Test Keywords** to check a phrase that should trigger a rule and a similar
 
 ## Resume a conversation
 
-1. Configure a chat model and import or create the character first. In **Characters**, choose **Bring a SillyTavern chat**. **Bring a saved chat** in role-play setup also opens this importer.
+1. Configure a chat model and import or create the character first. In **Characters**, choose **Bring a SillyTavern chat**. **Bring a saved chat** in **Character & scene** also opens this importer.
 2. Choose **Character for this copy**, **Model for future replies** and the JSONL file. Give the copy a recognizable name. The original speaker can have a different name from the card you select. Check that the mapping is intentional.
 3. Check the player name and **Resume after**. Expand **Read transcript** to inspect turns and alternate assistant replies. The visible reply, including edits, is the one used for continuation. The importer lists changes to dates, skipped records and metadata before saving.
 4. Confirm the review, select **Import a new copy**, then **Open imported chat**. Check the last visible turn before sending your next message. If the import is unconfirmed, keep the dialog open and retry with the same settings to reuse the same copy. If you closed it, check chat history before importing again. To remove a copy, choose **Move to trash** in chat history. The original SillyTavern file stays intact.
