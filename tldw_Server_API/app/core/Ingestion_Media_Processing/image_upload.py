@@ -5,16 +5,29 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
-from contextlib import aclosing
+from typing import Any, Protocol
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbReadLike
 from tldw_Server_API.app.core.Image_Generation.reference_images import _validate_owned_media_storage_path
 from tldw_Server_API.app.core.Image_Search.contracts import ImageLimits, ImageSearchError
-from tldw_Server_API.app.core.Image_Search.images import validate_image
+from tldw_Server_API.app.core.Image_Search.images import image_stream, validate_image
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend
+
+
+class _ImageUploadDB(MediaDbReadLike, Protocol):
+    """An image upload also reads and publishes file registrations."""
+
+    def get_media_file(self, media_id: int, file_type: str) -> dict[str, Any] | None:
+        """Read a current registration."""
+
+    def insert_media_file(
+        self, media_id: int, file_type: str, storage_path: str, *,
+        original_filename: str, file_size: int, mime_type: str, checksum: str,
+    ) -> str:
+        """Publish a verified original."""
 
 
 async def persist_original_image(
@@ -23,7 +36,7 @@ async def persist_original_image(
     filename: str,
     data: bytes,
     mime_type: str,
-    media_db: MediaDbLike,
+    media_db: _ImageUploadDB,
     storage: StorageBackend,
     limits: ImageLimits,
 ) -> tuple[int, int]:
@@ -40,7 +53,7 @@ async def persist_original_image(
     owner_user_id = int(user_id)
     creation_url = f"local://image/{uuid.uuid4().hex}"
     repository = MediaRepository(media_db)
-    media_id = None
+    media_id: int | None = None
     created = False
     published = False
     cancellation_requested = False
@@ -49,7 +62,7 @@ async def persist_original_image(
     async def compensate() -> None:
         """Attempt both owned cleanup operations, never touching existing originals."""
         nonlocal created
-        if not created or published:
+        if not created or published or media_id is None:
             return
         cleanup_failed = False
         try:
@@ -104,6 +117,7 @@ async def persist_original_image(
                 _validate_owned_media_storage_path(user_id=user_id, media_id=media_id, storage_path=existing_path)
                 if row["mime_type"] != image.mime_type or row["file_size"] != len(data):
                     raise ImageSearchError("storage_unavailable", "Original image unavailable")
+                result = int(media_id), int(row["id"])
                 path_to_read = existing_path
             else:
                 extension = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}[image.mime_type]
@@ -122,7 +136,7 @@ async def persist_original_image(
             if not await storage.exists(path_to_read):
                 raise ImageSearchError("storage_unavailable", "Original image unavailable")
             read_data = bytearray()
-            async with aclosing(storage.retrieve_stream(path_to_read)) as stream:
+            async with image_stream(storage.retrieve_stream(path_to_read)) as stream:
                 async for chunk in stream:
                     if len(read_data) + len(chunk) > len(data):
                         raise ImageSearchError("storage_unavailable", "Original image unavailable")
@@ -148,8 +162,7 @@ async def persist_original_image(
                     result = int(media_id), int(row["id"])
                 # No await or fallible work between commit and ownership finalization.
                 published = True
-                return result
-            return int(media_id), int(row["id"])
+            return result
         except Exception as exc:  # noqa: BLE001 - ingestion boundary sanitizes all dependency failures
             await compensate()
             if isinstance(exc, ImageSearchError):

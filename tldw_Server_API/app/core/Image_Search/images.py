@@ -4,7 +4,8 @@ import asyncio
 import base64
 import io
 import warnings
-from contextlib import aclosing
+from collections.abc import AsyncIterator
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 from urllib.parse import unquote, urljoin, urlsplit
 
@@ -29,6 +30,17 @@ from .contracts import (
     _public_url,
     managed_image_url_prefixes,
 )
+
+
+@asynccontextmanager
+async def image_stream(stream: AsyncIterator[bytes]) -> AsyncIterator[AsyncIterator[bytes]]:
+    """Close resource-owning streams while supporting plain storage iterators."""
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
 
 
 async def require_url_permission(url: str, context: SearchContext) -> None:
@@ -157,7 +169,7 @@ async def resolve_image(
     context: SearchContext,
     *,
     client: httpx.AsyncClient,
-    media_db: MediaDbLike,
+    media_db: MediaDbLike | None,
     storage: StorageBackend,
 ) -> ResolvedImage:
     """Acquire bounded original bytes using selected limits and owned storage."""
@@ -177,6 +189,8 @@ async def resolve_image(
     from tldw_Server_API.app.core.exceptions import FileArtifactsValidationError
     from tldw_Server_API.app.core.Image_Generation.reference_images import _validate_owned_media_storage_path
 
+    if media_db is None:
+        raise ImageSearchError("storage_unavailable", "Image database unavailable")
     rows = await asyncio.to_thread(
         MediaFilesRepository(media_db).list_owned_images,
         user_id=context.user_id,
@@ -197,7 +211,8 @@ async def resolve_image(
         if type(storage).retrieve_stream is StorageBackend.retrieve_stream:
             raise ImageSearchError("storage_unavailable", "Bounded image storage streaming required")
         data = bytearray()
-        async with aclosing(storage.retrieve_stream(row["storage_path"], chunk_size=min(65536, maximum + 1))) as stream:
+        chunks = storage.retrieve_stream(row["storage_path"], chunk_size=min(65536, maximum + 1))
+        async with image_stream(chunks) as stream:
             async for chunk in stream:
                 if len(data) + len(chunk) > maximum:
                     raise ImageSearchError("image_limit_exceeded", "Selected method image byte limit exceeded")

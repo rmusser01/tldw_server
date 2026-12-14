@@ -708,3 +708,24 @@ def test_failed_upload_cleanup_requires_both_creator_url_and_owner(upload_db):
         assert upload_db.get_media_by_id(media_id) is not None
     repo.compensate_original_image_creation(media_id=media_id, creation_url=url, owner_user_id=321)
     assert upload_db.get_media_by_id(media_id) is None
+
+
+def test_upload_accepts_storage_iterator_without_optional_aclose(upload_client, storage, monkeypatch):
+    """StorageBackend promises an async iterator, including ones without a resource handle."""
+    class Chunks:
+        def __init__(self, data: bytes) -> None:
+            self.parts = iter((data[:8], data[8:]))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self) -> bytes:
+            part = next(self.parts, None)
+            if part is None:
+                raise StopAsyncIteration
+            return part
+
+    monkeypatch.setattr(storage, "retrieve_stream", lambda path: Chunks(storage.objects[path]))
+    result = upload(upload_client).json()["results"][0]
+    assert result["status"] == "Success"
+    assert list(storage.objects.values()) == [image_bytes()]
