@@ -122,6 +122,19 @@ def test_system_argument_precedes_distinct_role_text(provider, stream):
     assert request == original  # nosec B101
 
 
+def test_duplicate_system_text_keeps_role_block_metadata(provider):
+    """Deduplication must keep a typed block when explicit text came first."""
+    block = {"type": "text", "text": "Base", "cache_control": {"type": "ephemeral"}}
+    request = {
+        "model": MODEL,
+        "system_message": "Base",
+        "messages": [{"role": "system", "content": [block]}, {"role": "user", "content": "Ask"}],
+    }
+    anthropic.AnthropicAdapter().chat(request)
+    (payload,) = provider.payloads
+    assert payload["system"] == [block]
+
+
 def test_system_blocks_preserve_metadata_and_support_cache_intent(provider):
     base = {"type": "text", "text": "Base", "cache_control": {"type": "ephemeral"}}
     added = {"type": "text", "text": "Added"}

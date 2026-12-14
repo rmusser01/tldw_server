@@ -169,7 +169,9 @@ class AnthropicAdapter(ChatProvider):
         }
 
     @staticmethod
-    def _system_content(explicit: Any, roles: list[Any]) -> str | list[dict[str, Any]] | None:
+    def _system_content(
+        explicit: str | list[dict[str, Any]] | None, roles: list[Any]
+    ) -> str | list[dict[str, Any]] | None:
         """Put explicit instructions first, then distinct system text in conversation order.
 
         Keep typed text blocks (including cache metadata) when a caller supplied
@@ -179,7 +181,7 @@ class AnthropicAdapter(ChatProvider):
             return explicit
 
         blocks: list[dict[str, Any]] = []
-        seen: set[str] = set()
+        positions: dict[str, int] = {}
         structured = False
         for content in (explicit, *roles):
             for part in content if isinstance(content, list) else [content]:
@@ -190,10 +192,15 @@ class AnthropicAdapter(ChatProvider):
                 else:
                     continue
                 text = block.get("text")
-                if not isinstance(text, str) or not text.strip() or text in seen:
+                if not isinstance(text, str) or not text.strip():
                     continue
-                seen.add(text)
                 structured |= isinstance(part, dict)
+                if text in positions:
+                    # Prefer explicit metadata, filling in fields missing from plain text.
+                    index = positions[text]
+                    blocks[index] = {**block, **blocks[index]}
+                    continue
+                positions[text] = len(blocks)
                 blocks.append(block)
         if structured:
             return blocks
