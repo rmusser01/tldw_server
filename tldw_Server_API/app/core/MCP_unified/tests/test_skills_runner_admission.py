@@ -342,6 +342,12 @@ async def test_policy_denials_precede_capture(running, case, monkeypatch):
     h.port.complete.assert_not_called()
 
 
+async def test_runner_rejects_implicit_string_grants_even_in_mixed_rule_lists(running):
+    running.rules.append("Skill(review)")
+    assert (await running.call())["error"]["code"] == -32001
+    running.port.complete.assert_not_called()
+
+
 async def test_ask_uses_matching_scope_and_never_elevates_tool_denial(running):
     h = running
     h.rules[0]["outcome"] = "ask"

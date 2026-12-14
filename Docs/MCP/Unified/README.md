@@ -51,6 +51,8 @@ invocation allowed, and no tools, supporting files or model selector.
    {"allowed_tools":["skills.run"],"permission_rules":[{"pattern":"Skill(review)","outcome":"ask"}]}
    ```
 
+   Every permission rule must explicitly specify `pattern` and `outcome`.
+   Bare strings and mixed string/object lists do not grant runner access.
    For `ask`, attach an active Hub approval policy. Submit the returned
    challenge through the Hub approval-decisions endpoint, then retry with
    the same arguments and scope. A one-time approval is consumed during

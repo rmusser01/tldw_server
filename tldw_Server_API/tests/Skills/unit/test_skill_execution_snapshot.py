@@ -36,6 +36,7 @@ _VALID = _document("context: fork")
 
 @pytest.fixture
 def registry(owner_dir, monkeypatch):
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     monkeypatch.setenv("USER_DB_BASE_DIR", str(owner_dir.parent))
     db = CharactersRAGDB(owner_dir / "ChaChaNotes.db", client_id="42")
     try:
@@ -304,15 +305,17 @@ def test_unresolved_replacement_does_not_advance_registry(registry, versioned):
 def test_path_resolution_warning_omits_fallback_path(monkeypatch):
     from loguru import logger
 
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management import db_path_utils
 
     monkeypatch.delenv("USER_DB_BASE_DIR", raising=False)
+    monkeypatch.delitem(db_path_utils.settings, "USER_DB_BASE_DIR", raising=False)
     messages = []
     sink = logger.add(messages.append, level="WARNING")
     try:
-        base = DatabasePaths.resolve_user_db_base_dir()
+        base = db_path_utils.DatabasePaths.resolve_user_db_base_dir()
     finally:
         logger.remove(sink)
+    assert "USER_DB_BASE_DIR not configured" in "".join(messages)
     assert str(base) not in "".join(messages)
 
 

@@ -897,6 +897,7 @@ class CharactersRAGDB:
         db_path_str (str): String representation of the database path for SQLite connection.
     """
     _skill_execution = False
+    _skill_registry_verified = False
 
     if TYPE_CHECKING:
 
@@ -3810,6 +3811,8 @@ class CharactersRAGDB:
 
     def _ensure_skill_registry_table(self, *, initialize_sqlite: bool = False) -> None:
         """Install the local schema at bootstrap or verify PostgreSQL owner isolation at access."""
+        if self._skill_execution and self._skill_registry_verified:
+            return
         if self.backend_type == BackendType.SQLITE:
             if self._skill_execution or not initialize_sqlite:
                 return

@@ -7,6 +7,8 @@ from contextlib import contextmanager, nullcontext
 from os.path import samestat
 from pathlib import Path
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_backend import PostgreSQLConnectionPool
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
@@ -48,7 +50,12 @@ def _prepare_postgres(db: chacha.CharactersRAGDB, remaining: Callable[[], float]
     state = current_connection_state(db)
     backend = db.backend
     pool = backend.get_pool()
-    conn = pool.get_connection() if remaining is None else pool.get_connection(timeout=remaining())
+    if remaining is None:
+        conn = pool.get_connection()
+    elif isinstance(pool, PostgreSQLConnectionPool):
+        conn = pool.get_connection(timeout=remaining(), bound_operation=True)
+    else:
+        conn = pool.get_connection(timeout=remaining())
 
     def release() -> None:
         if isinstance(pool, PostgreSQLConnectionPool):
@@ -130,6 +137,7 @@ def skill_execution_database(
             raise chacha.CharactersRAGDBError("Owner database changed.")
 
         pool = backend.get_pool()
+        failed = False
         try:
             if remaining is not None:
                 remaining()
@@ -138,9 +146,17 @@ def skill_execution_database(
             check_target()
             _refresh_busy_timeout(db.get_connection(), remaining)
             yield db
+        except BaseException:
+            failed = True
+            raise
         finally:
             db._local.conn = None
-            pool.clear_thread_local_connection(strict=True)
+            try:
+                pool.clear_thread_local_connection(strict=True)
+            except Exception as exc:  # noqa: BLE001 - preserve an active snapshot error
+                if not failed:
+                    raise
+                logger.warning("SQLite checkout cleanup failed: {}", type(exc).__name__)
         check_target()
 
 
@@ -159,7 +175,13 @@ def skill_execution_transaction(
                 "SELECT set_config('lock_timeout', %s, true), set_config('statement_timeout', %s, true)",
                 (timeout_ms, timeout_ms),
             )
-        yield db
+            # The verification lock lasts until this outer transaction ends.
+            db._ensure_skill_registry_table()
+            db._skill_registry_verified = True
+        try:
+            yield db
+        finally:
+            db._skill_registry_verified = False
         if db.backend_type == chacha.BackendType.SQLITE:
             _refresh_busy_timeout(db.get_connection(), remaining)
         else:

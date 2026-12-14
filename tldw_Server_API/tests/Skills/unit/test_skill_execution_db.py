@@ -38,12 +38,19 @@ def test_invalid_or_missing_never_provisions(path, owner):
     assert not path.parent.exists()  # nosec B101 - pytest assertion
 
 
-def test_reject_existing_wrong_owner_and_alias(path):
+def test_reject_existing_wrong_owner(path):
     provision(path)
     with pytest.raises(ValueError), skill_execution_database(8, path):
         pytest.fail("wrong owner")
+
+
+def test_reject_existing_alias(path):
+    provision(path)
     other = path.rename(path.with_suffix(".other"))
-    path.symlink_to(other)
+    try:
+        path.symlink_to(other)
+    except (OSError, NotImplementedError):
+        pytest.skip("filesystem does not support symlinks")
     with pytest.raises(ValueError), skill_execution_database(7, path):
         pytest.fail("alias")
 
@@ -120,6 +127,26 @@ def test_sqlite_close_failure_blocks_result(path, monkeypatch):
         pass
 
 
+def test_sqlite_close_failure_preserves_body_error(path, monkeypatch):
+    provision(path)
+    messages = []
+    sink = logger.add(messages.append)
+    try:
+        with pytest.raises(ValueError, match="primary"), skill_execution_database(7, path):
+            original = SQLiteConnectionPool.clear_thread_local_connection
+
+            def fail_after_close(pool, **kwargs):
+                original(pool, **kwargs)
+                raise sqlite3.Error("private-close")
+
+            monkeypatch.setattr(SQLiteConnectionPool, "clear_thread_local_connection", fail_after_close)
+            raise ValueError("primary")
+    finally:
+        logger.remove(sink)
+    assert "SQLite checkout cleanup failed" in "".join(messages)
+    assert "private-close" not in "".join(messages)
+
+
 def test_budgeted_sqlite_checkout_keeps_pool_functions(path):
     provision(path)
     with skill_execution_database(7, path, remaining=lambda: 0.25) as db:
@@ -163,12 +190,29 @@ def test_sqlite_budget_applies_before_exclusive_lock_and_closes_checkout(path, m
 @pytest.fixture
 def postgres(monkeypatch):
     backend = MagicMock(backend_type=chacha.BackendType.POSTGRESQL)
-    pool = backend.get_pool.return_value
+    pool = backend.get_pool.return_value = MagicMock(spec=PostgreSQLConnectionPool)
     conn = pool.get_connection.return_value
     conn.closed = False
     conn.cursor.return_value.__enter__.return_value.fetchone.return_value = ("7", True)
     monkeypatch.setattr(chacha, "get_content_backend", lambda config: backend)
     return pool, conn
+
+
+def test_bounded_postgres_checkout_clears_deadline_on_reuse(monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends import postgresql_backend as pg
+
+    clock = Mock(return_value=1.0)
+    monkeypatch.setattr(pg, "time", Mock(monotonic=clock))
+    conn = MagicMock(spec=pg._PooledConnection)
+    pool = Mock(_closed=False)
+    pool._pool.getconn.return_value = conn
+    checkout = PostgreSQLConnectionPool.get_connection(pool, timeout=0.5, bound_operation=True)
+    assert checkout.operation_deadline == 1.5
+    PostgreSQLConnectionPool.return_connection(pool, checkout, strict=True)
+    clock.return_value = 2.0
+    ordinary = PostgreSQLConnectionPool.get_connection(pool)
+    assert ordinary is conn and ordinary.operation_deadline is None
+    pool._pool.putconn.assert_called_once_with(conn)
 
 
 def test_postgres_independent_scope_and_failed_return(path, postgres):
@@ -179,7 +223,7 @@ def test_postgres_independent_scope_and_failed_return(path, postgres):
             with skill_execution_database(7, path) as db:
                 assert db.client_id == "7"  # nosec B101 - pytest assertion
                 assert db.get_connection()._connection is conn  # nosec B101 - pytest assertion
-        pool.return_connection.assert_called_once_with(conn)
+        pool.return_connection.assert_called_once_with(conn, strict=True)
         pool.close_all.assert_not_called()
 
 
@@ -188,7 +232,7 @@ def test_postgres_rejects_bypass_role_and_releases(path, postgres):
     conn.cursor.return_value.__enter__.return_value.fetchone.return_value = ("7", False)
     with pytest.raises(chacha.CharactersRAGDBError), skill_execution_database(7, path):
         pytest.fail("RLS is inactive")
-    pool.return_connection.assert_called_once_with(conn)
+    pool.return_connection.assert_called_once_with(conn, strict=True)
 
 
 @pytest.mark.parametrize("failure", ["rollback", "putconn"])
@@ -216,12 +260,13 @@ def test_postgres_insert_respects_outer_transaction_and_redacts_failure(path, po
         with skill_execution_database(7, path) as db:
             assert conn.cursor.return_value.__enter__.return_value.execute.call_args.args[1] == ("7",)  # nosec B101 - pytest assertion
             conn.commit.reset_mock()
-            conn.commit.side_effect = RuntimeError("private-error")
             with pytest.raises(chacha.CharactersRAGDBError), db.transaction():
                 db.insert_skill_registry({"name": "private-name", "directory_path": "private-path"})
                 conn.commit.assert_not_called()
+                conn.commit.side_effect = RuntimeError("private-error")
+            conn.commit.assert_called_once_with()
             conn.rollback.assert_called_once()
-        pool.return_connection.assert_called_once_with(conn)
+        pool.return_connection.assert_called_once_with(conn, strict=True)
     finally:
         logger.remove(sink)
     assert not any(token in "".join(messages) for token in (str(path), "private-"))  # nosec B101 - pytest assertion
