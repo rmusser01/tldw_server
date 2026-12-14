@@ -316,3 +316,16 @@ async def test_streamed_redirect_is_checked_before_following(
     assert seen == [("93.184.216.34", "example.com", "example.com")]
     assert (body.reads, body.closes) == (0, 1)
     assert not list(tmp_path.iterdir())
+
+
+async def test_unset_stream_hooks_are_omitted_for_legacy_transports() -> None:
+    """Adapters without optional stream controls still receive the explicit body limit."""
+    assert http_client._response_options(128, None, None) == {"max_response_bytes": 128}
+
+    async def consume(response: http_client.AsyncResponseLike) -> None:
+        pass
+
+    assert http_client._response_options(None, None, consume) == {
+        "max_response_bytes": None,
+        "consume_response": consume,
+    }

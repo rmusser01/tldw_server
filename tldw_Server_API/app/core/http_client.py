@@ -173,6 +173,20 @@ class _AsyncResponseOptions(TypedDict, total=False):
     consume_response: ResponseConsumer | None
 
 
+def _response_options(
+    limit: int | None,
+    on_chunk: Callable[[int], None] | None,
+    consume: ResponseConsumer | None,
+) -> _AsyncResponseOptions:
+    """Forward only configured hooks so older transports can omit them."""
+    options: _AsyncResponseOptions = {"max_response_bytes": limit}
+    if on_chunk is not None:
+        options["on_response_chunk"] = on_chunk
+    if consume is not None:
+        options["consume_response"] = consume
+    return options
+
+
 ResponseHeadersCallback = Callable[[int, Mapping[str, str]], Awaitable[None] | None]
 NativeReadyCallback = Callable[[], Awaitable[None]]
 
@@ -1104,9 +1118,7 @@ class HttpxAdapter:
             verify=verify,
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
-            max_response_bytes=max_response_bytes,
-            **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
-            **({"consume_response": consume_response} if consume_response is not None else {}),
+            **_response_options(max_response_bytes, on_response_chunk, consume_response),
         )
 
     async def stream_bytes(
@@ -1264,9 +1276,7 @@ class AiohttpAdapter:
             verify=verify,
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
-            max_response_bytes=max_response_bytes,
-            **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
-            **({"consume_response": consume_response} if consume_response is not None else {}),
+            **_response_options(max_response_bytes, on_response_chunk, consume_response),
         )
 
     async def stream_bytes(
@@ -4693,9 +4703,7 @@ async def afetch(
         verify=verify,
         configured_endpoint=configured_endpoint,
         sensitive_observability=sensitive_observability,
-        max_response_bytes=max_response_bytes,
-        **({"on_response_chunk": on_response_chunk} if on_response_chunk is not None else {}),
-        **({"consume_response": consume_response} if consume_response is not None else {}),
+        **_response_options(max_response_bytes, on_response_chunk, consume_response),
     )
 
 
