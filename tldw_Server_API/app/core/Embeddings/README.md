@@ -40,6 +40,8 @@
   - Circuit breaker and registry — `tldw_Server_API/app/core/Infrastructure/circuit_breaker.py`
   - Connection pooling — `connection_pool.py` (aiohttp clients)
   - Request batching — `request_batching.py`
+    - In-process local batches call the sentence-transformer encoder once per ordered batch. The model uses the same device and vector settings as individual requests.
+    - Each `AsyncLocalProvider` counts loads in progress toward `resources.max_models_in_memory`. Requests for another model wait when every slot is busy. Eviction considers idle models only, starting with expired or least recently used entries. Cancellation during a load or encode keeps the slot occupied until the worker exits.
   - Cache — `multi_tier_cache.py` (TTL, size, hit/miss metrics)
   - Rate limiting/backpressure — `rate_limiter.py`, per-endpoint limiters
   - Services — `services/redis_worker.py` (media + content stages), `services/jobs_worker.py` (legacy Jobs worker), `services/vector_compactor.py`
