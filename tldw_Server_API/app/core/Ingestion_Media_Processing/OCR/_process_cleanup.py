@@ -69,9 +69,9 @@ class OwnedChild:
 
     def signal(self, *, force: bool) -> None:
         """Prefer a private process group. Never signal the application's own group."""
-        if self._group_present():
+        if self._group_present() and (group := self.group) is not None:
             try:
-                os.killpg(self.group, signal.SIGKILL if force else signal.SIGTERM)
+                os.killpg(group, signal.SIGKILL if force else signal.SIGTERM)
                 return
             except OSError:
                 logger.warning("Unable to signal the OCR process group")

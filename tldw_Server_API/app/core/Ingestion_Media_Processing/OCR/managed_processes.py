@@ -41,6 +41,10 @@ class _ProcessRegistry:
     """Only this interpreter owns these handles. Inherited workers start empty."""
 
     def __init__(self) -> None:
+        self.reset_after_fork()
+
+    def reset_after_fork(self) -> None:
+        """Start with a fresh lock and no handles owned by another process."""
         self.lock = RLock()
         self.records: dict[str, ManagedProcessRecord] = {}
         self.draining = False
@@ -49,7 +53,7 @@ class _ProcessRegistry:
 
 _registry = _ProcessRegistry()
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_registry.__init__)
+    os.register_at_fork(after_in_child=_registry.reset_after_fork)
 
 
 def register_managed_process(

@@ -373,3 +373,23 @@ def test_shutdown_during_stale_reuse_probe_does_not_respawn(monkeypatch, backend
     with pytest.raises(RuntimeError, match="shut down"):
         module._ensure_managed_runtime()
     assert process.returncode == 0
+
+
+def test_child_registry_reset_forgets_parent_handles_without_signalling_them():
+    """A forked worker must replace the inherited lock and own no parent processes."""
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR import managed_processes
+
+    registry = managed_processes._ProcessRegistry()
+    inherited_lock = registry.lock
+    process = _Process()
+    registry.records["llamacpp"] = managed_processes.ManagedProcessRecord(process)
+    registry.draining = True
+    registry.generation = 4
+
+    registry.reset_after_fork()
+
+    assert registry.lock is not inherited_lock
+    assert not registry.records
+    assert not registry.draining
+    assert registry.generation == 0
+    assert not process.signals
