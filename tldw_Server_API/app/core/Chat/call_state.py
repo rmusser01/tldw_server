@@ -192,11 +192,11 @@ STREAM_LOCALS: tuple[str, ...] = (
 class StreamCall:
     """The state of one streaming chat call: one slot per name, no defaults."""
 
-    stream_failure_recorded: bool
-
     PARAMS = STREAM_PARAMS
     LOCALS = STREAM_LOCALS
     __slots__ = (*STREAM_PARAMS, *STREAM_LOCALS, "__weakref__")
+    stream_failure_recorded: bool
+    stream_usage_recorded: bool
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> StreamCall:
