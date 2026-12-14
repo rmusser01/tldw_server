@@ -1205,7 +1205,8 @@ def perform_transcription(
         - `(audio_file_path, None)`: If conversion succeeds but transcription fails,
           or produces no segments.
     """
-    audio_file_path = None  # Track generated WAV path even if conversion fails early
+    audio_file_path = None
+    owned_conversion: Path | None = None
     try:
         logging.info(f"Initiating transcription process for: {video_path}")
         base_dir_path = None
@@ -1266,6 +1267,9 @@ def perform_transcription(
             audio_path_obj = safe_audio_path
             audio_file_path = str(safe_audio_path)
         _assert_no_symlink(audio_path_obj, label="Audio output path")
+        if audio_path_obj != Path(video_path).resolve():
+            owned_conversion = audio_path_obj
+        _check_cancel(cancel_check, label="post-conversion")
 
         def cache_path(diarization: dict[str, Any] | None = None) -> Path | None:
             return _transcript_cache_path(
@@ -1355,6 +1359,8 @@ def perform_transcription(
                                 return audio_file_path, final_segments
 
                             logging.warning("NeMo multitalk diarization returned no segments; falling back.")
+                        except TranscriptionCancelled:
+                            raise
                         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
                             logging.error(f"NeMo multitalk diarization failed: {exc}")
 
@@ -1403,6 +1409,8 @@ def perform_transcription(
                             logging.warning("Diarization returned no segments")
                             return audio_file_path, transcription_segments
 
+                    except TranscriptionCancelled:
+                        raise
                     except DiarizationError as e:
                         logging.error(f"Diarization failed for {audio_file_path}: {e}")
                         logging.warning("Proceeding with transcription only due to diarization error.")
@@ -1446,6 +1454,9 @@ def perform_transcription(
             return audio_file_path, segments
 
     except TranscriptionCancelled:
+        # The caller never receives the output path on cancellation.
+        if owned_conversion is not None:
+            _discard_conversion(owned_conversion)
         raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
         # Catch-all for unexpected errors during the process
@@ -4702,6 +4713,14 @@ def validate_audio_file(file_path: str, *, base_dir: Optional[Path] = None) -> t
         return True, f"Validation warning: {str(e)}"
 
 
+def _discard_conversion(path: Path) -> None:
+    """Release a request-owned output without masking the original error."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logging.warning(f"Could not remove incomplete audio conversion: {exc}")
+
+
 def _is_compatible_wav(source: Path) -> bool:
     """Allow direct STT input only for a nonempty, mono 16 kHz signed PCM WAV."""
     if source.suffix.lower() != ".wav":
@@ -4942,6 +4961,7 @@ def convert_to_wav(
                 except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as exc:
                     logging.debug(f"Failed to terminate ffmpeg process in {label}: {exc}")
 
+    converted = False
     try:
         _check_cancel(cancel_check, label="ffmpeg conversion")
         result = _run_ffmpeg_command(command, label="ffmpeg conversion")
@@ -4988,36 +5008,27 @@ def convert_to_wav(
             else:
                 # Both attempts failed, use original error for reporting
                 error_details = result.stderr or result.stdout or "No output captured"
-                # Clean up potentially corrupted output file
-                if out_path.exists():
-                    with contextlib.suppress(OSError):
-                        out_path.unlink()
                 raise ConversionError(f"FFmpeg conversion failed (code {result.returncode}) for '{input_path.name}'. Error: {error_details.strip()}")
-        else:
-            logging.info(f"Conversion to WAV completed successfully: {out_path}")
-            if result.stderr: # Log warnings even on success
-                logging.warning(f"FFmpeg potential warnings for '{input_path.name}': {result.stderr.strip()}")
-            log_counter("convert_to_wav_success", labels={"file_path": video_file_path})
-
+        if not out_path.stat().st_size:
+            raise ConversionError("FFmpeg produced an empty WAV file.")
+        logging.info(f"Conversion to WAV completed successfully: {out_path}")
+        if result.stderr:
+            logging.warning(f"FFmpeg potential warnings for '{input_path.name}': {result.stderr.strip()}")
+        log_counter("convert_to_wav_success", labels={"file_path": video_file_path})
+        converted = True
     except TranscriptionCancelled:
-         if out_path.exists():
-             with contextlib.suppress(OSError):
-                 out_path.unlink()
-         raise
+        raise
     except ConversionError:
-         # Re-raise ConversionError explicitly to ensure it's caught
-         log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": "ffmpeg_failed"})
-         raise
+        log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": "ffmpeg_failed"})
+        raise
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS as e:
-        # Catch other potential errors like permissions, etc.
         error_msg = f"Unexpected error during ffmpeg execution for '{input_path.name}': {e}"
         logging.error(error_msg, exc_info=True)
         log_counter("convert_to_wav_error", labels={"file_path": video_file_path, "error": str(e)})
-        # Clean up potentially corrupted output file
-        if out_path.exists():
-             with contextlib.suppress(OSError):
-                 out_path.unlink()
-        raise ConversionError(error_msg) from e # Wrap other errors in ConversionError
+        raise ConversionError(error_msg) from e
+    finally:
+        if not converted:
+            _discard_conversion(out_path)
 
     conversion_time = time.time() - start_time
     log_histogram("convert_to_wav_duration", conversion_time, labels={"file_path": video_file_path})

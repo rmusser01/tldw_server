@@ -157,6 +157,8 @@ def test_convert_to_wav_respects_ffmpeg_path(monkeypatch, tmp_path):
             stdout = ""
             stderr = ""
 
+        if "-i" in cmd:
+            Path(cmd[-1]).write_bytes(b"RIFF")
         return Result()
 
     monkeypatch.setenv("FFMPEG_PATH", str(ffmpeg_path))

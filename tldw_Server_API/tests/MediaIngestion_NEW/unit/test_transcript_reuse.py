@@ -299,3 +299,36 @@ def test_identical_samples_from_different_windows_have_distinct_cache_entries(tm
     source = recording(tmp_path / "quiet.wav", level=0)
     assert transcribe(tmp_path, source, end_seconds=1) == "1"  # nosec B101
     assert transcribe(tmp_path, source, offset=1, end_seconds=2) == "2"  # nosec B101
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("trim", [False, pytest.param(True, marks=requires_ffmpeg)])
+def test_cancelled_transcription_releases_only_its_conversion(tmp_path, monkeypatch, trim):
+    source = recording(tmp_path / "clip.wav")
+    original = source.read_bytes()
+    monkeypatch.setattr(
+        stt, "run_stt_batch_via_registry", Mock(side_effect=stt.TranscriptionCancelled("STT cancelled"))
+    )
+    with pytest.raises(stt.TranscriptionCancelled, match="STT cancelled"):
+        transcribe(tmp_path, source, end_seconds=1 if trim else None)
+    assert list(tmp_path.glob("*.wav")) == [source]  # nosec B101
+    assert source.read_bytes() == original  # nosec B101
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("result", ["empty", "failed", "exception"])
+def test_conversion_errors_clean_reserved_wav(tmp_path, monkeypatch, result):
+    source = recording(tmp_path / "input.wav")
+
+    def fake_ffmpeg(command, **kwargs):
+        if "-i" in command and result == "exception":
+            raise stt.ConversionError("conversion error")
+        failed = "-i" in command and result == "failed"
+        return SimpleNamespace(returncode=int(failed), stderr="failed" if failed else "", stdout="")
+
+    monkeypatch.setattr(stt, "SKIP_AUDIO_PREVALIDATION", True)
+    monkeypatch.setattr(stt, "_find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(stt.subprocess, "run", fake_ffmpeg)
+    with pytest.raises(stt.ConversionError):
+        stt.convert_to_wav(str(source), end_time=1)
+    assert list(tmp_path.glob("*.wav")) == [source]  # nosec B101
