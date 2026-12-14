@@ -128,12 +128,14 @@ async def translate_text(
     context = copy_context()
     cancelled = threading.Event()
     try:
-        return await bounded_daemon.await_bounded_sync_call(
+        # The bounded worker propagates cancellation instead of returning its discarded result.
+        response: TranslateResponse = await bounded_daemon.await_bounded_sync_call(
             lambda: context.run(_translate_sync, request, db, cancelled),
             pool=bounded_daemon.SYNC_ADAPTER_CALL_POOL,
             exhaustion_message="Translation capacity is exhausted",
             cancel_event=cancelled,
         )
+        return response
     except bounded_daemon.DaemonCapacityError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -157,7 +159,7 @@ def _translate_sync(
 
     try:
         provider = canonical_provider_name(request.provider or "")
-        model = (request.model or "").strip()
+        model: str | None = (request.model or "").strip()
         options = {}
         if not provider or not model:
             config = None
