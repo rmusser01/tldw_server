@@ -762,7 +762,8 @@ Mutated user prompt:"""
                 system_prompt=individual.get("system_prompt"),
                 user_prompt=individual.get("user_prompt"),
             )
-            return candidate["id"]
+            variant_id: int = candidate["id"]
+            return variant_id
 
         # Preserve the legacy standalone path for individuals with no source.
         project_id = 1
