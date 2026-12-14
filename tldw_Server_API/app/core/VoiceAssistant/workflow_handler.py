@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 class VoiceWorkflowCaller:
     """Trusted identity for one command or socket, never taken from command or session metadata."""
 
-    user_id: int
+    user_id: int | str
     tenant_id: str = "default"
     is_admin: bool = False
 

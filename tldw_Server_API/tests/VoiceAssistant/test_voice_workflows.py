@@ -145,10 +145,11 @@ async def test_legacy_serialized_progress_payload(workflows, monkeypatch):
     assert terminal.is_terminal
 
 
-async def test_caller_scope_is_reset_after_status_and_controls_stay_with_the_run_owner(workflows):
+@pytest.mark.parametrize("owner_id", [7, "7"])
+async def test_caller_scope_is_reset_after_status_and_controls_stay_with_the_run_owner(workflows, owner_id):
     db, router = workflows
     db.create_run("run", "team", "7", {})
-    owner = SimpleNamespace(id=7, tenant_id="team")
+    owner = SimpleNamespace(id=owner_id, tenant_id="team")
     assert (await voice.get_workflow_status("run", owner)).run_id == "run"
     # A direct call after the REST response is back in the default tenant.
     assert await router.get_workflow_status("run", 7) is None

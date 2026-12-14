@@ -130,7 +130,7 @@ ws_router = APIRouter()
 
 # Helper functions
 
-def _workflow_identity(actor: Any, user_id: int) -> VoiceWorkflowCaller:
+def _workflow_identity(actor: Any, user_id: int | str) -> VoiceWorkflowCaller:
     """Apply the workflows route's tenant defaults and explicit admin claims."""
     from tldw_Server_API.app.api.v1.endpoints.workflows import _is_workflows_admin_user, _tenant_id_for_user
 
