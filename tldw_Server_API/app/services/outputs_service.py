@@ -676,11 +676,18 @@ def _article_cache_keys(
         api_name, model, prompt or _SUMMARIZE_DEFAULT_PROMPT, _OUTPUTS_SYSTEM_PROMPT,
         _SUMMARIZE_MAX_CHARS, template_revision,
     )
-    return {
-        item["id"]: _summary_digest(generation, field, text)
-        for item, (field, text) in zip(items, sources)
-        if text and isinstance(item.get("id"), int)
-    }
+    keys: dict[int, str] = {}
+    ambiguous: set[int] = set()
+    for item, (field, text) in zip(items, sources):
+        item_id = item.get("id")
+        if not text or type(item_id) is not int or item_id in ambiguous:
+            continue
+        digest = _summary_digest(generation, field, text)
+        if keys.setdefault(item_id, digest) != digest:
+            # Storage has one slot per ID. Do not publish either version under the other key.
+            del keys[item_id]
+            ambiguous.add(item_id)
+    return keys
 
 
 async def summarize_items_for_output(
@@ -710,7 +717,9 @@ async def summarize_items_for_output(
     pending: dict[int, tuple[str, str]] = {}
     for item, (_, content) in zip(items, sources):
         item_id = item.get("id")
-        item["llm_summary"] = cached.get(item_id, "")
+        if not content or type(item_id) is not int or item_id not in keys:
+            item_id = None
+        item["llm_summary"] = cached.get(item_id, "") if item_id is not None else ""
         if not content or item["llm_summary"]:
             continue
         answer = await asyncio.get_running_loop().run_in_executor(
@@ -721,7 +730,7 @@ async def summarize_items_for_output(
             ),
         )
         item["llm_summary"] = answer
-        if answer and item_id in keys:
+        if answer and item_id is not None:
             pending[item_id] = (keys[item_id], answer)
             cached[item_id] = answer
 

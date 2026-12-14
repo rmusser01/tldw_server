@@ -452,3 +452,36 @@ def test_summary_template_revision_tracks_edits_with_the_same_name() -> None:
     second = revision(template)
     template.body = "Second"
     assert len({original, second, revision(template), revision(None)}) == 4
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_id", [1, True, 1.0])
+async def test_article_cache_never_reuses_an_answer_for_different_text(adapter, second_id):
+    """Distinct articles can arrive with colliding IDs in an output batch."""
+    stored = {}
+    db = SimpleNamespace(get_article_summaries=lambda keys: {}, save_article_summaries=stored.update)
+    items = [{"id": 1, "content": "First article"}, {"id": second_id, "content": "Second article"}]
+
+    await outputs_service.summarize_items_for_output(items, db=db, **_LLM)
+
+    assert len(adapter.requests) == 2
+    assert "Second article" in adapter.requests[1]["messages"][0]["content"]
+    if type(second_id) is int:
+        assert not stored
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_article_cache_reuses_identical_rows_but_skips_empty_text(adapter):
+    """A blank duplicate must not inherit another row's generated answer."""
+    stored = {}
+    db = SimpleNamespace(get_article_summaries=lambda keys: {}, save_article_summaries=stored.update)
+    article = {"id": 7, "content": "Matching article"}
+    items = [dict(article), dict(article), {"id": 7}]
+
+    await outputs_service.summarize_items_for_output(items, db=db, **_LLM)
+
+    assert [row["llm_summary"] for row in items] == ["Model summary.", "Model summary.", ""]
+    assert len(adapter.requests) == 1
+    assert stored[7][1] == "Model summary."
