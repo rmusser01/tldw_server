@@ -585,6 +585,56 @@ def test_summary_verification_counts_all_batches_chapters_and_overview(status):
     assert metrics["human_review"] == "pending"
 
 
+@pytest.mark.parametrize("case", ["stable", "flip", "reason", "pending", "same job", "changed source", "missing"])
+def test_retry_comparison_preserves_negative_and_positive_decisions(tmp_path, capsys, case):
+    """The offline gate must not count an overwritten rejection as a repair."""
+    from Helper_Scripts.Evals.run_political_pdf_eval import main
+
+    def job(number):
+        text = "Claim [P1]"
+
+        def receipt(status):
+            row = _strict_report(text, status)
+            row["context"]["support_protocol"] = "test-version"
+            row["evidence_sha256"] = "a" * 64
+            return row
+
+        batch = {"status": "completed", "verification_text": text,
+                 "evidence": [{"id": "P1", "quote": "Exact source.", "claim": "Claim"}],
+                 "claim_verification": receipt("supported")}
+        section = {"status": "completed", "content": text, "batches": [batch],
+                   "claim_verification": receipt("unsupported")}
+        analysis = {"fingerprint": "book", "sections": [section], "synthesis": text,
+                    "synthesis_verification": receipt("error" if number == 1 or case == "pending" else "supported")}
+        if number == 2:
+            if case == "flip":
+                section["claim_verification"] = receipt("supported")
+            elif case == "reason":
+                batch["claim_verification"]["findings"][0]["reason"] = "Rejudged"
+            elif case == "same job":
+                number = 1
+            elif case == "changed source":
+                section["claim_verification"]["evidence_sha256"] = "b" * 64
+            elif case == "missing":
+                section.pop("claim_verification")
+        return {"job_id": number, "status": "completed", "artifact": {
+            "id": "artifact", "producer_metadata": {"job_id": number}, "status": "complete",
+            "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}}
+
+    before, after = tmp_path / "before.json", tmp_path / "after.json"
+    _json(before, job(1))
+    _json(after, {"body": job(2)})
+    code = main(["compare-retry", "--before", str(before), "--after", str(after)])
+    if case in {"same job", "changed source", "missing"}:
+        assert code == 2
+        return
+    assert code == (0 if case == "stable" else 1)
+    result = json.loads(capsys.readouterr().out)
+    assert result["terminal_changed"] == int(case in {"flip", "reason"})
+    assert result["resolved"] == int(case != "pending")
+    assert result["eligible"] == 1 and result["terminal"] == 2
+
+
 def test_strict_receipt_cannot_substitute_a_different_valid_citation():
     import hashlib
 

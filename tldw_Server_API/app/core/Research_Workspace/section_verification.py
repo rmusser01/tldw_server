@@ -79,10 +79,10 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
 _SUPPORT_PROTOCOL = "propositions-v12"
 
 
-def verification_is_current(
+def _matches_inputs(
     report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
 ) -> bool:
-    """Reuse unchanged terminal findings without promoting negative or uncovered results."""
+    """Validate the full report identity independently of pending checks."""
     try:
         validate_claim_verification(report)
     except ValueError:
@@ -100,14 +100,37 @@ def verification_is_current(
         if (end > len(text) or text[start:end] != finding["text"]
                 or any(character.isalnum() for character in text[previous_end:start])):
             return False
-        terminal = finding["status"] in {"supported", "unsupported", "contradicted", "uncited"}
-        hard_limit = finding["status"] == "not_checked" and finding["reason"] in {
-            "text_or_unit_limit", "cited_evidence_limit", "report_size_limit",
-        }
-        if not (terminal or hard_limit):
-            return False
         previous_end = end
     return not any(character.isalnum() for character in text[previous_end:])
+
+
+def _terminal(finding: dict[str, Any]) -> bool:
+    """Keep negative decisions and unchanged input limits as well as approvals."""
+    return finding["status"] in {"supported", "unsupported", "contradicted", "uncited"} or (
+        finding["status"] == "not_checked" and finding["reason"] in {
+            "text_or_unit_limit", "cited_evidence_limit", "report_size_limit",
+        }
+    )
+
+
+def verification_is_current(
+    report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
+) -> bool:
+    """Skip an entire receipt only if all findings are terminal for these inputs."""
+    return _matches_inputs(report, text, evidence, provider=provider, model=model) and all(
+        _terminal(finding) for finding in report["findings"]
+    )
+
+
+def can_resume_verification(
+    report: Any, text: str, evidence: dict[str, Any], *, provider: str | None, model: str | None,
+) -> bool:
+    """Require unchanged parsed units, evidence receipts and settings for selective retry."""
+    if not report or not _matches_inputs(report, text, evidence, provider=provider, model=model):
+        return False
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import matching_receipt_units
+
+    return matching_receipt_units(report, text, evidence)
 
 
 def unavailable_verification(text: str, *, provider: str | None, model: str | None) -> dict[str, Any]:
@@ -125,6 +148,7 @@ def unavailable_verification(text: str, *, provider: str | None, model: str | No
 async def verify_section_text(
     text: str, evidence_by_id: dict[str, Any], *, settings: Any, provider_credentials: Any,
     chat_fn: Any, on_provider_success: Any = None, context: dict[str, Any] | None = None,
+    previous_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reuse the Job's already resolved credential and the accounted chat gateway."""
     from tldw_Server_API.app.core.Claims_Extraction.citation_support import verification_options, verify_cited_text
@@ -142,10 +166,20 @@ async def verify_section_text(
             await on_provider_success()
         return response
 
-    return await verify_cited_text(
+    retained = {}
+    if previous_report and can_resume_verification(
+        previous_report, text, evidence_by_id, provider=settings.provider, model=settings.model,
+    ):
+        retained = {i: row for i, row in enumerate(previous_report["findings"]) if _terminal(row)}
+
+    result = await verify_cited_text(
         text, evidence_by_id, provider=settings.provider, model=settings.model, analyze_fn=analyze,
         context={**(context or {}), "support_protocol": _SUPPORT_PROTOCOL},
+        retained_findings=retained,
     )
+    if previous_report and retained and any(row["reason"] == "report_size_limit" for row in result["findings"]):
+        return previous_report
+    return result
 
 
 def render_claim_verification(report: Any) -> str:

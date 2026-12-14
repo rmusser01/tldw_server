@@ -884,7 +884,9 @@ class Runner:
 def main(argv: list[str] | None = None) -> int:
     """Command entrypoint; plan/report are offline and execution is explicit."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["plan", "run", "resume", "report"])
+    parser.add_argument("command", choices=["plan", "run", "resume", "report", "compare-retry"])
+    parser.add_argument("--before", type=Path, help="Original terminal job JSON for compare-retry")
+    parser.add_argument("--after", type=Path, help="Retried terminal job JSON for compare-retry")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--execute", action="store_true")
@@ -892,6 +894,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--retry-operation", action="append", default=[])
     args = parser.parse_args(argv)
     try:
+        if args.command == "compare-retry":
+            from Helper_Scripts.Evals.political_pdf_eval_report import retry_metrics
+            if not args.before or not args.after:
+                raise ValueError("Retry comparison requires --before and --after")
+            metrics = retry_metrics(args.before, args.after)
+            print(encoded(metrics).decode())
+            return int(not metrics["passed"])
         if args.command == "report":
             from Helper_Scripts.Evals.political_pdf_eval_report import write_report
             if not args.run_dir:

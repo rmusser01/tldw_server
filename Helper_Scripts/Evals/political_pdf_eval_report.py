@@ -336,6 +336,67 @@ def summary_verification_metrics(analysis: Any, *, expected_identity: tuple | No
         "all_claims_evaluated": bool(sections) and attempt_status == "available" and all(row["all_claims_evaluated"] for row in rows),
         "human_review": "pending", "reports": rows}
 
+def _retry_snapshot(path: Path) -> tuple[Any, tuple, dict]:
+    """Read a terminal workspace job, including the runner's saved response envelope."""
+    from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import validate_claim_verification
+
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        job = raw.get("body", raw)
+        artifact = job["artifact"]
+        analysis = artifact["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+        identity = (artifact["id"], analysis["fingerprint"])
+        metrics = summary_verification_metrics(analysis, job=job)
+        if (not all(identity) or not analysis["sections"] or artifact["status"] not in {"complete", "completed"}
+                or metrics["overview_attempt_status"] != "available"
+                or metrics["valid_reports"] != metrics["expected_reports"]):
+            raise ValueError("Retry comparison requires complete jobs with intact claim receipts")
+        reports = {"overview": analysis["synthesis_verification"]}
+        for i, section in enumerate(analysis["sections"], 1):
+            reports[f"chapter-{i}"] = section["claim_verification"]
+            for j, batch in enumerate(section["batches"], 1):
+                reports[f"chapter-{i}/portion-{j}"] = batch["claim_verification"]
+        for report in reports.values():
+            validate_claim_verification(report)
+            if not report.get("evidence_sha256") or not report["context"].get("support_protocol"):
+                raise ValueError("Missing verification identity")
+        return job["job_id"], identity, reports
+    except (AttributeError, KeyError, TypeError, IndexError) as exc:
+        raise ValueError("Invalid workspace job snapshot") from exc
+
+
+def retry_metrics(before: Path, after: Path) -> dict:
+    """Score stability separately from semantic support, without making provider calls."""
+    first_job, identity, first = _retry_snapshot(before)
+    next_job, new_identity, latest = _retry_snapshot(after)
+    if first_job == next_job or identity != new_identity or first.keys() != latest.keys():
+        raise ValueError("Expected different jobs for the same artifact and report set")
+    terminal = eligible = resolved = flips = 0
+    changed = []
+    for target, original in first.items():
+        current = latest[target]
+        binding = ("text_sha256", "evidence_sha256", "provider", "model", "context", "limits", "evidence")
+        if (any(original[key] != current[key] for key in binding)
+                or len(original["findings"]) != len(current["findings"])):
+            raise ValueError(f"Verification inputs changed in {target}")
+        for old, new in zip(original["findings"], current["findings"], strict=True):
+            if any(old[key] != new[key] for key in ("id", "start", "end", "text", "evidence_ids")):
+                raise ValueError(f"Finding binding changed in {target}")
+            if old["status"] == "error" or (old["status"] == "not_checked" and old["reason"] not in {
+                "text_or_unit_limit", "report_size_limit", "cited_evidence_limit",
+            }):
+                eligible += 1
+                resolved += new["status"] in {"supported", "unsupported", "contradicted"}
+            else:
+                terminal += 1
+                if old != new:
+                    changed.append(f"{target}/{old['id']}")
+                    flips += old["status"] != new["status"]
+    return {"terminal": terminal, "terminal_changed": len(changed), "status_changes": flips,
+            "changed_findings": changed, "eligible": eligible, "resolved": resolved,
+            "remaining": eligible - resolved, "passed": not changed and resolved == eligible}
+
+
 def _attempt(root: Path, record: dict, case: dict, config: dict) -> dict:
     """Derive one attempt without dropping the runner's original checks."""
     row = {key: record[key] for key in ("attempt", "outcome", "utc_time", "elapsed_seconds", "http_status",

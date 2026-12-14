@@ -454,6 +454,157 @@ def test_stale_saved_quote_cannot_authorize_a_citation():
 
 
 @pytest.mark.asyncio
+async def test_job_keeps_mixed_results_through_failed_retry_then_repairs_only_gap(generation, monkeypatch):
+    """Exercise persisted jobs, including a retry failing before it can return a report."""
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    options, _ = generation
+    original_chat = mod.perform_chat_api_call_async
+    original_verify = mod.verify_section_text
+    calls = []
+
+    async def chat(**kwargs):
+        prompt = kwargs["messages_payload"][0]["content"]
+        if "SOURCE:" in prompt:
+            return await original_chat(**kwargs)
+        if kwargs.get("response_format"):
+            calls.append(prompt)
+            if "Second proposal" in prompt and not retry:
+                return response(finish="length")
+            return response("supported" if retry else "refuted")
+        assert not retry, "A verification retry regenerated the draft"
+        return {"choices": [{"finish_reason": "stop", "message": {
+            "content": "First proposal [E1.1.1]. Second proposal [E1.1.1]."}}]}
+
+    def chapter():
+        analysis = options["workspace_db"].row["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+        return analysis["sections"][0]["claim_verification"]
+
+    retry = False
+    monkeypatch.setattr(mod, "perform_chat_api_call_async", chat)
+    await mod.process_section_summary(**options)
+    first = copy.deepcopy(chapter())
+    assert [row["status"] for row in first["findings"]] == ["contradicted", "error"]
+
+    async def fail_retry(*args, **kwargs):
+        raise TimeoutError("interrupted")
+
+    retry = True
+    monkeypatch.setattr(mod, "verify_section_text", fail_retry)
+    await mod.process_section_summary(**options)
+    assert chapter() == first
+    monkeypatch.setattr(mod, "verify_section_text", original_verify)
+    calls.clear()
+    await mod.process_section_summary(**options)
+    assert len(calls) == 2  # One gap each in the chapter and the overview.
+    assert all("Second proposal" in prompt for prompt in calls)
+    assert chapter()["findings"][0] == first["findings"][0]
+    assert chapter()["coverage"]["complete"] and chapter()["verdict"] == "needs_revision"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "text", "context", "model", "provider", "protocol", "ids", "hash", "offset"])
+async def test_partial_retry_keeps_only_exact_server_bound_decisions(change):
+    """A failed third check must never flip an unchanged approval or rejection."""
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import evidence_digest, verify_section_text
+    from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import validate_claim_verification
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    text = "Alpha proposes change [P1]. Beta proposes change [P2]. Gamma proposes change [P3]."
+    evidence = {f"P{i}": {"text": f"Passage {i}"} for i in range(1, 4)}
+    settings = request().settings.model_copy(update={"provider": "openai", "model": "test-model"})
+    calls = []
+
+    async def chat(**kwargs):
+        prompt = kwargs["messages_payload"][0]["content"]
+        calls.append(prompt)
+        if "Passage 3" in prompt and not retry:
+            return response(finish="length")
+        return response("refuted" if ("Passage 2" in prompt) != retry else "supported")
+
+    retry = False
+    first = await verify_section_text(text, evidence, settings=settings, provider_credentials=None, chat_fn=chat)
+    first["evidence_sha256"] = evidence_digest(evidence)
+    assert [r["status"] for r in first["findings"]] == ["supported", "contradicted", "error"]
+    if change == "text":
+        text = text.replace("Alpha", "Delta")
+    elif change == "context":
+        evidence["P1"]["contributor_heading"] = "Different author"
+    elif change in {"model", "provider"}:
+        first[change] = "other"
+    elif change == "protocol":
+        first["context"]["support_protocol"] = "obsolete"
+    elif change == "ids":
+        first["findings"][0]["evidence_ids"] = ["P2"]
+    elif change == "hash":
+        first["evidence"]["P1"]["text_sha256"] = "0" * 64
+    elif change == "offset":
+        first["findings"][0]["start"] += 1
+    before = copy.deepcopy(first)
+    calls.clear()
+    retry = True
+    result = await verify_section_text(text, evidence, settings=settings, provider_credentials=None,
+                                       chat_fn=chat, previous_report=first)
+    validate_claim_verification(result)
+    assert first == before
+    if change == "none":
+        assert len(calls) == 1 and "Passage 3" in calls[0]
+        assert result["findings"][:2] == before["findings"][:2]
+        assert result["coverage"] == {"total": 3, "evaluated": 3, "supported": 1, "uncovered": 0, "complete": True}
+        assert result["verdict"] == "needs_revision"
+    else:
+        assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_retry_deadline_keeps_approval_and_evidence_limit(monkeypatch):
+    """Only the incomplete unit should run on either retry, even across a deadline."""
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support
+    from tldw_Server_API.app.core.Research_Workspace.section_verification import evidence_digest, verify_section_text
+    from tldw_Server_API.tests.Claims.test_citation_support import response
+
+    text = "First [P1]. Too large [P2]. Last [P3]."
+    evidence = {"P1": {"text": "First"}, "P2": {"text": "a" * (citation_support.LIMITS["max_passage_chars"] + 1)},
+                "P3": {"text": "Last"}}
+    settings = request().settings.model_copy(update={"provider": "openai", "model": "test-model"})
+    calls = []
+
+    async def chat(**kwargs):
+        prompt = kwargs["messages_payload"][0]["content"]
+        calls.append(prompt)
+        return response(finish="length") if "Last" in prompt and first_pass else response()
+
+    async def check(previous=None):
+        result = await verify_section_text(text, evidence, settings=settings, provider_credentials=None,
+                                           chat_fn=chat, previous_report=previous)
+        result["evidence_sha256"] = evidence_digest(evidence)
+        return result
+
+    first_pass = True
+    first = await check()
+    assert first["findings"][0]["status"] == "supported"
+    assert first["findings"][1]["reason"] == "cited_evidence_limit"
+    assert first["findings"][2]["status"] == "error"
+
+    async def deadline(tasks, **kwargs):
+        assert len(tasks) == 1
+        return set(), set(tasks)
+
+    first_pass = False
+    calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(citation_support.asyncio, "wait", deadline)
+        interrupted = await check(first)
+    assert interrupted["findings"][:2] == first["findings"][:2]
+    assert interrupted["findings"][2]["reason"] == "verification_deadline"
+    final = await check(interrupted)
+    assert len(calls) == 1 and "Last" in calls[0]
+    assert final["findings"][:2] == first["findings"][:2]
+    assert final["coverage"]["evaluated"] == 2
+    assert final["verdict"] == "unverified"
+
+
+@pytest.mark.asyncio
 async def test_section_adapter_uses_owned_credential_and_strict_raw_completion():
     from tldw_Server_API.app.core.Research_Workspace.section_verification import verify_section_text
 

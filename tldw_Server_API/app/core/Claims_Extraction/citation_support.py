@@ -454,9 +454,23 @@ def _contributor_conflict(unit: dict[str, Any], evidence: Mapping[str, Any]) -> 
     return None
 
 
+def matching_receipt_units(report: dict[str, Any], text: str, evidence: Mapping[str, Any]) -> bool:
+    """Require the exact parser output and source receipts before a partial retry."""
+    if len(text) > LIMITS["max_text_chars"] or report["limits"] != LIMITS:
+        return False
+    units = _units(text, LIMITS["max_units"])
+    rows = report["findings"]
+    return (
+        len(units) == len(rows)
+        and all(all(row.get(key) == value for key, value in unit.items()) for unit, row in zip(units, rows))
+        and report["evidence"] == _receipt_evidence(evidence, units)
+    )
+
+
 async def verify_cited_text(
     text: str, evidence_by_id: Mapping[str, Any], *, provider: str, model: str,
     analyze_fn: ClaimsAnalyzeCallable | None = None, context: Mapping[str, Any] | None = None,
+    retained_findings: Mapping[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return portable findings without rewriting the draft or searching uncited sources."""
     if not isinstance(text, str):
@@ -495,16 +509,20 @@ async def verify_cited_text(
                     return {**unit, "status": checked["status"], "reason": reason[:2048]}
             return {**unit, "status": "supported", "reason": f"All {len(parts)} statements passed separate checks."}
 
-    tasks = [asyncio.create_task(check(index, unit)) for index, unit in enumerate(units)]
+    # Only server-owned, validated section checkpoints supply retained decisions.
+    # Seed the result before starting tasks so even an immediate deadline preserves them.
+    completed = dict(retained_findings or {})
+    tasks = {index: asyncio.create_task(check(index, unit)) for index, unit in enumerate(units)
+             if index not in completed}
     try:
         if tasks:
-            await asyncio.wait(tasks, timeout=LIMITS["total_timeout_seconds"])
-        completed = {index: task.result() for index, task in enumerate(tasks) if task.done()}
+            await asyncio.wait(tasks.values(), timeout=LIMITS["total_timeout_seconds"])
+        completed.update((index, task.result()) for index, task in tasks.items() if task.done())
     finally:
-        for task in tasks:
+        for task in tasks.values():
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
     findings = [completed.get(index, {**unit, "status": "not_checked", "reason": "verification_deadline"})
         for index, unit in enumerate(units)]
     evaluated = sum(row["status"] in {"supported", "unsupported", "contradicted"} for row in findings)

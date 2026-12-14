@@ -147,6 +147,19 @@ python -m Helper_Scripts.Evals.run_political_pdf_eval run \
 
 Each key in `summary.resume_artifact_ids` names a configured model and maps to a distinct artifact ID. The same key cannot also appear in `summary.job_ids`. The first POST, polls, terminal result, source evidence and strict report stay in the run directory.
 
+### Check retry stability offline
+
+Save the original terminal job JSON before resuming its artifact. After the second job finishes, compare the two saved responses (raw jobs or runner envelopes with a `body` key).
+
+```bash
+python -m Helper_Scripts.Evals.run_political_pdf_eval compare-retry \
+  --before original-job.json --after resumed-job.json
+```
+
+This checks every portion, chapter and overview. Completed decisions, their explanations, uncited findings and unchanged input limits must remain identical. The worker schedules only errors and unfinished findings when the draft, evidence, parsed units, model and verification settings still match. A failed retry leaves prior decisions intact. A changed input requires fresh verification. Q&A requests have no saved job checkpoint.
+
+Exit 0 means all eligible gaps were evaluated and all terminal findings stayed identical. Exit 1 means a terminal finding changed or a gap remains. Exit 2 means the snapshots cannot be compared, for example after regenerating the draft or changing models. Check `eligible` before interpreting a pass with zero retries. A resolved gap can be a rejection, and a stable decision can still be wrong. Score citation support and review disputed findings separately.
+
 For the eight Job 61 overview regression controls, use the same PDF, owned workspace and verifier. This command derives the fixture fingerprint from the checked-out bytes. Each negative has a paired correction for passage boundaries, a citation swap, policy modality or an omitted opposing rationale. [Overview control fixture](../../Helper_Scripts/Evals/configs/political_pdf_overview_regressions.v1.json)
 
 To check contributor attribution and compound claims, substitute [political_pdf_contributor_recovery.v1.json](../../Helper_Scripts/Evals/configs/political_pdf_contributor_recovery.v1.json) for the fixture below and use a fresh run directory. The four pairs keep the evidence fixed while varying the byline, pooled attribution, a second statement or the object of a recommendation. These are agent-reviewed development cases pending human review. To exercise chapter recovery deterministically, run `python -m pytest tldw_Server_API/tests/Research_Workspace/test_section_summary_jobs.py -k unknown_chapter_id`. The test injects an invented ID and checks successful repair, a second invented ID and a retry without citations. A live run may never trigger that branch. Run the same test file with `-k retries_only_the_group` to check a different failure. When a complete overview draft loses chapter coverage during editing, only a group whose original evidence spans all missing chapters is eligible for one retry. A replacement must restore full coverage. A second omission leaves the original incomplete edit visible for review.

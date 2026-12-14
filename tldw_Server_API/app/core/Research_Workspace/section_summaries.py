@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Research_Workspace.section_attribution import (
 from tldw_Server_API.app.core.Research_Workspace.section_overview_coverage import overview_coverage
 from tldw_Server_API.app.core.Research_Workspace.section_verification import (
     batch_claim_text,
+    can_resume_verification,
     evidence_digest,
     render_claim_verification,
     section_evidence_map,
@@ -1039,10 +1040,12 @@ async def process_section_summary(
             target[key] = await verify_section_text(
                 text, evidence, settings=settings, provider_credentials=provider_credentials,
                 chat_fn=perform_chat_api_call_async, on_provider_success=on_provider_success,
-                context={"stage": stage},
+                context={"stage": stage}, previous_report=target.get(key),
             )
         except _GENERATION_ERRORS:
-            target[key] = unavailable_verification(text, provider=settings.provider, model=settings.model)
+            # An interrupted retry must not erase decisions already made for this exact input.
+            if not can_resume_verification(target.get(key), text, evidence, provider=settings.provider, model=settings.model):
+                target[key] = unavailable_verification(text, provider=settings.provider, model=settings.model)
         target[key]["evidence_sha256"] = evidence_digest(evidence)
         check_cancelled()
         checkpoint()
