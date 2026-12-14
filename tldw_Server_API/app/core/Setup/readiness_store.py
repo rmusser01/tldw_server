@@ -147,7 +147,7 @@ def _operation_owner_alive(record: dict[str, Any]) -> bool:
     if not owner:
         return False
     try:
-        return psutil.Process(owner[0]).create_time() == owner[1]
+        return bool(psutil.Process(owner[0]).create_time() == owner[1])
     except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
@@ -267,7 +267,7 @@ class SetupReadinessStore:
                     "operation_id": selected, "status": "failed",
                     "errors": [f"Installer interrupted. {_RETRY_PROVISION}"],
                 })
-                recovery = _RETRY_PROVISION
+                recovery: str | None = _RETRY_PROVISION
             else:
                 accepted = parse_iso_utc(receipt.get("updated_at"))
                 stalled = receipt["operation_status"] == "queued" and accepted and (
