@@ -56,6 +56,8 @@ def _inventory(path: Path, kind: AssetKind, *, tracked: dict[str, int] | None = 
 
 def _windows_exchange(staged: Path, destination: Path) -> None:
     """Move the old and new NTFS trees in one transaction on supporting volumes."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOTSUP, "Transactional model exchange requires Windows")
     from ctypes import wintypes
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -98,11 +100,12 @@ def _windows_exchange(staged: Path, destination: Path) -> None:
 
 def _exchange(staged: Path, destination: Path) -> None:
     """Keep a populated directory reachable until a complete replacement becomes visible."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         _windows_exchange(staged, destination)
         return
     libc = ctypes.CDLL(None, use_errno=True)
     old, new = os.fsencode(staged), os.fsencode(destination)
+    result: int
     if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
         result = libc.renamex_np(old, new, 2)  # RENAME_SWAP
     elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
@@ -124,6 +127,8 @@ def _visible_record(destination: Path, receipt: Path) -> dict | None:
             raise ValueError("Unrecognized inventory format")
         stat = destination.stat()
         for record in manifest["assets"]:
+            if not isinstance(record, dict):
+                raise ValueError("Invalid asset record")
             if record["identity"] == [stat.st_dev, stat.st_ino]:
                 sizes = record["files"]
                 if not isinstance(record["source"], dict) or not isinstance(sizes, dict) or not sizes:

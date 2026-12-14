@@ -324,6 +324,14 @@ def test_readers_always_see_an_entire_generation_during_native_directory_swap(tm
     assert frozenset(os.listdir(dest)) == new
 
 
+def test_windows_exchange_rejects_other_platforms(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Setup import model_asset_publication as publication
+
+    monkeypatch.setattr(publication, "sys", SimpleNamespace(platform="linux"))
+    with pytest.raises(OSError, match="requires Windows"):
+        publication._windows_exchange(tmp_path / "staged", tmp_path / "live")
+
+
 @pytest.mark.parametrize("failure", ["first_move", "second_move", "commit", None])
 def test_windows_transaction_releases_handle_and_publishes_only_on_commit(tmp_path, monkeypatch, failure):
     from tldw_Server_API.app.core.Setup import model_asset_publication as publication
@@ -353,6 +361,7 @@ def test_windows_transaction_releases_handle_and_publishes_only_on_commit(tmp_pa
         closed.append(tx)
         return True
 
+    monkeypatch.setattr(publication, "sys", SimpleNamespace(platform="win32"))
     kernel = SimpleNamespace(MoveFileTransactedW=move, CloseHandle=close)
     ktm = SimpleNamespace(CreateTransaction=lambda *_: 17, CommitTransaction=commit)
     monkeypatch.setattr(
@@ -362,10 +371,10 @@ def test_windows_transaction_releases_handle_and_publishes_only_on_commit(tmp_pa
     monkeypatch.setattr(publication.ctypes, "WinError", lambda code: OSError(code, "transaction failed"), raising=False)
     if failure:
         with pytest.raises(OSError, match="transaction failed"):
-            publication._windows_exchange(staged, dest)
+            publication._exchange(staged, dest)
         assert (dest / "installed").is_file()
     else:
-        publication._windows_exchange(staged, dest)
+        publication._exchange(staged, dest)
         assert (dest / "next").is_file()
     assert closed == [17]
 
