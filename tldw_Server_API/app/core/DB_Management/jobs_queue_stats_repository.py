@@ -186,9 +186,7 @@ class JobsQueueStatsRepository:
         )
         return self._fetch_one(sql, params).get("success_rate")
 
-    def lease_counts(
-        self, *, domain: str, queue: str, owner_user_id: str | None, warn_seconds: int
-    ) -> dict[str, Any]:
+    def lease_counts(self, *, domain: str, queue: str, owner_user_id: str | None, warn_seconds: int) -> dict[str, Any]:
         """Count processing jobs by lease health.
 
         Args:
@@ -200,6 +198,12 @@ class JobsQueueStatsRepository:
             (SQLite yields None for an empty slice).
         """
         where_sql, params = self._filters(domain, queue, owner_user_id)
+        columns, warn_param = self._lease_columns(warn_seconds)
+        sql = f"SELECT {columns} FROM jobs WHERE {where_sql}"  # nosec B608
+        return self._fetch_one(sql, [warn_param, *params])
+
+    def _lease_columns(self, warn_seconds: int) -> tuple[str, int | str]:
+        """Return the three lease aggregates and their bound warning interval."""
         if self._pg:
             now = "NOW()"
             warn_until = "NOW() + (CAST(%s AS INTEGER) * INTERVAL '1 second')"
@@ -213,13 +217,34 @@ class JobsQueueStatsRepository:
         leased = f"status = 'processing' AND leased_until IS NOT NULL AND leased_until > {now}"
         expiring = f"{leased} AND leased_until <= {warn_until}"
         stale = f"status = 'processing' AND (leased_until IS NULL OR leased_until <= {now})"
-        sql = (
-            f"SELECT {count.format(leased)} AS active, "  # nosec B608 - fixed fragments; values are bound
+        columns = (
+            f"{count.format(leased)} AS active, "
             f"{count.format(expiring)} AS expiring_soon, "
-            f"{count.format(stale)} AS stale_processing "
-            f"FROM jobs WHERE {where_sql}"
+            f"{count.format(stale)} AS stale_processing"
         )
-        return self._fetch_one(sql, [warn_param, *params])
+        return columns, warn_param
+
+    def snapshot_rows(
+        self, *, domain: str, queue: str, owner_user_id: str | None, warn_seconds: int, active_only: bool
+    ) -> list[dict[str, Any]]:
+        """Return one row per type and status from a single statement snapshot."""
+        where, params = self._filters(domain, queue, owner_user_id)
+        if active_only:
+            where += " AND status IN ('queued', 'processing')"
+        leases, warning = self._lease_columns(warn_seconds)
+        elapsed = (
+            "EXTRACT(EPOCH FROM (completed_at - started_at))"
+            if self._pg
+            else "(julianday(completed_at) - julianday(started_at)) * 86400.0"
+        )
+        # Count only actual duration samples. A completed job with missing
+        # timestamps still contributes to success rate and total job counts.
+        duration = f"CASE WHEN status = 'completed' THEN {elapsed} END"
+        sql = f"""SELECT job_type, status, COUNT(*) AS c, {leases},
+                         SUM({duration}) AS seconds, COUNT({duration}) AS samples
+                  FROM jobs WHERE {where}
+                  GROUP BY job_type, status"""  # nosec B608
+        return self._fetch_all(sql, [warning, *params])
 
     def slo_percentiles(
         self, window_hours: int, limit: int, after: tuple[str, ...] | None

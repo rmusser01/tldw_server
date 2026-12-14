@@ -631,6 +631,10 @@ from loguru import logger
 logger.add("prompt_studio_debug.log", level="DEBUG")
 ```
 
+`GET /api/v1/prompt-studio/status` returns one snapshot for the caller and the configured Studio queue. Its `warn_seconds` setting applies only to that response.
+
+Enable `JOBS_METRICS_RECONCILE_ENABLE=1` for the internal Jobs reconciler to publish shared Studio gauges across owners. It uses `PROMPT_STUDIO_JOBS_QUEUE` (default `default`), a fixed 30-second lease warning window and the Jobs reconciliation interval. Each tick sets drained job types to zero. Polling the status endpoint does not refresh those gauges.
+
 Check metrics:
 ```python
 from tldw_Server_API.app.core.Jobs.manager import JobManager
