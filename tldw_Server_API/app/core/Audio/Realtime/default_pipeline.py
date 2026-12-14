@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Audio.Realtime.pipeline import (
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
+from tldw_Server_API.app.core.TTS.realtime_session import AdapterOwnedRealtimeSession
 from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
 
 PipelineStage = Literal["stt", "llm", "tts"]
@@ -225,6 +226,8 @@ class DefaultRealtimePipeline:
                 user_id=self._user_id,
                 provider_overrides=overrides,
             )
+            if isinstance(handle.session, AdapterOwnedRealtimeSession):
+                scope_stack.push_async_callback(handle.session.close)
             if self._tts_credential_scope is not None:
                 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 

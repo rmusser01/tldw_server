@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncGenerator
+import inspect
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,12 +48,104 @@ class RealtimeTTSSession:
     async def finish(self) -> None:  # pragma: no cover - interface
         raise NotImplementedError
 
-    async def audio_stream(self) -> AsyncGenerator[bytes, None]:  # pragma: no cover - interface
+    def audio_stream(self) -> AsyncGenerator[bytes, None]:  # pragma: no cover - interface
         raise NotImplementedError
 
     @property
     def error(self) -> Exception | None:
         return None
+
+
+class AdapterOwnedRealtimeSession(RealtimeTTSSession):
+    """Keep a private adapter through late audio reads.
+
+    finish() ends text input. Drain audio_stream() or call close() when
+    abandoning the session, even if no reader has started yet.
+    """
+
+    def __init__(
+        self, session: RealtimeTTSSession, release: Callable[[], Awaitable[None]], *, session_is_adapter: bool = False
+    ) -> None:
+        self._session = session
+        self._session_is_adapter = session_is_adapter
+        self._cleanup = contextlib.AsyncExitStack()
+        self._cleanup.push_async_callback(release)
+        self._cleanup.push_async_callback(self._abort)
+        self._closed = False
+        self._pending_reads = 0
+        self._ended = False
+        self._lock = asyncio.Lock()
+
+    @property
+    def error(self) -> Exception | None:
+        return getattr(self._session, "error", None)
+
+    async def push_text(self, delta: str) -> None:
+        await self._session.push_text(delta)
+
+    async def commit(self) -> None:
+        await self._session.commit()
+
+    async def finish(self) -> None:
+        """End input once. A scheduled audio reader may not have run yet."""
+        async with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+            try:
+                await self._session.finish()
+            except BaseException:
+                await self._close_locked()
+                raise
+
+    async def _abort(self) -> None:
+        """Use the provider's abort hook or finish once if it has no abort hook."""
+        if self._ended or self._session_is_adapter:
+            return
+        self._ended = True
+        for name in ("close", "aclose", "abort", "cancel", "finish"):
+            method = getattr(self._session, name, None)
+            if callable(method):
+                result = method()
+                if inspect.isawaitable(result):
+                    await result
+                break
+
+    async def close(self) -> None:
+        """Abort an unused or interrupted session, including a paused audio stream."""
+        async with self._lock:
+            await self._close_locked()
+
+    async def _close_locked(self) -> None:
+        self._closed = True
+        if self._pending_reads:
+            # Wake a blocked reader. Only it can safely close its running iterator.
+            await self._abort()
+        else:
+            await await_owned_worker(self._cleanup.aclose())
+
+    async def audio_stream(self) -> AsyncGenerator[bytes, None]:
+        """Allow late reads after finish, retaining the adapter until the last frame."""
+        if self._closed:
+            return
+        try:
+            source = self._session.audio_stream()
+            close = getattr(source, "aclose", None)
+            if callable(close):
+                self._cleanup.push_async_callback(close)
+            iterator = source.__aiter__()
+            while not self._closed:
+                self._pending_reads += 1
+                try:
+                    chunk = await iterator.__anext__()
+                except StopAsyncIteration:
+                    return
+                finally:
+                    self._pending_reads -= 1
+                if not self._closed:
+                    yield chunk
+        finally:
+            await self.close()
 
 
 class BufferedRealtimeSession(RealtimeTTSSession):
