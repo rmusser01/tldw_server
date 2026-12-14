@@ -7,7 +7,9 @@ import asyncio
 import inspect
 import json
 import os
+import stat
 import sys
+import tempfile
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2265,6 +2267,37 @@ async def _tool_events_report_for_cli(
     return payload
 
 
+def _write_export(output: Path, content: str) -> None:
+    """Finish a private, same-filesystem copy before replacing the requested file."""
+    # Direct writes followed symlinks. Keep the link and replace its target.
+    target = output.resolve() if output.is_symlink() else output
+    try:
+        existing = target.stat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if not stat.S_ISREG(existing.st_mode):
+            raise OSError(f"Not a regular file: {output}")
+        if not os.access(target, os.W_OK):
+            raise PermissionError(f"Permission denied: {output}")
+
+    # The private directory keeps staging bytes private even with a permissive
+    # umask. A new export inherits the normal file creation mode.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".mcp-export-") as folder:
+        staged = Path(folder) / "payload"
+        with staged.open("x", encoding="utf-8") as stream:
+            stream.write(content)
+            stream.flush()
+            if existing is not None:
+                if hasattr(os, "fchown"):
+                    created = os.fstat(stream.fileno())
+                    if (created.st_uid, created.st_gid) != (existing.st_uid, existing.st_gid):
+                        os.fchown(stream.fileno(), existing.st_uid, existing.st_gid)
+                staged.chmod(stat.S_IMODE(existing.st_mode))
+            os.fsync(stream.fileno())
+        os.replace(staged, target)
+
+
 async def _tool_events_export_for_cli(
     store: Any,
     args: argparse.Namespace,
@@ -2279,7 +2312,7 @@ async def _tool_events_export_for_cli(
     output_path = args.output
     if output_path is not None:
         try:
-            await asyncio.to_thread(output_path.write_text, exported, encoding="utf-8")
+            await asyncio.to_thread(_write_export, output_path, exported)
         except OSError as exc:
             raise _CliArgumentError(f"Unable to write tool event export: {exc}") from exc
         return {
@@ -2466,10 +2499,7 @@ async def _export_config_for_cli(
     if output_path is None:
         return payload
     try:
-        output_path.write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        await asyncio.to_thread(_write_export, output_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
     except OSError as exc:
         raise _CliArgumentError(f"Unable to write snapshot JSON: {exc}") from exc
     return {
