@@ -1311,6 +1311,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_billing.py
           - name: rag-new-integration-research
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py
@@ -3136,6 +3137,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_billing.py
           - name: rag-new-integration-research
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py
@@ -4680,6 +4682,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_billing.py
           - name: rag-new-integration-research
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_ablate_api.py
