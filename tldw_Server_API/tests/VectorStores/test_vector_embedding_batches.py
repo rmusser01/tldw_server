@@ -8,7 +8,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vs
-from tldw_Server_API.app.core.Chunking import chunker as chunking
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.Embeddings import provider_runtime, vector_store_batches_db
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.factory import VectorStoreFactory
@@ -47,9 +46,6 @@ def store(monkeypatch, tmp_path):
     monkeypatch.setitem(vs.settings, "ALLOWED_EMBEDDING_MODELS", [])
     monkeypatch.setitem(vs.settings, "EMBEDDING_MODEL_MAX_TOKENS", {"text-embedding-3-small": 5})
     monkeypatch.setitem(vs.settings, "EMBEDDING_CONFIG", {"embedding_provider": "openai"})
-    chunker = Mock()
-    chunker.chunk_text.return_value = ["one", "two"]
-    monkeypatch.setattr(chunking, "Chunker", lambda **_: chunker)
     initial_batches = set(vs._BATCH_STATUS)
     with TestClient(app) as client:
         yield SimpleNamespace(
@@ -57,7 +53,7 @@ def store(monkeypatch, tmp_path):
             adapter=adapter,
             factory=factory,
             provider=provider,
-            chunker=chunker,
+            content="one two",
             db_path=tmp_path / "media.db",
         )
     for batch_id in vs._BATCH_STATUS.keys() - initial_batches:
@@ -90,13 +86,20 @@ def _write(store, route):
     if route == "media":
         with managed_media_database(client_id="vector-batch-test", db_path=store.db_path) as db:
             mid, _, _ = db.add_media_with_keywords(
-                title="Source", media_type="text", content="source", keywords=[], owner_user_id=1
+                title="Source", media_type="text", content=store.content, keywords=[], owner_user_id=1
             )
             store.media_id = mid
             store.client.app.dependency_overrides[vs.get_media_db_for_user] = lambda: db
             return store.client.post(
                 "/vector_stores/create_from_media",
-                json={"store_name": "x", "update_existing_store_id": "store", "media_ids": [mid], "dimensions": 2},
+                json={
+                    "store_name": "x",
+                    "update_existing_store_id": "store",
+                    "media_ids": [mid],
+                    "dimensions": 2,
+                    "chunk_size": 1,
+                    "chunk_overlap": 0,
+                },
             )
     return store.client.post(VECTORS + route, json={"records": RECORDS})
 
@@ -199,7 +202,7 @@ def test_declared_width_applies_to_both_routes_and_input_kinds(store, width, cou
 
 
 def test_media_second_batch_failure_keeps_only_acknowledged_writes(store):
-    store.chunker.chunk_text.return_value = ["one"] * 65
+    store.content = " ".join(["one"] * 65)
     store.provider.side_effect = [[[1, 2]] * 64, []]
     response = _write(store, "media")
     assert response.status_code == 502
