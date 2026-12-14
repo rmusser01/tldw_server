@@ -1238,11 +1238,7 @@ class ParakeetAdapter(SttProviderAdapter):
                 base_dir=base_dir,
                 cancel_check=cancel_check,
             )
-        # Parakeet batch flows are routed through speech_to_text's Parakeet
-        # branch by encoding the model name (e.g. "parakeet-standard").
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (  # type: ignore
-            speech_to_text,
-        )
+        from .Audio_Transcription_Lib import speech_to_text_parakeet
 
         if model:
             model_name = model
@@ -1255,17 +1251,17 @@ class ParakeetAdapter(SttProviderAdapter):
             if not model_name:
                 model_name = "parakeet-standard"
         _raise_if_cancelled(cancel_check)
-        call_kwargs = {
-            "whisper_model": model_name,
-            "selected_source_lang": language,
-            "vad_filter": False,
-            "diarize": False,
-            "return_language": True,
-            "base_dir": base_dir,
-            "cancel_check": cancel_check,
-        }
-        result = speech_to_text(audio_path, **call_kwargs)
-        segments_list, lang = result
+        provider, _, variant = parse_transcription_model(model_name)
+        if provider != self.name.value:
+            raise STTTranscriptionError("Expected a Parakeet model")
+        segments_list = speech_to_text_parakeet(
+            audio_file_path=audio_path,
+            variant=variant or "standard",
+            selected_source_lang=language,
+            base_dir=base_dir,
+            allow_variant_fallback=False,
+        )
+        _raise_if_cancelled(cancel_check)
         text = " ".join(
             _segment_text_value(seg)
             for seg in segments_list
@@ -1273,7 +1269,7 @@ class ParakeetAdapter(SttProviderAdapter):
         )
         return {
             "text": text,
-            "language": language or lang,
+            "language": language,
             "segments": segments_list,
             "diarization": {"enabled": False, "speakers": None},
             "usage": {"duration_ms": None, "tokens": None},
@@ -1601,23 +1597,18 @@ class Qwen2AudioAdapter(SttProviderAdapter):
                 base_dir=base_dir,
                 cancel_check=cancel_check,
             )
-        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (  # type: ignore
-            speech_to_text,
-        )
+        from .Audio_Transcription_Lib import speech_to_text_qwen2audio
 
         model_name = model or "qwen2audio"
+        if model_name.strip().lower() == "qwen":
+            model_name = "qwen2audio"
         _raise_if_cancelled(cancel_check)
-        call_kwargs = {
-            "whisper_model": model_name,
-            "selected_source_lang": language,
-            "vad_filter": False,
-            "diarize": False,
-            "return_language": True,
-            "base_dir": base_dir,
-            "cancel_check": cancel_check,
-        }
-        result = speech_to_text(audio_path, **call_kwargs)
-        segments_list, lang = result
+        segments_list = speech_to_text_qwen2audio(
+            audio_file_path=audio_path,
+            selected_source_lang=language,
+            base_dir=base_dir,
+        )
+        _raise_if_cancelled(cancel_check)
         text = " ".join(
             _segment_text_value(seg)
             for seg in segments_list
@@ -1625,7 +1616,7 @@ class Qwen2AudioAdapter(SttProviderAdapter):
         )
         return {
             "text": text,
-            "language": language or lang,
+            "language": language,
             "segments": segments_list,
             "diarization": {"enabled": False, "speakers": None},
             "usage": {"duration_ms": None, "tokens": None},
