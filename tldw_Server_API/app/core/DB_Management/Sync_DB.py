@@ -13575,7 +13575,35 @@ class SyncDatabase:
             ).rows
             if pinned:
                 raise SyncStoreError("retention_conflict_pinned")
-            existing = _first(
+            # The sequence, adapter and payload describe one checkpoint. A
+            # delayed writer must not relabel the winner or refresh its timestamp.
+            self.execute(
+                """
+                INSERT INTO sync_domain_state (
+                    dataset_id, domain, adapter_version, server_sequence,
+                    last_compacted_sequence, state_json, updated_at
+                )
+                VALUES (?, ?, ?, 0, ?, ?, ?)
+                ON CONFLICT (dataset_id, domain) DO UPDATE
+                    SET adapter_version = excluded.adapter_version,
+                        last_compacted_sequence = excluded.last_compacted_sequence,
+                        state_json = excluded.state_json,
+                        updated_at = excluded.updated_at
+                  WHERE excluded.last_compacted_sequence > sync_domain_state.last_compacted_sequence
+                """,
+                (
+                    dataset_id,
+                    domain,
+                    adapter_version,
+                    max(0, through_server_sequence),
+                    encode_json(state, default={}),
+                    now,
+                ),
+                connection=conn,
+            )
+            # A skipped upsert returns no row. Read the winning value on the
+            # same connection while the transaction still owns the row.
+            winner = _first(
                 self.execute(
                     """
                     SELECT last_compacted_sequence
@@ -13586,51 +13614,9 @@ class SyncDatabase:
                     connection=conn,
                 )
             )
-            last_compacted_sequence = max(
-                int((existing or {}).get("last_compacted_sequence") or 0),
-                through_server_sequence,
-            )
-            if existing is None:
-                self.execute(
-                    """
-                    INSERT INTO sync_domain_state (
-                        dataset_id, domain, adapter_version, server_sequence,
-                        last_compacted_sequence, state_json, updated_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        dataset_id,
-                        domain,
-                        adapter_version,
-                        0,
-                        last_compacted_sequence,
-                        encode_json(state, default={}),
-                        now,
-                    ),
-                    connection=conn,
-                )
-            else:
-                self.execute(
-                    """
-                    UPDATE sync_domain_state
-                       SET adapter_version = ?,
-                           last_compacted_sequence = ?,
-                           state_json = ?,
-                           updated_at = ?
-                     WHERE dataset_id = ? AND domain = ?
-                    """,
-                    (
-                        adapter_version,
-                        last_compacted_sequence,
-                        encode_json(state, default={}),
-                        now,
-                        dataset_id,
-                        domain,
-                    ),
-                    connection=conn,
-                )
-        return last_compacted_sequence
+            if winner is None:
+                raise SyncStoreError("Sync compaction checkpoint was not found after write")
+            return int(winner["last_compacted_sequence"])
 
     def _lock_blob_quota(self, owner_user_id: str, *, connection: Any) -> None:
         """Serialize owner-wide admissions after the dataset fence, through commit."""
