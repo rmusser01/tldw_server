@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -20,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.orgs_teams import (
     create_team,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.services import admin_profiles_service
 
@@ -153,14 +155,17 @@ async def test_team_admin_scope_bulk_candidates(tmp_path, monkeypatch, fresh_ser
     )
     assert set(team_only_ids) == {int(admin_id), int(member_id)}
 
-    async def unexpected_member_listing(team_ids):
-        pytest.fail(f"Empty selection enumerated members of teams {team_ids}")
+    async def unexpected_member_listing(self: AuthnzOrgsTeamsRepo, team_id: int) -> None:
+        pytest.fail(f"Empty selection enumerated members of team {team_id}")
 
-    monkeypatch.setattr(admin_profiles_service, "_load_team_user_ids", unexpected_member_listing)
+    monkeypatch.setattr(AuthnzOrgsTeamsRepo, "list_team_members", unexpected_member_listing)
+    directory = Mock(wraps=admin_profiles_service.AuthnzUsersRepo)
+    monkeypatch.setattr(admin_profiles_service, "AuthnzUsersRepo", directory)
     empty_team_ids = await _load_bulk_user_candidates(
         principal=principal, org_id=org_id, team_id=team_id, role=None, is_active=None, search=None, user_ids=[],
     )
     assert empty_team_ids == []  # nosec B101
+    directory.from_pool.assert_not_called()
 
     # An explicit empty selection still validates the requested tenant boundary.
     other_team = await create_team(org_id=org_id, name=f"Unmanaged team {suffix}")
