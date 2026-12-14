@@ -546,9 +546,10 @@ async def _load_recipient_workspace_source(context: Any, source_id: str) -> dict
 
     try:
         owner_db = await get_chacha_db_for_owner(context.owner_user_id)
-        return await run_in_threadpool(
+        source: dict[str, Any] | None = await run_in_threadpool(
             owner_db.workspace_store.get_workspace_source_for_preview, context.workspace_id, source_id
         )
+        return source
     except Exception as exc:
         raise _recipient_http_error(503, "shared_workspace_unavailable") from exc
 
