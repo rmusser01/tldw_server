@@ -508,3 +508,21 @@ def test_suggest_title_endpoint(
     assert data["title"]
     assert len(data["title"]) <= 50
     assert client_user_only.app.state.notes_title_prompts_db.read_definition_ids == []
+
+
+def test_unbroken_titles_respect_suggestion_and_creation_limits(
+    client_user_only: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_llm(monkeypatch, titles=["X" * 60])
+    suggestion = client_user_only.post(
+        "/api/v1/notes/title/suggest",
+        json={"content": "界" * 60, "title_max_len": 20, "title_strategy": "heuristic"},
+    )
+    created = client_user_only.post(
+        "/api/v1/notes/",
+        json={"content": "body", "auto_title": True, "title_max_len": 20, "title_strategy": "llm"},
+    )
+    assert suggestion.status_code == 200, suggestion.text
+    assert created.status_code == 201, created.text
+    assert suggestion.json()["title"] == "界" * 20
+    assert created.json()["title"] == "X" * 20
