@@ -50,6 +50,9 @@ async def test_exported_series_exclude_identifiers_while_traces_keep_correlation
             collector.track_conversation(f"conversation-{i}", is_new=False)
             collector.track_character_access(f"character-{i}", cache_hit=bool(i % 2))
             collector.track_message_saved(f"conversation-{i}", detail)
+            collector.metrics.response_size_bytes.record(
+                12, {"provider": detail, "model": detail, "streaming": "false"}
+            )
             collector.track_moderation_input(f"user-{i}", detail, detail)
             collector.track_moderation_output(f"user-{i}", "block", category=detail)
             collector.track_moderation_stream_block(f"user-{i}", detail)
@@ -78,6 +81,7 @@ async def test_exported_series_exclude_identifiers_while_traces_keep_correlation
         assert points["chat_streaming_duration_seconds"][0].count == 300
         assert points["chat_messages_saved_total"][0].value == 300
         assert points["chat_validation_failures_total"][0].attributes["validation_type"] == "other"
+        assert points["chat_response_size_bytes"][0].count == 300
         for data in points.values():
             labels = data[0].attributes
             assert not {"client_id", "conversation_id", "character", "user_id", "error"}.intersection(labels)

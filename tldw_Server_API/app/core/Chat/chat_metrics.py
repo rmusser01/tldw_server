@@ -121,6 +121,18 @@ class ChatMetricLabels(Enum):
 
 
 @dataclass
+class _ResponseSizeHistogram:
+    """Bound provider labels where response producers record their final byte count."""
+
+    histogram: Any
+
+    def record(self, size: int, attributes: dict[str, str]) -> None:
+        labels = ChatMetricsCollector.model_labels(attributes.get("provider", ""), attributes.get("model", ""))
+        labels["streaming"] = "true" if str(attributes.get("streaming")).lower() == "true" else "false"
+        self.histogram.record(size, labels)
+
+
+@dataclass
 class ChatMetrics:
     """Container for all chat-related metrics."""
 
@@ -239,10 +251,12 @@ class ChatMetricsCollector:
                 description="Size of chat requests",
                 unit="By"
             ),
-            response_size_bytes=self.meter.create_histogram(
-                name="chat_response_size_bytes",
-                description="Size of chat responses",
-                unit="By"
+            response_size_bytes=_ResponseSizeHistogram(
+                self.meter.create_histogram(
+                    name="chat_response_size_bytes",
+                    description="Size of chat responses",
+                    unit="By",
+                )
             ),
 
             # Streaming metrics
