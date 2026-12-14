@@ -283,9 +283,21 @@ func (c *Conn) send(msg interface{}) error {
 		return fmt.Errorf("marshal message: %w", err)
 	}
 
+	// Local rejections leave the stream intact. A failed write may have
+	// emitted a partial frame, so no caller can safely reuse the transport.
+	if err := validateLineMessage(data); err != nil {
+		return err
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	return WriteLineMessage(c.writer, data)
+	if c.lifetime.Err() != nil {
+		return c.connectionClosedErr()
+	}
+	if err := writeValidatedLine(c.writer, data); err != nil {
+		c.markClosed(err)
+		return c.connectionClosedErr()
+	}
+	return nil
 }
 
 func (c *Conn) handleRequest(msg *RPCMessage) (*RPCResponse, error) {

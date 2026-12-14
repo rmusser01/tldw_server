@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func awaitTransport[T any](t *testing.T, ch <-chan T) T {
 }
 
 func TestTerminalFailureRetiresReaderAndPendingCalls(t *testing.T) {
-	for _, kind := range []string{"decode", "response write", "cancel response write"} {
+	for _, kind := range []string{"decode", "response write", "cancel response write", "request write", "notification write"} {
 		t.Run(kind, func(t *testing.T) {
 			in, peer := io.Pipe()
 			wire, out := io.Pipe()
@@ -47,17 +48,30 @@ func TestTerminalFailureRetiresReaderAndPendingCalls(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			frame := []byte("{")
 			if kind != "decode" {
 				wire.Close()
-				method := "test/request"
-				if kind == "cancel response write" {
-					method = "session/cancel"
-				}
-				frame = []byte(`{"jsonrpc":"2.0","id":7,"method":"` + method + `"}`)
 			}
-			if err := WriteLineMessage(peer, frame); err != nil {
-				t.Fatal(err)
+			switch kind {
+			case "request write":
+				if _, err := conn.Call(context.Background(), "next", nil); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatalf("request lost its cause: %v", err)
+				}
+			case "notification write":
+				if err := conn.Notify("session/update", nil); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatalf("notification lost its cause: %v", err)
+				}
+			default:
+				frame := []byte("{")
+				if kind != "decode" {
+					method := "test/request"
+					if kind == "cancel response write" {
+						method = "session/cancel"
+					}
+					frame = []byte(`{"jsonrpc":"2.0","id":7,"method":"` + method + `"}`)
+				}
+				if err := WriteLineMessage(peer, frame); err != nil {
+					t.Fatal(err)
+				}
 			}
 			cause := awaitTransport(t, run)
 			var syntax *json.SyntaxError
@@ -275,5 +289,19 @@ func TestShutdownAcceptsValueTransport(t *testing.T) {
 	pipe := valuePipe{Conn: a}
 	if err := NewConn(pipe, pipe).Run(); err != nil {
 		t.Fatalf("unexpected shutdown error: %v", err)
+	}
+}
+
+func TestRejectedLocalMessageLeavesTransportUsable(t *testing.T) {
+	var out strings.Builder
+	conn := NewConn(strings.NewReader(""), &out)
+	if err := conn.Notify("oversized", strings.Repeat("x", MaxMessageSize)); err == nil {
+		t.Fatal("oversized message accepted")
+	}
+	if out.Len() != 0 {
+		t.Fatal("rejected message reached the transport")
+	}
+	if err := conn.Notify("still-open", nil); err != nil || out.Len() == 0 || conn.lifetime.Err() != nil {
+		t.Fatalf("valid notification failed after local rejection: %v", err)
 	}
 }
