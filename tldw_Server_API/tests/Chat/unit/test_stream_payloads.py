@@ -193,3 +193,13 @@ def test_all_byte_splits_preserve_sse_payloads():
             DONE.strip(),
             event(choice("late")).strip(),
         ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("control", ["id: 42", "retry: 500"])
+async def test_split_initial_control_stays_out_of_chat_and_summary(monkeypatch, control):
+    chunks = [control, "\r\n", event(choice("ok")), DONE]
+    saved, _, _ = await collect(chunks)
+    assert saved == [("ok", None, None)]
+    assert "".join(summarize(monkeypatch, chunks)) == "ok"
+    assert "".join(summarize(monkeypatch, [control, DONE])) == control

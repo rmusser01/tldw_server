@@ -51,7 +51,6 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     resolve_provider_section,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder
 from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     OUTPUT_REFUSAL_TEXT,
     _extract_text_from_upstream_sse,
@@ -60,6 +59,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     raise_if_content_filtered,
     sse_line_is_content_filtered,
 )
+from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
     ProviderCallCredentials,
@@ -414,6 +414,9 @@ def _summarize_via_adapter(
                 for line, framed in ProviderStreamDecoder().decode(chunks):
                     if not framed:
                         yield line
+                        continue
+                    if line.lstrip().startswith(("id:", "retry:")):
+                        # The decoder already consumed the framing delimiters.
                         continue
                     ours = ours or OUTPUT_REFUSAL_TEXT in line
                     if sse_line_is_content_filtered(line):
