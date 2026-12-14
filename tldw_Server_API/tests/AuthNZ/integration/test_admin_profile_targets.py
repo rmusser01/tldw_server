@@ -21,6 +21,20 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 BOOTSTRAP = TrustedMembershipWriteContext(trusted_reason=TrustedMembershipReason.BOOTSTRAP)
 
 
+async def test_empty_profile_query_does_not_expand_to_the_directory(profiles: receipts.Profiles) -> None:
+    """Omitting the filter allows all matching users. An explicit empty list selects none."""
+    endpoint = "/api/v1/admin/users/profile"
+    params = {"sections": "identity", "search": "target"}
+    unfiltered = await profiles.client.get(endpoint, headers=profiles.admin, params=params)
+    unfiltered.raise_for_status()
+    assert [item["user"]["id"] for item in unfiltered.json()["profiles"]] == [profiles.target]
+    for selection in ("", " , , "):
+        response = await profiles.client.get(endpoint, headers=profiles.admin, params={**params, "user_ids": selection})
+        response.raise_for_status()
+        assert response.json()["total"] == 0
+        assert response.json()["profiles"] == []
+
+
 async def test_mixed_profile_targets_match_individual_authority(profiles: receipts.Profiles) -> None:
     pool = profiles.pool
     async with pool.transaction() as connection:

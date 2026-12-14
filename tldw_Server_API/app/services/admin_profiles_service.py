@@ -256,7 +256,7 @@ async def _load_bulk_team_overrides(
 
 
 def _parse_user_id_list(raw: str | None) -> list[int] | None:
-    """Parse a comma-separated list of user IDs."""
+    """Only an omitted ID filter selects the whole authorized cohort."""
     if raw is None:
         return None
     values: list[int] = []
@@ -271,7 +271,7 @@ def _parse_user_id_list(raw: str | None) -> list[int] | None:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="invalid_user_ids",
             ) from exc
-    return values or None
+    return values
 
 
 class _ProfileAdminScope:
