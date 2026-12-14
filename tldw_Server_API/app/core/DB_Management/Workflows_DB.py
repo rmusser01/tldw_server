@@ -854,8 +854,8 @@ class WorkflowsDatabase:
                 "ux_workflow_submission_scope": "workflow_submission_reservations",
                 "idx_workflows_owner": "workflows",
                 "idx_runs_status": "workflow_runs",
-                "idx_runs_audio_history": "workflow_runs",
-                "idx_runs_audio_request": "workflow_runs",
+                "idx_runs_audio_history_scoped": "workflow_runs",
+                "idx_runs_audio_request_scoped": "workflow_runs",
                 "idx_runs_idempotency_lookup": "workflow_runs",
                 "idx_step_attempts_run_attempts": "workflow_step_attempts",
                 "idx_step_attempts_run_step_attempts": "workflow_step_attempts",
@@ -1391,8 +1391,8 @@ class WorkflowsDatabase:
         if backend is None:
             raise RuntimeError("PostgreSQL backend required")
         ready = backend.execute(
-            "SELECT to_regclass('public.idx_runs_audio_request') IS NOT NULL "
-            "AND to_regclass('public.idx_runs_audio_history') IS NOT NULL",
+            "SELECT to_regclass('public.idx_runs_audio_request_scoped') IS NOT NULL "
+            "AND to_regclass('public.idx_runs_audio_history_scoped') IS NOT NULL",
             connection=conn,
         ).scalar
         if ready:
@@ -3421,16 +3421,17 @@ class WorkflowsDatabase:
         audio_request_id: str | None,
     ) -> WorkflowRun | None:
         """Find one correlated run, including rows older than the idempotency TTL."""
+        backend = self.backend if self._using_backend() else None
         query, params = audio_lookup(
-            postgres=self._using_backend(),
+            postgres=backend is not None,
             tenant_id=tenant_id,
             user_id=user_id,
             run_id=run_id,
             job_id=job_id,
             audio_request_id=audio_request_id,
         )
-        if self._using_backend():
-            with self.backend.transaction() as conn:  # type: ignore[union-attr]
+        if backend is not None:
+            with backend.transaction() as conn:
                 row = self._row_from_result(self._execute_backend(query, params, connection=conn))
             return WorkflowRun(**row.to_dict()) if row else None
         with self._sqlite_conn_guard(self._conn):
