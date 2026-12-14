@@ -106,9 +106,11 @@ async def fetch_owner_sources(
         params.extend((whitespace, provider.strip().lower()))
     sql += " ORDER BY s.id DESC"
     if is_postgres:
-        return await db.fetch(sql, *params)
-    cursor = await db.execute(sql.replace("$1", "?"), tuple(params))
-    return await cursor.fetchall()
+        rows: list[Any] = await db.fetch(sql, *params)
+    else:
+        cursor = await db.execute(sql.replace("$1", "?"), tuple(params))
+        rows = await cursor.fetchall()
+    return rows
 
 
 async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool) -> list[dict[str, Any]]:

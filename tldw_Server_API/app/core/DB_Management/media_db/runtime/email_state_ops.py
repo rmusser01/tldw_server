@@ -95,7 +95,7 @@ def get_email_sync_states(
     tenant = self._resolve_email_tenant_id(tenant_id)
     provider = str(provider or "").strip().lower() or "upload"
     keys = list(dict.fromkeys(source_keys))
-    states = {}
+    states: dict[str, dict[str, Any]] = {}
     if not keys:
         return states
     with self.transaction() as conn:

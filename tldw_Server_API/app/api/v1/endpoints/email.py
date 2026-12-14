@@ -114,7 +114,10 @@ async def list_email_sources(
     if keys and hasattr(media_db, "get_email_sync_states"):
 
         def read_states() -> dict[str, dict[str, Any]]:
-            return media_db.get_email_sync_states(provider="gmail", source_keys=keys, tenant_id=tenant_id)
+            result: dict[str, dict[str, Any]] = media_db.get_email_sync_states(
+                provider="gmail", source_keys=keys, tenant_id=tenant_id
+            )
+            return result
 
         def read_in_worker() -> dict[str, dict[str, Any]]:
             with media_db.worker_connection_scope():
