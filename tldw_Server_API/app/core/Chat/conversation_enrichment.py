@@ -269,9 +269,14 @@ def cluster_conversations_for_user(
     # The batched UPDATE respects opt-outs committed since discovery. Count actual
     # membership once, including opt-outs from rows that needed no assignment.
     sizes = db.conversation_store.global_cluster_sizes(client_id=client_id)
-    written = 0
+    # The last member can leave before discovery, so its old topic has no title here.
+    empty = [
+        key for key, size in sizes.items()
+        if size == 0 and (key == CLUSTER_ID_UNCLUSTERED or key.startswith("topic-"))
+    ]
+    written = db.conversation_store.clear_empty_cluster_sizes(empty)
     for cluster_id, title in cluster_titles.items():
-        if cluster_id in sizes and db.upsert_conversation_cluster(
+        if sizes.get(cluster_id, 0) > 0 and db.upsert_conversation_cluster(
             cluster_id, title=title, centroid=None, size=sizes[cluster_id]
         ):
             written += 1

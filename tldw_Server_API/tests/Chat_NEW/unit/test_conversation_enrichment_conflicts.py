@@ -165,3 +165,27 @@ def test_membership_query_counts_only_live_global_conversations_for_the_client(e
         "empty": 0,
         "elsewhere": 1,
     }
+
+
+@pytest.mark.parametrize("opt_out", [True, False])
+def test_last_member_leaves_before_next_discovery(enrichment_db: CharactersRAGDB, opt_out: bool) -> None:
+    """An earlier opt-out or topic change must also retire a previously populated cluster."""
+    db = enrichment_db
+    cid = _conversation(db, topic_label="Shipping")
+    enrichment.cluster_conversations_for_user(db)
+    previous = enrichment._cluster_id_for_label("Shipping")
+    db.upsert_conversation_cluster(previous, title="Custom title", centroid="kept", size=1)
+    other = enrichment._cluster_id_for_label("Other")
+    _conversation(db, cluster_id=other, client_id="other")
+    db.upsert_conversation_cluster(other, title="Other", size=1)
+    if opt_out:
+        _edit(db, cid, cluster_id=enrichment.CLUSTER_ID_OPT_OUT)
+    else:
+        _edit(db, cid, topic_label="Billing")
+    enrichment.cluster_conversations_for_user(db)
+    cluster = db.get_conversation_cluster(previous)
+    assert cluster["size"] == 0
+    assert cluster["title"] == "Custom title"
+    assert cluster["centroid"] == "kept"
+    assert db.get_conversation_cluster(other)["size"] == 1
+    assert enrichment.cluster_conversations_for_user(db).clusters_written == int(not opt_out)
