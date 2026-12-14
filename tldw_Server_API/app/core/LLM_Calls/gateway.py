@@ -8,9 +8,10 @@ import copy
 import inspect
 import json as _json
 import os
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, NoReturn
@@ -1272,6 +1273,7 @@ class GatewayCall:
     stream: bool
     user_id: int | None  # current_llm_user_id() when the gateway was entered; never the client's OpenAI "user" field
     is_async: bool = False  # gateway entry mode, independent of the provider transport
+    _split_hooks: tuple[_HookPair, ...] | None = field(default=None, init=False, repr=False, compare=False)
 
 
 PreCallHook = Callable[[GatewayCall], Any]
@@ -1279,6 +1281,7 @@ PostCallHook = Callable[[GatewayCall, Any], Any]
 
 _HookPair = tuple[PreCallHook | None, PostCallHook | None]
 _POLICY_HOOKS: list[_HookPair] = []
+_HOOK_WRITE_LOCK = threading.RLock()
 
 
 def add_policy_hooks(
@@ -1323,11 +1326,30 @@ def add_policy_hooks(
     - ``llm_surface`` is read from the call's kwargs and is never part of the adapter request.
     """
     entry = (pre_call, post_call)
-    _POLICY_HOOKS.append(entry)
+    with _HOOK_WRITE_LOCK:
+        _POLICY_HOOKS.append(entry)
+    return _hook_remover(entry)
+
+
+def replace_policy_hooks(
+    previous: _HookPair, *, pre_call: PreCallHook | None = None, post_call: PostCallHook | None = None
+) -> Callable[[], None]:
+    """Replace one pair in registration order without a gap in gateway snapshots."""
+    entry = (pre_call, post_call)
+    with _HOOK_WRITE_LOCK:
+        _POLICY_HOOKS[_POLICY_HOOKS.index(previous)] = entry
+    return _hook_remover(entry)
+
+
+def _hook_remover(entry: _HookPair) -> Callable[[], None]:
+    """A stale remover must not remove a later registration of the same hooks."""
 
     def remove() -> None:
-        with contextlib.suppress(ValueError):
-            _POLICY_HOOKS.remove(entry)
+        with _HOOK_WRITE_LOCK:
+            for index, current in enumerate(_POLICY_HOOKS):
+                if current is entry:
+                    del _POLICY_HOOKS[index]
+                    break
 
     return remove
 
@@ -1371,13 +1393,16 @@ async def _async_hook_value(value: Any) -> Any:
 
 def run_policy_pre_hooks(call: GatewayCall) -> None:
     """Run the registered pre-call hooks on ``call`` (sync), for a caller outside the gateway entries."""
-    for pre_call in _pre_call_hooks(tuple(_POLICY_HOOKS)):
+    call._split_hooks = tuple(_POLICY_HOOKS)
+    for pre_call in _pre_call_hooks(call._split_hooks):
         _sync_hook_value(pre_call, pre_call(call))
 
 
 def run_policy_post_hooks(call: GatewayCall, result: Any) -> Any:
     """Run the registered post-call hooks on ``result`` (sync) and return the last value."""
-    for post_call in _post_call_hooks(tuple(_POLICY_HOOKS)):
+    hooks = call._split_hooks if call._split_hooks is not None else tuple(_POLICY_HOOKS)
+    call._split_hooks = None  # A later post-only invocation takes a fresh snapshot.
+    for post_call in _post_call_hooks(hooks):
         result = _sync_hook_value(post_call, post_call(call, result))
     return result
 

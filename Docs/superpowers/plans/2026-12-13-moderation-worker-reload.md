@@ -105,16 +105,16 @@ tldw_Server_API/app/core/Evaluations/embeddings_abtest_jobs_worker.py
 
 ## Stage 5: Verify and document
 
-**Status:** In Progress. **Success:** Both acceptance criteria proven, no
+**Status:** Complete. **Success:** Both acceptance criteria proven, no
 new findings, documentation and task evidence current.
 
 - [x] Update `Docs/Code_Documentation/Moderation-Guardrails.md` worker paragraph:
   five seconds after completion, next eligible call, shared paths and review
   DB, atomic replacement, deletion versus intentional clear, degraded and
   cold-start behavior, recovery, and manual restart for config-path changes.
-- [ ] Run all Moderation tests plus the Workflow regression. Expect no new
+- [x] Run all Moderation tests plus the Workflow regression. Expect no new
   failures. Compare unexpected failures with the clean dev base.
-- [ ] For each stage scope checks to its explicit staged paths. Use the
+- [x] For each stage scope checks to its explicit staged paths. Use the
   following from the root (Bash); expect no compiler errors, new lint or
   security findings. Inspect Bandit results including expected test asserts.
 
@@ -129,7 +129,11 @@ if ! git diff --cached --quiet -- '*.py'; then
 fi
 ```
 
-- [ ] Request independent review of the integrated diff. Record commands,
+- [x] Request independent review of the integrated diff. Record commands,
   results, skips, ADR assessment and review fixes in TASK-13950.205.
-  Commit: `docs(moderation): explain worker policy refresh and recovery (TASK-13950.205)`.
   Do not mark merged or arm auto-merge during implementation.
+
+Verification: 767 passed across Moderation, Workflow engine user context,
+gateway policy hooks and worker registration inventory. The separate startup
+selection including Embeddings passed 24 tests (overlapping gateway coverage).
+No new Ruff diagnostics or Bandit findings outside pytest assertions.

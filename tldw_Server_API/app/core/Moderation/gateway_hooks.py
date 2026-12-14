@@ -22,27 +22,32 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import inspect
 import json
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
 from loguru import logger
 
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
-from tldw_Server_API.app.core.LLM_Calls.gateway import GatewayCall, add_policy_hooks
+from tldw_Server_API.app.core.LLM_Calls import gateway
+from tldw_Server_API.app.core.LLM_Calls.gateway import GatewayCall
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_data, sse_done
 from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
 from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata
 from tldw_Server_API.app.core.Moderation.models import ModerationPolicy
-from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
+from tldw_Server_API.app.core.Moderation.moderation_service import ModerationService, get_moderation_service
 from tldw_Server_API.app.core.Moderation.surfaces import (
     CALLER_MODERATED_SURFACES,
     EXEMPT_SURFACES,
     UNCLASSIFIED_SURFACE,
 )
+from tldw_Server_API.app.core.Moderation.worker_policy import ReloadFailure, Snapshot
+from tldw_Server_API.app.core.Moderation.worker_refresh import WorkerPolicy
 
 INPUT_REFUSAL = "Input violates moderation policy"
 OUTPUT_REFUSAL = "Output violates moderation policy"
@@ -161,6 +166,10 @@ def _warn_unsurfaced(provider: str | None) -> None:
         logger.warning("unsurfaced LLM call provider={}", provider)
 
 
+def _eligible(surface: str | None) -> bool:
+    return surface not in CALLER_MODERATED_SURFACES and surface not in EXEMPT_SURFACES and not _IN_HOOK.get()
+
+
 def resolve_policy(call_or_surface: GatewayCall | str | None, user_id: int | None = None) -> Any | None:
     """The policy to apply, or ``None`` for a skip.
 
@@ -171,13 +180,20 @@ def resolve_policy(call_or_surface: GatewayCall | str | None, user_id: int | Non
     surface = call_or_surface.surface if isinstance(call_or_surface, GatewayCall) else call_or_surface
     if isinstance(call_or_surface, GatewayCall) and user_id is None:
         user_id = call_or_surface.user_id
-    if surface in CALLER_MODERATED_SURFACES or surface in EXEMPT_SURFACES or _IN_HOOK.get():
+    if not _eligible(surface):
         return None
+    return _select_policy(get_moderation_service(), call_or_surface, user_id)
+
+
+def _select_policy(
+    source: ModerationService | Snapshot, call_or_surface: GatewayCall | str | None, user_id: int | None
+) -> Any | None:
+    surface = call_or_surface.surface if isinstance(call_or_surface, GatewayCall) else call_or_surface
     if surface is None:
         surface = UNCLASSIFIED_SURFACE
         if isinstance(call_or_surface, GatewayCall):
             _warn_unsurfaced(call_or_surface.provider)
-    policy = get_moderation_service().get_effective_policy(None if user_id is None else str(user_id), surface=surface)
+    policy = source.get_effective_policy(None if user_id is None else str(user_id), surface=surface)
     policy = _with_guardian(policy, user_id)
     return policy if policy.enabled else None
 
@@ -185,8 +201,21 @@ def resolve_policy(call_or_surface: GatewayCall | str | None, user_id: int | Non
 # --------------------------------------------------------------------------- text functions
 
 
+@dataclass(frozen=True)
+class _WorkerSelection:
+    """Carry the evaluator through thread dispatch and lazy stream iteration."""
+
+    policy: Any
+    service: ModerationService
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.policy, name)
+
+
 def _has_rules(policy: Any) -> bool:
     """Only bypass admission when the resolved policy is disabled or known to be empty."""
+    if isinstance(policy, _WorkerSelection):
+        policy = policy.policy
     return policy is not None and policy.enabled and (
         not isinstance(policy, ModerationPolicy) or bool(policy.block_patterns)
     )
@@ -210,7 +239,10 @@ def _moderate_text(text: str, policy: Any, phase: str) -> tuple[str, str]:
                     metadata=FailureMetadata("evaluate", phase, len(text)),
                 )
             )
-    service = get_moderation_service()
+    if isinstance(policy, _WorkerSelection):
+        service, policy = policy.service, policy.policy
+    else:
+        service = get_moderation_service()
     with _evaluating():
         action, redacted, _pattern, _category = service.evaluate_action(text, policy, phase)
         if action == "redact":
@@ -1069,12 +1101,12 @@ def _refused(result: Any) -> Any:
     state = _StreamState(None, None, None, None)
     if hasattr(result, "__aiter__"):
         async def refused_async() -> AsyncIterator[Any]:
-            for frame in state._block(0):
-                yield frame
             aclose = getattr(result, "aclose", None)
             if callable(aclose):
                 with contextlib.suppress(Exception):
                     await aclose()
+            for frame in state._block(0):
+                yield frame
 
         return refused_async()
     if hasattr(result, "__iter__") and not isinstance(result, (str, bytes)):
@@ -1118,22 +1150,126 @@ def post_call(call: GatewayCall, result: Any) -> Any:
 
 # --------------------------------------------------------------------------- registration
 
-_REGISTRATION: dict[str, Callable[[], None] | None] = {"remove": None}
+class _WorkerHooks:
+    """Bound methods keep this registration alive for gateway snapshots already taken."""
+
+    def __init__(self) -> None:
+        self.cache = WorkerPolicy()
+
+    def _select(self, call: GatewayCall, snapshot: Snapshot) -> Any:
+        policy = _select_policy(snapshot, call, call.user_id)
+        return _WorkerSelection(policy, snapshot.evaluator) if policy is not None else _SKIP
+
+    def _resolve(self, call: GatewayCall) -> None:
+        if not hasattr(call, "_moderation_policy"):
+            call._moderation_policy = self._select(call, self.cache.current()) if _eligible(call.surface) else _SKIP
+
+    async def _resolve_async(self, call: GatewayCall) -> None:
+        if hasattr(call, "_moderation_policy"):
+            return
+        selected = _SKIP
+        if _eligible(call.surface):
+            snapshot = await self.cache.async_current()
+            # Guardian lookup and evaluator configuration can also touch disk.
+            selected = await asyncio.to_thread(self._select, call, snapshot)
+        call._moderation_policy = selected
+
+    def pre(self, call: GatewayCall) -> Awaitable[None] | None:
+        if call.is_async:
+            return self._pre_async(call)
+        with _input_check_refusal(call.surface, call.provider, call.user_id):
+            # The coordinator reports reload failures once per episode, without caller details.
+            try:
+                self._resolve(call)
+            except ReloadFailure:
+                raise LLMPolicyRefusal(INPUT_UNCHECKED_REFUSAL) from None
+        return pre_call(call)
+
+    async def _pre_async(self, call: GatewayCall) -> None:
+        with _input_check_refusal(call.surface, call.provider, call.user_id):
+            try:
+                await self._resolve_async(call)
+            except ReloadFailure:
+                raise LLMPolicyRefusal(INPUT_UNCHECKED_REFUSAL) from None
+        check = pre_call(call)
+        if check is not None:
+            await check
+
+    def post(self, call: GatewayCall, result: Any) -> Any:
+        if hasattr(call, "_moderation_policy"):
+            return post_call(call, result)
+        if call.is_async:
+            return self._post_async(call, result)
+        try:
+            self._resolve(call)
+        except ReloadFailure:
+            return _refused(result)
+        except Exception as exc:  # noqa: BLE001 - never release unchecked provider output
+            logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, call.surface)
+            return _refused(result)
+        return post_call(call, result)
+
+    async def _post_async(self, call: GatewayCall, result: Any) -> Any:
+        try:
+            await self._resolve_async(call)
+        except ReloadFailure:
+            return _refused(result)
+        except asyncio.CancelledError:
+            # No stream wrapper owns the provider yet. Preserve the original cancellation.
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                aclose = getattr(result, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+                else:
+                    _close(result)
+            raise
+        except Exception as exc:  # noqa: BLE001 - never release unchecked provider output
+            logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, call.surface)
+            return _refused(result)
+        value = post_call(call, result)
+        return await value if inspect.isawaitable(value) else value
+
+
+@dataclass
+class _Registration:
+    worker: _WorkerHooks | None
+    remove: Callable[[], None]
+    unregister: Callable[[], None]
+
+
+_REGISTRATION: _Registration | None = None
 _REGISTRATION_LOCK = threading.Lock()
 
 
-def _unregister() -> None:
+def _unregister(expected: Callable[[], None] | None = None) -> None:
+    global _REGISTRATION
     with _REGISTRATION_LOCK:
-        remove = _REGISTRATION["remove"]
-        _REGISTRATION["remove"] = None
-        if remove is not None:
-            remove()
+        if _REGISTRATION is not None and (expected is None or expected is _REGISTRATION.unregister):
+            _REGISTRATION.remove()
+            _REGISTRATION = None
 
 
-def register_moderation_gateway_hooks() -> Callable[[], None]:
-    """Register the hooks once; a second call while registered adds nothing. The returned remover
-    unregisters them and resets the flag, so a later call registers again."""
+def register_moderation_gateway_hooks(*, worker: bool = False) -> Callable[[], None]:
+    """Share one remover per lifetime. API mode supersedes worker mode until removal."""
+    global _REGISTRATION
+    created = None
     with _REGISTRATION_LOCK:
-        if _REGISTRATION["remove"] is None:
-            _REGISTRATION["remove"] = add_policy_hooks(pre_call=pre_call, post_call=post_call)
-    return _unregister
+        if _REGISTRATION is None:
+            def unregister() -> None:
+                _unregister(unregister)
+
+            created = _WorkerHooks() if worker else None
+            remove = gateway.add_policy_hooks(
+                pre_call=created.pre if created else pre_call, post_call=created.post if created else post_call,
+            )
+            _REGISTRATION = _Registration(created, remove, unregister)
+        elif not worker and _REGISTRATION.worker is not None:
+            previous = _REGISTRATION.worker
+            _REGISTRATION.remove = gateway.replace_policy_hooks(
+                (previous.pre, previous.post), pre_call=pre_call, post_call=post_call,
+            )
+            _REGISTRATION.worker = None
+        remover = _REGISTRATION.unregister
+    if created is not None:
+        created.cache.prepare()
+    return remover
