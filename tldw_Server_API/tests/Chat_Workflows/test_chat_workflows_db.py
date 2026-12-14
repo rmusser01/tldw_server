@@ -1,6 +1,7 @@
-from concurrent.futures import ThreadPoolExecutor
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -277,3 +278,36 @@ def test_chat_workflow_round_idempotency_migration_rejects_run_duplicates(
 
     with pytest.raises(ValueError, match="duplicate idempotency keys"):
         ChatWorkflowsDatabase(db_path=db_path, client_id="test")
+
+
+def test_concurrent_template_edits_return_their_own_committed_versions(tmp_path: Path) -> None:
+    path = tmp_path / "concurrent.db"
+    databases = [ChatWorkflowsDatabase(path, client_id=str(i)) for i in range(4)]
+    barrier = Barrier(len(databases))
+
+    def edit(db: ChatWorkflowsDatabase):
+        name = db.client_id
+        barrier.wait(timeout=10)
+        return db.update_template(
+            template_id,
+            title=name,
+            description=f"Details {name}",
+            steps=[{"id": f"step-{name}", "base_question": f"Question {name}"}],
+        )
+
+    try:
+        template_id = databases[0].create_template(
+            tenant_id="default", user_id="1", title="Original", description=None, version=7
+        )
+        with ThreadPoolExecutor(max_workers=len(databases)) as executor:
+            snapshots = list(executor.map(edit, databases))
+        assert sorted(item["version"] for item in snapshots) == [8, 9, 10, 11]
+        for db, snapshot in zip(databases, snapshots, strict=True):
+            assert snapshot["title"] == db.client_id
+            assert snapshot["description"] == f"Details {db.client_id}"
+            assert snapshot["steps"][0]["step_id"] == f"step-{db.client_id}"
+            assert snapshot["steps"][0]["base_question"] == f"Question {db.client_id}"
+        assert databases[0].get_template(template_id) == max(snapshots, key=lambda row: row["version"])
+    finally:
+        for db in databases:
+            db.close()
