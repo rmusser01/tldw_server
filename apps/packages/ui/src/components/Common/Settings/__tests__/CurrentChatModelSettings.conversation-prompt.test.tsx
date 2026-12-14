@@ -363,6 +363,26 @@ describe("Conversation prompt editor through real model settings Save", () => {
     },
   )
 
+  it("uses the given title", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    settingsClients.add(client)
+    render(
+      <QueryClientProvider client={client}>
+        <ConfigProvider theme={{ token: { motion: false } }}>
+          <CurrentChatModelSettings open setOpen={vi.fn()} title="Advanced model settings" />
+        </ConfigProvider>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByRole("dialog", { name: "Advanced model settings" })).toBeInTheDocument()
+  })
+
+  it("keeps its own title without one", async () => {
+    renderSettings()
+    expect(
+      await screen.findByRole("dialog", { name: /currentChatModelSettings|Current Chat Model Settings/ }),
+    ).toBeInTheDocument()
+  })
+
   it("stages prompt edits and cancels without changing live model defaults", async () => {
     const { editor, close } = await mountSettings()
     const before = useStoreChatModelSettings.getState().systemPrompt

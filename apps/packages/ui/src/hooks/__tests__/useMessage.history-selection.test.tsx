@@ -331,6 +331,8 @@ vi.mock("@/store/model", () => {
   const state = {
     apiProvider: "provider-1", reset: vi.fn(),
     activeSettingsScope: "global",
+    // The side panel never sets chat-level keys (only /chat does).
+    chatLevelKeys: [] as string[],
     getEffectiveSettings: () => ({ apiProvider: "provider-1" })
   }
   return {

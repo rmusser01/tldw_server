@@ -64,6 +64,8 @@ type Props = {
    * prompt box becomes a link there, and Save leaves systemPrompt alone.
    */
   onOpenInstructions?: () => void
+  /** The window's title; /chat calls it "Advanced model settings". */
+  title?: string
 }
 
 type ModelConfigData = {
@@ -152,9 +154,12 @@ export const CurrentChatModelSettings = ({
   isOCREnabled,
   settingsScope,
   afterClose,
-  onOpenInstructions
+  onOpenInstructions,
+  title
 }: Props) => {
   const { t } = useTranslation("common")
+  // In /chat sampling and instructions belong to the chat (chat-level keys); the side panel keeps them per model.
+  const chatLevelSampling = useStoreChatModelSettings(state => state.chatLevelKeys.length > 0)
   const [modal, modalContextHolder] = Modal.useModal()
   const [form] = Form.useForm<CurrentChatModelFormValues>()
   const [activeTab, setActiveTab] = React.useState("model")
@@ -1161,7 +1166,7 @@ export const CurrentChatModelSettings = ({
             </div>
           ) : null}
           <p className="text-xs text-text-subtle">
-            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
+            {sceneOnly ? t("modelSettings.localSceneHelp", "This scene is saved on this device. Verify your server account to edit model defaults.") : chatLevelSampling ? t("modelSettings.scopeHelpChat", "Temperature, top-p, top-k and penalties are saved with this chat; Style in Tools sets them too. Other Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.") : t("modelSettings.scopeHelp", "Model and Advanced parameters are defaults for the selected model. Save applies staged defaults and scene edits to future turns. API/model choices apply immediately; conversation controls save separately to this chat.")}
           </p>
         </div>
         {profileUnavailable && !sceneUnavailable ? (
@@ -1338,7 +1343,7 @@ export const CurrentChatModelSettings = ({
         onClose={requestClose}
         afterOpenChange={visible => { if (!visible) finishClose() }}
         size={500}
-        title={t("currentChatModelSettings")}>
+        title={title ?? t("currentChatModelSettings")}>
         {renderBody()}
       </Drawer>
     )
@@ -1346,7 +1351,7 @@ export const CurrentChatModelSettings = ({
 
   return (
     <Modal
-      title={t("currentChatModelSettings")}
+      title={title ?? t("currentChatModelSettings")}
       open={open}
       onOk={requestClose}
       onCancel={requestClose}

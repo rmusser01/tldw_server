@@ -6,6 +6,11 @@ import type { Prompt } from "@/db/dexie/types"
 import { InstructionsSheet, type InstructionsSheetProps } from "../InstructionsSheet"
 import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 
+vi.mock("react-router-dom", () => ({
+  Link: ({ children, to, ...rest }: { children: React.ReactNode; to: string; [key: string]: unknown }) => (
+    <a href={to} {...rest}>{children}</a>
+  )
+}))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string | { defaultValue?: string; [k: string]: unknown }, opts?: Record<string, unknown>) => {
@@ -107,7 +112,17 @@ describe("InstructionsSheet", () => {
     })
     expect(source()).toHaveTextContent("Typed")
     expect(screen.getByText("Also sent first: your default instructions")).toBeInTheDocument()
-    expect(screen.getByText("Also sent: Markdown formatting guide · set in Tools")).toBeInTheDocument()
+    expect(screen.getByText(/Also sent: Markdown formatting guide/)).toBeInTheDocument()
+  })
+
+  it("points the formatting guide line at Settings", () => {
+    renderSheet({ formattingGuideOn: true })
+    expect(screen.getByRole("link", { name: "change in Settings" })).toHaveAttribute("href", "/settings/chat")
+  })
+
+  it("hides the formatting guide line in a character chat", () => {
+    renderSheet({ formattingGuideOn: true, characterNote: { name: "Ada", saved: false } })
+    expect(screen.queryByText(/Markdown formatting guide/)).toBeNull()
   })
 
   it("doesn't call the instructions this chat's", () => {
@@ -141,15 +156,16 @@ describe("InstructionsSheet", () => {
     expect(box().value).toBe("Half-written rules")
   })
 
-  it("says a saved character chat's prompt is replaced", () => {
+  it("says the instructions replace the character's prompt without calling the chat saved", () => {
     renderSheet({
       characterNote: { name: "Ada", saved: true },
       defaultText: "Be kind.",
       current: { typedText: "Speak plainly.", templateId: null, libraryId: null }
     })
     expect(
-      screen.getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+      screen.getByText("In a character chat like this, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
     ).toBeInTheDocument()
+    expect(screen.queryByText(/saved character chat/i)).toBeNull()
     expect(screen.queryByText(/Also sent first/)).toBeNull()
   })
 
@@ -167,7 +183,7 @@ describe("InstructionsSheet", () => {
     fireEvent.click(screen.getByRole("tab", { name: /My library/ }))
     fireEvent.click(within(rowOf("Research brief")).getByRole("button", { name: "Use" }))
     expect(
-      screen.getByText("A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions.")
+      screen.getByText("A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions.")
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     await vi.waitFor(() => expect(props.onClose).toHaveBeenCalled())

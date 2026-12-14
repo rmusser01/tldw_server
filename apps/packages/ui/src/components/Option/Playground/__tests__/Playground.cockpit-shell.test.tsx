@@ -108,6 +108,7 @@ const storageState = vi.hoisted(() => ({
 }));
 const connectionState = vi.hoisted(() => ({ isConnected: true, phase: "connected" }))
 vi.mock("@/hooks/useConnectionState", () => ({
+  useIsConnected: () => connectionState.isConnected,
   useConnectionState: (select?: (state: typeof connectionState) => unknown) =>
     select ? select(connectionState) : connectionState
 }))
@@ -120,11 +121,14 @@ const recentChatState = vi.hoisted(() => ({
   capture: vi.fn(),
   bookmark: vi.fn(),
 }));
-vi.mock("@/db/dexie/chat", () => ({
-  PageAssistDatabase: class {
+vi.mock("@/db/dexie/chat", () => {
+  class PageAssistDatabase {
+    setChatToolState = async () => {};
+    getChatToolState = async () => undefined;
     getHistoryInfo = async (id: string) => ({ id, local_owner_key: "local-owner" });
   }
-}));
+  return { PageAssistDatabase, pageAssistDatabase: new PageAssistDatabase() };
+});
 vi.mock("@/db/dexie/history-selection", () => ({
   ensureLocalProfileId: async () => "profile",
   bindUnboundLocalHistory: async () => { throw new Error("Unexpected local binding in owned cockpit fixture") },
@@ -2185,6 +2189,12 @@ describe("Playground cockpit shell", () => {
     expect(screen.queryByTestId("playground-cockpit-left-rail-restore")).not.toBeInTheDocument();
     expect(screen.queryByTestId("playground-cockpit-right-rail-restore")).not.toBeInTheDocument();
     expect(screen.getByTestId("playground-workbench-inspect-trigger")).toBeVisible();
+    // ADR-151 restores access through Inspect once both legacy rails are closed.
+    fireEvent.click(screen.getByTestId("playground-workbench-inspect-trigger"));
+    const inspector = within(await screen.findByTestId("playground-conversation-inspector"));
+    expect(inspector.getByTestId("playground-context-rail")).toBeInTheDocument();
+    fireEvent.click(inspector.getByTestId("inspector-view-tab-usage"));
+    expect(inspector.getByTestId("playground-runtime-inspector")).toBeInTheDocument();
     expect(storageState.values.get("playgroundChatContextRailVisible")).toBe(
       false,
     );

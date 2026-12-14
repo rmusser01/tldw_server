@@ -2,7 +2,7 @@ import { Dropdown, Input, Tooltip } from "antd"
 import type { InputRef } from "antd"
 import { useStorage } from "@plasmohq/storage/hook"
 import React from "react"
-import { Search, Star, UserCircle2, X } from "lucide-react"
+import { Check, Search, Star, UserCircle2, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { PersonaInfo } from "@/routes/personaTypes"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -41,6 +41,7 @@ type Props = {
   initialTab?: AssistantSelectTab
   selection?: AssistantSelection | null
   onSelectionChange?: (selection: AssistantSelection) => void | Promise<void>
+  allowPersonaOverlay?: boolean
   trackedSelectionLoading?: boolean
   onTrackedSelection?: (
     selection: AssistantSelection,
@@ -58,6 +59,8 @@ type Props = {
   entryNote?: (candidate: AssistantSelection) => string | null
   /** Leaves out the scene button, for hosts that offer their own. */
   hideActorSettings?: boolean
+  /** Marks the selected row (or "No character") with a check and aria-current. */
+  markSelected?: boolean
 }
 
 const withSelectionMode = (
@@ -151,9 +154,11 @@ export const AssistantSelect: React.FC<Props> = ({
   selection,
   onSelectionChange,
   onTrackedSelection,
+  allowPersonaOverlay = false,
   trackedSelectionLoading = false,
   onSelectionComplete,
   noneOption,
+  markSelected = false,
   entryNote,
   hideActorSettings = false
 }) => {
@@ -234,8 +239,8 @@ export const AssistantSelect: React.FC<Props> = ({
   const [activeTab, setActiveTab] = React.useState<"character" | "persona">(
     initialTab ?? selectedAssistant?.kind ?? "character"
   )
-  const waitingForTrackedModels = Boolean(trackedSelectionLoading && onTrackedSelection &&
-    !onSelectionChange && requestedSelectionMode === "tracked" &&
+  const waitingForTrackedModels = Boolean(trackedSelectionLoading &&
+    (onTrackedSelection || onSelectionChange) && requestedSelectionMode === "tracked" &&
     !(activeTab === "persona" && trackedPersonaUnavailable))
   React.useEffect(() => {
     if (initialTab) setActiveTab(initialTab)
@@ -304,7 +309,9 @@ export const AssistantSelect: React.FC<Props> = ({
       if (returnLifetimeRef.current !== lifetime) return
       returnFrameRef.current = null
       if (!ownedFocus()) return
-      if (selector) focusFirstVisibleElement(selector)
+      // The dialog owns focus until it closes, even for a rail-initiated pick.
+      if (triggerButtonRef.current?.closest('[role="dialog"]')) triggerButtonRef.current.focus()
+      else if (selector) focusFirstVisibleElement(selector)
       else if (variant === "dropdown") triggerButtonRef.current?.focus()
     })
   }, [variant, retireReturnFocus])
@@ -900,7 +907,7 @@ export const AssistantSelect: React.FC<Props> = ({
           <p id={personaGuidanceId} role="status">
             {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
           </p>
-          {!onSelectionChange && effectiveAssistantState.mode !== "tracked_character" && effectiveAssistantState.mode !== "tracked_persona" && (
+          {(!onSelectionChange || allowPersonaOverlay) && effectiveAssistantState.mode !== "tracked_character" && effectiveAssistantState.mode !== "tracked_persona" && (
             <button type="button" disabled={selectionPending} className="mt-2 min-h-[44px] rounded-md border border-border px-3 text-text hover:bg-surface2"
               onClick={() => {
                 invalidateSelectionLifetime()
@@ -950,6 +957,7 @@ export const AssistantSelect: React.FC<Props> = ({
                 aria-label={entry.name}
                 disabled={selectionPending || waitingForTrackedModels || (entry.kind === "persona" && trackedPersonaUnavailable)}
                 aria-describedby={[personaGuidance, noteId].filter(Boolean).join(" ") || undefined}
+                aria-current={markSelected && isActive ? "true" : undefined}
                 className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
@@ -985,6 +993,9 @@ export const AssistantSelect: React.FC<Props> = ({
                 <span aria-hidden="true" className="text-xs text-text-subtle">
                   {entry.kind === "persona" ? "Persona" : "Character"}
                 </span>
+                {markSelected && isActive ? (
+                  <Check aria-hidden="true" data-testid="assistant-select-check" className="h-4 w-4 flex-shrink-0 text-primary" />
+                ) : null}
               </button>
               {activeTabShowsFavorites ? (
                 <Tooltip title={favoriteLabel}>
@@ -1073,7 +1084,13 @@ export const AssistantSelect: React.FC<Props> = ({
                   ? "bg-surface2 font-medium text-text"
                   : "text-text-subtle hover:text-text"
               }`}
-              onClick={() => setActiveTab(tab.key)}>
+              onClick={() => {
+                if (allowPersonaOverlay && tab.key === "character") {
+                  pendingSelectionModeIntentRef.current = null
+                  publishSelectionModeIntent(selectionModePreference)
+                }
+                setActiveTab(tab.key)
+              }}>
               {tab.label}
             </button>
           )
@@ -1089,6 +1106,7 @@ export const AssistantSelect: React.FC<Props> = ({
               type="button"
               aria-label={noneOption.label}
               aria-describedby={noneOption.note && !noneOption.selected ? `${noteIdBase}-none` : undefined}
+              aria-current={markSelected && noneOption.selected ? "true" : undefined}
               disabled={selectionPending || waitingForTrackedModels}
               className={`flex w-full items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
                 noneOption.selected
@@ -1119,6 +1137,9 @@ export const AssistantSelect: React.FC<Props> = ({
                   {noneOption.note}
                 </span>
               ) : null}
+              {markSelected && noneOption.selected ? (
+                <Check aria-hidden="true" data-testid="assistant-select-check" className="h-4 w-4 flex-shrink-0 text-primary" />
+              ) : null}
             </button>
           </div>
         ) : null}
@@ -1146,6 +1167,7 @@ export const AssistantSelect: React.FC<Props> = ({
       open={open}
       onOpenChange={handleOpenChange}
       menu={{ items: [] }}
+      getPopupContainer={(trigger) => trigger.closest<HTMLElement>(".ant-modal-container") ?? trigger.ownerDocument.body}
       popupRender={() => content}
       classNames={{
         root: "assistant-select-dropdown bg-surface text-text shadow-lg"

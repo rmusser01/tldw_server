@@ -1,6 +1,6 @@
 # Chat composer Tools: rows that show value and lifetime
 
-Date: 2026-12-11. Status: approved as the next stepping stone; more iteration is expected after it ships.
+Date: 2026-12-11. Status: all four stages built (Stage 4 on `feat/chat-composer-tools-stage4`); more iteration is expected after it ships.
 
 Mockups: `assets/chat-composer-tools-rows/` (`mockup.html` is the source; the PNGs are its renders, and `0-today.png` is the panel as it ships today).
 
@@ -140,10 +140,24 @@ Sections, applied together, with Saved setups in the footer:
 
 ## Stages
 
-1. Bugs 1 to 6.
-2. Instructions sheet and Insert saved prompt. The sheet replaces the System prompts window, and the Prompt picker leaves the panel.
-3. Character & scene sheet. It replaces the Role-play setup drawer, and Avatar moves into it.
-4. Panel rows, lifetimes, chips, Modes removal, inline Style, and the remaining moves.
+1. Bugs 1 to 6. Shipped in PR #4636.
+2. Instructions sheet and Insert saved prompt. The sheet replaces the System prompts window, and the Prompt picker leaves the panel. Shipped in PR #4729.
+3. Character & scene sheet. It replaces the Role-play setup drawer, and Avatar moves into it. Shipped in PR #4821.
+4. Panel rows, lifetimes, chips, Modes removal, inline Style, and the remaining moves. Built on `feat/chat-composer-tools-stage4`, together with Stage 3's ten deferred review findings. Plan: `plans/2026-12-11-chat-composer-tools-rows-stage-4.md`.
+
+### Stage 4 as built: where it differs from this document
+
+The plan's "Calls made for this stage" (calls 1 to 19) settle what this document left open. The ones that change or sharpen a decision above:
+
+- **Per-chat values** (calls 1 to 5). Web search, Model tools and Style are kept per chat in a local `chatToolStates` table, keyed like Compare's. They don't sync, so another device opens that chat with defaults. Chats saved before Stage 4 open with web search off, Model tools Off and Style at the model default.
+- **Style** (call 6). A segment shows as selected only when this chat's values match a preset. Saved character chats write the chat's generation override, and read "Character default" while it is off.
+- **Sources** (call 7). "Answer only from my sources" is the existing answer mode (`chatMode === "rag"`). While it is on, Web search can't be turned on and its chip hides.
+- **Blocked options** (call 8). An option that Send would refuse in this chat is disabled where it is turned on, with the reason. One that is already on can always be turned off.
+- **Moves** (calls 9 to 12, 18). The token meter sits in the bottom bar. Markdown formatting and Default instructions join Settings › Chat, which gets a Default instructions editor. Compare starts from the model picker's footer. /chat titles the Advanced window "Advanced model settings"; the side panel keeps its title.
+- **Answer notes and Retry with search** (calls 13 and 14). Retry asks the question again as a new message with web search on (the user chose this on 2026-12-12). While web search is on, Regenerate is disabled and says why. The notes show only in /chat.
+- **Copy** (call 15 and the repo's copy check). The tool choices read Off, Auto and Always. Labels can't say "MCP", so the Model tools line reads "12 tools available" and the chip reads "Model tools · Auto".
+- **Model tools menu.** It keeps the old popover's "Tool run: …" line (pending approval, running, done), so /chat still says when a tool call waits for approval.
+- **Unchanged storage** (call 17). Sources, Character & scene and Compare keep their current storage.
 
 ## Left to the builder
 

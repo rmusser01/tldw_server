@@ -100,4 +100,13 @@ Final Stage 9 shutdown review: pending cron skip confirmations could be discarde
 **Success Criteria**: No unmerged files, retained row and owner guards, normal publication and final-head checks. No merge without native acceptance.
 **Tests**: Cockpit shell, Clear navigation, chat page controls, focused UI, production build, unchanged budgets, preflight and actual hosted results.
 **ADR check**: Existing ADR-151 inspector behavior; no new durable policy.
-**Status**: In Progress. Preview identifies three conflicting files.
+**Status**: In Progress. Local conflict resolution complete; publication pending.
+
+Stage 10, PR #3071: reconciled 5ff754fa07 composer rail, Clear and outer-row selectors. Full changed UI selection before review follow-ups: 2520 passed / 78 files; ChatPage DOM 7, finite scraping 53. Review RED then GREEN for browser Forward, distinct Next links, opaque tab history key across remount, late global prompt and in-flight per-chat edits: final 127 passed / 5 files. No new durable policy (ADR-151, temporary navigation metadata only). Reversed typing cache reproduced duration order drift; direct union preserves validation and original fingerprint, focused test passed and official fingerprint/paths check passed. Shard guard 0 new uncovered. Official isolated PG18 and SQLite selection 16 passed (8 deselected), including both upgrades, outbox and scheduling; disposable container verified removed. Scoped ESLint 0 errors; Python Bandit assertions only, Ruff inherited ET acronym. Failed attempts retained in /private/tmp/pr3071-3121.KTnpNyt3. No native or hosted acceptance claim. New dev 394d76138b brings Watchlists/API overlap; integration and final build still required.
+
+## Stage 11: Watchlists integration
+**Goal**: Join 394d76138b with the chat and schedule updates before publication.
+**Success Criteria**: Preserve manual schedules and compare-and-write, regenerate canonical contract, publish after normal verification.
+**Tests**: Watchlists coverage, contract, typecheck, production build and budgets, preflight, then actual hosted gate and E2E evidence.
+**ADR check**: Preserve incoming ADR-307 and existing ADR-312; no new durable rule.
+**Status**: In Progress.

@@ -8,7 +8,7 @@ import { useClearChat } from "../useClearChat"
 import { HistorySelectionProvider } from "../useHistorySelection"
 import { useWorkspaceChatCheckpoint } from "../useWorkspaceChatCheckpoint"
 import { useStoreMessageOption } from "@/store/option"
-import { useStoreChatModelSettings } from "@/store/model"
+import { CHAT_LEVEL_SETTING_KEYS, useStoreChatModelSettings } from "@/store/model"
 import { useWorkspaceStore } from "@/store/workspace"
 import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { resolveHistorySelection } from "@/utils/history-selection"
@@ -67,7 +67,9 @@ const optionState = vi.hoisted(() => ({
   setCompareMode: vi.fn(),
   setCompareSelectedModels: vi.fn(),
   clearReplyTarget: vi.fn(),
-  setWebSearch: vi.fn()
+  setWebSearch: vi.fn(),
+  setToolChoice: vi.fn(),
+  setSelectedSystemPrompt: vi.fn()
 }))
 
 vi.mock("react-router-dom", async (importActual) => {
@@ -85,8 +87,9 @@ vi.mock("antd", () => ({
   Modal: { destroyAll: destroyAllMock }
 }))
 
+const storageFixture = vi.hoisted(() => ({ defaultInternetSearchOn: false }))
 vi.mock("@plasmohq/storage/hook", () => ({
-  useStorage: () => [false]
+  useStorage: (key: string) => [key === "defaultInternetSearchOn" ? storageFixture.defaultInternetSearchOn : false]
 }))
 
 vi.mock("@/hooks/chat/useChatBaseState", () => ({
@@ -563,4 +566,51 @@ describe("useClearChat settings navigation", () => {
     expect(optionState.startNewChatDraft).not.toHaveBeenCalled()
   })
 
+})
+
+describe("useClearChat new chat defaults", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    storageFixture.defaultInternetSearchOn = false
+    useStoreChatModelSettings.getState().setChatLevelKeys([])
+    useStoreChatModelSettings.getState().reset()
+    Object.assign(optionState, { temporaryChat: false, messages: [], history: [], serverChatId: null, historyId: "local" })
+    historySelectionContextMock.mockReturnValue({ reset: historySelectionResetMock })
+    window.history.replaceState({}, "", "/chat")
+  })
+  afterEach(() => {
+    useStoreChatModelSettings.getState().setChatLevelKeys([])
+    vi.restoreAllMocks()
+  })
+
+  it("starts a new chat with web search from the Settings default", () => {
+    useStoreChatModelSettings.getState().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    const { result } = renderHook(() => useClearChat(), { wrapper: RouterWrapper })
+    act(() => expect(result.current()).toBe(true))
+    expect(optionState.setWebSearch).toHaveBeenLastCalledWith(false)
+  })
+
+  it("starts a new chat with web search on when the Settings default is on", () => {
+    storageFixture.defaultInternetSearchOn = true
+    useStoreChatModelSettings.getState().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    const { result } = renderHook(() => useClearChat(), { wrapper: RouterWrapper })
+    act(() => expect(result.current()).toBe(true))
+    expect(optionState.setWebSearch).toHaveBeenLastCalledWith(true)
+  })
+
+  it("starts a new chat with model tools off and default instructions", () => {
+    useStoreChatModelSettings.getState().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    const { result } = renderHook(() => useClearChat(), { wrapper: RouterWrapper })
+    act(() => expect(result.current()).toBe(true))
+    expect(optionState.setToolChoice).toHaveBeenCalledWith("none")
+    expect(optionState.setSelectedSystemPrompt).toHaveBeenCalledWith(null)
+  })
+
+  it("leaves the side panel's New chat as it was", () => {
+    const { result } = renderHook(() => useClearChat(), { wrapper: RouterWrapper })
+    act(() => expect(result.current()).toBe(true))
+    expect(optionState.setToolChoice).not.toHaveBeenCalled()
+    expect(optionState.setSelectedSystemPrompt).not.toHaveBeenCalled()
+    expect(optionState.setWebSearch).not.toHaveBeenCalled()
+  })
 })

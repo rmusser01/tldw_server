@@ -547,6 +547,9 @@ export const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> 
     let webSearchSources: any[] = []
     let webSearchSystemMessage: any | null = null
     let webSearchResults: any[] = []
+    // What the answer's notes report: a search that returned (even with nothing) vs one that threw.
+    let webSearchRan = false
+    let webSearchFailed = false
     const messageForModel = ctx.messageForModel ?? ctx.message
 
     let humanMessage = await humanMessageFormatter({
@@ -652,12 +655,14 @@ export const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> 
 
         webSearchResults = res?.web_search_results_dict?.results || []
         webSearchSources = buildWebSearchSources(webSearchResults)
+        webSearchRan = true
       } catch (error) {
         ctx.assertPreparationCurrent?.()
         if (ctx.signal.aborted || isRequestConfigScopeChangedError(error)) {
           throw error
         }
         console.error("Web search failed, continuing without context", error)
+        webSearchFailed = true
         if (typeof window !== "undefined")
           window.dispatchEvent(new Event(WEB_SEARCH_FAILED_EVENT))
       } finally {
@@ -790,7 +795,9 @@ export const normalChatModeDefinition: ChatModeDefinition<NormalChatModeParams> 
       humanMessage,
       sources: webSearchSources,
       promptId,
-      promptContent
+      promptContent,
+      ...(webSearchRan ? { webSearchRan } : {}),
+      ...(webSearchFailed ? { webSearchFailed } : {})
     }
   }
 }

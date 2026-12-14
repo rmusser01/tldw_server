@@ -8,6 +8,7 @@ import { useChatBaseState } from "@/hooks/chat/useChatBaseState"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { focusTextArea } from "@/hooks/utils/messageHelpers"
 import { useStoreMessageOption } from "@/store/option"
+import { chatToolStateOwned } from "@/utils/chat-tool-state"
 import { useStoreMessage } from "@/store"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useStoreChatModelSettings } from "@/store/model"
@@ -21,6 +22,7 @@ import { withoutNotePins } from "@/utils/note-pins"
 import { planServerChatNavigation } from "@/hooks/chat/server-chat-route"
 
 type UseClearChatOptions = {
+  fromAddress?: boolean
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>
 }
 
@@ -37,7 +39,7 @@ type ResettableChatBase = {
   setStreaming: (streaming: boolean) => void
 }
 
-export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
+export const useClearChat = ({ textareaRef, fromAddress = false }: UseClearChatOptions = {}) => {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const historySelection = useHistorySelectionContext()
@@ -126,9 +128,11 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
       cleanupAntOverlays()
     }
     // New chat is a navigation of its own: Back returns to the chat it left (#3119).
-    const target = destination === "/chat" ? planServerChatNavigation(null) : { to: destination, replace: false }
-    if (target.replace) navigate(target.to, { replace: true })
-    else navigate(target.to)
+    if (!fromAddress) {
+      const target = destination === "/chat" ? planServerChatNavigation(null) : { to: destination, replace: false }
+      if (target.replace) navigate(target.to, { replace: true })
+      else navigate(target.to)
+    }
     if (workspaceId && referenceId) {
       useWorkspaceStore.setState(state => state.workspaceId === workspaceId && state.workspaceChatReferenceId === referenceId
         ? { workspaceChatReferenceId: generateWorkspaceId() } : state)
@@ -149,7 +153,12 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
     setContextFiles([])
     updatePageTitle()
     currentChatModelSettings.reset(useStoreChatModelSettings.getState().apiProvider)
-    if (defaultInternetSearchOn) {
+    if (chatToolStateOwned()) {
+      // /chat: a new chat starts from the defaults, not from the chat it left.
+      setWebSearch(Boolean(defaultInternetSearchOn))
+      useStoreMessageOption.getState().setToolChoice("none")
+      useStoreMessageOption.getState().setSelectedSystemPrompt(null)
+    } else if (defaultInternetSearchOn) {
       setWebSearch(true)
     }
     focusTextArea(textareaRef)
@@ -185,6 +194,7 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
     captureSelectionFence,
     currentChatModelSettings,
     defaultInternetSearchOn,
+    fromAddress,
     navigate,
     pathname,
     resetHistorySelection,

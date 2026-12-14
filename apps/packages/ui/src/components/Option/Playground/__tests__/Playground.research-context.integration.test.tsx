@@ -517,8 +517,11 @@ vi.mock("@/db/dexie/helpers", () => ({
   getRecentChatFromWebUI: vi.fn(async () => null)
 }))
 
+// Per-chat tool state has its own tests; these mocked stores don't subscribe.
+vi.mock("@/hooks/chat/useChatToolState", () => ({ useChatToolState: () => undefined }))
 vi.mock("@/store/model", () => ({
-  useStoreChatModelSettings: () => ({ setSystemPrompt: vi.fn() })
+  CHAT_LEVEL_SETTING_KEYS: [],
+  useStoreChatModelSettings: () => ({ setSystemPrompt: vi.fn(), setChatLevelKeys: vi.fn() })
 }))
 
 vi.mock("@/hooks/useSmartScroll", () => ({
