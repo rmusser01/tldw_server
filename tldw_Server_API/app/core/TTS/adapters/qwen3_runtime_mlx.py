@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import importlib
 import platform
 from collections.abc import Iterable
@@ -9,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..tts_exceptions import TTSGenerationError, TTSProviderInitializationError, TTSValidationError
-from ..utils import hold_tts_engine, tts_model_load_lock
+from ..utils import hold_tts_engine, tts_generation_lock, tts_model_load_lock
 from .base import AudioFormat, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
 
 if TYPE_CHECKING:
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
 class Qwen3MlxRuntime:
     runtime_name = "mlx"
 
-    def __init__(self, adapter: "Qwen3TTSAdapter") -> None:
+    def __init__(self, adapter: Qwen3TTSAdapter) -> None:
         self.adapter = adapter
         self._load_model = None
         self._model = None
@@ -33,7 +32,7 @@ class Qwen3MlxRuntime:
             )
         try:
             module = importlib.import_module("mlx_audio.tts.utils")
-            self._load_model = getattr(module, "load_model")
+            self._load_model = module.load_model
         except Exception as exc:
             raise TTSProviderInitializationError(
                 "mlx-audio is required for the Qwen3-TTS MLX runtime",
@@ -191,14 +190,15 @@ class Qwen3MlxRuntime:
         language = self._resolve_language(request)
 
         try:
-            pcm_audio, sample_rate = await asyncio.to_thread(
-                self._run_generation,
-                model,
-                text=request.text,
-                speaker=speaker,
-                language=language,
-                speed=request.speed,
-            )
+            async with hold_tts_engine(tts_generation_lock(model)) as run:
+                pcm_audio, sample_rate = await run(
+                    self._run_generation,
+                    model,
+                    text=request.text,
+                    speaker=speaker,
+                    language=language,
+                    speed=request.speed,
+                )
         except Exception as exc:
             raise TTSGenerationError(
                 "Qwen3-TTS MLX runtime generation failed",

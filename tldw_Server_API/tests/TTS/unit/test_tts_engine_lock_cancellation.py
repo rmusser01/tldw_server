@@ -476,6 +476,58 @@ async def _qwen3_mlx_runtime(monkeypatch, gate: _Gate):
 
 @pytest.mark.asyncio
 @CANCEL_MODES
+async def test_qwen3_mlx_generation_keeps_model_until_worker_returns(monkeypatch, via_anyio_scope):
+    gate = _Gate()
+    runtime = await _qwen3_mlx_runtime(monkeypatch, gate)
+    runtime._model = object()
+    runtime._model_id = runtime._resolve_backend_model_id("auto")
+
+    def generate(model, **kwargs):
+        gate.enter("mlx")
+        return np.zeros(128, dtype=np.int16), 24000
+
+    monkeypatch.setattr(runtime, "_run_generation", generate)
+
+    async def call():
+        request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=False)
+        return await runtime.generate(request, "auto", "custom_voice")
+
+    await _assert_cancelled_call_keeps_the_engine(
+        call, gate, lock=lambda: tts_utils.tts_generation_lock(runtime._model), via_anyio_scope=via_anyio_scope,
+    )
+
+
+@pytest.mark.asyncio
+@CANCEL_MODES
+@pytest.mark.parametrize("fallback", [False, True], ids=["pipeline", "module"])
+async def test_qwen3_generation_locks_actual_backend_across_aliases(fallback, via_anyio_scope):
+    from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
+
+    gate = _Gate()
+
+    def generate(text, **kwargs):
+        gate.enter("generate")
+        return np.zeros(128, dtype=np.int16)
+
+    owner = types.SimpleNamespace(generate_custom_voice=generate)
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    adapter._backend_module = owner if fallback else None
+    adapter._pipeline_builders = [("unused", lambda _: pytest.fail("expected cached pipeline"))]
+    models = (adapter.MODEL_CUSTOMVOICE_06B, adapter.MODEL_CUSTOMVOICE_17B)
+    adapter._pipelines = {key: object() if fallback else owner for key in models}
+    aliases = iter(models)
+
+    async def call():
+        request = TTSRequest(text="Hello", voice="Vivian", format=AudioFormat.PCM, stream=False)
+        return await adapter._generate_pcm_for_text(request, next(aliases), request.text)
+
+    await _assert_cancelled_call_keeps_the_engine(
+        call, gate, lock=lambda: tts_utils.tts_generation_lock(owner), via_anyio_scope=via_anyio_scope,
+    )
+
+
+@pytest.mark.asyncio
+@CANCEL_MODES
 async def test_qwen3_mlx_model_load_keeps_the_lock_until_the_load_returns(monkeypatch, via_anyio_scope):
     gate = _Gate()
     runtime = await _qwen3_mlx_runtime(monkeypatch, gate)

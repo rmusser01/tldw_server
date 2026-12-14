@@ -1,14 +1,24 @@
+import asyncio
 import base64
 import sys
+import threading
 import types
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
 
+from tldw_Server_API.app.core.TTS import tts_resource_manager
+from tldw_Server_API.app.core.TTS import utils as tts_utils
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
-from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidVoiceReferenceError, TTSValidationError
+from tldw_Server_API.app.core.TTS.tts_exceptions import (
+    TTSGenerationError,
+    TTSInvalidVoiceReferenceError,
+    TTSProviderInitializationError,
+    TTSValidationError,
+)
 
 
 class _FakeBackend:
@@ -96,6 +106,145 @@ def fake_qwen_model_module(monkeypatch):
     module.Qwen3TTSModel = FakeQwen3TTSModel
     monkeypatch.setitem(sys.modules, "qwen_tts", module)
     return holder
+
+
+@pytest.mark.asyncio
+async def test_cancelled_clone_keeps_reference_until_worker_finishes(fake_qwen_module):
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    await adapter.ensure_initialized()
+    model = adapter.MODEL_BASE_06B
+    pipeline = await adapter._get_pipeline(model)
+    started, release = threading.Event(), threading.Event()
+    paths, reads = [], []
+
+    def clone(text, ref_audio_path, **kwargs):
+        paths.append(Path(ref_audio_path))
+        started.set()
+        assert release.wait(5)
+        reads.append(paths[0].read_bytes())
+        return np.zeros(128, dtype=np.int16)
+
+    pipeline.generate_voice_clone = clone
+    request = TTSRequest(text="Read", voice="Vivian", format=AudioFormat.PCM, stream=False,
+                         voice_reference=b"RIFFvoice", extra_params={"reference_text": "Hello"})
+    task = asyncio.create_task(adapter._generate_pcm_for_text(request, model, request.text))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        assert paths[0].exists()
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        async with tts_utils.tts_generation_lock(pipeline):
+            assert reads == [b"RIFFvoice"]
+            assert not paths[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_retirement_detaches_aliases_and_rejects_stale_waiter(fake_qwen_module):
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    await adapter.ensure_initialized()
+    model, alias = adapter.MODEL_CUSTOMVOICE_06B, adapter.MODEL_CUSTOMVOICE_17B
+    pipeline = await adapter._get_pipeline(model)
+    adapter._pipelines[alias] = pipeline
+    closes = []
+    pipeline.close = lambda: closes.append(threading.get_ident())
+    pipeline.shutdown = lambda: closes.append("duplicate")
+    request = TTSRequest(text="Read", voice="Vivian", format=AudioFormat.PCM, stream=False)
+    async with asyncio.timeout(5):
+        async with tts_utils.tts_generation_lock(pipeline):
+            waiter = asyncio.create_task(adapter._generate_pcm_for_text(request, alias, request.text))
+            await asyncio.sleep(0)
+            adapter._drop_pipeline(model, pipeline)
+            adapter._drop_pipeline(alias, pipeline)
+            assert not closes
+            assert not adapter._pipelines
+            replacement = await adapter._get_pipeline(model)
+            adapter._drop_pipeline(model, pipeline)
+            assert (await adapter._generate_pcm_for_text(request, model, request.text)).size
+            assert len(replacement.calls) == 1
+        with pytest.raises(TTSGenerationError):
+            await waiter
+        await adapter._cleanup_resources()
+        assert not pipeline.calls
+        assert len(closes) == 1 and closes[0] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [1, 2])
+async def test_shared_pipeline_retired_once_across_adapters(fake_qwen_module, monkeypatch, capacity):
+    manager = tts_resource_manager.TTSResourceManager({"model_cache_max_entries": capacity})
+    monkeypatch.setattr(manager.memory_monitor, "is_memory_critical", lambda: False)
+    monkeypatch.setattr(tts_resource_manager, "get_resource_manager", AsyncMock(return_value=manager))
+    first, second = (Qwen3TTSAdapter({"runtime": "upstream"}) for _ in range(2))
+    await first.ensure_initialized()
+    await second.ensure_initialized()
+    pipeline = await first._get_pipeline(first.MODEL_CUSTOMVOICE_06B)
+    second._pipeline_builders = [("shared", lambda _: pipeline)]
+    closed = []
+
+    async def close():
+        closed.append(True)
+
+    pipeline.close = close
+    if capacity == 1:
+        # Registering the second alias evicts the first inside register_model.
+        with pytest.raises(TTSProviderInitializationError, match="evicted"):
+            await second._get_pipeline(second.MODEL_CUSTOMVOICE_17B)
+    else:
+        assert await second._get_pipeline(second.MODEL_CUSTOMVOICE_17B) is pipeline
+        first._drop_pipeline(first.MODEL_CUSTOMVOICE_06B, pipeline)
+    assert not first._pipelines
+    assert not second._pipelines
+    await asyncio.wait_for(second._cleanup_resources(), 5)
+    assert not manager._model_cache
+    await asyncio.wait_for(asyncio.gather(first.close(), second.close()), 5)
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_factory_disposes_late_coroutine_before_retirement(fake_qwen_module):
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu"})
+    await adapter.ensure_initialized()
+    model = adapter.MODEL_CUSTOMVOICE_06B
+    pipeline = await adapter._get_pipeline(model)
+    started, release = threading.Event(), threading.Event()
+    results, events = [], []
+
+    async def generate():
+        pytest.fail("disconnected generation must not start")
+
+    def factory(**kwargs):
+        started.set()
+        assert release.wait(5)
+        results.append(generate())
+        return results[0]
+
+    def close():
+        events.append("closed" if results and results[0].cr_frame is None else "premature")
+
+    pipeline.generate_custom_voice = factory
+    pipeline.close = close
+    request = TTSRequest(text="Read", voice="Vivian", stream=False, format=AudioFormat.PCM)
+    task = asyncio.create_task(adapter._generate_pcm_for_text(request, model, request.text))
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        adapter._drop_pipeline(model, pipeline)
+        await asyncio.sleep(0)
+        assert not events
+    finally:
+        release.set()
+    await asyncio.wait_for(adapter._cleanup_resources(), 5)
+    try:
+        assert events == ["closed"]
+    finally:
+        for coroutine in results:
+            coroutine.close()
 
 
 @pytest.mark.asyncio
