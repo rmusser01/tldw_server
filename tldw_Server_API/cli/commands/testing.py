@@ -3,7 +3,12 @@ Testing and development commands for tldw Evaluations CLI.
 """
 
 import contextlib
+import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from threading import Event
+from time import monotonic
 
 import click
 from loguru import logger
@@ -139,45 +144,70 @@ def test_audit(ctx):
         sys.exit(1)
 
 
-@test_group.command('benchmark')
-@click.option('--duration', type=int, default=30, help='Benchmark duration in seconds')
-@click.option('--concurrent', type=int, default=1, help='Number of concurrent operations')
+def _measure_probes(path: Path, deadline: float, stop: Event) -> tuple[int, float]:
+    """Return the number and cumulative latency of operations completed in time."""
+    from tldw_Server_API.app.core.DB_Management.evaluation_benchmark import evaluation_probe
+
+    count = 0
+    latency = 0.0
+    with evaluation_probe(path) as probe:
+        while not stop.is_set():
+            started = monotonic()
+            if started >= deadline:
+                break
+            probe()
+            finished = monotonic()
+            if finished > deadline:
+                break
+            count += 1
+            latency += finished - started
+    return count, latency
+
+
+@test_group.command("benchmark")
+@click.option("--duration", type=click.IntRange(min=1), default=30, show_default=True, help="Sample window in seconds")
+@click.option(
+    "--concurrent", type=click.IntRange(1, 32), default=1, show_default=True, help="Concurrent SQLite workers"
+)
 @click.pass_context
-def benchmark(ctx, duration, concurrent):
-    """Run performance benchmarks."""
-    cli_context = ctx.obj['cli_context']
+def benchmark(ctx: click.Context, duration: int, concurrent: int) -> None:
+    """Time SELECT 1 on the configured SQLite database or global --db-path.
 
+    Each worker opens one read-only connection. Only operations completed
+    within the shared window count toward throughput and average latency.
+    """
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+    from tldw_Server_API.cli.utils.config import get_database_path
+
+    cli_context = ctx.obj["cli_context"]
+    cli_context.load_config()
     try:
-        cli_context.load_config()
+        path = resolve_trusted_database_path(get_database_path(cli_context.config), label="evaluations_db_path")
         print_info(f"Running benchmark for {duration} seconds with {concurrent} concurrent operations...")
-
-        # Simple benchmark - database operations
-        import time
-
-        from tldw_Server_API.app.core.Evaluations.connection_pool import get_connection
-
-        start_time = time.time()
+        stop = Event()
         operations = 0
+        latency = 0.0
+        with ThreadPoolExecutor(max_workers=concurrent) as pool:
+            deadline = monotonic() + duration
+            try:
+                workers = [pool.submit(_measure_probes, path, deadline, stop) for _ in range(concurrent)]
+                for worker in as_completed(workers):
+                    count, elapsed = worker.result()
+                    operations += count
+                    latency += elapsed
+            finally:
+                stop.set()
 
-        while time.time() - start_time < duration:
-            with get_connection() as conn:
-                conn.execute("SELECT 1")
-                operations += 1
-
-        elapsed = time.time() - start_time
-        ops_per_second = operations / elapsed
-
+        if not operations:
+            raise click.ClickException("Benchmark failed because no operations completed within the sample window.")
         results = {
-            'duration_seconds': elapsed,
-            'total_operations': operations,
-            'operations_per_second': f"{ops_per_second:.2f}",
-            'avg_operation_time_ms': f"{(elapsed * 1000) / operations:.3f}"
+            "duration_seconds": duration,
+            "total_operations": operations,
+            "operations_per_second": f"{operations / duration:.2f}",
+            "avg_operation_time_ms": f"{latency * 1000 / operations:.3f}",
         }
-
-        table_data = [{'Metric': k.replace('_', ' ').title(), 'Value': v} for k, v in results.items()]
+        table_data = [{"Metric": k.replace("_", " ").title(), "Value": v} for k, v in results.items()]
         print_table(table_data, "Benchmark Results")
-
-    except Exception as e:
-        logger.exception("Benchmark failed")
-        print_error(f"Benchmark failed: {e}")
-        sys.exit(1)
+    except (OSError, ValueError, RuntimeError, StoragePathValidationError, sqlite3.Error) as exc:
+        raise click.ClickException(f"Benchmark failed: {exc}") from exc
