@@ -18,7 +18,7 @@ import queue
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -311,7 +311,7 @@ class MLXSessionRegistry:
 
     def _publish_session_gauges(self) -> None:
         """Publish the current snapshot under the same lock as the lifecycle change."""
-        with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_MLX_NONCRITICAL_EXCEPTIONS):
             set_gauge("mlx_active_sessions", float(self._session is not None))
             set_gauge("mlx_requests_inflight", float(self._inflight))
             set_gauge("mlx_max_concurrent", float(self._max_concurrent))
@@ -386,7 +386,7 @@ class MLXSessionRegistry:
                     )
             self._metrics_registered = True
         except _MLX_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - metrics must not break flow
-            with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_MLX_NONCRITICAL_EXCEPTIONS):
                 logger.debug(f"MLX metrics registration failed: {exc}")
 
     def _import_mlx(self):
@@ -507,7 +507,7 @@ class MLXSessionRegistry:
         return {"status": "unloaded"}
 
     @contextlib.contextmanager
-    def session_scope(self) -> Iterable[MLXSession]:
+    def session_scope(self) -> Iterator[MLXSession]:
         """Acquire a session and its capacity atomically with respect to model swaps."""
         self._ensure_metrics()
         lease = None
@@ -520,7 +520,7 @@ class MLXSessionRegistry:
                     raise ChatRateLimitError(provider="mlx", message="MLX busy (max concurrency reached)")
                 lease = self._sema
                 self._inflight += 1
-                with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_MLX_NONCRITICAL_EXCEPTIONS):
                     set_gauge("mlx_requests_inflight", float(self._inflight))
             yield session
         finally:
@@ -528,7 +528,7 @@ class MLXSessionRegistry:
                 with self._lock:
                     lease.release()
                     self._inflight -= 1
-                    with contextlib.suppress(_MLX_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_MLX_NONCRITICAL_EXCEPTIONS):
                         set_gauge("mlx_requests_inflight", float(self._inflight))
 
     def status(self) -> dict[str, Any]:
@@ -611,7 +611,7 @@ def _messages_to_prompt(
     if system_message:
         msgs = [{"role": "system", "content": system_message}] + list(msgs)
     try:
-        render = getattr(tokenizer, "apply_chat_template", None)
+        render: Callable[..., str] | None = getattr(tokenizer, "apply_chat_template", None)
         if callable(render):
             names, variadic = _keyword_support(render)
             if "chat_template" in names or (variadic and not hasattr(tokenizer, "chat_template")):
