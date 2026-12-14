@@ -76,7 +76,9 @@ Safety rules:
 
 ### `media`
 
-Use for broader document ingestion. Mixed sources can include Markdown, text, HTML, JSON, XML, DOCX, RTF, PDF, and EPUB. Changed items update the existing bound media/document record when possible.
+Use for broader document ingestion. Mixed sources can include Markdown, text, HTML, JSON, XML, DOCX, RTF, PDF, and EPUB. Each source and relative path identifies a separate Media record, even when two files have identical text. A change to a file normally creates a new version on its existing record.
+
+Older catalogs may have several files bound to one record. A changed file gets a separate record on its next sync. Removing a file under `canonical` releases its shared binding and keeps the record for the other files. Missing `import_only` files retain their bindings and still count as references. If the source URL itself points to the shared record, the worker reports a sink error and leaves that record untouched.
 
 ### `notes`
 
