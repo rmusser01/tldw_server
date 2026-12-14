@@ -14,41 +14,27 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions
+from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionUserMessageParam
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.tests.Character_Chat_NEW.integration.character_completion_fixtures import (
+    character_db as character_db,
+)
+from tldw_Server_API.tests.Character_Chat_NEW.integration.character_completion_fixtures import (
+    create_character_chat,
+)
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture(params=["sqlite", "postgres"])
-def character_db(request: pytest.FixtureRequest, test_db_path: Path) -> Iterator[CharactersRAGDB]:
-    """Exercise the real endpoint with SQLite and the official Postgres fixture."""
-    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-
-    backend = None
-    if request.param == "postgres":
-        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
-    db = CharactersRAGDB(db_path=str(test_db_path), client_id="1", backend=backend)
-    try:
-        yield db
-    finally:
-        db.close_all_connections()
-        if backend is not None:
-            backend.get_pool().close_all()
-
-
-def create_character_chat(test_client: TestClient, auth_headers: dict[str, str]) -> str:
-    """Use the public API to create an owned Character and its conversation."""
-    character = test_client.post("/api/v1/characters/", json={"name": "Vision Character"}, headers=auth_headers)
-    assert character.status_code == 201, character.text
-    chat = test_client.post("/api/v1/chats/", json={"character_id": character.json()["id"]}, headers=auth_headers)
-    assert chat.status_code == 201, chat.text
-    return chat.json()["id"]
-
-
 @pytest.mark.parametrize("endpoint", ["context", "messages", "completions", "complete-v2"])
 @pytest.mark.parametrize("text", ["", "Describe this image", None])
-def test_character_completion_retains_saved_image(monkeypatch: pytest.MonkeyPatch, test_client: TestClient, auth_headers: dict[str, str], endpoint: str, text: str | None) -> None:
+def test_character_completion_retains_saved_image(
+    monkeypatch: pytest.MonkeyPatch,
+    test_client: TestClient,
+    auth_headers: dict[str, str],
+    endpoint: str,
+    text: str | None,
+) -> None:
     """Stored PNG content reaches completion formatting without dropping text-only turns."""
     png = (Path(__file__).resolve().parents[4] / "apps/packages/ui/src/public/icon/128.png").read_bytes()
     chat_id = create_character_chat(test_client, auth_headers)
@@ -79,7 +65,19 @@ def test_character_completion_retains_saved_image(monkeypatch: pytest.MonkeyPatc
         response = test_client.post(f"/api/v1/chats/{chat_id}/{endpoint}", json=body, headers=auth_headers)
     assert response.status_code == 200, response.text
     messages = response.json()["messages"] if endpoint != "complete-v2" else captured
-    content = next(message["content"] for message in messages if message["role"] == "user")
+    message = next(message for message in messages if message["role"] == "user")
+    content = message["content"]
+    if endpoint == "messages":
+        validated = ChatCompletionUserMessageParam.model_validate(message)
+        if isinstance(validated.content, list):
+            assert [part.type for part in validated.content] == (["text", "image_url"] if text else ["image_url"])
+
+        ordinary = test_client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth_headers)
+        assert ordinary.status_code == 200, ordinary.text
+        row = next(item for item in ordinary.json()["messages"] if item["id"] == saved.json()["id"])
+        assert row["has_image"] is (text is not None)
+        assert not row.get("image_base64")
+        assert "data:image" not in ordinary.text
     if text is None:
         assert content == "Text-only control"
     else:
