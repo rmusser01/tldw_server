@@ -40,6 +40,18 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - `metrics.py`, `execution_health.py`, `health_monitor.py`: runtime health and metrics helpers.
 - `templates.py`, `prompt_utils.py`, `merge_utils.py`, `triggers.py`: prompt, merge, and trigger utilities.
 
+## Template inheritance
+
+When a template name is supplied, resolution walks system, persona and session
+scopes in that order. Each path contributes its parents before its own values.
+A shared template ID contributes once, at its first appearance. Later layers
+retain the existing list union and null-value rules.
+
+A path supports up to 20 parent links. A cycle, an overlong path or a malformed
+configuration raises a resolution error. A missing parent logs a warning and
+leaves the available portion of the chain intact. The runtime policy service
+logs database resolution errors before its existing flat-template fallback.
+
 ## How It Connects
 
 - FastAPI routes in `agent_client_protocol.py` use AuthNZ dependencies and scoped permission guards for agent, session, run, task, SSE, and WebSocket operations.
