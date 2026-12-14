@@ -2313,7 +2313,8 @@ async def revoke_session(
     interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> MessageResponse:
     """
-    Revoke a specific session for the current user.
+    Revoke a specific session for the current user. A missing, inactive or
+    differently owned session is a successful no-op. Storage failure returns 503.
     """
     try:
         user_id = _current_user_id(current_user)
@@ -2324,11 +2325,14 @@ async def revoke_session(
             )
         username = _current_user_username(current_user)
 
-        # Get session to verify ownership
-        sessions = await session_manager.get_user_sessions(user_id)
-        session_ids = [s['id'] for s in sessions]
+        revoked = await session_manager.revoke_session(
+            session_id,
+            revoked_by=user_id,
+            reason="User requested revocation",
+            expected_user_id=user_id,
+        )
 
-        if session_id not in session_ids:
+        if not revoked:
             # Return success for idempotency - session is already not active
             logger.info(
                 f"Session {session_id} not found for user {user_id} - treating as already revoked"
@@ -2337,14 +2341,6 @@ async def revoke_session(
                 message="Session revoked successfully",
                 details={"session_id": session_id, "note": "Session was already inactive or did not exist"}
             )
-
-        # Revoke the session
-        await session_manager.revoke_session(
-            session_id,
-            revoked_by=user_id,
-            reason="User requested revocation",
-            expected_user_id=user_id,
-        )
 
         logger.info(f"User {username} revoked session {session_id}")
 
@@ -2355,12 +2351,12 @@ async def revoke_session(
 
     except HTTPException:
         raise
-    except SessionError as e:
-        logger.error(f"Failed to revoke session: {e}")
+    except (SessionError, DatabaseError, TimeoutError, ConnectionError):
+        logger.error("Failed to revoke session")
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to revoke session"
-        ) from e
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to revoke session",
+        ) from None
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Unexpected error revoking session: {e}")
         raise HTTPException(

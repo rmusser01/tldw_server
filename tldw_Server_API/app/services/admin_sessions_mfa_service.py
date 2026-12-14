@@ -94,25 +94,27 @@ async def revoke_user_session(
                 admin_password=unwrap_optional_secret(getattr(request, "admin_password", None)),
                 admin_reauth_token=unwrap_optional_secret(getattr(request, "admin_reauth_token", None)),
             )
-        revoked = await session_manager.revoke_session(
+        revoked = await session_manager.revoke_session_with_result(
             session_id=session_id,
             expected_user_id=user_id,
             revoked_by=principal.user_id,
             reason=reason,
         )
-        if revoked is False:
+        if revoked is None:
             raise HTTPException(status_code=404, detail="Session not found")
+        if not revoked.changed:
+            return MessageResponse(message="Session revoked")
         await _emit_admin_account_audit_event(
             actor_id=principal.user_id,
-            target_user_id=user_id,
+            target_user_id=revoked.user_id,
             event_type=AuditEventType.AUTH_TOKEN_REVOKED,
             category=AuditEventCategory.AUTHENTICATION,
             resource_type="user_session",
-            resource_id=str(session_id),
+            resource_id=str(revoked.session_id),
             action="admin.user.session.revoke",
             metadata={
                 "reason": reason,
-                "session_id": session_id,
+                "session_id": revoked.session_id,
             },
         )
         return MessageResponse(message="Session revoked")

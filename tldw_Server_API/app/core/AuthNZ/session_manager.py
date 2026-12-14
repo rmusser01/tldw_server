@@ -13,6 +13,7 @@ import re
 import stat
 import threading
 from contextlib import asynccontextmanager, contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -166,6 +167,15 @@ def _index_session_member(pipe: Any, key: str, member: str, now: float, ttl: int
     pipe.zadd(key, {member: now + ttl}, gt=True)
     pipe.expire(key, ttl, nx=True)
     pipe.expire(key, ttl, gt=True)
+
+
+@dataclass(frozen=True)
+class SessionRevocation:
+    """Identity confirmed by storage and whether this request ended the session."""
+
+    session_id: int
+    user_id: int
+    changed: bool
 
 
 class SessionManager:
@@ -1462,12 +1472,19 @@ class SessionManager:
         reason: Optional[str] = None,
         expected_user_id: Optional[int] = None,
     ) -> bool:
-        """Revoke a specific session"""
-        if not self._initialized:
-            await self.initialize()
+        """Return whether this request revoked a live session."""
+        result = await self.revoke_session_with_result(
+            session_id=session_id, expected_user_id=expected_user_id, revoked_by=revoked_by, reason=reason,
+        )
+        return result is not None and result.changed
 
-        session_details: Optional[dict[str, Any]] = None
+    async def revoke_session_with_result(
+        self, *, session_id: int, expected_user_id: Optional[int], revoked_by: Optional[int], reason: Optional[str],
+    ) -> Optional[SessionRevocation]:
+        """Distinguish an owned retry from a missing session for administrative callers."""
         try:
+            if not self._initialized:
+                await self.initialize()
             db_pool = await self._ensure_db_pool()
             repo = AuthnzSessionsRepo(db_pool)
             session_details = await repo.revoke_session_record(
@@ -1477,29 +1494,28 @@ class SessionManager:
                 reason=reason,
             )
 
-            # Clear from cache
-            if self.redis_client and session_details:
-                await self._clear_session_cache(session_id, owner_id=session_details.get("user_id"))
-
-            if session_details:
-                if self.settings.PII_REDACT_LOGS:
-                    logger.info("Revoked session [redacted]")
-                else:
-                    logger.info(f"Revoked session {session_id}")
-
+            if session_details is None:
+                return None
+            result = SessionRevocation(
+                session_id=int(session_details["id"]),
+                user_id=int(session_details["user_id"]),
+                changed=not session_details.get("already_inactive", False),
+            )
+            if not result.changed:
+                return result
+            if self.redis_client:
+                await self._clear_session_cache(result.session_id, owner_id=result.user_id)
+            if self.settings.PII_REDACT_LOGS:
+                logger.info("Revoked session [redacted]")
+            else:
+                logger.info("Revoked session {}", result.session_id)
         except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as e:
             logger.bind(exception_type=type(e).__name__).error(
                 "Failed to revoke session"
             )
             raise SessionError("Failed to revoke session") from None
-        else:
-            if session_details:
-                await self._blacklist_session_tokens(
-                    [session_details],
-                    reason=reason,
-                    revoked_by=revoked_by,
-                )
-            return session_details is not None
+        await self._blacklist_session_tokens([session_details], reason=reason, revoked_by=revoked_by)
+        return result
 
     @asynccontextmanager
     async def revoke_on_failure(self, session_id: int, user_id: int):
@@ -1888,6 +1904,17 @@ class SessionManager:
         if await self.revoked_by_current_lock(token, reason):
             return AccountSecurityLockedError()
         return default
+
+    async def has_live_session(self, user_id: int, session_id: int) -> bool:
+        """Check a single sign-in and propagate storage failure to the interactive guard."""
+        try:
+            if not self._initialized:
+                await self.initialize()
+            repo = AuthnzSessionsRepo(await self._ensure_db_pool())
+            return await repo.has_live_session(user_id, session_id)
+        except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as exc:
+            logger.bind(exception_type=type(exc).__name__).error("Failed to read session")
+            raise SessionError("Failed to read session") from None
 
     async def get_user_sessions(
         self,

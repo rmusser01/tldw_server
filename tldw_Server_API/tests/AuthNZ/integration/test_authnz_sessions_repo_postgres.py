@@ -215,3 +215,14 @@ async def test_authnz_sessions_repo_bulk_revocation_postgres(
         assert bool(is_revoked)
         assert revoked_by == user_id
         assert revoke_reason == "bulk-logout"
+
+
+@pytest.mark.asyncio
+async def test_owner_bound_admin_revocation_postgres(isolated_test_environment, monkeypatch) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.tests.AuthNZ._session_revocation_checks import check_admin_session_revocation
+
+    pool = await get_db_pool()
+    owner = await _create_user(pool, "pg_target")
+    actor = await _create_user(pool, "pg_actor")
+    await check_admin_session_revocation(pool, actor, owner, monkeypatch)
