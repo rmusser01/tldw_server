@@ -175,7 +175,7 @@ def _parse_catalog(path: str, text: str) -> dict[str, str]:
     is_yaml = path.endswith((".yaml", ".yml"))
     if is_yaml:
         try:
-            import yaml
+            import yaml  # type: ignore[import-untyped]  # Optional PyYAML has no bundled stubs
         except ImportError:
             return {}
         try:
@@ -306,7 +306,7 @@ def _strict_prompt_from_asset(path: str, *, key: str, max_bytes: int) -> str:
     suffix = Path(path).suffix.casefold()
     if suffix in {".yaml", ".yml"}:
         try:
-            import yaml
+            import yaml  # type: ignore[import-untyped]  # Optional PyYAML has no bundled stubs
         except ImportError as exc:
             raise PromptAssetUnavailableError() from exc
 
