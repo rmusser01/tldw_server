@@ -1725,6 +1725,9 @@ def _ocr_pdf_pages(
             if selected_pages is not None and idx in selected_pages:
                 return False
             formatted = page_markdown.get(idx) if page_markdown is not None else None
+            # A formatter can omit selectable text when it filters page furniture.
+            if formatted is not None and not formatted.strip():
+                formatted = None
             if formatted is not None and structured_pages is None:
                 text_by_index[idx - 1] = formatted.rstrip() + "\n\n"
                 return True
@@ -1810,7 +1813,9 @@ def _ocr_pdf_pages(
             except _PDF_NONCRITICAL_EXCEPTIONS:
                 native = ""
             text_by_index[number - 1] = (
-                formatted[number].rstrip() + "\n\n" if number in formatted else f"## Page {number}\n\n{native}\n\n---\n"
+                formatted[number].rstrip() + "\n\n"
+                if formatted.get(number, "").strip()
+                else f"## Page {number}\n\n{native}\n\n---\n"
             )
             if structured_pages is not None:
                 retained = structured_pages[number - 1] or {}

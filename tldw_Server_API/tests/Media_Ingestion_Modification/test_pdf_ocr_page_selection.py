@@ -203,3 +203,21 @@ def test_partial_ocr_preserves_parser_formatting_and_successful_pages(
     else:
         assert result["content"].index("## Brief heading") < result["content"].index("Recognized scan")
         assert any("no text" in warning for warning in result["warnings"])
+
+
+@pytest.mark.parametrize("mode", ["fallback", "always"])
+def test_blank_parser_fragment_keeps_selectable_text_during_partial_ocr(tmp_path, monkeypatch, page_backend, mode):
+    """A blank formatted fragment must not hide text available in the PDF."""
+    path = make_pdf(tmp_path / "blank-fragment.pdf", scanned_page=True)
+    replies, calls = page_backend
+    replies.extend(["", "Recognized scan"] if mode == "always" else ["Recognized scan"])
+
+    def blank_cover(filename, *, page_chunks=False):
+        return [{"text": "  \n"}, {"text": "[image]"}] if page_chunks else "[image]"
+
+    monkeypatch.setattr(pdf.pymupdf4llm, "to_markdown", blank_cover)
+    result = process(path, mode, parser="pymupdf4llm")
+    assert calls == ["eng"] * len(replies)
+    assert result["content"].count("Native cover") == 1
+    assert result["content"].count("Recognized scan") == 1
+    assert result["content"].index("Native cover") < result["content"].index("Recognized scan")
