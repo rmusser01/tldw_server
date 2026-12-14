@@ -160,7 +160,8 @@ class LlamaCppSupervisor:
         self._validate_profile_launch_definition(profile)
         self._validate_runtime_port_available(profile)
         async with self._store_lock:
-            return await disk_call(self.store.upsert, profile, create_only=True)
+            created: LlamaCppProfile = await disk_call(self.store.upsert, profile, create_only=True)
+            return created
 
     async def update_profile(self, profile_id: str, request: LlamaCppProfileUpdateInput) -> LlamaCppProfile:
         async with self._lock_for(profile_id):
@@ -649,7 +650,7 @@ class LlamaCppSupervisor:
                 if current is None:
                     raise LlamaCppProfileNotFoundError(f"Llama.cpp profile '{profile_id}' was not found.")
                 updates = changes(current) if callable(changes) else changes
-                profile = LlamaCppProfile.model_validate(current.model_dump(mode="python") | updates)
+                profile: LlamaCppProfile = LlamaCppProfile.model_validate(current.model_dump(mode="python") | updates)
                 if validate_launch:
                     self._validate_profile_launch_definition(profile)
                     self._validate_runtime_port_available(profile)
@@ -659,7 +660,8 @@ class LlamaCppSupervisor:
 
     async def _store_delete(self, profile_id: str) -> bool:
         async with self._store_lock:
-            return await disk_call(self.store.delete, profile_id)
+            deleted: bool = await disk_call(self.store.delete, profile_id)
+            return deleted
 
     def _resolve_default_host_port(self, server_args: dict[str, object]) -> tuple[str, int]:
         host = str(server_args.get("host") or self.config.default_host or "127.0.0.1")
