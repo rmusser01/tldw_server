@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.exceptions import ChatConfigurationError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import ChatBadRequestError, ChatConfigurationError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.error_utils import (
@@ -47,6 +47,7 @@ def _zai_request(
     base_url: str | None = None,
     timeout: float | None = None,
     credentials_resolved: bool = False,
+    tool_choice: str | dict[str, Any] | None = None,
 ):
     if credentials_resolved:
         loaded_config_data = app_config if isinstance(app_config, dict) else {}
@@ -97,6 +98,8 @@ def _zai_request(
         payload["do_sample"] = do_sample
     if tools is not None:
         payload["tools"] = tools
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
     if request_id is not None:
         payload["request_id"] = request_id
 
@@ -110,6 +113,14 @@ def _zai_request(
     api_url = api_base_url.rstrip("/") + "/chat/completions"
 
     payload = merge_extra_body(payload, {"extra_body": extra_body})
+    # Validate the effective choice after explicit fields take precedence over extras.
+    choice = payload.get("tool_choice")
+    if choice is not None:
+        if not payload.get("tools") and choice in ("none", "auto"):
+            # The registry normalizes auto without tools to none. Neither needs a wire field.
+            payload.pop("tool_choice")
+        elif choice != "auto":
+            raise ChatBadRequestError(provider="zai", message="Z.AI supports only tool_choice='auto' with tools.")
     payload_metadata = _sanitize_payload_for_logging(payload)
     logging.debug(f"Z.AI request metadata: {payload_metadata}")
     configured_timeout = _safe_cast(zai_config.get("api_timeout"), float, 90.0)
@@ -210,6 +221,7 @@ class ZaiAdapter(ChatProvider):
             "max_tokens": request.get("max_tokens"),
             "n": request.get("n"),
             "tools": request.get("tools"),
+            "tool_choice": request.get("tool_choice"),
             "do_sample": request.get("do_sample"),
             "request_id": request.get("request_id"),
             "custom_prompt_arg": request.get("custom_prompt_arg"),

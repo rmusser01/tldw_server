@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     normalize_provider_stream_error,
 )
 
-from .sse import finalize_stream, is_done_line, normalize_provider_line, sse_data, sse_done
+from .sse import finalize_stream, is_done_line, normalize_provider_line, sse_data
 
 _DEFAULT_SYNC_STREAM_QUEUE_SIZE = 16
 _SYNC_STREAM_QUEUE_TIMEOUT_SECONDS = 0.05
@@ -130,8 +130,8 @@ def iter_sse_lines_requests(
             if not line:
                 continue
             if is_done_line(line):
-                # Suppress forwarding provider's [DONE]; caller will append one.
-                continue
+                # The caller owns finalization and emits the only terminal frame.
+                return
             if normalize_provider_stream_error(line) is not None:
                 raise RuntimeError("Provider returned an error event")
             passthru = (
@@ -158,28 +158,23 @@ def iter_sse_lines_raising(response: Any, *, provider: str) -> Iterator[str]:
     Unlike iter_sse_lines_requests, nothing is swallowed: an in-band SSE error
     raises the status-aware sanitized ChatAPIError and transport errors
     propagate, so the adapter's own handler can map them. The first provider
-    DONE is forwarded in place, later ones are dropped, and one DONE is
-    appended (and the response closed) if the provider never sent one.
+    DONE or clean EOF closes the response and emits one terminal frame.
     """
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         raise_if_in_band_provider_error,
     )
 
-    seen_done = False
     for raw in response.iter_lines():
         if not raw:
             continue
         line = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
         raise_if_in_band_provider_error(provider, line, phase="stream_response")
         if is_done_line(line):
-            if not seen_done:
-                seen_done = True
-                yield sse_done()
-            continue
+            break
         normalized = normalize_provider_line(line)
         if normalized is not None:
             yield normalized
-    yield from finalize_stream(response=response, done_already=seen_done)
+    yield from finalize_stream(response=response)
 
 
 async def aiter_sse_lines_httpx(
@@ -191,7 +186,7 @@ async def aiter_sse_lines_httpx(
 ) -> AsyncIterator[str]:
     """Async iterator of normalized SSE lines for an httpx streaming response.
 
-    - Skips provider [DONE] frames; callers should append one final sentinel.
+    - Stops at the first provider [DONE] frame. Callers append one final sentinel.
     - Wraps unexpected payloads as OpenAI delta chunks.
     - Converts transport errors during iteration into SSE error payloads.
     """
@@ -200,7 +195,7 @@ async def aiter_sse_lines_httpx(
             if not line:
                 continue
             if is_done_line(line):
-                continue
+                return
             if normalize_provider_stream_error(line) is not None:
                 raise RuntimeError("Provider returned an error event")
             passthru = (
