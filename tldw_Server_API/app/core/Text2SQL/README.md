@@ -25,6 +25,7 @@ Text2SQL turns natural-language questions into guarded, read-only SQL execution 
 - `service.py` - high-level Text2SQL orchestration.
 - `sql_guard.py` - read-only statement validation, normalization, and policy violations.
 - `executor.py` - executor protocol and SQLite implementation.
+- `result_budget.py` - shared text and binary cell projection for JSON responses.
 - `connectors.py` - connector registry and source connector types.
 - `source_registry.py` - canonical source registration and normalization helpers.
 
@@ -61,10 +62,31 @@ can reduce it. The executed SQL may allow one additional row to determine
 whether more results existed. An explicit SQL limit still defines the extent
 of the query, including its offset.
 
+SQLite reads one row at a time. The executor keeps the longest prefix of
+whole rows whose `columns` and `rows` object fits in 1 MiB. The accounting
+uses ASCII-escaped JSON with spaces after commas and colons, including the
+column labels in each row. SQL text and response metadata are separate.
+The executor stops at the first omitted row.
+
+- Text retains up to 512 Unicode characters.
+- Binary cells become objects such as `{"base64": "/w=="}` for a single
+  byte of value 255. The first 384 bytes fit in 512 Base64 characters.
+- SQLite's native 8 MiB length limit applies before Python receives a value
+  and can also limit an encoded record. If SQLite rejects it or the column
+  labels alone exceed the JSON budget, REST returns HTTP 413 with
+  `sql_result_too_large`. RAG returns no SQL documents for that query.
+
 `guardrail.result_budget` reports the applied row and text-cell limits.
-`rows_truncated` means at least one matching row was omitted. `cells_truncated`
-counts returned text cells shortened to `max_cell_chars`. Either condition
-sets the top-level `truncated` flag.
+`rows_truncated` marks rows omitted by either the row cap or the byte budget.
+`cells_truncated` counts returned text and binary cells shortened by their
+respective limits. Encoding an intact BLOB does not increment the count.
+Either condition sets the top-level `truncated` flag.
+
+The REST execution deadline defaults to 5,000 ms and accepts 100–30,000 ms.
+The SQLite worker checks a monotonic deadline every 1,000 virtual machine
+instructions. A timeout or caller cancellation interrupts pending work before
+cursor and connection cleanup. Timeout maps to HTTP 504 with `sql_timeout`.
+Caller cancellation propagates to the caller.
 
 ### Security And Operations
 
