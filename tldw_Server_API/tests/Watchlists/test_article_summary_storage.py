@@ -96,12 +96,20 @@ def test_legacy_items_upgrade_and_id_reuse_does_not_recover_deleted_summary(db: 
 @pytest.mark.parametrize("new_owner", [1, 2])
 def test_reused_job_id_does_not_revive_an_orphaned_summary(db: WatchlistsDatabase, new_owner: int) -> None:
     original = db.get_item(_article(db))
+    original_created = db.get_job(original.job_id).created_at
     keys = {original.id: "v1"}
     db.save_article_summaries({original.id: ("v1", "old job")})
     assert db.delete_job(original.job_id)
     assert db.get_article_summaries(keys) == {}
     replacement = WatchlistsDatabase(user_id=new_owner, backend=db.backend)
-    assert replacement.get_item(_article(replacement)).job_id == original.job_id
+    # Model an imported legacy row even if the allocator now prevents ID reuse.
+    # Change only one part of the cache identity in each case.
+    created = "2000-01-01T00:00:00Z" if new_owner == 1 else original_created
+    db.backend.execute(
+        "INSERT INTO scrape_jobs (id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        (original.job_id, str(new_owner), "Replacement", created, created),
+    )
+    assert replacement.get_job(original.job_id).created_at == created
     assert replacement.get_article_summaries(keys) == {}
 
 
