@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -30,6 +31,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 from tldw_Server_API.app.main import app
+from tldw_Server_API.app.services import admin_profiles_service
 from tldw_Server_API.app.services.storage_quota_service import reset_storage_service
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -218,14 +220,9 @@ async def test_empty_bulk_profile_selection_does_not_enumerate_or_write(
     profiles: Profiles, monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
     before = await profiles.get(profiles.target)
-    list_calls = []
-    list_users = AuthnzUsersRepo.list_users
-
-    async def track_directory_read(repo, **kwargs):
-        list_calls.append(kwargs)
-        return await list_users(repo, **kwargs)
-
-    monkeypatch.setattr(AuthnzUsersRepo, "list_users", track_directory_read)
+    # Observe the service's directory acquisition for both paged and single-query selection.
+    directory = Mock(wraps=AuthnzUsersRepo)
+    monkeypatch.setattr(admin_profiles_service, "AuthnzUsersRepo", directory)
     response = await profiles.client.post(
         "/api/v1/admin/users/profile/bulk",
         headers=profiles.admin,
@@ -246,8 +243,8 @@ async def test_empty_bulk_profile_selection_does_not_enumerate_or_write(
         "failed": 0,
         "results": [],
     }
+    directory.from_pool.assert_not_called()
     assert await profiles.get(profiles.target) == before  # nosec B101
-    assert list_calls == []  # nosec B101
 
 
 async def test_bulk_profile_selection_intersects_organization_and_team(profiles: Profiles) -> None:
