@@ -656,6 +656,51 @@ async def test_endpoint_created_mcts_job_executes_via_worker_path_and_persists_t
 
 
 @pytest.mark.asyncio
+async def test_mcts_min_quality_prunes_before_rollout_and_preserves_public_scale(
+    prompt_studio_dual_backend_db, monkeypatch, optimization_runtime_boundary
+) -> None:
+    """A validated 0.8 minimum rejects 2/10 and sends 9/10 to the evaluator."""
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    _label, db = prompt_studio_dual_backend_db
+    project, prompt, case = _seed_prompt_and_case(db)
+
+    # The runtime adapter proposes "8" first. The optimizer then adds its
+    # format-and-constraints variant. Score both in the scorer's native units.
+    async def quality(_self, *, system_text: str, **_kwargs: Any) -> float:
+        return 2.0 if system_text == "8" else 9.0
+
+    monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db))
+    monkeypatch.setattr(mcts_optimizer_mod.PromptQualityScorer, "score_prompt_async", quality)
+    optimization_id, job_id, _body = await _create_optimization_via_endpoint(
+        db,
+        {
+            "project_id": project["id"],
+            "initial_prompt_id": prompt["id"],
+            "optimization_config": {
+                "optimizer_type": "mcts",
+                "max_iterations": 1,
+                "target_metric": "accuracy",
+                "strategy_params": {
+                    "mcts_simulations": 1,
+                    "mcts_max_depth": 1,
+                    "prompt_candidates_per_node": 2,
+                    "min_quality": 0.8,
+                    "feedback_enabled": False,
+                },
+            },
+            "test_case_ids": [case["id"]],
+            "name": "MCTS quality threshold",
+        },
+    )
+    await jobs_worker._handle_job(_get_job_by_id(job_id))
+    row = db.get_optimization(optimization_id)
+    metrics = row["final_metrics"]
+    assert "Ensure outputs strictly follow" in metrics["trace"]["top_candidates"][0]["system_preview"]
+    assert metrics["errors"]["prune_low_quality"] == 1
+    assert metrics["applied_params"]["min_quality"] == 0.8
+
+
+@pytest.mark.asyncio
 async def test_history_endpoint_returns_progress_and_timeline_after_worker_run(
     prompt_studio_dual_backend_db,
     monkeypatch,

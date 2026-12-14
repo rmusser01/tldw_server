@@ -620,6 +620,8 @@ class MCTSOptimizer:
             if scorer_dispatch_state is not None:
                 scorer_dispatch_state["dispatched"] = True
 
+        # The API and applied_params use 0–1. Scoring, caching and deduplication use 0–10 scores.
+        min_quality_score = min_quality * 10.0
         for cand_system in candidates:
             # DB-backed scorer cache (optional)
             cache_allowed = (
@@ -686,7 +688,7 @@ class MCTSOptimizer:
                 scored.append((cand_system, q, bin_idx))
             except _MCTS_NONCRITICAL_EXCEPTIONS:
                 bin_idx = PromptQualityScorer.score_to_bin(q, score_bin_size)
-            if q < min_quality:
+            if q < min_quality_score:
                 try:
                     if hasattr(self, "_counters") and isinstance(self._counters, dict):
                         self._counters["prune_low_quality"] = self._counters.get("prune_low_quality", 0) + 1

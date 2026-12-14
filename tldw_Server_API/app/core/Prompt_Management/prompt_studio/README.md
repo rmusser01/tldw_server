@@ -358,14 +358,17 @@ config = {
         "score_dedup_bin": 0.1,
         "early_stop_no_improve": 5,
         "token_budget": 50000,
-        "min_quality": 0.0  # 0..10 (heuristic pruning)
+        "min_quality": 0.8  # Require a prompt quality score of at least 8 out of 10
     }
 }
 ```
 
 Notes:
 - Progress is streamed via Prompt Studio WebSocket (iteration, current/best scores).
-- Heuristic pruning is controlled by `min_quality` (0-10). Lower = fewer prunes.
+- Set `min_quality` between 0 and 1. The default of 0 disables quality pruning.
+  At 0.8, MCTS prunes candidates below 8 out of 10 before evaluation.
+  `final_metrics.applied_params.min_quality` reports 0.8. Deduplication still
+  uses the original 0–10 quality scores.
 - OpenAPI example for MCTS is available under `/api/v1/prompt-studio/optimizations/create`.
 
 ## API Reference
