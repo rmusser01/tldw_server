@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.output_decoders imp
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import (
     OCRBlock,
+    OCRFormat,
     OCRResult,
     OCRTable,
     normalize_ocr_format,
@@ -326,7 +327,7 @@ def _build_result_from_output(
 ) -> OCRResult:
     fmt = normalize_ocr_format(output_format)
     preset = (prompt_preset or "").lower()
-    fallback = "markdown" if preset in ("doc", "table") else "text"
+    fallback: OCRFormat = "markdown" if preset in ("doc", "table") else "text"
     if fmt == "unknown":
         fmt = fallback
 
