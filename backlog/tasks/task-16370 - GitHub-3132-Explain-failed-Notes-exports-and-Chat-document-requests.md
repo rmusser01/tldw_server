@@ -1,7 +1,7 @@
 ---
 id: TASK-16370
 title: 'GitHub #3132: Explain failed Notes exports and Chat document requests'
-status: In Progress
+status: Done
 labels:
 - frontend
 - accessibility
@@ -183,6 +183,8 @@ Integrated the shared outcome announcements from #4446, retaining the safe Notes
 Reviewed #4240 on dev 41f1a07175. The merged tree retains earlier Chat and Notes resolutions. Regression tests now verify citation-check failure, ordered two-image reload and next-turn history, rejection of over-budget image history without losing the draft, both missing-chat error arguments, and cockpit behavior at desktop width. The prior fingerprint was reproduced exactly by substituting only the old Kanban bulk-label description in memory. Regenerated the merged fingerprint and verified the unchanged path list. All 3,165 tests in 97 UI suites and 72 Notes API tests passed. WebUI TypeScript passed, the three test files have unchanged ESLint diagnostics, and Bandit reported only B101 test assertions. No new ADR under ADR-044, ADR-049, ADR-069 and ADR-142. Remains a draft pending the earlier UI changes, including #4728. Local integration adjustments for newer controls must be rechecked when those changes land.
 Integrate Notes #4728. Only a version mismatch shows the task conflict notice, with the current translation key. The first 101-suite run passed 3,205 of 3,211. Adapted the tests to open Study, Assist and the inspector first. The three affected suites then passed all 59 tests. Made Chat view and rename request identities explicit to preserve stale-result guards. All 95 tests in four related suites passed. No new lint findings after normalizing line numbers. All 72 Notes API tests passed. Ruff matched the baseline, Bandit reported test assertions only, and both OpenAPI checks passed after generating the contract with the attachment account header.
 PR #4240 after #5048 on dev 22dfbd96c3. Updated the saved Character upload regression to verify the dispatch_failed code, separate recovery text on screen and retained upload. The test store does not notify subscribers, so render its updated state explicitly. The first mixed run passed 5,860 of 5,862 tests, with this stale assertion and a picker timeout. All 687 affected tests, including both cases, passed on the integrated branch and again with #4116 and #4204. Full frontend type check passed without incremental caches. No new lint findings.
+PR #4240 merged dev 394d76138b in 1d92d6967e. Regenerated the shared fingerprint with Python 3.12.13, FastAPI 0.165.2 and Pydantic 2.14.4. The earlier export used FastAPI 0.142.4 and omitted 45 binary format annotations. The same supported dependencies also reproduced drift on unchanged dev. Comparing both generated schemas and TypeScript definitions isolated the PR change to the optional X-TLDW-Expected-User-ID header on three Notes attachment operations. The 2,392 paths and 3,617 schemas are unchanged. No new ADR is required. Docs/ADR/069-frontend-api-contract-package.md covers this generated artifact.
+The fresh OpenAPI drift and path checks passed, along with 97 API and contract tests and 95 focused frontend tests. Bandit reported no production findings and only test assertions. The requester waived the PR summary requirement. Hosted checks run on the updated head.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
