@@ -202,6 +202,26 @@ def test_companion_activity_create_rejects_missing_provenance(
     assert response.status_code == 422, response.text
 
 
+@pytest.mark.parametrize("tags", ["weekly", {"topic": "weekly"}])
+def test_check_in_rejects_non_list_tags_without_recording_activity(client_with_companion_db, tags: object) -> None:
+    client, db = client_with_companion_db
+    response = client.post("/api/v1/companion/check-ins", json={"summary": "Plan", "tags": tags})
+    assert response.status_code == 422, response.text  # nosec B101
+    assert response.json()["detail"][0]["loc"] == ["body", "tags"]  # nosec B101
+    assert db.list_companion_activity_events("1", limit=10, offset=0) == ([], 0)  # nosec B101
+
+
+@pytest.mark.parametrize("tags, expected", [(None, []), (["  weekly ", "  ", " plan "], ["weekly", "plan"])])
+def test_check_in_normalizes_accepted_tags(
+    client_with_companion_db, tags: list[str] | None, expected: list[str]
+) -> None:
+    client, db = client_with_companion_db
+    response = client.post("/api/v1/companion/check-ins", json={"summary": "Plan", "tags": tags})
+    assert response.status_code == 201, response.text  # nosec B101
+    rows, _ = db.list_companion_activity_events("1", limit=10, offset=0)
+    assert rows[0]["tags"] == expected  # nosec B101
+
+
 def test_companion_check_in_create_records_explicit_capture(client_with_companion_db) -> None:
     client, db = client_with_companion_db
 
