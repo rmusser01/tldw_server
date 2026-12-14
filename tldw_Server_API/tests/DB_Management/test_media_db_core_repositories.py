@@ -1,5 +1,5 @@
-from contextlib import contextmanager
 import sys
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +43,14 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_reposito
 
 
 @pytest.mark.unit
-def test_media_database_add_media_with_keywords_delegates_to_media_repository(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("options", "expected_touch"),
+    [pytest.param({}, True, id="default"), pytest.param({"touch_existing": False}, False, id="replay")],
+)
+def test_media_database_add_media_with_keywords_delegates_to_media_repository(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, bool], expected_touch: bool
+) -> None:
+    """Forward normal write and MediaWiki replay behavior without changing any other arguments."""
     db = MediaDatabase(db_path=":memory:", client_id="media-delegate")
     sentinel = (321, "repo-uuid", "delegated")
     captured: dict[str, object] = {}
@@ -67,6 +74,7 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(mo
             media_type="text",
             keywords=["alpha", "beta"],
             visibility="personal",
+            **options,
         )
 
         assert result == sentinel
@@ -85,6 +93,7 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(mo
             "author": None,
             "ingestion_date": None,
             "overwrite": False,
+            "touch_existing": expected_touch,
             "chunk_options": None,
             "chunks": None,
             "visibility": "personal",
