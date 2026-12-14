@@ -1435,7 +1435,7 @@ async def test_vibevoice_cancelled_switch_is_retryable(monkeypatch, tmp_path, ph
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["chatterbox", "vibevoice"])
+@pytest.mark.parametrize("provider", ["chatterbox", "vibevoice", "dia", "higgs"])
 @pytest.mark.parametrize("event", ["evict", "cancel"])
 async def test_lazy_load_registration_interruption(monkeypatch, tmp_path, provider, event):
     from tldw_Server_API.app.core.TTS.tts_exceptions import TTSModelLoadError
@@ -1444,6 +1444,11 @@ async def test_lazy_load_registration_interruption(monkeypatch, tmp_path, provid
     if provider == "chatterbox":
         adapter, load = _chat_loader(monkeypatch, "en", lambda _: None, registrations)()
         slot = "model_en"
+    elif provider in ("dia", "higgs"):
+        stage = "dia-weights" if provider == "dia" else "higgs-engine"
+        adapter = _stub_cold_start(monkeypatch, stage, lambda _: None, registrations)(tmp_path)
+        load = adapter.ensure_initialized
+        slot = "model" if provider == "dia" else "serve_engine"
     else:
         adapter = _vibe_loader(monkeypatch, tmp_path, "weights", lambda _: None, registrations)()
         load, slot = adapter.ensure_initialized, "model"
@@ -1466,6 +1471,7 @@ async def test_lazy_load_registration_interruption(monkeypatch, tmp_path, provid
     else:
         assert not await load()
     assert getattr(adapter, slot) is None
+    assert getattr(adapter, "processor", None) is None
     assert not adapter._managed_model_registrations
     monkeypatch.setattr(adapter, "_register_managed_model", register)
     assert await asyncio.wait_for(load(), 3)
