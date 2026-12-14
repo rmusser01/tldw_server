@@ -1162,6 +1162,7 @@ jobs:
           - name: ai-chunking-code-json-xml
             paths: >-
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
+              tldw_Server_API/tests/Chunking/test_media_chunk_batch.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
               tldw_Server_API/tests/Chunking/test_code_source_spans.py
@@ -2987,6 +2988,7 @@ jobs:
           - name: ai-chunking-code-json-xml
             paths: >-
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
+              tldw_Server_API/tests/Chunking/test_media_chunk_batch.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
               tldw_Server_API/tests/Chunking/test_code_source_spans.py
@@ -4531,6 +4533,7 @@ jobs:
           - name: ai-chunking-code-json-xml
             paths: >-
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
+              tldw_Server_API/tests/Chunking/test_media_chunk_batch.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
               tldw_Server_API/tests/Chunking/test_code_source_spans.py
