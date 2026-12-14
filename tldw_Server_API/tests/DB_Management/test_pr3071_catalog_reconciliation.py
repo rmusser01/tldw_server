@@ -699,7 +699,12 @@ def test_same_version_upgrade_rolls_back_an_incomplete_document_catalog(db_facto
     with old.transaction() as connection:
         connection.execute("DROP INDEX idx_document_chat_links_owner_media")
     old.close_connection()
-    with pytest.raises(CharactersRAGDBError, match="Document chat links"):
+    reason = (
+        "Unsupported PostgreSQL columns, ownership, constraints or indexes for document_chat_links"
+        if postgres
+        else "Document chat links"
+    )
+    with pytest.raises(CharactersRAGDBError, match=reason):
         db_factory()
     with old.transaction() as connection:
         version = old._get_schema_version_postgres(connection) if postgres else old._get_db_version(connection)
@@ -715,7 +720,11 @@ def test_merged_catalog_reopen_rejects_drift(db_factory, missing):
     with database.transaction() as connection:
         if missing == "document_index":
             connection.execute("DROP INDEX idx_document_chat_links_owner_media")
-            reason = "Document chat links"
+            reason = (
+                "Unsupported PostgreSQL columns, ownership, constraints or indexes for document_chat_links"
+                if postgres
+                else "Document chat links"
+            )
         else:
             connection.execute(
                 "DROP TRIGGER messages_record_insertion_order ON messages" if postgres
@@ -733,7 +742,7 @@ def test_merged_postgres_catalog_requires_forced_document_owner_policy(db_factor
     with database.transaction() as connection:
         connection.execute("ALTER TABLE document_chat_links NO FORCE ROW LEVEL SECURITY")
     database.close_all_connections()
-    with pytest.raises(CharactersRAGDBError, match="Document chat links"):
+    with pytest.raises(CharactersRAGDBError, match="Unsupported PostgreSQL tenant policy for document_chat_links"):
         db_factory()
 
 
