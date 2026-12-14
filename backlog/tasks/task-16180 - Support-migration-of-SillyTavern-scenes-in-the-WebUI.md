@@ -36,6 +36,7 @@ Reconciled #4626 with dev 22dfbd96c3. Kept the Character & scene sheet, No chara
 Refreshed #4626 on dev 394d76138b after the Watchlists API change. Only the generated fingerprint conflicted. Python 3.12 OpenAPI drift and route checks passed for 2392 paths and 3618 schemas. Previous required CI passed before this refresh.
 PR #4626 CI review. Assigned player name and saved conversation tests to the three full-suite matrices. The coverage guard caught the missing module before the edit. With #5114 there are no new omissions, and all 16 selected tests including both workflow ownership checks passed. No runtime change or new policy under ADR-096.
 PR #4626 had three new type diagnostics under the proposed #5125 checks. Type the template callback and narrow the original player name and chat ID so validation still inspects the untrimmed input and names containing template tokens stay literal. All 294 import and preset checks passed with SQLite and PostgreSQL. The incoming #5125 checks passed on Python 3.12 with mypy 1.20.1 and Ruff 0.15.10. Bandit was clean on the correction. No architecture decision changes.
+PR #4626 review. Removed two redundant TRY003 exceptions from the conversation ID conflict paths. Python syntax and positions are unchanged. The incoming guard failed twice before and passed afterward. All 291 migration and player name tests passed, including PostgreSQL ownership, conflicts and rollback. Ruff and Bandit passed on the module. No architecture change.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
