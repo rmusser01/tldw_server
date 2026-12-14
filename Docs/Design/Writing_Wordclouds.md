@@ -53,7 +53,7 @@ A POST for new input claims a queued row and schedules one background task. Dupl
 
 After a failure, submit the same text and options to retry. If a process stops while a task is queued or running, resubmit after five minutes without a state change. Only the request that renews the claim schedules recovery. Polling does not supply the text needed to recompute the result.
 
-The worker verifies its claim before computing and before publishing success or failure. Tests may run the same worker inline. See [ADR-324](../ADR/324-writing-wordcloud-claims.md) for the ownership and retry rules.
+The worker verifies its claim before computing and before publishing success or failure. Tests may run the same worker inline. See [ADR-326](../ADR/326-writing-wordcloud-claims.md) for the ownership and retry rules.
 
 ## Tokenization/Weights
 - Normalize to lowercase.

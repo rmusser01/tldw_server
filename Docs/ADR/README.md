@@ -220,7 +220,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 
-The proposed decision on retrying and isolating Writing wordclouds is [ADR-324](324-writing-wordcloud-claims.md).
+The proposed decision on retrying and isolating Writing wordclouds is [ADR-326](326-writing-wordcloud-claims.md).
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
