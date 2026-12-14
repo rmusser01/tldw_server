@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Persona.connections import (
     safe_template_context,
     validate_connection_request_target,
 )
+from tldw_Server_API.app.core.Tools.tool_executor import ToolExecutionError, ToolExecutor
 
 from .intent_parser import IntentParser, get_intent_parser
 from .registry import VoiceCommandRegistry, get_voice_command_registry
@@ -491,7 +492,7 @@ class VoiceCommandRouter:
         config = command.action_config or {}
 
         if action_type == ActionType.MCP_TOOL:
-            return await self._validate_mcp_tool_exists(config)
+            return await self._validate_mcp_tool_exists(config, command.user_id)
 
         if action_type == ActionType.WORKFLOW:
             return self._validate_workflow_target_exists(config)
@@ -514,7 +515,7 @@ class VoiceCommandRouter:
             "details": None,
         }
 
-    async def _validate_mcp_tool_exists(self, config: dict[str, Any]) -> dict[str, Any]:
+    async def _validate_mcp_tool_exists(self, config: dict[str, Any], user_id: int) -> dict[str, Any]:
         """Check whether an MCP tool name resolves to an available tool."""
         tool_name = config.get("tool_name", "")
         if not tool_name:
@@ -525,45 +526,25 @@ class VoiceCommandRouter:
                 "details": None,
             }
         try:
-            from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
-
-            protocol = MCPProtocol()
-            context = RequestContext(
-                request_id="validate-dry-run",
-                user_id="0",
-                client_id="voice_assistant_validator",
-                session_id="dry-run",
+            await ToolExecutor().execute(
+                user_id=str(user_id),
+                client_id="voice_assistant",
+                tool_name=tool_name,
+                validate_only=True,
             )
-            result = await protocol._handle_tools_list({}, context)
-            available = [t.get("name") for t in result.get("tools", [])]
-
-            if tool_name in available:
-                return {
-                    "name": "action_target",
-                    "passed": True,
-                    "message": f"MCP tool '{tool_name}' is available",
-                    "details": None,
-                }
+        except (ToolExecutionError, RuntimeError, ValueError, TypeError, OSError):
             return {
                 "name": "action_target",
                 "passed": False,
-                "message": f"MCP tool '{tool_name}' not found in available tools",
-                "details": {"available_tools_sample": available[:20]},
-            }
-        except (ImportError, ModuleNotFoundError):
-            return {
-                "name": "action_target",
-                "passed": False,
-                "message": "MCP protocol module is not available",
+                "message": f"MCP tool '{tool_name}' is unavailable for this user",
                 "details": None,
             }
-        except Exception as e:
-            return {
-                "name": "action_target",
-                "passed": False,
-                "message": f"Error checking MCP tools: {e}",
-                "details": None,
-            }
+        return {
+            "name": "action_target",
+            "passed": True,
+            "message": f"MCP tool '{tool_name}' is available",
+            "details": None,
+        }
 
     def _validate_workflow_target_exists(self, config: dict[str, Any]) -> dict[str, Any]:
         """Check whether a workflow template or ID resolves."""
@@ -992,9 +973,6 @@ class VoiceCommandRouter:
             )
 
         try:
-            # Import MCP protocol
-            from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
-
             # Build tool arguments from intent entities
             arguments = {
                 k: v for k, v in intent.entities.items()
@@ -1006,71 +984,52 @@ class VoiceCommandRouter:
                 if key not in ("tool_name", "extract_query", "extract_content"):
                     arguments[key] = value
 
-            # Create request context
-            context = RequestContext(
-                request_id=f"voice-{session.session_id}",
+            result = await ToolExecutor().execute(
                 user_id=str(session.user_id),
                 client_id="voice_assistant",
-                session_id=session.session_id,
+                tool_name=tool_name,
+                arguments=arguments,
             )
-
-            # Get MCP protocol instance
-            protocol = MCPProtocol()
-
-            # Execute tool
-            result = await protocol._handle_tools_call(
-                params={"name": tool_name, "arguments": arguments},
-                context=context,
-            )
-
-            # Format response based on tool result
-            response_text = self._format_tool_result(tool_name, result)
-
-            return ActionResult(
-                success=True,
-                action_type=ActionType.MCP_TOOL,
-                result_data=result,
-                response_text=response_text,
-            )
-
-        except ImportError:
-            logger.warning("MCP protocol not available")
+        except (ToolExecutionError, RuntimeError, ValueError, TypeError, OSError) as exc:
+            logger.warning("MCP tool execution failed ({})", type(exc).__name__)
             return ActionResult(
                 success=False,
                 action_type=ActionType.MCP_TOOL,
-                response_text="The tool system is not available right now.",
-                error_message="MCP protocol not available",
+                response_text="I couldn't complete that action.",
+                error_message="MCP tool execution failed",
             )
-        except Exception as e:
-            logger.error(f"MCP tool execution failed: {e}")
-            return ActionResult(
-                success=False,
-                action_type=ActionType.MCP_TOOL,
-                response_text=f"I couldn't complete that action. {str(e)}",
-                error_message=str(e),
-            )
+
+        failed = bool(result.get("isError"))
+        return ActionResult(
+            success=not failed,
+            action_type=ActionType.MCP_TOOL,
+            result_data=result,
+            response_text="I couldn't complete that action." if failed else self._format_tool_result(tool_name, result),
+            error_message="MCP tool returned an error" if failed else None,
+        )
 
     def _format_tool_result(self, tool_name: str, result: dict[str, Any]) -> str:
-        """Format tool result for TTS response."""
+        """Summarize the structured MCP content without mutating the raw response."""
+        content = result.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "json" and isinstance(block.get("json"), dict):
+                    result = block["json"]
+                    break
         if not result:
             return "The action completed but returned no results."
 
-        # Handle search results
-        if "results" in result and isinstance(result["results"], list):
-            count = len(result["results"])
-            if count == 0:
+        results = result.get("results")
+        if isinstance(results, list):
+            if not results:
                 return "I didn't find any results."
-            elif count == 1:
-                item = result["results"][0]
-                title = item.get("title", item.get("name", "one item"))
-                return f"I found one result: {title}"
-            else:
-                # Summarize first few results
-                titles = [
-                    r.get("title", r.get("name", "untitled"))
-                    for r in result["results"][:3]
-                ]
-                return f"I found {count} results. The top results are: {', '.join(titles)}"
+            titles = [
+                str(item.get("title") or item.get("name") or "untitled") if isinstance(item, dict) else "untitled"
+                for item in results[:3]
+            ]
+            if len(results) == 1:
+                return f"I found one result: {titles[0]}"
+            return f"I found {len(results)} results. The top results are: {', '.join(titles)}"
 
         # Handle note creation
         if "note_id" in result or "id" in result:
