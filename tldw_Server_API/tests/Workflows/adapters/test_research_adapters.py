@@ -1449,12 +1449,16 @@ async def test_pubmed_search_adapter_reuses_central_http_client(monkeypatch):
             client_contexts.append({"event": "exit"})
             return False
 
-    class _SearchResponse:
+    class _SuccessResponse:
+        def raise_for_status(self):
+            return self
+
+    class _SearchResponse(_SuccessResponse):
         @staticmethod
         def json():
             return {"esearchresult": {"idlist": ["123", "456"]}}
 
-    class _SummaryResponse:
+    class _SummaryResponse(_SuccessResponse):
         @staticmethod
         def json():
             return {

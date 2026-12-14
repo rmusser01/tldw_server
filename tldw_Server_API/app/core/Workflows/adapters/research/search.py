@@ -224,6 +224,31 @@ async def run_arxiv_download_adapter(config: dict[str, Any], context: dict[str, 
         return {"error": "arXiv download failed", "downloaded": False}
 
 
+def _pubmed_object(value: Any) -> dict[str, Any]:
+    """Reject absent records and NCBI errors at any envelope level."""
+    if not isinstance(value, dict) or not value or "error" in value or "ERROR" in value:
+        raise ValueError("Invalid PubMed response")
+    errors = value.get("errorlist", {})
+    if not isinstance(errors, dict) or any(errors.values()):
+        raise ValueError("PubMed reported search errors")
+    return value
+
+
+def _pubmed_ids(response: Any) -> list[str]:
+    """Keep only a valid, ordered page of PubMed identifiers."""
+    response.raise_for_status()
+    result = _pubmed_object(_pubmed_object(response.json()).get("esearchresult"))
+    ids = result.get("idlist")
+    if not isinstance(ids, list) or any(
+        not isinstance(uid, str) or not uid.isascii() or not uid.isdecimal() for uid in ids
+    ):
+        raise ValueError("Invalid PubMed identifiers")
+    count = str(result.get("count", len(ids)))
+    if not count.isdecimal() or int(count) < len(ids) or (not ids and int(count)):
+        raise ValueError("Inconsistent PubMed count")
+    return ids
+
+
 @registry.register(
     "pubmed_search",
     category="research",
@@ -294,9 +319,7 @@ async def run_pubmed_search_adapter(config: dict[str, Any], context: dict[str, A
                 params=search_params,
                 timeout=30,
             )
-            search_data = search_response.json()
-
-            id_list = search_data.get("esearchresult", {}).get("idlist", [])
+            id_list = _pubmed_ids(search_response)
             if not id_list:
                 return {"papers": [], "total_results": 0, "query": query}
 
@@ -314,21 +337,21 @@ async def run_pubmed_search_adapter(config: dict[str, Any], context: dict[str, A
                 params=fetch_params,
                 timeout=30,
             )
-            fetch_data = fetch_response.json()
+            fetch_response.raise_for_status()
+            fetch_data = _pubmed_object(fetch_response.json())
+            result_data = _pubmed_object(fetch_data.get("result"))
 
         papers = []
-        result_data = fetch_data.get("result", {})
         for pmid in id_list:
-            if pmid in result_data:
-                paper = result_data[pmid]
-                papers.append({
-                    "pmid": pmid,
-                    "title": paper.get("title", ""),
-                    "authors": [a.get("name", "") for a in paper.get("authors", [])],
-                    "source": paper.get("source", ""),
-                    "pubdate": paper.get("pubdate", ""),
-                    "doi": paper.get("elocationid", ""),
-                })
+            paper = _pubmed_object(result_data.get(pmid))
+            papers.append({
+                "pmid": pmid,
+                "title": paper.get("title", ""),
+                "authors": [a.get("name", "") for a in paper.get("authors", [])],
+                "source": paper.get("source", ""),
+                "pubdate": paper.get("pubdate", ""),
+                "doi": paper.get("elocationid", ""),
+            })
 
         return {"papers": papers, "total_results": len(papers), "query": query}
 
