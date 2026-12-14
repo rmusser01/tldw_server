@@ -425,22 +425,17 @@ async def create_template(
     db: ChatWorkflowsDatabase = Depends(_get_db),
 ) -> dict[str, Any]:
     """Create a workflow template owned by the authenticated user."""
-    template_id = await _db_call_async(
+    template = await _db_call_async(
         db,
-        "create_template",
+        "create_template_with_steps",
         tenant_id=_tenant_id_for(user_context),
         user_id=str(user_context["user_id"]),
         title=payload.title,
         description=payload.description,
         version=payload.version,
+        steps=[step.model_dump() for step in payload.steps],
     )
-    await _db_call_async(
-        db,
-        "replace_template_steps",
-        template_id,
-        [step.model_dump() for step in payload.steps],
-    )
-    return _serialize_template(await _db_call_async(db, "get_template", template_id) or {})
+    return _serialize_template(template)
 
 
 @router.get(
@@ -459,15 +454,9 @@ async def list_templates(
         tenant_id=_tenant_id_for(user_context),
         user_id=str(user_context["user_id"]),
     )
-    serialized: list[dict[str, Any]] = []
-    for template in templates:
-        full_template = await _db_call_async(db, "get_template", int(template["id"]))
-        serialized.append(
-            _serialize_template(
-                _require_template_access(full_template, user_context=user_context)
-            )
-        )
-    return serialized
+    return [
+        _serialize_template(_require_template_access(template, user_context=user_context)) for template in templates
+    ]
 
 
 @router.get(
@@ -500,36 +489,18 @@ async def update_template(
     db: ChatWorkflowsDatabase = Depends(_get_db),
 ) -> dict[str, Any]:
     """Update mutable template fields and bump version on content changes."""
-    existing = _require_template_access(
-        await _db_call_async(db, "get_template", template_id),
-        user_context=user_context,
-    )
-    content_changed = any(
-        value is not None
-        for value in (payload.title, payload.description, payload.steps)
-    )
-    version = int(existing.get("version", 1)) + 1 if content_changed else None
-    await _db_call_async(
+    owner = None if _is_admin(user_context) else (_tenant_id_for(user_context), str(user_context["user_id"]))
+    updated = await _db_call_async(
         db,
         "update_template",
         template_id,
+        owner=owner,
         title=payload.title,
         description=payload.description,
         status=payload.status,
-        version=version,
+        steps=[step.model_dump() for step in payload.steps] if payload.steps is not None else None,
     )
-    if payload.steps is not None:
-        await _db_call_async(
-            db,
-            "replace_template_steps",
-            template_id,
-            [step.model_dump() for step in payload.steps],
-        )
-    updated = _require_template_access(
-        await _db_call_async(db, "get_template", template_id),
-        user_context=user_context,
-    )
-    return _serialize_template(updated)
+    return _serialize_template(_require_template_access(updated, user_context=user_context))
 
 
 @router.delete(

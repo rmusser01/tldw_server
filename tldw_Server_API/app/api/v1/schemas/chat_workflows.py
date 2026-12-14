@@ -193,7 +193,7 @@ class ChatWorkflowTemplateUpdate(BaseModel):
 
     title: str | None = None
     description: str | None = None
-    steps: WorkflowTemplateSteps | None = None
+    steps: WorkflowTemplateSteps | None = Field(default=None, min_length=1)
     status: Literal["active", "archived"] | None = None
 
     @field_validator("title")

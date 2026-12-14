@@ -49,6 +49,10 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 
 ### State And Data
 
+Template creation and edits save the header and ordered steps together. A title, description, or step edit increments the current version once. A status-only edit preserves the version. Omitted steps are preserved, and a replacement must contain at least one step. Listing reads the caller’s templates and their steps in a single ordered query.
+
+Starting a saved template copies each authored step ID into the run snapshot. Inline drafts keep their submitted IDs, and existing runs continue to use their stored snapshots.
+
 - `DB_Management/ChatWorkflows_DB.py` owns templates, template steps, runs, answers, run events, and dialogue rounds. Idempotency keys are enforced in the database and mirrored by service-level conflict handling.
 - Authored templates run in array order. The API numbers steps from zero on create and update. Transcripts use the same positions to find answers and dialogue rounds from older run snapshots.
 - `selected_context_refs` are stored with runs and passed into dialogue orchestration, while `resolved_context_snapshot` remains empty unless a caller adds source resolution.

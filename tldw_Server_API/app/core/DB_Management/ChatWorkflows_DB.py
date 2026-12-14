@@ -248,8 +248,32 @@ class ChatWorkflowsDatabase:
         version: int,
         status: str = "active",
     ) -> int:
-        now = _utcnow_iso()
+        """Keep the header-only adapter interface for callers that populate steps separately."""
+        template = self.create_template_with_steps(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            title=title,
+            description=description,
+            version=version,
+            status=status,
+            steps=[],
+        )
+        return int(template["id"])
+
+    def create_template_with_steps(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        title: str,
+        description: str | None,
+        version: int,
+        steps: list[dict[str, Any]],
+        status: str = "active",
+    ) -> dict[str, Any]:
+        """Commit the header and steps together, returning this writer's snapshot."""
         with self.transaction() as conn:
+            now = _utcnow_iso()
             cursor = conn.execute(
                 """
                 INSERT INTO chat_workflow_templates (
@@ -258,52 +282,63 @@ class ChatWorkflowsDatabase:
                 """,
                 (tenant_id, user_id, title, description, status, version, now, now),
             )
-        return int(cursor.lastrowid)
+            template_id = cursor.lastrowid
+            if template_id is None:
+                raise RuntimeError("Missing workflow template ID after insert")
+            self._insert_template_steps(conn, template_id, steps, now)
+            template = self.get_template(template_id)
+            if template is None:
+                raise RuntimeError("Workflow template missing after insert")
+            return template
 
     def replace_template_steps(self, template_id: int, steps: list[dict[str, Any]]) -> None:
-        now = _utcnow_iso()
+        """Replace just the steps for callers that manage their own headers."""
         with self.transaction() as conn:
+            conn.execute("DELETE FROM chat_workflow_template_steps WHERE template_id = ?", (template_id,))
+            self._insert_template_steps(conn, template_id, steps, _utcnow_iso())
+
+    @staticmethod
+    def _insert_template_steps(
+        conn: sqlite3.Connection, template_id: int, steps: list[dict[str, Any]], now: str
+    ) -> None:
+        """Write ordered steps on the caller's transaction."""
+        for index, step in enumerate(steps):
+            step_index = int(step.get("step_index", index))
+            step_id = str(step.get("step_id") or step.get("id") or f"step-{step_index + 1}")
+            step_type = str(step.get("step_type", "question_step"))
+            context_refs = step.get("context_refs_json")
+            if context_refs is None:
+                context_refs = step.get("context_refs", [])
+            if not isinstance(context_refs, str):
+                context_refs = _json_dumps(context_refs)
+            dialogue_config = step.get("dialogue_config_json")
+            if dialogue_config is None:
+                dialogue_config = step.get("dialogue_config")
+            if dialogue_config is not None and not isinstance(dialogue_config, str):
+                dialogue_config = _json_dumps(dialogue_config)
             conn.execute(
-                "DELETE FROM chat_workflow_template_steps WHERE template_id = ?",
-                (template_id,),
+                """
+                INSERT INTO chat_workflow_template_steps (
+                    template_id, step_id, step_index, step_type, label, base_question,
+                    question_mode, phrasing_instructions, dialogue_config_json,
+                    context_refs_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    template_id,
+                    step_id,
+                    step_index,
+                    step_type,
+                    step.get("label"),
+                    step["base_question"],
+                    step.get("question_mode", "stock"),
+                    step.get("phrasing_instructions"),
+                    dialogue_config,
+                    context_refs,
+                    now,
+                    now,
+                ),
             )
-            for index, step in enumerate(steps):
-                step_index = int(step.get("step_index", index))
-                step_id = str(step.get("step_id") or step.get("id") or f"step-{step_index + 1}")
-                step_type = str(step.get("step_type", "question_step"))
-                context_refs = step.get("context_refs_json")
-                if context_refs is None:
-                    context_refs = step.get("context_refs", [])
-                if not isinstance(context_refs, str):
-                    context_refs = _json_dumps(context_refs)
-                dialogue_config = step.get("dialogue_config_json")
-                if dialogue_config is None:
-                    dialogue_config = step.get("dialogue_config")
-                if dialogue_config is not None and not isinstance(dialogue_config, str):
-                    dialogue_config = _json_dumps(dialogue_config)
-                conn.execute(
-                    """
-                    INSERT INTO chat_workflow_template_steps (
-                        template_id, step_id, step_index, step_type, label, base_question,
-                        question_mode, phrasing_instructions, dialogue_config_json,
-                        context_refs_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        template_id,
-                        step_id,
-                        step_index,
-                        step_type,
-                        step.get("label"),
-                        step["base_question"],
-                        step.get("question_mode", "stock"),
-                        step.get("phrasing_instructions"),
-                        dialogue_config,
-                        context_refs,
-                        now,
-                        now,
-                    ),
-                )
 
     def list_template_steps(self, template_id: int) -> list[dict[str, Any]]:
         with self._lock:
@@ -321,21 +356,9 @@ class ChatWorkflowsDatabase:
         return [dict(row) for row in rows]
 
     def get_template(self, template_id: int) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(
-                """
-            SELECT id, tenant_id, user_id, title, description, status, version,
-                   created_at, updated_at
-            FROM chat_workflow_templates
-            WHERE id = ?
-            """,
-                (template_id,),
-            ).fetchone()
-        if row is None:
-            return None
-        data = dict(row)
-        data["steps"] = self.list_template_steps(template_id)
-        return data
+        """Read one header and its steps from the same SQLite snapshot."""
+        templates = self._read_templates(template_id=template_id)
+        return templates[0] if templates else None
 
     def list_templates(
         self,
@@ -344,20 +367,51 @@ class ChatWorkflowsDatabase:
         user_id: str,
         status: str | None = None,
     ) -> list[dict[str, Any]]:
-        params: list[Any] = [tenant_id, user_id]
+        """Read all templates and ordered steps owned by this caller."""
+        return self._read_templates(tenant_id=tenant_id, user_id=user_id, status=status)
+
+    def _read_templates(
+        self,
+        *,
+        template_id: int | None = None,
+        tenant_id: str | None = None,
+        user_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Use one joined read so concurrent writes cannot mix versions and steps."""
         query = """
-            SELECT id, tenant_id, user_id, title, description, status, version,
-                   created_at, updated_at
-            FROM chat_workflow_templates
-            WHERE tenant_id = ? AND user_id = ?
+            SELECT t.id AS header_id, t.tenant_id AS header_tenant_id, t.user_id AS header_user_id,
+                   t.title AS header_title, t.description AS header_description, t.status AS header_status,
+                   t.version AS header_version, t.created_at AS header_created_at, t.updated_at AS header_updated_at,
+                   s.*
+            FROM chat_workflow_templates AS t
+            LEFT JOIN chat_workflow_template_steps AS s ON s.template_id = t.id
         """
-        if status:
-            query += " AND status = ?"
-            params.append(status)
-        query += " ORDER BY updated_at DESC, id DESC"
+        params: list[Any]
+        if template_id is not None:
+            query += " WHERE t.id = ?"
+            params = [template_id]
+        else:
+            query += " WHERE t.tenant_id = ? AND t.user_id = ?"
+            params = [tenant_id, user_id]
+            if status:
+                query += " AND t.status = ?"
+                params.append(status)
+        query += " ORDER BY t.updated_at DESC, t.id DESC, s.step_index ASC"
+        templates: list[dict[str, Any]] = []
         with self._lock:
-            rows = self._conn.execute(query, tuple(params)).fetchall()
-        return [dict(row) for row in rows]
+            cursor = self._conn.execute(query, params)
+            columns = [column[0] for column in cursor.description]
+            header_keys = {key: key.removeprefix("header_") for key in columns if key.startswith("header_")}
+            step_keys = [key for key in columns if key not in header_keys]
+            for row in cursor:
+                if not templates or templates[-1]["id"] != row["header_id"]:
+                    header = {name: row[key] for key, name in header_keys.items()}
+                    header["steps"] = []
+                    templates.append(header)
+                if row["id"] is not None:
+                    templates[-1]["steps"].append({key: row[key] for key in step_keys})
+        return templates
 
     def update_template(
         self,
@@ -367,31 +421,43 @@ class ChatWorkflowsDatabase:
         description: str | None = None,
         status: str | None = None,
         version: int | None = None,
-    ) -> None:
+        steps: list[dict[str, Any]] | None = None,
+        owner: tuple[str, str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Apply one edit against the current version and capture the result before releasing the write lock."""
+        content_changed = title is not None or description is not None or steps is not None
+        tenant_id, user_id = owner if owner is not None else (None, None)
         with self.transaction() as conn:
-            conn.execute(
+            now = _utcnow_iso()
+            cursor = conn.execute(
                 """
                 UPDATE chat_workflow_templates
-                SET title = CASE WHEN ? THEN ? ELSE title END,
-                    description = CASE WHEN ? THEN ? ELSE description END,
-                    status = CASE WHEN ? THEN ? ELSE status END,
-                    version = CASE WHEN ? THEN ? ELSE version END,
+                SET title = COALESCE(?, title),
+                    description = COALESCE(?, description),
+                    status = COALESCE(?, status),
+                    version = COALESCE(?, version + ?),
                     updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND (? OR (tenant_id = ? AND user_id = ?))
                 """,
                 (
-                    title is not None,
                     title,
-                    description is not None,
                     description,
-                    status is not None,
                     status,
-                    version is not None,
                     version,
-                    _utcnow_iso(),
+                    int(content_changed),
+                    now,
                     template_id,
+                    owner is None,
+                    tenant_id,
+                    user_id,
                 ),
             )
+            if cursor.rowcount == 0:
+                return None
+            if steps is not None:
+                conn.execute("DELETE FROM chat_workflow_template_steps WHERE template_id = ?", (template_id,))
+                self._insert_template_steps(conn, template_id, steps, now)
+            return self.get_template(template_id)
 
     def delete_template(self, template_id: int) -> None:
         with self.transaction() as conn:

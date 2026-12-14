@@ -99,6 +99,7 @@ def test_start_run_preserves_step_context_refs_from_saved_template_rows(fake_cha
             "version": 3,
             "steps": [
                 {
+                    "id": 17,
                     "step_id": "goal",
                     "step_index": 0,
                     "base_question": "What do you want?",
@@ -113,6 +114,7 @@ def test_start_run_preserves_step_context_refs_from_saved_template_rows(fake_cha
 
     snapshot = json.loads(run["template_snapshot_json"])
 
+    assert snapshot["steps"][0]["id"] == "goal"
     assert snapshot["steps"][0]["context_refs"] == [{"kind": "note", "id": "note-1"}]
 
 
@@ -984,3 +986,32 @@ async def test_respond_to_round_preserves_current_prompt_when_continue_omits_nex
     assert first["current_prompt"] == "Defend your evidence."
     assert second["current_prompt"] == "Defend your evidence."
     assert second["current_round_index"] == 2
+
+
+@pytest.mark.asyncio
+async def test_inline_and_historical_run_ids_stay_unchanged(fake_chat_workflows_db):
+    db = fake_chat_workflows_db
+    service = ChatWorkflowService(db=db, question_renderer=None)
+    inline = service.start_run(
+        tenant_id="default",
+        user_id="user-1",
+        template={"title": "Inline", "steps": [{"id": "goal", "base_question": "Goal?"}]},
+        source_mode="generated_draft",
+        selected_context_refs=[],
+    )
+    historical_id = db.create_run(
+        tenant_id="default",
+        user_id="user-1",
+        template_id=None,
+        template_version=1,
+        source_mode="saved_template",
+        status="active",
+        template_snapshot={"steps": [{"id": "17", "step_id": "goal", "base_question": "Goal?"}]},
+        selected_context_refs=[],
+        resolved_context_snapshot=[],
+    )
+    for run_id, expected in [(inline["run_id"], "goal"), (historical_id, "17")]:
+        original = db.get_run(run_id)["template_snapshot_json"]
+        await service.record_answer(run_id=run_id, step_index=0, answer_text="Finish")
+        assert db.list_answers(run_id)[0]["step_id"] == expected
+        assert db.get_run(run_id)["template_snapshot_json"] == original

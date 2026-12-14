@@ -483,7 +483,7 @@ class ChatWorkflowService:
                 context_refs = _json_loads(step.get("context_refs_json"), default=[])
             normalized_steps.append(
                 {
-                    "id": str(step.get("id") or step.get("step_id") or f"step-{index + 1}"),
+                    "id": str(step.get("step_id") or step.get("id") or f"step-{index + 1}"),
                     "step_index": index,
                     "step_type": step_type,
                     "label": step.get("label"),
