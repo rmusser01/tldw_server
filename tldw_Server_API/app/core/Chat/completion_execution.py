@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatConfigurationError,
     ProviderCredentialTerminalError,
 )
+from tldw_Server_API.app.core.Chat.chat_metrics import ChatMetricsCollector
 from tldw_Server_API.app.core.Chat.chat_service import (
     queue_is_active,
     trusted_local_chat_signal_kind,
@@ -1175,8 +1176,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
         state.metrics.metrics.response_size_bytes.record(
             response_size,
             {
-                "provider": state.provider,
-                "model": state.model,
+                **ChatMetricsCollector.model_labels(state.provider, state.model),
                 "streaming": "false",
             },
         )
