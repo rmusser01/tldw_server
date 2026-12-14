@@ -28,7 +28,6 @@ from .character_utils import (
     replace_placeholders,
 )
 
-
 CharacterCountValidator = Callable[[int], object]
 
 
