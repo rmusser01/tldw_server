@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.Image_Search.contracts import (
     ResolvedImage,
     SearchContext,
 )
+from tldw_Server_API.app.core.Image_Search.images import image_stream
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 
@@ -198,14 +199,12 @@ class StagingService:
             if row is None or not 0 < row["byte_size"] <= MAX_IMAGE_BYTES or row["mime_type"] not in IMAGE_MIME_TYPES:
                 raise _not_found()
             data = bytearray()
-            stream = self.storage.retrieve_stream(row["storage_path"], chunk_size=65536)
-            try:
+            chunks = self.storage.retrieve_stream(row["storage_path"], chunk_size=65536)
+            async with image_stream(chunks) as stream:
                 async for chunk in stream:
                     if len(data) + len(chunk) > row["byte_size"]:
                         raise _not_found()
                     data.extend(chunk)
-            finally:
-                await stream.aclose()
             if len(data) != row["byte_size"] or await self.dal.get_live_record(digest, self.clock()) is None:
                 raise _not_found()
             return bytes(data), row["mime_type"]

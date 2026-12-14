@@ -535,3 +535,21 @@ async def test_disabled_worker_does_not_require_staging_configuration():
         spec for spec in provide_maintenance_scheduler_worker_specs() if spec.name == "image_search_staging_sweeper"
     )
     assert not spec.enabled(context)
+
+
+async def test_read_closes_stream_when_over_limit(staging, monkeypatch):
+    """Closing a resource-owning iterator is still required on early return."""
+    service, _, storage, _ = staging
+    staged = await service.create(*inputs())
+    closed = []
+
+    async def overflowing(key, chunk_size=65536):
+        try:
+            yield b"x" * 6
+        finally:
+            closed.append(key)
+
+    monkeypatch.setattr(storage, "retrieve_stream", overflowing)
+    with pytest.raises(ImageSearchError):
+        await service.read(staged.token)
+    assert len(closed) == 1
