@@ -8,7 +8,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from loguru import logger
 
@@ -450,7 +450,10 @@ class UserPromptCatalogSource:
             db = self._open_db(context)
             query, params = self._list_query(context, cursor, limit + 1)
             rows = db.execute_query(query, params).fetchall()
-            page_rows = [db._deserialize_prompt_record(dict(row)) for row in rows[:limit]]
+            # The deserializer returns None only for a None input. Every SQL row here is a dict.
+            page_rows = [
+                cast(dict[str, Any], db._deserialize_prompt_record(dict(row))) for row in rows[:limit]
+            ]
             keywords = db.fetch_keywords_for_prompts([row["id"] for row in page_rows])
             for row in page_rows:
                 row["keywords"] = keywords.get(row["id"], [])
