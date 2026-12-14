@@ -85,9 +85,9 @@ The import path accepts file content from `POST /api/v1/characters/import` after
 
 Important behavior:
 
-- Image imports detect PNG, WebP, and JPEG magic bytes. Metadata extraction is most useful for PNG/WEBP card files that carry `chara` metadata.
+- Image imports detect PNG, WebP, and JPEG magic bytes. Metadata extraction is most useful for PNG/WEBP card files that carry `chara` metadata. The PNG fallback reads `tEXt`, `zTXt`, and plain or compressed Unicode `iTXt` chunks, checking CRCs and the decoded metadata size limit.
 - Image-only import is explicit. If no card metadata is detected, the endpoint returns `missing_character_data` unless `allow_image_only=true` is provided.
-- Text imports support JSON/YAML and text/Markdown containing card JSON.
+- Text imports support JSON/YAML and text/Markdown containing card JSON. Parser logs identify malformed input by position and skipped chat records by index and type, without copying source excerpts or message contents.
 - Parsed card text is sanitized for null bytes and obvious script-like patterns before persistence.
 - Card formats include Character Card v1/v2/v3 and common Tavern/SillyTavern, Pygmalion, Text Generation WebUI, and Alpaca-style shapes.
 - Export supports `v3`, `v2`, `json`, and `png`. PNG export embeds v2 card JSON into a PNG `chara` metadata chunk.
