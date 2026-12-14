@@ -6151,6 +6151,7 @@ class JobManager:
         after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
+        offset: int = 0,
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ) -> list[dict[str, Any]]:
@@ -6165,6 +6166,7 @@ class JobManager:
             missing_batch_group: Keep only rows with no batch group (jobs created
                 before the column was populated).
             limit: Max rows to return (default 100).
+            offset: Rows to skip after filters and any cursor, before decoding.
             after_id: Exclusive (created_after, id) cursor when listing oldest first.
             before_id: Exclusive (created_before, id) cursor when listing newest first.
             Dates without a cursor id are inclusive.
@@ -6179,6 +6181,12 @@ class JobManager:
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
             raise BadRequestError("before_id requires created_before with created_at DESC ordering")  # noqa: TRY003
+        if offset < 0:
+            raise BadRequestError("offset must be non-negative")
+        # The reading API accepts arbitrary non-negative Python integers.
+        # Both databases require a signed 64-bit SQL offset.
+        if offset > 2**63 - 1:
+            return []
         conn = self._connect()
         try:
             if self.backend == "postgres":
@@ -6219,10 +6227,10 @@ class JobManager:
                         params.append(created_before)
                 # Add deterministic tie-breaker on id
                 if sort_col == "created_at":
-                    query += f" ORDER BY {sort_col} {sort_ord}, id {'DESC' if sort_ord=='DESC' else 'ASC'} LIMIT %s"
+                    query += f" ORDER BY {sort_col} {sort_ord}, id {sort_ord} LIMIT %s OFFSET %s"
                 else:
-                    query += f" ORDER BY {sort_col} {sort_ord} LIMIT %s"
-                params.append(limit)
+                    query += f" ORDER BY {sort_col} {sort_ord} LIMIT %s OFFSET %s"
+                params.extend((limit, offset))
                 with self._pg_cursor(conn) as cur:
                     cur.execute(query, params)
                     rows = cur.fetchall()
@@ -6282,10 +6290,10 @@ class JobManager:
                         query += " AND created_at <= ?"
                         params.append(_sqlite_dt(created_before))
                 if sort_col == "created_at":
-                    query += f" ORDER BY {sort_col} {sort_ord}, id {'DESC' if sort_ord=='DESC' else 'ASC'} LIMIT ?"
+                    query += f" ORDER BY {sort_col} {sort_ord}, id {sort_ord} LIMIT ? OFFSET ?"
                 else:
-                    query += f" ORDER BY {sort_col} {sort_ord} LIMIT ?"
-                params.append(limit)
+                    query += f" ORDER BY {sort_col} {sort_ord} LIMIT ? OFFSET ?"
+                params.extend((limit, offset))
                 try:
                     rows = conn.execute(query, params).fetchall()
                 except sqlite3.OperationalError as exc:

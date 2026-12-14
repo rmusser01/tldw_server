@@ -8,6 +8,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
@@ -935,20 +936,14 @@ async def list_reading_import_jobs(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ) -> ReadingImportJobsListResponse:
-    fetch_limit = limit + offset
-    rows = jm.list_jobs(
-        domain=READING_IMPORT_DOMAIN,
-        owner_user_id=str(current_user.id),
-        job_type=READING_IMPORT_JOB_TYPE,
-        status=status,
-        limit=fetch_limit,
-    )
-    total = jm.count_jobs(
-        domain=READING_IMPORT_DOMAIN,
-        owner_user_id=str(current_user.id),
-        status=status,
-    )
-    jobs = rows[offset: offset + limit] if offset else rows[:limit]
+    filters: dict[str, Any] = {
+        "domain": READING_IMPORT_DOMAIN,
+        "owner_user_id": str(current_user.id),
+        "job_type": READING_IMPORT_JOB_TYPE,
+        "status": status,
+    }
+    jobs = jm.list_jobs(**filters, limit=limit, offset=offset)
+    total = jm.count_jobs(**filters)
     return ReadingImportJobsListResponse(
         jobs=[_to_import_job_status(row) for row in jobs],
         total=total,
