@@ -402,14 +402,8 @@ async def test_llm_with_tools_adapter_basic(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_llm_with_tools_adapter_tool_execution(monkeypatch):
-    """Test LLM with tools adapter executes tools.
-
-    Note: The MCP manager module may not exist, so this test verifies
-    that tool calls are attempted and errors are handled gracefully.
-    """
+    """Test LLM with tools adapter executes tools."""
     monkeypatch.delenv("TEST_MODE", raising=False)
-
-    import sys
 
     import tldw_Server_API.app.core.Chat.chat_service as chat_service
 
@@ -436,25 +430,20 @@ async def test_llm_with_tools_adapter_tool_execution(monkeypatch):
             }
         return {"choices": [{"message": {"content": "Weather is sunny"}}]}
 
-    class FakeMCPManager:
-        async def execute_tool(self, name, args, context=None):
-            return {"result": "sunny", "temp": 72}
+    from tldw_Server_API.app.core.Workflows.adapters.llm import llm as adapter
 
-    # Create a mock module for MCP manager
-    class FakeManagerModule:
-        @staticmethod
-        def get_mcp_manager():
-            return FakeMCPManager()
+    async def dispatch(name, arguments, call_id, context):
+        assert name == "get_weather"
+        return {"result": "sunny"}
 
-    # Insert mock module before importing
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.MCP_unified.manager", FakeManagerModule)
+    monkeypatch.setattr(adapter, "_dispatch_workflow_tool", dispatch)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_call)
 
     config = {
         "provider": "openai",
         "model": "gpt-4",
         "prompt": "What is the weather?",
-        "tools": [],
+        "tools": [{"name": "get_weather", "description": "test", "parameters": {"type": "object"}}],
         "auto_execute": True,
     }
     context = {"user_id": "1"}
@@ -462,15 +451,13 @@ async def test_llm_with_tools_adapter_tool_execution(monkeypatch):
     result = await run_llm_with_tools_adapter(config, context)
     assert result["text"] == "Weather is sunny"
     assert len(result["tool_results"]) == 1
-    assert result["tool_results"][0]["tool"] == "get_weather"
+    assert result["tool_results"] == [{"tool": "get_weather", "result": {"result": "sunny"}}]
 
 
 @pytest.mark.asyncio
 async def test_llm_with_tools_adapter_sanitizes_tool_execution_errors(monkeypatch):
     """Test tool execution failures hide raw backend exception details."""
     monkeypatch.delenv("TEST_MODE", raising=False)
-
-    import sys
 
     import tldw_Server_API.app.core.Chat.chat_service as chat_service
 
@@ -497,19 +484,20 @@ async def test_llm_with_tools_adapter_sanitizes_tool_execution_errors(monkeypatc
             }
         return {"choices": [{"message": {"content": "Handled sanitized tool error"}}]}
 
-    class FakeMCPManager:
-        async def execute_tool(self, name, args, context=None):
-            raise RuntimeError("tool backend exploded at /private/tool-cache")
+    from tldw_Server_API.app.core.Workflows.adapters.llm import llm as adapter
 
-    class FakeManagerModule:
-        @staticmethod
-        def get_mcp_manager():
-            return FakeMCPManager()
+    async def dispatch(name, arguments, call_id, context):
+        assert name == "lookup_secret"
+        raise RuntimeError("tool backend exploded at /private/tool-cache")
 
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.MCP_unified.manager", FakeManagerModule)
+    monkeypatch.setattr(adapter, "_dispatch_workflow_tool", dispatch)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_call)
 
-    config = {"prompt": "Use a tool", "tools": [], "auto_execute": True}
+    config = {
+        "prompt": "Use a tool",
+        "tools": [{"name": "lookup_secret", "description": "test", "parameters": {"type": "object"}}],
+        "auto_execute": True,
+    }
     result = await run_llm_with_tools_adapter(config, {"user_id": "1"})
 
     assert result["text"] == "Handled sanitized tool error"
@@ -532,8 +520,6 @@ async def test_llm_with_tools_adapter_max_iterations(monkeypatch):
     """Test LLM with tools adapter respects max_tool_calls."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
-    import sys
-
     import tldw_Server_API.app.core.Chat.chat_service as chat_service
 
     async def fake_call(**kwargs):
@@ -550,26 +536,27 @@ async def test_llm_with_tools_adapter_max_iterations(monkeypatch):
             ]
         }
 
-    class FakeMCPManager:
-        async def execute_tool(self, name, args, context=None):
-            return {"status": "ok"}
+    from tldw_Server_API.app.core.Workflows.adapters.llm import llm as adapter
 
-    # Create a mock module for MCP manager
-    class FakeManagerModule:
-        @staticmethod
-        def get_mcp_manager():
-            return FakeMCPManager()
+    async def dispatch(name, arguments, call_id, context):
+        assert name == "loop"
+        return {"result": "sunny"}
 
-    # Insert mock module before importing
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.MCP_unified.manager", FakeManagerModule)
+    monkeypatch.setattr(adapter, "_dispatch_workflow_tool", dispatch)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_call)
 
-    config = {"prompt": "Loop forever", "tools": [], "max_tool_calls": 2, "auto_execute": True}
+    config = {
+        "prompt": "Loop forever",
+        "tools": [{"name": "loop", "description": "test", "parameters": {"type": "object"}}],
+        "max_tool_calls": 2,
+        "auto_execute": True,
+    }
     context = {"user_id": "1"}
 
     result = await run_llm_with_tools_adapter(config, context)
     # Should stop after max iterations
-    assert result["iterations"] <= 3  # max_tool_calls + 1
+    assert result["iterations"] == 3
+    assert len(result["tool_results"]) == 2
 
 
 @pytest.mark.asyncio
