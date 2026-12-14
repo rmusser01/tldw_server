@@ -175,21 +175,24 @@ def test_generate_presentation_latency_metric_log_is_sanitized(monkeypatch):
 
 
 def test_resolve_media_source_text_document_fallback_log_is_sanitized(monkeypatch):
+    from unittest.mock import patch
+
+    from tldw_Server_API.app.core.DB_Management.media_db import api
+
     logger_stub = _LoggerStub()
     monkeypatch.setattr(slides_ep, "logger", logger_stub)
     monkeypatch.setattr(slides_ep, "get_latest_transcription", lambda _db, _media_id: None)
 
-    def _raise_document_lookup(**_kwargs):
-        raise RuntimeError("document backend exploded at /private/slides-documents.db")
+    media_db = object()
+    error = RuntimeError("document backend exploded at /private/slides-documents.db")
+    with patch.object(api, "get_document_version", autospec=True, side_effect=error) as lookup:
+        source_text = slides_ep._resolve_media_source_text(
+            media_db=media_db,
+            media_row={"content": " Stored media content "},
+            media_id=99,
+        )
 
-    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.media_db.api.get_document_version", _raise_document_lookup, raising=False)
-
-    source_text = slides_ep._resolve_media_source_text(
-        media_db=object(),
-        media_row={"content": " Stored media content "},
-        media_id=99,
-    )
-
+    lookup.assert_called_once_with(media_db, media_id=99, version_number=None, include_content=True)
     assert source_text == "Stored media content"
     assert logger_stub.debugs == [("Failed to resolve latest document content for slides source media", (), {})]
     rendered = " ".join([logger_stub.debugs[0][0], *(str(arg) for arg in logger_stub.debugs[0][1])])
