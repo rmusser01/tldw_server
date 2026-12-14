@@ -1148,10 +1148,31 @@ def get_workflows_scheduler() -> _WFRecurringScheduler:
     return _INSTANCE
 
 
+def delete_linked_watchlist_schedule(job: JobRow) -> None:
+    """Retire only this monitor's cron, not a same-user stale link."""
+    sid = job.wf_schedule_id
+    if not sid:
+        return
+    scheduler = get_workflows_scheduler()
+    owner = int(job.user_id)
+    if scheduler.delete(sid, user_id=owner, managed_watchlist_job_id=job.id):
+        return
+    # Pre-ownership cron rows must also name this job before adoption.
+    store = scheduler._get_db(owner)
+    row = store.get_schedule(sid)
+    if row is None or row.user_id != str(owner) or row.managed_watchlist_job_id is not None:
+        return
+    inputs = build_schedule_payload(row)["inputs"]
+    if not isinstance(inputs, dict) or str(inputs.get("watchlist_job_id")) != str(job.id):
+        return
+    if store.bind_managed_watchlist(sid, user_id=str(owner), job_id=job.id):
+        scheduler.delete(sid, user_id=owner, managed_watchlist_job_id=job.id)
+
+
 def delete_retired_watchlist_schedule(job: JobRow, replacement_cron: str | None) -> None:
     """Remove a cleared job's old schedule before replacement drops its link."""
     if replacement_cron and not (job.schedule_expr or "").strip() and job.wf_schedule_id:
-        get_workflows_scheduler().delete(job.wf_schedule_id, user_id=int(job.user_id))
+        delete_linked_watchlist_schedule(job)
 
 
 def bind_linked_watchlist_schedule(job: JobRow) -> bool:
@@ -1264,7 +1285,7 @@ def register_watchlist_schedule(
 
     # Keep attach and cleanup errors out of the create fallback.
     if not db.set_job_schedule_id(job.id, sid, expected_job=job, retire_previous=previous is not None):
-        delete(sid)
+        delete(sid, managed_watchlist_job_id=job.id)
     elif previous:
         retry_watchlist_schedule_retirements(db, job)
 

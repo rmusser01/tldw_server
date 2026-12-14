@@ -329,6 +329,75 @@ def scheduled_collections_monitor(tmp_path, monkeypatch):
     return db, job
 
 
+def test_schedule_attachment_survives_repeated_metadata_edits(scheduled_collections_monitor):
+    db, job = scheduled_collections_monitor
+    db.update_job(job.id, {"name": "Renamed"})
+    db.update_job(job.id, {"description": "Edited again"})
+    assert db.set_job_schedule_id(job.id, "replacement", expected_job=job)
+    assert db.get_job(job.id).description == "Edited again"
+
+
+@pytest.mark.parametrize("edit", [
+    {"schedule_expr": "15 9 * * *"}, {"schedule_timezone": "Europe/London"}, {"active": False},
+])
+def test_schedule_attachment_rejects_changed_schedule_fields(scheduled_collections_monitor, edit):
+    db, job = scheduled_collections_monitor
+    db.update_job(job.id, edit)
+    assert not db.set_job_schedule_id(job.id, "stale", expected_job=job)
+    assert db.get_job(job.id).wf_schedule_id is None
+
+
+def test_metadata_edit_during_cron_registration_keeps_the_replacement(
+    scheduled_collections_monitor, tmp_path, monkeypatch,
+):
+    from tldw_Server_API.app.services import workflows_scheduler as service
+
+    db, job = scheduled_collections_monitor
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "cron-rename.db"))
+    scheduler = service._WFRecurringScheduler()
+    monkeypatch.setattr(service, "_INSTANCE", scheduler)
+    service.register_watchlist_schedule(db, job, timezone="UTC")
+    updated = db.update_job(job.id, {"schedule_expr": "15 9 * * *"})
+    create = scheduler.create
+
+    def rename_during_create(**kwargs):
+        sid = create(**kwargs)
+        db.update_job(job.id, {"name": "Renamed"})
+        return sid
+
+    monkeypatch.setattr(scheduler, "create", rename_during_create)
+    service.register_watchlist_schedule(db, updated, timezone="UTC")
+    final = db.get_job(job.id)
+    assert final.name == "Renamed"
+    assert final.wf_schedule_id != updated.wf_schedule_id
+    assert scheduler.get(final.wf_schedule_id).cron == final.schedule_expr
+    assert scheduler.get(updated.wf_schedule_id) is None
+
+
+@pytest.mark.asyncio
+async def test_manual_cleanup_preserves_another_job_owned_by_the_same_user(
+    scheduled_collections_monitor, tmp_path, monkeypatch,
+):
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+    from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import JobUpdateRequest
+    from tldw_Server_API.app.services import workflows_scheduler as service
+
+    db, job = scheduled_collections_monitor
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "cron-owner.db"))
+    scheduler = service._WFRecurringScheduler()
+    monkeypatch.setattr(service, "_INSTANCE", scheduler)
+    user = User(id=int(job.user_id), username="scheduler-user", email=None, is_active=True)
+    sid = scheduler.create(
+        tenant_id="default", user_id=str(user.id), workflow_id=None, name="Other monitor",
+        cron=job.schedule_expr, timezone="UTC", inputs={"watchlist_job_id": job.id + 1},
+        run_mode="async", validation_mode="strict", enabled=True, managed_watchlist_job_id=job.id + 1,
+    )
+    assert db.set_job_schedule_id(job.id, sid)
+    await watchlists.update_job(job.id, JobUpdateRequest(schedule_expr=None), current_user=user, db=db)
+    assert scheduler.get(sid) is not None
+    assert db.get_job(job.id).wf_schedule_id is None
+
+
 def _link_legacy_collections_job(db, job, source):
     import json
 

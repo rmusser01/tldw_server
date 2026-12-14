@@ -253,6 +253,24 @@ class WatchlistJobChangedError(RuntimeError):
     """The Watchlist job no longer matches the snapshot used to prepare a write."""
 
 
+def parse_alert_expiry(metadata: dict[str, Any] | None) -> datetime | None:
+    """Read an optional absolute expiry, rejecting local times with no UTC offset."""
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ValueError("metadata_must_be_object")
+    value = metadata.get("alert_expires_at")
+    if value is None:
+        return None
+    try:
+        expiry = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError("invalid_alert_expires_at") from None
+    if expiry.tzinfo is None:
+        raise ValueError("alert_expires_at_requires_timezone")
+    return expiry
+
+
 def _escape_like_literal(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -3552,12 +3570,14 @@ class WatchlistsDatabase:
             "job_filters_json",
             "watchlist_id",
         ):
-            if key in patch and (patch[key] is not None or key == "schedule_expr"):
+            if key == "schedule_expr" and key in patch and not patch[key]:
+                # Explicit manual mode also invalidates the old projected run.
+                fields.extend(("schedule_expr = NULL", "next_run_at = NULL"))
+                continue
+            if key in patch and patch[key] is not None:
                 fields.append(f"{key} = ?")
                 val = patch[key]
-                if key == "schedule_expr" and val is None:
-                    fields.append("next_run_at = NULL")
-                elif key == "schedule_expr" and str(val).strip():
+                if key == "schedule_expr" and str(val).strip():
                     fields.append(
                         "wf_schedule_id = CASE WHEN NULLIF(TRIM(schedule_expr), '') IS NULL THEN NULL ELSE wf_schedule_id END"
                     )
@@ -3724,8 +3744,18 @@ class WatchlistsDatabase:
         where = "id = ? AND user_id = ?"
         params: list[Any] = [schedule_id, job_id, self.user_id]
         if expected_job is not None:
-            where += " AND updated_at = ? AND COALESCE(wf_schedule_id, '') = ?"
-            params.extend([expected_job.updated_at, expected_job.wf_schedule_id or ""])
+            if expected_job.id != job_id or str(expected_job.user_id) != self.user_id:
+                return False
+            # Compare the schedule definition atomically. Renaming the monitor
+            # advances updated_at without invalidating its prepared cron.
+            where += (
+                " AND created_at = ? AND active = ? AND COALESCE(wf_schedule_id, '') = ?"
+                " AND COALESCE(schedule_expr, '') = ? AND COALESCE(schedule_timezone, '') = ?"
+            )
+            params.extend([
+                expected_job.created_at, expected_job.active, expected_job.wf_schedule_id or "",
+                expected_job.schedule_expr or "", expected_job.schedule_timezone or "",
+            ])
         if schedule_id is not None:
             where += " AND NULLIF(TRIM(schedule_expr), '') IS NOT NULL"
         retired_id = (
@@ -5988,6 +6018,7 @@ class WatchlistsDatabase:
             source_constraints,
             field_name="source_constraints",
         )
+        parse_alert_expiry(metadata)
         metadata_json = self._json_dict_or_none(metadata, field_name="metadata")
         now = _utcnow_iso()
         res = self._execute_insert(
@@ -6140,6 +6171,7 @@ class WatchlistsDatabase:
                 )
             )
         if "metadata" in fields:
+            parse_alert_expiry(fields.get("metadata"))
             sets.append("metadata_json = ?")
             params.append(self._json_dict_or_none(fields.get("metadata"), field_name="metadata"))
         if sets:
@@ -6371,6 +6403,25 @@ class WatchlistsDatabase:
             alert = WatchlistContentAlertRow(**row)
             grouped.setdefault(int(alert.item_id), []).append(alert)
         return grouped
+
+    def record_content_alert_notification(
+        self, alert_id: int, *, watchlist_id: int, outcome: str
+    ) -> WatchlistContentAlertRow:
+        """Persist only the local notifier decision, preserving evidence and inbox review state."""
+        current = self.get_content_alert(alert_id, watchlist_id=watchlist_id)
+        evidence = json.loads(current.evidence_json or "{}")
+        if outcome not in ("logged", "failed", "skipped", "batched", "error", "snoozed"):
+            outcome = "unknown"
+        evidence["notification"] = {"outcome": outcome, "recorded_at": _utcnow_iso()}
+        evidence_json = self._json_dict_or_none(evidence, field_name="evidence")
+        self.backend.execute(
+            """
+            UPDATE watchlist_content_alerts SET evidence_json = ?
+            WHERE id = ? AND user_id = ? AND watchlist_id = ?
+            """,
+            (evidence_json, int(alert_id), self.user_id, int(watchlist_id)),
+        )
+        return replace(current, evidence_json=evidence_json)
 
     def update_content_alert(
         self,
