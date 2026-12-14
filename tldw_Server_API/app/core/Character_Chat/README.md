@@ -77,6 +77,8 @@ Key files:
 
 Persistence flows through `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py`, primarily via `CharactersRAGDB`. Important data families include `character_cards`, `character_exemplars`, `conversations`, `messages`, message metadata, conversation settings, world books, world-book entries, character/world-book attachments, chat dictionaries, dictionary entries, dictionary activity, and dictionary revisions.
 
+On SQLite, the first dictionary service to open an unversioned catalog upgrades its tables and compacts entry priorities in one transaction. It records `chat_dictionary_schema` version 1 in `db_schema_version`. Later opens read this marker without taking a write lock. PostgreSQL continues to install the catalog through ChaCha migrations and verify ownership at service construction. Entry deletion closes gaps only in the affected dictionary.
+
 The history loader in `Character_Chat_Lib_facade.py` accepts provider messages and legacy `history.internal` pairs. It joins structured content blocks in list order. A block with no recognized content is preserved as JSON in place, and recognized tool arguments are serialized once.
 
 ## Character Card Import And Export

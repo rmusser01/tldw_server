@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -1504,3 +1506,90 @@ async def test_revert_dictionary_version_restores_included_dictionary_ids(
     )
     reverted = await chat_endpoints.get_chat_dictionary(composed_dictionary.id, db=chacha_db)
     assert reverted.included_dictionary_ids == [base_dictionary.id]
+
+
+@pytest.fixture
+def legacy_dictionary_db(chacha_db):
+    """Two catalogs with tied and missing positions before the first service opens."""
+    with chacha_db.transaction() as conn:
+        conn.execute(
+            "CREATE TABLE chat_dictionaries (id INTEGER PRIMARY KEY, name TEXT, is_active BOOLEAN, deleted BOOLEAN)"
+        )
+        conn.execute(
+            "CREATE TABLE dictionary_entries (id INTEGER PRIMARY KEY, dictionary_id INTEGER, "
+            "group_name TEXT, sort_order INTEGER)"
+        )
+        conn.execute("INSERT INTO chat_dictionaries VALUES (1, 'One', 1, 0), (2, 'Two', 1, 0)")
+        conn.execute(
+            "INSERT INTO dictionary_entries (id, dictionary_id, sort_order) VALUES "
+            "(1, 1, 7), (2, 1, 7), (3, 1, NULL), (4, 2, 12)"
+        )
+        conn.execute("CREATE TABLE repairs (entry_id INTEGER)")
+        conn.execute(
+            "CREATE TRIGGER track_repairs AFTER UPDATE OF sort_order ON dictionary_entries "
+            "BEGIN INSERT INTO repairs VALUES (NEW.id); END"
+        )
+    return chacha_db
+
+
+def test_concurrent_dictionary_openers_upgrade_once(legacy_dictionary_db):
+    """Competing connections share one durable upgrade, preserving id tie breaks."""
+    db = legacy_dictionary_db
+    barrier = Barrier(4, timeout=15)
+
+    def open_service(_):
+        try:
+            db.get_connection()
+            barrier.wait()
+            ChatDictionaryService(db)
+        finally:
+            db.close_connection()
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(open_service, range(4)))
+    ChatDictionaryService(db)
+    with db.get_connection() as conn:
+        rows = conn.execute("SELECT sort_order FROM dictionary_entries ORDER BY id").fetchall()
+        repairs = conn.execute("SELECT entry_id FROM repairs ORDER BY entry_id").fetchall()
+    assert [row[0] for row in rows] == [2, 3, 1, 1]
+    assert [row[0] for row in repairs] == [1, 2, 3, 4]
+
+
+def test_retry_failed_dictionary_upgrade(legacy_dictionary_db):
+    """An interrupted migration cannot publish a marker or partial catalog."""
+    db = legacy_dictionary_db
+    with db.transaction() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_repairs BEFORE UPDATE ON dictionary_entries WHEN NEW.id = 4 "
+            "BEGIN SELECT RAISE(ABORT, 'repair failure'); END"
+        )
+    with pytest.raises(CharactersRAGDBError, match="repair failure"):
+        ChatDictionaryService(db)
+    with db.transaction() as conn:
+        assert not conn.execute("SELECT entry_id FROM repairs").fetchall()
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='dictionary_version_history'").fetchone()
+        conn.execute("DROP TRIGGER fail_repairs")
+    ChatDictionaryService(db)
+    ChatDictionaryService(db)
+    assert db.get_connection().execute("SELECT COUNT(*) FROM repairs").fetchone()[0] == 4
+
+
+def test_dictionary_init_rejects_unknown_version(chacha_db):
+    """A newer writer's schema cannot be replaced by legacy initialization."""
+    with chacha_db.transaction() as conn:
+        conn.execute("INSERT INTO db_schema_version VALUES ('chat_dictionary_schema', 99)")
+    with pytest.raises(CharactersRAGDBError, match="Unsupported.*dictionary"):
+        ChatDictionaryService(chacha_db)
+
+
+def test_nested_dictionary_upgrade_respects_caller_rollback(legacy_dictionary_db):
+    """The version and all repairs follow the enclosing transaction."""
+    db = legacy_dictionary_db
+    with pytest.raises(RuntimeError, match="caller rollback"):
+        with db.transaction() as conn:
+            ChatDictionaryService(db)
+            assert conn.execute("SELECT COUNT(*) FROM repairs").fetchone()[0] == 4
+            raise RuntimeError("caller rollback")
+    assert not db.get_connection().execute("SELECT entry_id FROM repairs").fetchall()
+    ChatDictionaryService(db)
+    assert db.get_connection().execute("SELECT COUNT(*) FROM repairs").fetchone()[0] == 4
