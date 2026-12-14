@@ -227,7 +227,10 @@ from tldw_Server_API.app.core.Character_Chat.emote_directives import (
     resolve_character_emote_completion,
     validate_emote_events_for_text,
 )
-from tldw_Server_API.app.core.Character_Chat.modules.character_chat import _content_length_for_guardrails
+from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
+    _content_length_for_guardrails,
+    post_character_completion,
+)
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     resolve_character_generation_settings,
 )
@@ -7774,7 +7777,7 @@ def _character_provider_stream_response(
     return response
 
 
-def _finish_character_completion(
+async def _finish_character_completion(
     chat_id: str, body: CharacterChatCompletionV2Request, db: CharactersRAGDB, current_user: User,
     background_tasks: BackgroundTasks | None, prompt: _CharacterCompletionPrompt, provider: str, model: str,
     assistant_text: str, assistant_tool_calls: list[Any], turn_prompt_guardrail_diagnostics: dict[str, Any] | None,
@@ -7826,39 +7829,6 @@ def _finish_character_completion(
             actor_id=active_character_id,
             mood_label=resolved_mood_label,
         )
-        # Persist appended user message first, if any
-        if body.append_user_message:
-            appended_user_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                db=db,
-                conversation_id=chat_id,
-                character_name=char_label,
-                message_content=body.append_user_message,
-                is_user_message=True,
-                sender_override="user",
-                owner_user_id=current_user.id,
-            )
-            if not appended_user_id:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to persist appended user message"
-                )
-
-        # Persist assistant response (tool_calls stored in metadata only)
-        assistant_content_for_storage = assistant_text if assistant_text else " "
-        assistant_msg_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-            db=db,
-            conversation_id=chat_id,
-            character_name=char_label,
-            message_content=assistant_content_for_storage,
-            is_user_message=False,
-            parent_message_id=appended_user_id,
-            owner_user_id=current_user.id,
-        )
-        if not assistant_msg_id:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to persist assistant message"
-            )
         metadata_extra: dict[str, Any] = {
             "speaker_character_id": active_character_id,
             "speaker_character_name": char_label,
@@ -7882,14 +7852,19 @@ def _finish_character_completion(
             metadata_extra["prompt_guardrails"] = turn_prompt_guardrail_diagnostics
         if visual_identity_metadata:
             metadata_extra.update(visual_identity_metadata)
-        try:
-            db.add_message_metadata(
-                assistant_msg_id,
+        appended_user_id, assistant_msg_id = await await_owned_worker(
+            run_in_threadpool(
+                post_character_completion,
+                db,
+                chat_id,
+                character_name=char_label,
+                user_message=body.append_user_message,
+                assistant_message=assistant_text,
                 tool_calls=validated_tool_calls,
-                extra=metadata_extra,
+                metadata_extra=metadata_extra,
+                owner_user_id=current_user.id,
             )
-        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Non-fatal: failed to persist assistant metadata: {exc}")
+        )
         saved = True
 
         # --- Character memory extraction trigger (opt-in) ---
@@ -7956,7 +7931,8 @@ async def character_chat_completion(
     - Enforces per-minute completion limiter (per-user)
     - Builds message context from the chat (and optional appended user message)
     - Calls provider via unified chat function
-    - Persists appended user message and assistant reply when save_to_db is true
+    - With save_to_db enabled, the optional user message, assistant reply and
+      reply metadata commit together before enrichment begins.
 
     Streaming behavior:
     - When `stream=True`, the response is returned as SSE and the assistant
@@ -8190,7 +8166,7 @@ async def character_chat_completion(
             credential_runtime_owned_by_stream = True
             return response
 
-        return _finish_character_completion(
+        return await _finish_character_completion(
             chat_id, body, db, current_user, background_tasks, prompt, provider, model,
             assistant_text, assistant_tool_calls, turn_prompt_guardrail_diagnostics,
         )
