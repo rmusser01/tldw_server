@@ -1625,7 +1625,7 @@ class MCPServer:
             resolved_ip = "127.0.0.1"
 
         if not controller.is_allowed(resolved_ip) and not _is_test_env:
-            with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
+            with suppress(*_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
                 logger.warning(
                     "Rejecting MCP WebSocket connection from disallowed IP",
                     extra={"audit": True, "ip": resolved_ip or "unknown"},

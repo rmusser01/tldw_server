@@ -250,7 +250,7 @@ class TldwServerAuthProvider:
             return None
 
         try:
-            scope = {
+            scope: dict[str, Any] = {
                 "type": "http",
                 "method": "GET",
                 "path": "/api/v1/mcp/ws",

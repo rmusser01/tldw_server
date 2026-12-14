@@ -278,7 +278,7 @@ class OpenAICompletionTransport:
             _fail("model_transport_uncertified", ModelFailureDomain.SHARED_INFRASTRUCTURE)
         request = snapshot_model_completion_request(request)
         headers = _credential_headers(credentials, self._policy)
-        payload = {
+        payload: dict[str, Any] = {
             "model": self._policy.model,
             "messages": [
                 {"role": "system", "content": request.system_prompt},

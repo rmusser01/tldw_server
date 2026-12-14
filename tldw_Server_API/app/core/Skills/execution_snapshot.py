@@ -17,9 +17,20 @@ from itertools import islice
 from pathlib import Path
 from threading import Event
 
-import yaml
-from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent, DocumentStartEvent, ScalarEvent
-from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+import yaml  # type: ignore[import-untyped]  # PyYAML ships no stubs in the static CI environment.
+from yaml.events import (  # type: ignore[import-untyped]  # PyYAML ships no stubs in the static CI environment.
+    AliasEvent,
+    CollectionEndEvent,
+    CollectionStartEvent,
+    DocumentStartEvent,
+    ScalarEvent,
+)
+from yaml.nodes import (  # type: ignore[import-untyped]  # PyYAML ships no stubs in the static CI environment.
+    MappingNode,
+    Node,
+    ScalarNode,
+    SequenceNode,
+)
 
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked, ContextIntegrityResolver
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError

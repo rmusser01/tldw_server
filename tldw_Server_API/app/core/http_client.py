@@ -1622,10 +1622,10 @@ def _raise_if_json_response_exceeds_limit(
         except (TypeError, ValueError) as exc:
             raise JSONDecodeError("Invalid content-length header") from exc
         if declared_length > max_bytes:
-            raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003
+            raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003 - Preserve the existing size-limit message for callers.
 
     if len(content) > max_bytes:
-        raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003
+        raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003 - Preserve the existing size-limit message for callers.
 
 
 def _url_parts(u: str | Any) -> tuple[str, str, str]:
@@ -5727,7 +5727,7 @@ async def _afetch_json_bounded(
         try:
             async for chunk in stream:
                 if len(body) + len(chunk) > max_bytes:
-                    raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003
+                    raise JSONResponseTooLarge("Response exceeds max_bytes limit")  # noqa: TRY003 - Preserve the existing size-limit message for callers.
                 body.extend(chunk)
         except _BoundedJSONRedirect as redirect:
             next_url = _resolve_redirect_url(current_url, redirect.location)

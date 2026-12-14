@@ -77,7 +77,7 @@ def _identity(context: RequestContext | None) -> tuple[ModelInvocationIdentity, 
     """Freeze only authenticated fields before crossing the worker boundary."""
     if not isinstance(context, RequestContext):
         raise PermissionError("skills_user_context_required")
-    user = context.user_id
+    user: object = context.user_id
     if type(user) is str and re.fullmatch(r"[1-9][0-9]{0,18}", user):
         user = int(user)
     scope = context.server_auth_scope
@@ -107,7 +107,7 @@ def _identity(context: RequestContext | None) -> tuple[ModelInvocationIdentity, 
 
 def validate_runner_config(config: ModuleConfig) -> SkillsRunnerSettings:
     """Validate before port construction and again on direct module initialization."""
-    settings = SkillsRunnerSettings.model_validate(config.settings)
+    settings: SkillsRunnerSettings = SkillsRunnerSettings.model_validate(config.settings)
     minimum = (
         settings.snapshot_timeout_seconds + settings.run_timeout_seconds + settings.cancellation_cleanup_seconds + 1
     )
@@ -287,12 +287,13 @@ class SkillsRunnerModule(BaseModule):
             raise ExpectedToolFailure(Reason.SKILL_RUN_PROMPT_TOO_LARGE) from None
         # Deliver cancellation queued during synchronous rendering before a billable call.
         await asyncio.sleep(0)
-        if not model_port_ready(self._port):
+        port = self._port
+        if port is None or not model_port_ready(port):
             raise ExpectedToolFailure(Reason.SKILL_RUN_PROVIDER_UNAVAILABLE_SHARED)
         if self._closing or asyncio.get_running_loop().time() >= cutoff:
             raise ExpectedToolFailure(Reason.SKILLS_UNAVAILABLE)
         try:
-            result = await self._port.complete(request, identity)
+            result = await port.complete(request, identity)
         except ModelCompletionFailure as exc:
             raise ExpectedToolFailure(_model_reason(exc)) from None
         except Exception:  # noqa: BLE001 - keep unexpected provider details out of diagnostics

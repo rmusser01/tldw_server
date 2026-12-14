@@ -2169,7 +2169,10 @@ class ToolExecutionSecurity:
         if runner:
             if not within_effective_policy or not effective_policy or not is_write:
                 raise PermissionError("Tool not allowed by MCP Hub policy")
-            skill_ask = runner_requires_approval(effective_policy, tool_args["skill_name"])
+            skill_name = tool_args.get("skill_name") if isinstance(tool_args, dict) else None
+            if not isinstance(skill_name, str):
+                raise InvalidParamsException("Invalid skill_name")
+            skill_ask = runner_requires_approval(effective_policy, skill_name)
 
         policy_document = (effective_policy or {}).get("policy_document")
         path_scope_mode = self._policy_document_path_scope_mode(policy_document)

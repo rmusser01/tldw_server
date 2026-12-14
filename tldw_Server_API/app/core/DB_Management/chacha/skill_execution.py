@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from os.path import samestat
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
@@ -55,7 +56,9 @@ def _prepare_postgres(db: chacha.CharactersRAGDB, remaining: Callable[[], float]
     elif isinstance(pool, PostgreSQLConnectionPool):
         conn = pool.get_connection(timeout=remaining(), bound_operation=True)
     else:
-        conn = pool.get_connection(timeout=remaining())
+        # A compatible pool must accept the deadline. Never fall back to an unbounded wait.
+        checkout: Callable[..., Any] = pool.get_connection
+        conn = checkout(timeout=remaining())
 
     def release() -> None:
         if isinstance(pool, PostgreSQLConnectionPool):

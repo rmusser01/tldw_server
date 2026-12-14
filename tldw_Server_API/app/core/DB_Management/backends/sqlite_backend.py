@@ -171,7 +171,7 @@ class SQLiteConnectionPool(ConnectionPool):
             check_same_thread=False,
             isolation_level=None,  # Autocommit mode
             uri=self._use_uri,
-            **({"timeout": 0.0} if nonblocking_setup else {}),
+            timeout=0.0 if nonblocking_setup else 5.0,  # sqlite3 default for ordinary connections
         )
 
         try:

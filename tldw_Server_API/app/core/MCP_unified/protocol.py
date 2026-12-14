@@ -1628,8 +1628,6 @@ class MCPProtocol:
             sanitized = exc.__class__(masked)
         except Exception:
             sanitized = RuntimeError(masked)
-        with contextlib.suppress(Exception):
-            sanitized._mcp_masked_secret = True
         if hasattr(sanitized, "__dict__") and hasattr(exc, "__dict__"):
             with contextlib.suppress(Exception):
                 for attr in ("errno", "code", "name", "lineno"):

@@ -4161,7 +4161,7 @@ class CharactersRAGDB:
             int(skill_data.get("version", 1)),
         )
         try:
-            in_execution_tx = self._skill_execution and getattr(self._connection_state(), "tx_depth", 0)
+            in_execution_tx = self._skill_execution and bool(getattr(self._connection_state(), "tx_depth", 0))
             self.execute_query(query, params, commit=not in_execution_tx)
             return skill_uuid
         except sqlite3.IntegrityError as exc:
