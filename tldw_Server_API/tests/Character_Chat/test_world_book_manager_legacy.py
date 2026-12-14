@@ -9,20 +9,18 @@ Comprehensive unit tests for the world book functionality including
 CRUD operations, keyword matching, character attachments, and context processing.
 """
 
-import pytest
-import json
-from unittest.mock import MagicMock, patch, call
-from datetime import datetime
+from unittest.mock import MagicMock
 
+import pytest
+
+from tldw_Server_API.app.core.Character_Chat.constants import MAX_JSON_LIST_ITEMS, MAX_REGEX_MATCH_TIME_MS
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import (
-    WorldBookService,
-    WorldBookEntry,
     BoundedDict,
+    WorldBookEntry,
+    WorldBookService,
 )
-from tldw_Server_API.app.core.Character_Chat.constants import MAX_REGEX_MATCH_TIME_MS
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
-    CharactersRAGDB,
     InputError,
 )
 
@@ -923,6 +921,7 @@ class TestWorldBookService:
         """Test updating a world book entry."""
         mock_conn = mock_db.get_connection().__enter__()
 
+        mock_conn.execute.return_value.fetchone.return_value = {"regex_match": False}
         result = service.update_entry(entry_id=1, keywords=["new", "keywords"], content="New content", priority=75)
 
         assert result == True
@@ -937,18 +936,7 @@ class TestWorldBookService:
     ):
         """Updating keywords should still validate regex patterns when regex mode is already enabled."""
         mock_conn = mock_db.get_connection().__enter__()
-        update_cursor = mock_conn.execute.return_value
-        update_cursor.rowcount = 1
-
-        select_cursor = MagicMock()
-        select_cursor.fetchone.return_value = {"regex_match": 1}
-
-        def execute_side_effect(sql, params=()):
-            if "SELECT regex_match FROM world_book_entries" in sql:
-                return select_cursor
-            return update_cursor
-
-        mock_conn.execute.side_effect = execute_side_effect
+        mock_conn.execute.return_value.fetchone.return_value = {"regex_match": True}
 
         with pytest.raises(InputError):
             service.update_entry(entry_id=1, keywords=["[invalid"])
@@ -1055,3 +1043,16 @@ class TestWorldBookService:
         assert entry.matches("the dragon lives in a castle")
         assert entry.matches("MAGIC spell")
         assert entry.matches("Dragon's lair")
+
+
+@pytest.mark.parametrize("regex", [False, True])
+def test_entry_legacy_blank_keywords_do_not_hide_real_matches(regex: bool) -> None:
+    entry = WorldBookEntry(keywords=["", "  ", "harbor"], regex_match=regex, whole_word_match=False)
+    assert not entry.matches("unrelated  text")  # nosec B101
+    assert entry.get_match_count("harbor") == 1  # nosec B101
+    assert entry.get_first_match_info("harbor")["keyword"] == "harbor"  # nosec B101
+
+
+def test_entry_rejects_keywords_that_would_be_discarded_on_read(service: WorldBookService) -> None:
+    with pytest.raises(InputError, match="keyword"):
+        service.add_entry(1, ["a"] * (MAX_JSON_LIST_ITEMS + 1), "lore")

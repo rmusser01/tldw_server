@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDB,
     ConflictError,
+    InputError,
 )
 
 pytestmark = pytest.mark.integration
@@ -515,3 +516,96 @@ def test_batch_entry_mutations_invalidate_shared_world_book_cache_same_second(ha
     assert writer.mutate_entries([merged_entry["id"]], delete=True) == {merged_entry["id"]}  # nosec B101
     after_delete = reader.process_context(text="merged_lore", world_book_ids=[book_id])
     assert after_delete["processed_context"] == ""  # nosec B101
+
+
+def test_entry_clear_content_is_readable_on_every_route(api):
+    service, client = api
+    book = service.create_world_book("Editable")
+    idx = service.add_entry(book, ["harbor"], "original")
+
+    edited = client.put(f"{ROOT}/entries/{idx}", json={"content": ""})
+    assert edited.status_code == 200, edited.text  # nosec B101
+    assert edited.json()["content"] == ""  # nosec B101
+    for suffix in ("", "/entries", "/export"):
+        response = client.get(f"{ROOT}/{book}{suffix}")
+        assert response.status_code == 200, response.text  # nosec B101
+        assert response.json()["entries"][0]["content"] == ""  # nosec B101
+
+
+def test_entry_blank_keywords_rejected_before_writes(api, handles):
+    service, client = api
+    book = service.create_world_book("Blank keywords")
+    idx = service.add_entry(book, ["harbor"], "original")
+    version = service.get_world_book(book)["version"]
+
+    created = client.post(f"{ROOT}/{book}/entries", json={"content": "bad", "keywords": ["", " "]})
+    assert created.status_code == 400, created.text  # nosec B101
+    edited = client.put(f"{ROOT}/entries/{idx}", json={"keywords": ["valid", "\t"], "content": "bad"})
+    assert edited.status_code == 400, edited.text  # nosec B101
+    with pytest.raises(InputError, match="keyword"):
+        service.bulk_add_entries(book, [entry("first"), {"keywords": [" "], "content": "bad", "regex_match": True}])
+
+    reader = handles()
+    assert reader.get_world_book(book)["version"] == version  # nosec B101
+    assert contents(reader, book) == ["original"]  # nosec B101
+
+
+def test_entry_legacy_blank_keywords_remain_readable_but_never_activate(api):
+    service, client = api
+    book = service.create_world_book("Legacy")
+    idx = service.add_entry(book, ["harbor"], "lore", whole_word_match=False)
+    with service.db.transaction() as conn:
+        conn.execute("UPDATE world_book_entries SET keywords = ? WHERE id = ?", ('["", "  "]', idx))
+
+    response = client.get(f"{ROOT}/{book}")
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.json()["entries"][0]["keywords"] == ["", "  "]  # nosec B101
+    assert service.process_context("no  match", book) == []  # nosec B101
+
+
+def test_entry_regex_switch_validates_stored_keywords_and_allows_replacement(api, handles):
+    service, client = api
+    book = service.create_world_book("Mode change")
+    idx = service.add_entry(book, ["["], "lore", whole_word_match=False)
+    version = service.get_world_book(book)["version"]
+    invalid = {"keywords": ["["], "content": "lore", "regex_match": True}
+    created = client.post(f"{ROOT}/{book}/entries", json=invalid)
+    switched = client.put(f"{ROOT}/entries/{idx}", json={"regex_match": True})
+    assert created.status_code == switched.status_code == 400, switched.text  # nosec B101
+    assert switched.json()["detail"] == created.json()["detail"]  # nosec B101
+
+    reader = handles()
+    assert reader.get_world_book(book)["version"] == version  # nosec B101
+    assert reader.process_context("a [ mark", book)[0]["id"] == idx  # nosec B101
+
+    replacement = {"keywords": [r"harbou?r"], "regex_match": True}
+    edited = client.put(f"{ROOT}/entries/{idx}", json=replacement)
+    assert edited.status_code == 200, edited.text  # nosec B101
+    assert reader.process_context("harbour", book)[0]["id"] == idx  # nosec B101
+    assert reader.process_context("a [ mark", book) == []  # nosec B101
+
+
+def test_entry_concurrent_sparse_updates_validate_the_pair_that_will_commit(handles):
+    writers = [handles(), handles()]
+    book = writers[0].create_world_book("Concurrent edits")
+    idx = writers[0].add_entry(book, ["harbor"], "lore")
+    start = Barrier(2)
+
+    def edit(index: int) -> bool:
+        service = writers[index]
+        start.wait(timeout=10)
+        try:
+            if index == 0:
+                return service.update_entry(idx, regex_match=True)
+            return service.update_entry(idx, keywords=["["])
+        except InputError:
+            return False
+        finally:
+            service.db.close_connection()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        accepted = list(pool.map(edit, [0, 1]))
+    assert sum(accepted) == 1  # nosec B101
+    saved = handles().get_entry(idx)
+    assert saved["regex_match"] is accepted[0]  # nosec B101
+    assert saved["keywords"] == (["["] if accepted[1] else ["harbor"])  # nosec B101
