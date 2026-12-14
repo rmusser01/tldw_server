@@ -239,3 +239,15 @@ Targeted test commands:
   - `python -m pytest -q tldw_Server_API/tests/VoiceAssistant/test_rest_endpoints.py`
 - Pipeline behaviors:
   - `python -m pytest -q tldw_Server_API/tests/VoiceAssistant/test_e2e_pipeline.py`
+
+## Previewing a command
+
+POST `/api/v1/voice/voice/commands/dry-run` with `phrase` and an optional
+`command_id`. The parser ranks commands available to the caller exactly as it
+does without a target. No action is executed.
+
+With a target, `matched` is true only when that command wins. On a mismatch,
+`matched_command_id` and the proposed action describe the actual winner so an
+editor can show a competing phrase. A result without an identified command
+has a null winner and cannot match a target. Omitting the target preserves
+the ordinary match result.

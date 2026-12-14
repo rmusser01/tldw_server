@@ -236,7 +236,49 @@ async def test_voice_command_dry_run_sanitizes_unexpected_failures(monkeypatch, 
     assert logged_errors == [("Voice command dry-run failed", (), {})]
 
 
-# Test classes
+def test_dry_run_reports_the_scoped_winner_for_overlapping_commands(client_with_user, mock_user):
+    """Preview compares the target with normal ranking without executing a command."""
+    client, _, _, db = client_with_user
+    phrase = "prepare my reading digest"
+    for command_id, owner, priority, enabled in (
+        ("winner", mock_user.id, 20, True),
+        ("runner-up", mock_user.id, 10, True),
+        ("disabled", mock_user.id, 30, False),
+        ("foreign", mock_user.id + 1, 40, True),
+    ):
+        save_voice_command(
+            db,
+            VoiceCommand(
+                id=command_id,
+                user_id=owner,
+                name=command_id,
+                priority=priority,
+                enabled=enabled,
+                phrases=[phrase],
+                action_type=ActionType.WORKFLOW,
+                action_config={"workflow_id": priority},
+            ),
+        )
+
+    for target in (None, "winner", "runner-up", "foreign", "missing", "disabled", ""):
+        payload = {"phrase": phrase}
+        if target is not None:
+            payload["command_id"] = target
+        response = client.post("/api/v1/voice/voice/commands/dry-run", json=payload)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["matched"] is (target in (None, "winner"))
+        assert result["matched_command_id"] == "winner"
+        assert result["action_config"]["workflow_id"] == 20
+        assert result["dry_run"] is True
+
+    no_command = client.post(
+        "/api/v1/voice/voice/commands/dry-run",
+        json={"phrase": "   ", "command_id": "winner"},
+    ).json()
+    assert no_command["matched"] is False
+    assert no_command["matched_command_id"] is None
+
 
 class TestVoiceCommandEndpoint:
     """Tests for POST /api/v1/voice/command."""

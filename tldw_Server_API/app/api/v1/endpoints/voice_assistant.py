@@ -1614,6 +1614,7 @@ class VoiceCommandDryRunResponse(BaseModel):
     dry_run: bool = True
     phrase: str
     matched: bool
+    matched_command_id: str | None = None
     match_method: str
     matched_phrase: str | None = None
     confidence: float | None = None
@@ -1636,8 +1637,9 @@ async def voice_command_dry_run(
 ) -> VoiceCommandDryRunResponse:
     """Parse a phrase through the voice pipeline without executing.
 
-    Returns the matched command, confidence score, extracted entities,
-    and what action would be taken — without actually running it.
+    The caller's normal ranking determines the proposed action. When a
+    command_id is supplied, matched is true only if that command won.
+    matched_command_id identifies the winner even on a target mismatch.
     """
     try:
         from tldw_Server_API.app.core.VoiceAssistant.intent_parser import IntentParser
@@ -1667,9 +1669,11 @@ async def voice_command_dry_run(
                     raw_text=getattr(alt, "raw_text", None),
                 ))
 
+        winner = getattr(intent, "command_id", None)
         return VoiceCommandDryRunResponse(
             phrase=payload.phrase,
-            matched=result.match_method != "default",
+            matched=result.match_method != "default" and (payload.command_id is None or payload.command_id == winner),
+            matched_command_id=winner,
             match_method=result.match_method,
             matched_phrase=getattr(result, "matched_phrase", None),
             confidence=getattr(intent, "confidence", None),
