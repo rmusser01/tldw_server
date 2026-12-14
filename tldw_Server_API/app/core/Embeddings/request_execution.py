@@ -340,9 +340,11 @@ async def _create_owned_provider_batches(
         if asyncio.iscoroutine(result):
             await await_owned_worker(result)
 
-    all_vectors: list[list[float]] = []
-    for batch_start in range(0, len(texts), _runtime.MAX_BATCH_SIZE):
-        batch_texts = texts[batch_start:batch_start + _runtime.MAX_BATCH_SIZE]
+    # Coalesce before splitting so repeated inputs across batches share one derivation.
+    unique = list(dict.fromkeys(texts))
+    by_text: dict[str, list[float]] = {}
+    for batch_start in range(0, len(unique), _runtime.MAX_BATCH_SIZE):
+        batch_texts = unique[batch_start : batch_start + _runtime.MAX_BATCH_SIZE]
         batch_vectors = await _await_explicit_sync_embeddings(
             _runtime.create_embeddings_batch_async(
                 texts=batch_texts,
@@ -373,8 +375,10 @@ async def _create_owned_provider_batches(
                 detail="Embedding provider returned invalid embedding vectors",
             )
         await _mark_usage_once()
-        all_vectors.extend(validated)
-    return all_vectors
+        by_text.update(zip(batch_texts, validated, strict=True))
+    if len(unique) == len(texts):
+        return list(by_text.values())
+    return [by_text[text].copy() for text in texts]
 
 
 class _EndpointEmbeddingCache:
