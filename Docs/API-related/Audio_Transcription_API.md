@@ -391,6 +391,20 @@ failopen_cap_minutes = 5.0
 
 ## Live Transcription
 
+### Voice chat and Persona Live
+
+`/api/v1/audio/chat/stream` loads its speech model and optional turn detector off the WebSocket event loop.
+Each load has a 30-second deadline. An unavailable speech model produces `model_unavailable`.
+If automatic turn detection is unavailable, send a manual commit.
+
+On `/api/v1/persona/stream`, send `voice_config` for an owned session, then `voice_prepare` and wait for
+`VOICE_READY`. Audio chunks cannot start or retry a failed load. Retry preparation explicitly when the
+previous model has finished cleaning up. Each connection keeps at most the session manager's per-user
+limit of recently used logical sessions (default 200). On the next admitted frame, idle sessions expire
+after the manager's idle lifetime (default 24 hours). At capacity the least recently used session is
+retired first. Reconfigure and prepare voice before resuming a retired session. Other connections keep
+their own readiness and active sessions keep their audio limits.
+
 ### WebSocket API (Real-time)
 
 - Endpoint: `ws://localhost:8000/api/v1/audio/stream/transcribe`

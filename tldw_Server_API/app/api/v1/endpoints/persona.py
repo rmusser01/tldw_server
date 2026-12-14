@@ -7515,7 +7515,8 @@ async def persona_stream(
     st.persona_live_stt_state_by_session = {}
     st.persona_live_voice_configs = {}
     st.voice_connection_id = str(uuid.uuid4())
-    st.owned_turn_tasks = set()
+    st.active_sessions = {}
+    st.owned_turn_tasks = {}
     st.turn_locks = {}
     # One per session: held across each read-then-save of the session's preferences.
     st.preference_locks = {}
@@ -7583,10 +7584,6 @@ async def persona_stream(
 
         _live_state.read_persona_stream_limits(st)
 
-        _cleanup_persona_live_stt_state = st._cleanup_persona_live_stt_state
-
-        _upsert_persona_live_session_summary_safe = st._upsert_persona_live_session_summary_safe
-
         while True:
             raw = await st.stream.receive_text()
             try:
@@ -7636,6 +7633,7 @@ async def persona_stream(
                     message="Connect an owned session or use the temporary session ID offered by this connection.",
                 )
                 continue
+            await st._touch_live_session(admission_session_id)
             if st.mtype == "user_message":
                 if await st._on_user_message():
                     break
@@ -7696,25 +7694,21 @@ async def persona_stream(
                     persona_live_stream_registry.mark_disconnected(
                         user_id=st.live_control_stream_user_id, session_id=session_id, connection_id=st.voice_connection_id,
                     )
-            cleanup_tasks = list(st.owned_control_tasks | st.owned_turn_tasks | st.persona_voice_prepare_tasks)
+                    st.observed_live_control_session_ids.discard(session_id)
+            cleanup_tasks = list(st.owned_control_tasks | set(st.owned_turn_tasks) | st.persona_voice_prepare_tasks)
             for task in cleanup_tasks:
                 task.cancel()
             if cleanup_tasks:
                 await asyncio.gather(*cleanup_tasks, return_exceptions=True)
             # Finalize last: the owned turn tasks, which also write summaries, are done.
-            for session_id in list(st.persona_live_summary_sessions_seen):
-                await _upsert_persona_live_session_summary_safe(
-                    session_id=session_id, voice_runtime=None, finalize=True,
-                )
+            for session_id in list(st.active_sessions):
+                await st._retire_live_session(session_id)
             if st.auth_watchdog_stop is not None:
                 st.auth_watchdog_stop.set()
             if st.auth_watchdog_task is not None:
                 st.auth_watchdog_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await st.auth_watchdog_task
-            for session_id in list(st.persona_live_stt_state_by_session.keys()):
-                _cleanup_persona_live_stt_state(session_id)
-            st.persona_live_wake_state_by_session.clear()
             if st.stream is not None:
                 with contextlib.suppress(Exception):
                     await st.stream.stop()
