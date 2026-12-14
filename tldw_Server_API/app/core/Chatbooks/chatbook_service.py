@@ -35,7 +35,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from collections import deque
 from collections.abc import Callable, Set
-from typing import Any, TextIO
+from typing import Any, ParamSpec, TextIO, TypeVar
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
@@ -54,7 +54,9 @@ from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
 )
-from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from ..DB_Management.backends.base import BackendType, DatabaseError as BackendDatabaseError
+from ..DB_Management.chacha.operation_scope import chacha_operation
+from ..LLM_Calls.bounded_daemon import await_owned_worker
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
 from ..Templating.template_renderer import (
@@ -320,6 +322,42 @@ def _read_note_markdown(stream: TextIO) -> tuple[str | None, str]:
             header.append(line)
     stream.seek(0)
     return None, stream.read()
+
+
+_P = ParamSpec("_P")
+_Result = TypeVar("_Result")
+
+
+async def run_export_step(
+    db: CharactersRAGDB | None,
+    action: Callable[_P, _Result],
+    /,
+    *args: _P.args,
+    **kwargs: _P.kwargs,
+) -> _Result:
+    """Keep the request alive until a blocking export step leaves its database scope."""
+
+    def run() -> _Result:
+        # Serial steps join the request or job checkout. Direct calls own a new
+        # operation. SQLite connections instead belong to the executor thread.
+        with chacha_operation():
+            try:
+                return action(*args, **kwargs)
+            finally:
+                if isinstance(db, CharactersRAGDB) and db.backend_type == BackendType.SQLITE:
+                    db.close_connection()
+
+    return await await_owned_worker(asyncio.to_thread(run))
+
+
+async def _write_export_manifest(path: Path, manifest: ChatbookManifest) -> None:
+    """Serialize large manifests off-loop and finish writing before releasing the directory."""
+
+    def write() -> None:
+        with path.open("w", encoding="utf-8") as handle:
+            json.dump(manifest.to_dict(), handle, indent=2, ensure_ascii=False)
+
+    await await_owned_worker(asyncio.to_thread(write))
 
 
 class ChatbookService:
@@ -2149,7 +2187,7 @@ class ChatbookService:
 
         job_limits = await self._resolve_job_limits()
         if not async_mode:
-            self._check_chatbook_job_admission_with_lock("export", job_limits)
+            await run_export_step(self.db, self._check_chatbook_job_admission_with_lock, "export", job_limits)
 
         if async_mode:
             # Create job and run asynchronously
@@ -2226,6 +2264,93 @@ class ChatbookService:
                 selection_mode=selection_mode,
             )
 
+    async def _cleanup_export_staging(
+        self, work_dir: Path | None, output_path: Path | None, *, completed: bool
+    ) -> None:
+        """Clean up after the final worker, including cancellation before returning the archive."""
+        try:
+            if work_dir is not None:
+                await await_owned_worker(self._remove_work_dir(work_dir))
+        except asyncio.CancelledError:
+            # Even a complete ZIP has no download job until the caller receives it.
+            completed = False
+            raise
+        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Failed to remove Chatbook work directory: {}", exc)
+        finally:
+            if output_path is not None and not completed:
+                try:
+                    await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
+                except OSError as exc:
+                    logger.warning("Failed to remove unpublished Chatbook archive: {}", exc)
+
+    def _stage_continuation_pages(
+        self,
+        pages: dict[str, str],
+        work_dir: Path,
+        manifest: ChatbookManifest,
+    ) -> None:
+        """Open the evaluation store, read each page and stage its JSON on the same worker."""
+        evals_db = self._get_evaluations_db()
+        if evals_db is None:
+            raise ExportError("Evaluations database unavailable for continuation")
+
+        raw_max_rows = os.getenv("CHATBOOKS_EVAL_EXPORT_MAX_ROWS", "200")
+        try:
+            max_rows = int(raw_max_rows)
+        except (TypeError, ValueError):
+            max_rows = 200
+
+        eval_dir = work_dir / "content" / "evaluations"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+
+        for page_number, (eval_id, after) in enumerate(pages.items(), start=1):
+            runs, has_more = evals_db.list_runs(eval_id=eval_id, limit=max_rows, after=after, return_has_more=True)
+            runs_payload = [self._normalize_evaluation_run(run) for run in runs]
+
+            eval_data: dict[str, Any] = {
+                "evaluation_id": eval_id,
+                "continued_from": after,
+                "runs": runs_payload,
+            }
+
+            if has_more:
+                eval_data["truncated"] = True
+                eval_data["max_rows"] = max_rows
+                truncation = manifest.truncation.setdefault("evaluations", {})
+                truncation["truncated"] = True
+                truncation["max_rows"] = max_rows
+                truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
+                if runs_payload:
+                    last_run_id = runs_payload[-1].get("id")
+                    if last_run_id:
+                        new_continuations = truncation.setdefault("continuations", [])
+                        new_continuations.append(
+                            {
+                                "evaluation_id": eval_id,
+                                "run_id": str(last_run_id),
+                                "continuation_token": str(last_run_id),
+                            }
+                        )
+
+            safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
+            eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
+            if eval_file.exists():
+                # Distinct IDs may sanitize to the same filename on this filesystem.
+                eval_file = eval_dir / f"evaluation_{page_number}.json"
+            with eval_file.open("x", encoding="utf-8") as ef:
+                json.dump(eval_data, ef, indent=2, ensure_ascii=False)
+            manifest.content_items.append(
+                ContentItem(
+                    id=eval_id,
+                    type=ContentType.EVALUATION,
+                    title=f"Evaluation {eval_id} (continuation)",
+                    file_path=f"content/evaluations/{eval_file.name}",
+                )
+            )
+
+        manifest.total_evaluations = len(manifest.content_items)
+
     async def continue_chatbook_export(
         self,
         export_id: str,
@@ -2251,20 +2376,20 @@ class ChatbookService:
             return False, "Async continuation exports are not yet supported", None
         from ..DB_Management import notes_purge_exports
 
-        purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
+        purge_epoch = await run_export_step(self.db, notes_purge_exports.epoch, self.db)
 
         work_dir: Path | None = None
         output_path: Path | None = None
+        completed = False
         try:
             pages = evaluation_continuation_cursors(continuations)
             if not pages:
                 return False, "No continuation tokens provided", None
-            evals_db = self._get_evaluations_db()
-            if evals_db is None:
-                raise ExportError("Evaluations database unavailable for continuation")
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            work_dir = await self._new_work_dir("continue", timestamp)
+            work_dir = await await_owned_worker(
+                self._new_work_dir("continue", timestamp), on_cancel_result=self._remove_work_dir
+            )
 
             # Determine sequence number from export_id, keeping the base stable
             base_id = export_id.split("_cont_")[0]
@@ -2287,79 +2412,18 @@ class ChatbookService:
             )
             manifest.binary_limits = self._get_binary_limits_bytes()
 
-            raw_max_rows = os.getenv("CHATBOOKS_EVAL_EXPORT_MAX_ROWS", "200")
-            try:
-                max_rows = int(raw_max_rows)
-            except (TypeError, ValueError):
-                max_rows = 200
-
-            eval_dir = work_dir / "content" / "evaluations"
-            eval_dir.mkdir(parents=True, exist_ok=True)
-
-            for page_number, (eval_id, after) in enumerate(pages.items(), start=1):
-                runs, has_more = evals_db.list_runs(
-                    eval_id=eval_id, limit=max_rows,
-                    after=after, return_has_more=True
-                )
-                runs_payload = [self._normalize_evaluation_run(run) for run in runs]
-
-                eval_data: dict[str, Any] = {
-                    "evaluation_id": eval_id,
-                    "continued_from": after,
-                    "runs": runs_payload,
-                }
-
-                if has_more:
-                    eval_data["truncated"] = True
-                    eval_data["max_rows"] = max_rows
-                    truncation = manifest.truncation.setdefault("evaluations", {})
-                    truncation["truncated"] = True
-                    truncation["max_rows"] = max_rows
-                    truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
-                    if runs_payload:
-                        last_run_id = runs_payload[-1].get("id")
-                        if last_run_id:
-                            new_continuations = truncation.setdefault("continuations", [])
-                            new_continuations.append({
-                                "evaluation_id": eval_id,
-                                "run_id": str(last_run_id),
-                                "continuation_token": str(last_run_id)
-                            })
-
-                safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
-                eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
-                if eval_file.exists():
-                    # Distinct IDs may sanitize to the same filename on this filesystem.
-                    eval_file = eval_dir / f"evaluation_{page_number}.json"
-                with eval_file.open("x", encoding="utf-8") as ef:
-                    json.dump(eval_data, ef, indent=2, ensure_ascii=False)
-                manifest.content_items.append(ContentItem(
-                    id=eval_id,
-                    type=ContentType.EVALUATION,
-                    title=f"Evaluation {eval_id} (continuation)",
-                    file_path=f"content/evaluations/{eval_file.name}"
-                ))
-
-            manifest.total_evaluations = len(manifest.content_items)
+            await run_export_step(self.db, self._stage_continuation_pages, pages, work_dir, manifest)
 
             output_path = self._resolve_export_path(cont_name, timestamp)
             await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
+            completed = True
             return True, "Continuation chatbook created successfully", str(output_path)
 
         except (_CHATBOOK_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, BackendDatabaseError)) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
-            if output_path and output_path.exists():
-                try:
-                    await asyncio.to_thread(output_path.unlink)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                    pass
             return False, f"Error creating continuation chatbook: {e}", None
         finally:
-            if work_dir and work_dir.exists():
-                try:
-                    await self._remove_work_dir(work_dir)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                    pass
+            await self._cleanup_export_staging(work_dir, output_path, completed=completed)
 
     async def _write_full_account_state_payloads(
         self,
@@ -2591,6 +2655,79 @@ class ChatbookService:
             "total_items": total_items,
         }
 
+    def _stage_selected_content(
+        self,
+        content_selections: dict[ContentType, list[str]],
+        work_dir: Path,
+        manifest: ChatbookManifest,
+    ) -> ChatbookContent:
+        """Stage the selections serially so no collectors share a live transaction."""
+        # Collect content
+        content = ChatbookContent()
+
+        # Process each content type
+        if ContentType.CONVERSATION in content_selections:
+            self._collect_conversations(content_selections[ContentType.CONVERSATION], work_dir, manifest, content)
+
+        if ContentType.NOTE in content_selections:
+            self._collect_notes(content_selections[ContentType.NOTE], work_dir, manifest, content)
+
+        if ContentType.CHARACTER in content_selections:
+            self._collect_characters(content_selections[ContentType.CHARACTER], work_dir, manifest, content)
+
+        if ContentType.WORLD_BOOK in content_selections:
+            self._collect_world_books(content_selections[ContentType.WORLD_BOOK], work_dir, manifest, content)
+
+        if ContentType.DICTIONARY in content_selections:
+            self._collect_dictionaries(content_selections[ContentType.DICTIONARY], work_dir, manifest, content)
+
+        if ContentType.MEDIA in content_selections:
+            self._collect_media_items(
+                content_selections[ContentType.MEDIA],
+                work_dir,
+                manifest,
+                content,
+                include_media=manifest.include_media,
+                include_embeddings=manifest.include_embeddings,
+            )
+
+        if ContentType.PROMPT in content_selections:
+            self._collect_prompts(content_selections[ContentType.PROMPT], work_dir, manifest, content)
+
+        if ContentType.EVALUATION in content_selections:
+            self._collect_evaluations(content_selections[ContentType.EVALUATION], work_dir, manifest, content)
+
+        if ContentType.EMBEDDING in content_selections:
+            self._collect_embeddings(content_selections[ContentType.EMBEDDING], work_dir, manifest, content)
+
+        if manifest.include_generated_content and ContentType.GENERATED_DOCUMENT in content_selections:
+            self._collect_generated_documents(
+                content_selections[ContentType.GENERATED_DOCUMENT], work_dir, manifest, content
+            )
+
+        if ContentType.EXPLAINER_SESSION in content_selections:
+            self._collect_explainer_sessions(
+                content_selections[ContentType.EXPLAINER_SESSION], work_dir, manifest, content
+            )
+
+        # Update statistics
+        manifest.total_conversations = len(content.conversations)
+        manifest.total_notes = len(content.notes)
+        manifest.total_characters = len(content.characters)
+        manifest.total_media_items = len(content.media)
+        manifest.total_prompts = len(content.prompts)
+        manifest.total_evaluations = len(content.evaluations)
+        manifest.total_embeddings = len(content.embeddings)
+        manifest.total_world_books = len(content.world_books)
+        manifest.total_dictionaries = len(content.dictionaries)
+        manifest.total_documents = len(content.generated_documents)
+        manifest.total_explainer_sessions = len(content.explainer_sessions)
+        manifest.account_inventory = [row.to_summary() for row in ACCOUNT_DATA_INVENTORY]
+        manifest.account_inventory_summary = self._build_account_inventory_summary(
+            content,
+            metadata=manifest.metadata,
+        )
+        return content
     async def _create_chatbook_sync_wrapper(
         self,
         name: str,
@@ -2614,13 +2751,16 @@ class ChatbookService:
         """
         from ..DB_Management import notes_purge_exports
 
-        purge_epoch = await asyncio.to_thread(notes_purge_exports.epoch, self.db)
+        purge_epoch = await run_export_step(self.db, notes_purge_exports.epoch, self.db)
         work_dir: Path | None = None
         output_path: Path | None = None
+        completed = False
         try:
             # Create working directory in secure temp location
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            work_dir = await self._new_work_dir("export", timestamp)
+            work_dir = await await_owned_worker(
+                self._new_work_dir("export", timestamp), on_cancel_result=self._remove_work_dir
+            )
 
             manifest_metadata = self._default_chatbook_template_metadata()
             manifest_metadata["selection_mode"] = selection_mode
@@ -2643,14 +2783,11 @@ class ChatbookService:
             )
             manifest.binary_limits = self._get_binary_limits_bytes()
             if selection_mode == FULL_ACCOUNT_EXPORT_MODE:
-                content_selections = self._expand_full_account_content_selections()
-                include_media = True
-                include_embeddings = True
-                include_generated_content = True
+                content_selections = await run_export_step(self.db, self._expand_full_account_content_selections)
                 manifest.include_media = True
                 manifest.include_embeddings = True
                 manifest.include_generated_content = True
-                await self._write_full_account_state_payloads(work_dir, manifest)
+                await await_owned_worker(self._write_full_account_state_payloads(work_dir, manifest))
             if manifest.version == ChatbookVersion.V1_1:
                 manifest.features_used = [
                     "content_envelopes",
@@ -2674,119 +2811,24 @@ class ChatbookService:
                     },
                 }
 
-            # Collect content
-            content = ChatbookContent()
-            content_selections = content_selections or {}
-
-            # Process each content type
-            if ContentType.CONVERSATION in content_selections:
-                self._collect_conversations(
-                    content_selections[ContentType.CONVERSATION],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.NOTE in content_selections:
-                self._collect_notes(
-                    content_selections[ContentType.NOTE],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.CHARACTER in content_selections:
-                self._collect_characters(
-                    content_selections[ContentType.CHARACTER],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.WORLD_BOOK in content_selections:
-                self._collect_world_books(
-                    content_selections[ContentType.WORLD_BOOK],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.DICTIONARY in content_selections:
-                self._collect_dictionaries(
-                    content_selections[ContentType.DICTIONARY],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.MEDIA in content_selections:
-                self._collect_media_items(
-                    content_selections[ContentType.MEDIA],
-                    work_dir, manifest, content,
-                    include_media=include_media,
-                    include_embeddings=include_embeddings
-                )
-
-            if ContentType.PROMPT in content_selections:
-                self._collect_prompts(
-                    content_selections[ContentType.PROMPT],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.EVALUATION in content_selections:
-                self._collect_evaluations(
-                    content_selections[ContentType.EVALUATION],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.EMBEDDING in content_selections:
-                self._collect_embeddings(
-                    content_selections[ContentType.EMBEDDING],
-                    work_dir, manifest, content
-                )
-
-            if include_generated_content and ContentType.GENERATED_DOCUMENT in content_selections:
-                self._collect_generated_documents(
-                    content_selections[ContentType.GENERATED_DOCUMENT],
-                    work_dir, manifest, content
-                )
-
-            if ContentType.EXPLAINER_SESSION in content_selections:
-                self._collect_explainer_sessions(
-                    content_selections[ContentType.EXPLAINER_SESSION],
-                    work_dir, manifest, content
-                )
-
-            # Update statistics
-            manifest.total_conversations = len(content.conversations)
-            manifest.total_notes = len(content.notes)
-            manifest.total_characters = len(content.characters)
-            manifest.total_media_items = len(content.media)
-            manifest.total_prompts = len(content.prompts)
-            manifest.total_evaluations = len(content.evaluations)
-            manifest.total_embeddings = len(content.embeddings)
-            manifest.total_world_books = len(content.world_books)
-            manifest.total_dictionaries = len(content.dictionaries)
-            manifest.total_documents = len(content.generated_documents)
-            manifest.total_explainer_sessions = len(content.explainer_sessions)
-            manifest.account_inventory = [row.to_summary() for row in ACCOUNT_DATA_INVENTORY]
-            manifest.account_inventory_summary = self._build_account_inventory_summary(
-                content,
-                metadata=manifest.metadata,
+            content = await run_export_step(
+                self.db, self._stage_selected_content, content_selections or {}, work_dir, manifest
             )
 
-            await self._create_readme_async(work_dir, manifest)
+            await await_owned_worker(self._create_readme_async(work_dir, manifest))
             if manifest.version == ChatbookVersion.V1_1:
-                manifest.file_inventory = await asyncio.to_thread(build_file_inventory, work_dir)
+                manifest.file_inventory = await await_owned_worker(asyncio.to_thread(build_file_inventory, work_dir))
 
             output_path = self._resolve_export_path(name, timestamp)
             await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
+            completed = True
             return True, "Chatbook created successfully", str(output_path)
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error creating chatbook: {e}")
-            if output_path and output_path.exists():
-                try:
-                    await asyncio.to_thread(output_path.unlink)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as cleanup_err:
-                    logger.warning(f"Failed to remove partial archive {output_path}: {cleanup_err}")
             return False, f"Error creating chatbook: {str(e)}", None
         finally:
-            if work_dir and work_dir.exists():
-                try:
-                    await self._remove_work_dir(work_dir)
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as cleanup_err:
-                    logger.warning(f"Failed to remove work directory {work_dir}: {cleanup_err}")
+            await self._cleanup_export_staging(work_dir, output_path, completed=completed)
 
     async def _create_chatbook_job_async(
         self,
@@ -10115,9 +10157,7 @@ class ChatbookService:
 
         try:
             await await_owned_worker(asyncio.to_thread(self._create_zip_archive, work_dir, output_path, manifest))
-            await await_owned_worker(
-                asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
-            )
+            await run_export_step(self.db, notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
         except asyncio.CancelledError:
             try:
                 await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
