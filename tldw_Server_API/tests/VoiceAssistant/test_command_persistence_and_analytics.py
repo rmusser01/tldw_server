@@ -313,7 +313,7 @@ async def test_concurrent_worker_cannot_replay_pending_action_or_revive_deleted_
     other = VoiceCommandRouter(registry=router.registry, parser=router.parser, session_manager=VoiceSessionManager())
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def blocked_action(intent, session):
+    async def blocked_action(intent, session, *, persona_id=None):
         started.set()
         await release.wait()
         return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
