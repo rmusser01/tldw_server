@@ -357,6 +357,8 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, load_key)) as 
 
 ## Commit gate for implementation
 
+Stage 5 follow-up: the expanded registry test exposed skipped Qwen3 retirement on same-name replacement. Fixed by tracking the outgoing identity even after replacement. All five offline suites plus registration: 394 passed; reordered cancellation suite: 150 passed. Runtime Ruff and Bandit clean. Native Qwen3 streaming remains deferred to #5375.
+
 - [ ] Review the diff against the task and current PR table. Stage only the slice's files explicitly. Run the affected suites above, then check staged runtime files from the repository root:
 
 ```bash
