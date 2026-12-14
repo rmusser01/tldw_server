@@ -366,9 +366,9 @@ class UserRateLimiter:
     async def _get_user_config(self, user_id: str) -> RateLimitConfig:
         """Read a committed snapshot; a pending renewal takes precedence over a lazy reset."""
         key = str(user_id)
-        state = await self._gateway.read(key)
-        if state.config and state.config.active(time.time()):
-            return decode_config(state.config)
+        current = await self._gateway.read(key)
+        if current.config and current.config.active(time.time()):
+            return decode_config(current.config)
 
         free = encode_config(RateLimitConfig.for_tier(UserTier.FREE), None)
         state = await self._gateway.ensure(key, free)
