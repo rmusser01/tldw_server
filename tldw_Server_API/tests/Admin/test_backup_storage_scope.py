@@ -410,7 +410,9 @@ def test_content_pg_fields_use_effective_libpq_database_identity(storage_scope, 
     """Backup admission must use the same literal component values as the runtime."""
     auth_dsn = "postgresql://auth_user@127.0.0.1:15492/c09_shared"
     monkeypatch.setenv("DATABASE_URL", auth_dsn)
+    # Both DSN aliases take precedence over the individual fields under test.
     monkeypatch.delenv("TLDW_CONTENT_PG_DSN")
+    monkeypatch.delenv("POSTGRES_TEST_DSN", raising=False)
     monkeypatch.setenv("TLDW_CONTENT_PG_DATABASE", database)
     monkeypatch.setenv("TLDW_CONTENT_PG_PASSWORD", "fixture dbname=c09_shared")
     reset_settings()

@@ -165,7 +165,7 @@ class DatabaseConfig:
         # libpq uses its own quoting rules. In particular, password= followed
         # by whitespace would consume the next option as the password.
         try:
-            conninfo = make_conninfo(
+            conninfo: str = make_conninfo(
                 host=self.pg_host or "localhost",
                 port=self.pg_port or 5432,
                 dbname=self.pg_database or "tldw",
