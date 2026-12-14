@@ -132,9 +132,20 @@ def _invite_from_row(row: dict) -> HouseholdMemberInviteResponse:
 def _tracker_item_from_rows(
     member: dict,
     relationship: dict | None,
-    plan: dict | None,
+    plans: list[dict],
     invite: dict | None,
 ) -> HouseholdInviteTrackerItemResponse:
+    """Show failed before queued before active, preferring the newest plan within a status.
+
+    The tracker counts members. A member can require template review and still
+    have a queued plan, so keep both cues even though the row has only one plan ID.
+    """
+    priority = {"active": 0, "queued": 1, "failed": 2}
+    plan = max(
+        plans,
+        key=lambda row: (priority[row["status"]], row["created_at"], row["id"]),
+        default=None,
+    )
     invite_status = invite["status"] if invite else "not_started"
     blocker_codes: list[str] = []
     available_actions: list[str] = []
@@ -155,8 +166,10 @@ def _tracker_item_from_rows(
 
     if relationship and relationship["status"] == "pending_provisioning":
         blocker_codes.append("account_not_accepted")
-    if plan and plan["status"] == "queued":
+    if any(row["status"] == "queued" for row in plans):
         blocker_codes.append("plan_waiting_for_acceptance")
+    if plan and plan["status"] == "failed":
+        available_actions.append("review_template")
 
     return HouseholdInviteTrackerItemResponse(
         member_draft_id=member["id"],
@@ -680,19 +693,16 @@ def get_household_invite_tracker(
         relationship["dependent_member_draft_id"]: relationship
         for relationship in db.list_relationship_drafts(draft_id)
     }
-    plans_by_member = {
-        plan["dependent_member_draft_id"]: plan
-        for plan in db.list_guardrail_plan_drafts(draft_id)
-    }
-    invites_by_member = {}
-    for invite in db.list_household_member_invites(draft_id):
-        invites_by_member.setdefault(invite["member_draft_id"], invite)
+    plans_by_member: dict[str, list[dict]] = {}
+    for plan in db.list_guardrail_plan_drafts(draft_id):
+        plans_by_member.setdefault(plan["dependent_member_draft_id"], []).append(plan)
+    invites_by_member = {invite["member_draft_id"]: invite for invite in db.list_household_tracker_invites(draft_id)}
 
     items = [
         _tracker_item_from_rows(
             member,
             relationships_by_member.get(member["id"]),
-            plans_by_member.get(member["id"]),
+            plans_by_member.get(member["id"], []),
             invites_by_member.get(member["id"]),
         )
         for member in dependent_members
@@ -863,6 +873,16 @@ def resend_pending_invites(
         if member["role"] == "dependent" and member.get("user_id")
     }
 
+    # User IDs take precedence in the response order. Remove their draft aliases
+    # before any mutation, even when the first attempt will be declined.
+    selected_by_user = {
+        member_by_dependent_user_id[user_id]["id"]
+        for user_id in requested_user_ids
+        if user_id in member_by_dependent_user_id
+    }
+    original_member_ids = requested_member_ids
+    requested_member_ids = [mid for mid in original_member_ids if mid not in selected_by_user]
+
     resent_user_ids: list[str] = []
     skipped_user_ids: list[str] = []
     resent_member_draft_ids: list[str] = []
@@ -938,6 +958,10 @@ def resend_pending_invites(
 
     resent_user_ids = list(dict.fromkeys(resent_user_ids))
     resent_member_draft_ids = list(dict.fromkeys(resent_member_draft_ids))
+    if len(original_member_ids) != len(requested_member_ids):
+        # Restore skipped aliases in the order supplied, without retrying them.
+        sent = set(resent_member_draft_ids)
+        skipped_member_draft_ids = [mid for mid in original_member_ids if mid not in sent]
     return ResendPendingInvitesResponse(
         household_draft_id=draft_id,
         resent_count=len(resent_member_draft_ids) or len(resent_user_ids),
