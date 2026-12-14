@@ -36,6 +36,14 @@ Notes
 - Use the Messages API to send/edit/delete/search messages in a session.
 - For LLM replies, call `POST /api/v1/chat/completions` with a `conversation_id` and optional `character_id`.
 
+## Counts and settings
+
+Session detail and metadata updates return the exact number of live messages, including histories longer than 1,000 messages. The list uses one grouped query and retries any missing counts individually without loading message bodies or attachments. Deleted sessions in the list report zero. Set `include_message_counts=false` to skip counting and receive `message_count: null` on each list item.
+
+If counting fails and an exact count is unavailable, the request returns HTTP 500. This also applies to metadata GET and PATCH under `/api/v1/chat/conversations/{conversation_id}` and `/api/v1/chats/conversations/{conversation_id}`. A metadata write may have committed before its response failed. Fetch the current version before retrying.
+
+Session detail and list responses omit `settings` by default. Set `include_settings=true` to receive public settings, or `{}` for a session without saved settings. List requests load settings only for the authorized page, with a default limit of 50 and a maximum of 200.
+
 ## Character Chat Settings Fields (Selected)
 
 `PUT /api/v1/chats/{chat_id}/settings` accepts a merged settings object. Selected keys:
@@ -81,17 +89,20 @@ curl -X GET "http://localhost:8000/api/v1/chats/{chat_id}/export?format=markdown
 
 List sessions (paginated)
 ```bash
-curl -X GET "http://localhost:8000/api/v1/chats/?page=1&per_page=20" \
+curl -X GET "http://localhost:8000/api/v1/chats/?limit=20&offset=0" \
   -H "X-API-KEY: $API_KEY"
 ```
 
-Example list response
+Example list response (selected fields)
 ```json
 {
-  "success": true,
-  "data": [
+  "chats": [
     {"id": "3f6c...", "character_id": 42, "title": "Mentor chat", "message_count": 5}
   ],
-  "metadata": {"page": 1, "per_page": 20, "total": 1, "total_pages": 1}
+  "total": 1,
+  "limit": 20,
+  "offset": 0,
+  "has_more": false,
+  "next_offset": null
 }
 ```

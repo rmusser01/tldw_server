@@ -3,16 +3,24 @@ Integration tests for role normalization and message search placeholder handling
 """
 
 import base64
-from datetime import datetime, timezone
 import io
 import shutil
 import tempfile
+from collections.abc import Iterator
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 
 
 @pytest.fixture(autouse=True)
@@ -349,6 +357,194 @@ async def test_chat_settings_roundtrip_persists_group_scope_fields(monkeypatch):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+@pytest.fixture(params=["sqlite", "postgres"])
+def session_api(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[TestClient, CharactersRAGDB]]:
+    """Mount both conversation routes and the session router against the same owned database."""
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions, chat
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "sessions.db"), client_id="1", owner_user_id="1", backend=backend)
+    app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
+    app.include_router(chat.router, prefix="/api/v1/chat")
+    app.include_router(chat.conversations_alias_router, prefix="/api/v1/chats")
+    app.include_router(character_chat_sessions.router, prefix="/api/v1/chats")
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+    app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    try:
+        with TestClient(app) as client:
+            yield client, db
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.integration
+def test_session_page_reads_only_authorized_settings(
+    session_api: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One settings SELECT per requested page, preserving visibility, order and absent rows."""
+    client, db = session_api
+    expected = {}
+    with db.transaction() as conn:
+        for n in range(201):
+            cid = db.add_conversation({"title": f"Session {n}"}, conn=conn)
+            expected[cid] = {}
+            if n % 2 == 0:
+                expected[cid] = {"authorNote": f"Note {n}"}
+                assert db.upsert_conversation_settings(
+                    cid, {**expected[cid], "roleplayPendingGreetingV1": {"private": True}}, conn=conn
+                )
+    other = CharactersRAGDB(db.db_path_str, client_id="2", backend=db.backend)
+    try:
+        other.add_conversation({"title": "Other owner"})
+    finally:
+        other.close_connection()
+    db.workspace_store.upsert_workspace("isolated", "Private workspace")
+    db.add_conversation({"title": "Workspace", "scope_type": "workspace", "workspace_id": "isolated"})
+    deleted = db.add_conversation({"title": "Deleted"})
+    assert db.upsert_conversation_settings(deleted, {"authorNote": "In trash"})
+    db.add_message({"conversation_id": deleted, "sender": "user", "content": "Hidden"})
+    db.soft_delete_conversation(deleted, db.get_conversation_by_id(deleted)["version"])
+
+    reads: list[list[str]] = []
+    execute = db.execute_query
+
+    def trace(query: str, params: Any = None, **kwargs: Any) -> Any:
+        if "from conversation_settings" in query.lower():
+            reads.append(list(params))
+        return execute(query, params, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", trace)
+    for limit in (1, 200):
+        page = {"limit": limit, "offset": 1}
+        reads.clear()
+        lean = client.get("/api/v1/chats/", params={**page, "include_settings": False})
+        assert lean.status_code == 200, lean.text
+        assert lean.json()["total"] == len(expected)
+        assert reads == []
+        assert all("settings" not in item for item in lean.json()["chats"])
+        ordered_ids = [item["id"] for item in lean.json()["chats"]]
+        assert len(ordered_ids) == limit
+        full = client.get("/api/v1/chats/", params={**page, "include_settings": True})
+        assert full.status_code == 200, full.text
+        assert reads == [ordered_ids]
+        assert [(item["id"], item["settings"]) for item in full.json()["chats"]] == [
+            (cid, expected[cid]) for cid in ordered_ids
+        ]
+
+    reads.clear()
+    trash = client.get("/api/v1/chats/", params={"deleted_only": True, "include_settings": True})
+    assert trash.status_code == 200, trash.text
+    assert reads == [[deleted]]
+    assert [(item["id"], item["message_count"], item["settings"]) for item in trash.json()["chats"]] == [
+        (deleted, 0, {"authorNote": "In trash"})
+    ]
+
+
+@pytest.mark.integration
+def test_metadata_update_uses_exact_live_count_without_loading_history(
+    session_api: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty, small or long session needs only its count and tail fence."""
+    client, db = session_api
+    cid = db.add_conversation({"title": "Original"})
+    url = f"/api/v1/chats/{cid}"
+    execute = db.execute_query
+    history_reads: list[str] = []
+
+    def trace(query: str, params: Any = None, **kwargs: Any) -> Any:
+        sql = " ".join(query.lower().split())
+        if "from message_images" in sql or ("from messages " in sql and "count(" not in sql):
+            history_reads.append(sql)
+        return execute(query, params, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", trace)
+    for count in (0, 1, 1001):
+        if count == 1:
+            removed = db.add_message({"conversation_id": cid, "sender": "user", "content": "Removed"})
+            db.soft_delete_message(removed, expected_version=1)
+            db.add_message({"conversation_id": cid, "sender": "user", "content": "First"})
+        elif count == 1001:
+            with db.transaction() as conn:
+                for n in range(1000):
+                    db.add_message({"conversation_id": cid, "sender": "user", "content": str(n)}, conn=conn)
+        history_reads.clear()
+        detail = client.get(url)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["message_count"] == count
+        updated = client.put(url, params={"expected_version": detail.json()["version"]}, json={"title": str(count)})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["title"] == str(count)
+        assert updated.json()["message_count"] == count
+        assert history_reads == []
+
+
+@pytest.mark.integration
+def test_session_count_outage_returns_errors_without_history_reads(
+    session_api: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unavailable resume read or unrecoverable grouped count cannot masquerade as an empty chat."""
+    client, db = session_api
+    cid = db.add_conversation({"title": "Original"})
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "Present"})
+    with db.transaction() as conn:
+        for n in range(199):
+            db.add_conversation({"title": f"Session {n}"}, conn=conn)
+    version = db.get_conversation_by_id(cid)["version"]
+    reads: list[str] = []
+    execute = db.execute_query
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise CharactersRAGDBError("resume read unavailable")
+
+    def trace(query: str, params: Any = None, **kwargs: Any) -> Any:
+        sql = " ".join(query.lower().split())
+        if "from messages " in sql or "from message_images" in sql:
+            reads.append(sql)
+            raise CharactersRAGDBError("message storage unavailable")
+        return execute(query, params, **kwargs)
+
+    monkeypatch.setattr(db.conversation_resume_store, "get_roleplay_resume_state", unavailable)
+    monkeypatch.setattr(db, "execute_query", trace)
+    url = f"/api/v1/chats/{cid}"
+    for response in [client.get(url), client.put(url, params={"expected_version": version}, json={"title": "Changed"})]:
+        assert response.status_code == 500, response.text
+        assert "message_count" not in response.json()
+    listing = client.get("/api/v1/chats/", params={"limit": 200})
+    assert listing.status_code == 500, listing.text
+    assert len(reads) == 2
+    assert all("count(" in sql for sql in reads)
+
+
+@pytest.mark.integration
+def test_conversation_count_failure_reaches_both_mounted_aliases(
+    session_api: tuple[TestClient, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both standard and compatibility GET/PATCH routes reject failed counts for a populated chat."""
+    client, db = session_api
+    cid = db.add_conversation({"title": "Original"})
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "Present"})
+
+    def unavailable(conversation_id: str) -> int:
+        raise CharactersRAGDBError("message count unavailable")
+
+    for prefix in ("chat", "chats"):
+        url = f"/api/v1/{prefix}/conversations/{cid}"
+        detail = client.get(url)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["message_count"] == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "count_messages_for_conversation", unavailable)
+            response = client.get(url)
+            assert response.status_code == 500, response.text
+            assert response.json()["detail"] == "Failed to load conversation"
+            response = client.patch(url, json={"version": detail.json()["version"], "source": "api"})
+            assert response.status_code == 500, response.text
+            assert response.json()["detail"] == "Failed to update conversation"
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_chat_session_include_settings_for_detail_and_list(monkeypatch):
@@ -391,6 +587,9 @@ async def test_chat_session_include_settings_for_detail_and_list(monkeypatch):
             )
             assert r.status_code == 200
             detail_payload = r.json()
+            lean = await client.get(f"/api/v1/chats/{chat_id}", headers=headers)
+            assert lean.status_code == 200, lean.text
+            assert "settings" not in lean.json()
             assert isinstance(detail_payload.get("settings"), dict)
             assert detail_payload["settings"].get("greetingEnabled") is True
             assert detail_payload["settings"].get("authorNote") == "include-settings-test"
