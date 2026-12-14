@@ -26,7 +26,7 @@ from ..tts_exceptions import (
 )
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import validate_tts_request
-from ..utils import parse_bool, run_tts_blocking_call
+from ..utils import hold_tts_engine, parse_bool, run_tts_blocking_call, tts_model_load_lock
 
 #
 # Local Imports
@@ -39,11 +39,10 @@ from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSR
 
 torch: Any | None = None
 _TORCH_IMPORT_ERROR: Exception | None = None
-_TORCH_IMPORT_ATTEMPTED: bool = False
 
 
 def _get_torch(*, allow_import: bool) -> Any | None:
-    global torch, _TORCH_IMPORT_ERROR, _TORCH_IMPORT_ATTEMPTED
+    global torch, _TORCH_IMPORT_ERROR
 
     if torch is not None:
         return torch
@@ -51,10 +50,7 @@ def _get_torch(*, allow_import: bool) -> Any | None:
         return None
     if not allow_import:
         return None
-    if _TORCH_IMPORT_ATTEMPTED:
-        return None
-
-    _TORCH_IMPORT_ATTEMPTED = True
+    # Let importlib coordinate concurrent first imports. In progress is not unavailable.
     try:
         torch = importlib.import_module("torch")
         _TORCH_IMPORT_ERROR = None
@@ -159,10 +155,11 @@ class HiggsAdapter(TTSAdapter):
         self.frame_rate = 25  # 25 frames per second tokenizer
 
         # Model instances
-        self.serve_engine = None
+        self._load_epoch = 0
         self.model = None
         self.tokenizer = None
         self.audio_tokenizer = None
+        self.serve_engine = None
 
         # Performance settings
         self.use_fp16 = self.config.get("higgs_use_fp16", True) and self.device == "cuda"
@@ -170,7 +167,11 @@ class HiggsAdapter(TTSAdapter):
 
     async def initialize(self) -> bool:
         """Initialize the Higgs Audio V2 model"""
-        if _get_torch(allow_import=True) is None:
+        epoch = self._load_epoch
+        torch_mod = await run_tts_blocking_call(_get_torch, allow_import=True)
+        if epoch != self._load_epoch:
+            return False
+        if torch_mod is None:
             logger.warning(
                 f"{self.provider_name}: torch unavailable; disabling provider. error={_TORCH_IMPORT_ERROR}"
             )
@@ -193,80 +194,30 @@ class HiggsAdapter(TTSAdapter):
                     details=resource_manager.memory_monitor.get_memory_usage()
                 )
 
-            # Check if boson_multimodal library is available
-            try:
-                from boson_multimodal.serve.serve_engine import HiggsAudioServeEngine
-            except ImportError:
-                logger.error(f"{self.provider_name}: boson_multimodal library not installed")
-                logger.info("Install Higgs Audio dependencies from: https://github.com/boson-ai/higgs-audio")
-                # Gracefully indicate not configured rather than raising for integration environments
-                self._status = ProviderStatus.NOT_CONFIGURED
-                return False
-
-            # Initialize HiggsAudioServeEngine
-            # If auto-download is disabled and a remote path is configured, abort with guidance
-            if not self.auto_download:
-                is_remote = (
-                    isinstance(self.model_path, str)
-                    and (self.model_path.startswith("http://") or self.model_path.startswith("https://")
-                         or ("/" in self.model_path and not os.path.exists(self.model_path)))
-                )
-                if is_remote:
-                    raise TTSModelLoadError(
-                        "Auto-download disabled and remote model path configured",
-                        provider=self.provider_name,
-                        details={
-                            "model_path": self.model_path,
-                            "suggestion": "Set higgs_auto_download=true or provide a local model path"
-                        }
-                    )
-            logger.info(f"{self.provider_name}: Initializing HiggsAudioServeEngine...")
-            # Note: HiggsAudioServeEngine expects (model_name_or_path, audio_tokenizer_name_or_path, tokenizer_name_or_path=None, device=...)
-            # Use explicit keyword names from the official API to avoid signature mismatch
-            engine = HiggsAudioServeEngine(
-                model_name_or_path=self.model_path,
-                audio_tokenizer_name_or_path=self.tokenizer_path,
-                device=self.device
-            )
-
-            # Nudge audio tokenizer to CPU on Apple Silicon (MPS) for stability
-            # Official engine binds tokenizer to the same device; embeddings/quant ops can struggle on MPS.
-            if self.device == "mps":
-                try:
-                    from boson_multimodal.audio_processing.higgs_audio_tokenizer import (
-                        load_higgs_audio_tokenizer as _load_higgs_tokenizer,
-                    )
-                    engine.audio_tokenizer = _load_higgs_tokenizer(
-                        self.tokenizer_path, device="cpu"
-                    )
-                    # Refresh dependent fields
-                    engine.audio_tokenizer_tps = engine.audio_tokenizer.tps
-                    engine.samples_per_token = int(
-                        engine.audio_tokenizer.sampling_rate // engine.audio_tokenizer_tps
-                    )
-                    engine.hamming_window_len = (
-                        2 * engine.audio_num_codebooks * engine.samples_per_token
-                    )
-                    logger.info(
-                        f"{self.provider_name}: Audio tokenizer moved to CPU for MPS stability"
-                    )
-                except Exception as _mps_e:
-                    logger.warning(
-                        f"{self.provider_name}: Failed to move tokenizer to CPU on MPS: {_mps_e}"
-                    )
-
-            # Register model with resource manager
-            self.serve_engine = engine
-            if engine:
-                await self._register_managed_model(
-                    resource_manager,
-                    provider=self.provider_name.lower(),
-                    model_instance=engine,
-                    cleanup_callback=self._model_slot_cleanup("serve_engine", self._release_evicted_model),
-                    model_key=str(self.model_path),
-                )
-                if self.serve_engine is not engine:
+            model_key = str(self.model_path)
+            async with hold_tts_engine(tts_model_load_lock(self.provider_key, model_key)) as run:
+                if epoch != self._load_epoch:
                     return False
+                engine = await run(
+                    self._build_engine, self.model_path, self.tokenizer_path, self.device,
+                    auto_download=self.auto_download,
+                )
+                if epoch != self._load_epoch:
+                    return False
+                if engine is None:
+                    self._status = ProviderStatus.NOT_CONFIGURED
+                    return False
+                self.serve_engine = engine
+
+            await self._register_managed_model(
+                resource_manager,
+                provider=self.provider_name.lower(),
+                model_instance=engine,
+                cleanup_callback=self._model_slot_cleanup("serve_engine", self._release_evicted_model),
+                model_key=model_key,
+            )
+            if self.serve_engine is not engine:
+                return False
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "
@@ -296,6 +247,46 @@ class HiggsAdapter(TTSAdapter):
                 provider=self.provider_name,
                 details={"error": str(e), "model_path": self.model_path}
             ) from e
+
+    @staticmethod
+    def _build_engine(model_path: str, tokenizer_path: str, device: str, *, auto_download: bool) -> Any:
+        """Keep the engine private until construction and optional MPS setup finish."""
+        try:
+            from boson_multimodal.serve.serve_engine import HiggsAudioServeEngine
+        except ImportError:
+            logger.error("Higgs: boson_multimodal library not installed")
+            return None
+
+        if not auto_download and isinstance(model_path, str) and (
+            model_path.startswith(("http://", "https://")) or ("/" in model_path and not os.path.exists(model_path))
+        ):
+            raise TTSModelLoadError(
+                "Auto-download disabled and remote model path configured",
+                provider="Higgs",
+                details={
+                    "model_path": model_path,
+                    "suggestion": "Set higgs_auto_download=true or provide a local model path",
+                },
+            )
+
+        engine = HiggsAudioServeEngine(
+            model_name_or_path=model_path, audio_tokenizer_name_or_path=tokenizer_path, device=device,
+        )
+        if device == "mps":
+            # Keep the original tokenizer intact if CPU setup or metadata validation fails.
+            try:
+                from boson_multimodal.audio_processing.higgs_audio_tokenizer import load_higgs_audio_tokenizer
+
+                tokenizer = load_higgs_audio_tokenizer(tokenizer_path, device="cpu")
+                samples_per_token = int(tokenizer.sampling_rate // tokenizer.tps)
+                window = 2 * engine.audio_num_codebooks * samples_per_token
+                engine.audio_tokenizer = tokenizer
+                engine.audio_tokenizer_tps = tokenizer.tps
+                engine.samples_per_token = samples_per_token
+                engine.hamming_window_len = window
+            except Exception as exc:
+                logger.warning("Higgs: MPS tokenizer CPU setup failed; error_type={}", _safe_log_error_type(exc))
+        return engine
 
     async def get_capabilities(self) -> TTSCapabilities:
         """Get Higgs Audio V2 capabilities"""
@@ -665,6 +656,7 @@ class HiggsAdapter(TTSAdapter):
 
     async def _cleanup_resources(self):
         """Clean up Higgs model resources"""
+        self._load_epoch += 1
         if hasattr(self, 'serve_engine') and self.serve_engine:
             del self.serve_engine
             self.serve_engine = None

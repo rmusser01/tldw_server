@@ -2,28 +2,21 @@
 # Description: Mock/Unit tests for Higgs TTS adapter
 #
 # Imports
-import pytest
-pytestmark = pytest.mark.unit
-import asyncio
 import sys
 import types
 from unittest.mock import AsyncMock, MagicMock, patch
-#
-# Local Imports
+
+import pytest
+
 from tldw_Server_API.app.core.TTS.adapters import higgs_adapter as higgs_mod
+from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.higgs_adapter import HiggsAdapter
-from tldw_Server_API.app.core.TTS.adapters.base import (
-    TTSRequest,
-    TTSResponse,
-    AudioFormat,
-    ProviderStatus
-)
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
-    TTSModelNotFoundError,
-    TTSModelLoadError,
     TTSInsufficientMemoryError,
     TTSProviderNotConfiguredError,
 )
+
+pytestmark = pytest.mark.unit
 #
 #######################################################################################################################
 #
@@ -199,7 +192,7 @@ class TestHiggsAdapterMock:
     @patch('tldw_Server_API.app.core.TTS.adapters.higgs_adapter.get_resource_manager')
     async def test_memory_check_before_loading(self, mock_get_manager):
         """Test memory checking before model loading"""
-        mock_manager = AsyncMock()
+        mock_manager = MagicMock()
         mock_manager.memory_monitor.is_memory_critical.return_value = True
         mock_manager.memory_monitor.get_memory_usage.return_value = {"available": "100MB"}
         mock_get_manager.return_value = mock_manager
@@ -210,13 +203,12 @@ class TestHiggsAdapterMock:
             'tldw_Server_API.app.core.TTS.adapters.higgs_adapter._get_torch',
             return_value=MagicMock(),
         ):
-            with pytest.raises(TTSInsufficientMemoryError):
+            with pytest.raises(TTSInsufficientMemoryError) as error:
                 await adapter.initialize()
+        assert error.value.details == {"available": "100MB"}
 
     async def test_voice_reference_validation(self):
         """Test voice reference validation"""
-        adapter = HiggsAdapter({})
-
         # Test with valid voice reference
         valid_reference = b"RIFF" + b"\x00" * 100  # Minimal WAV header
 
