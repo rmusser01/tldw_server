@@ -281,14 +281,16 @@ class EmbeddingsJobsAdapter:
         if limit <= 0 or desired not in {None, "completed", "cancelled", "queued", "processing", "failed"}:
             return []
 
-        scope = {
-            "domain": _EMBEDDINGS_DOMAIN,
-            "owner_user_id": str(user_id),
-            "job_type": _EMBEDDINGS_ROOT_JOB_TYPE,
-        }
         # These filters are exact in storage. Skip older pages before decoding payloads.
         if desired in {None, "completed", "cancelled"}:
-            jobs = self._jm.list_jobs(**scope, status=desired, limit=limit, offset=offset)
+            jobs = self._jm.list_jobs(
+                domain=_EMBEDDINGS_DOMAIN,
+                owner_user_id=str(user_id),
+                job_type=_EMBEDDINGS_ROOT_JOB_TYPE,
+                status=desired,
+                limit=limit,
+                offset=offset,
+            )
             return [self._format_job(job, status_override=_derive_root_status(job)) for job in jobs]
 
         # Progress can promote queued roots to processing. Failed also includes
@@ -298,7 +300,9 @@ class EmbeddingsJobsAdapter:
         before_id = None
         while True:
             jobs = self._jm.list_jobs(
-                **scope,
+                domain=_EMBEDDINGS_DOMAIN,
+                owner_user_id=str(user_id),
+                job_type=_EMBEDDINGS_ROOT_JOB_TYPE,
                 status="queued" if desired == "queued" else None,
                 created_before=created_before,
                 before_id=before_id,
