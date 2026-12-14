@@ -65,6 +65,19 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
 - Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
 
+### Closing a session
+
+Owner close, teardown, reconcile and admin close share a single path. A runner
+failure returns 502 and a timeout returns 504. Neither closes the stored session.
+The audit identifies the caller separately from the owner.
+
+After the runner acknowledges the close, ACP records the operation, actor and
+session owner in the session database. If updating the final status fails (503),
+retry the close or call `POST /api/v1/acp/sessions/{session_id}/reconcile`.
+A stored acknowledgement lets the retry finish without a running session, even
+after a server restart. Only the request that commits the transition to closed
+publishes `acp_session_closed`. Later requests are audited as no-ops.
+
 ### Python transport lifetimes
 
 `ACP_RPC_TIMEOUT_SECONDS` bounds an ordinary RPC from write through reply. A
