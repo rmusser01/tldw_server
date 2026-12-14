@@ -33,7 +33,7 @@ class _FakePostgresConnection:
         return "OK"
 
     async def executemany(self, query: str, rows: list[tuple[Any, ...]]) -> None:
-        assert "VALUES ($1, $2, $3, $4)" in query
+        assert "VALUES ($1, $2, $3, $4)" in query  # nosec B101
         self.executed.extend((query, row) for row in rows)
 
 
@@ -146,9 +146,9 @@ async def snapshot_pool(request: pytest.FixtureRequest, tmp_path: Path) -> Async
     pool = DatabasePool(settings)
     await pool.initialize()
     try:
-        assert (pool.pool is not None) == (request.param != "sqlite")
+        assert (pool.pool is not None) == (request.param != "sqlite")  # nosec B101
         if request.param == "postgres-startup":
-            assert await ensure_privilege_snapshots_table_pg(pool)
+            assert await ensure_privilege_snapshots_table_pg(pool)  # nosec B101
         yield pool
     finally:
         await pool.close()
@@ -175,21 +175,21 @@ async def test_snapshot_detail_batches_and_order(snapshot_pool: DatabasePool, mo
         await store.add_snapshot(_SNAPSHOT, details)
         expected = details[:MAX_SNAPSHOT_DETAIL_ROWS]
         full, remainder = divmod(len(expected), size)
-        assert batches == [size] * full + ([remainder] if remainder else [])
+        assert batches == [size] * full + ([remainder] if remainder else [])  # nosec B101
         exported = await store.export_snapshot(snapshot_id="batch")
-        assert exported["generated_at"] == _SNAPSHOT["generated_at"]
-        assert exported["detail_items"] == expected
-        assert exported["total_items"] == len(expected)
+        assert exported["generated_at"] == _SNAPSHOT["generated_at"]  # nosec B101
+        assert exported["detail_items"] == expected  # nosec B101
+        assert exported["total_items"] == len(expected)  # nosec B101
         if expected:
             bounds = await snapshot_pool.fetchone(
                 "SELECT MIN(row_index) AS first_idx, MAX(row_index) AS last_idx "
                 "FROM privilege_snapshot_details WHERE snapshot_id = ?",
                 ("batch",),
             )
-            assert (bounds["first_idx"], bounds["last_idx"]) == (0, len(expected) - 1)
-        assert exported["etag"] == f'W/"batch-v{len(expected)}"'
+            assert (bounds["first_idx"], bounds["last_idx"]) == (0, len(expected) - 1)  # nosec B101
+        assert exported["etag"] == f'W/"batch-v{len(expected)}"'  # nosec B101
         page = await store.get_snapshot(snapshot_id="batch", page=2, page_size=size)
-        assert page["detail"]["items"] == expected[size : 2 * size]
+        assert page["detail"]["items"] == expected[size : 2 * size]  # nosec B101
 
 
 @pytest.mark.integration
@@ -205,5 +205,5 @@ async def test_late_batch_failure_preserves_snapshot(
     replacement = [{"id": i} for i in range(DETAIL_INSERT_BATCH_SIZE + 1)]
     with pytest.raises(TransactionError):
         await store.add_snapshot({**_SNAPSHOT, "generated_by": "new"}, replacement)
-    assert batches == [DETAIL_INSERT_BATCH_SIZE, 1]
-    assert await store.export_snapshot(snapshot_id="batch") == before
+    assert batches == [DETAIL_INSERT_BATCH_SIZE, 1]  # nosec B101
+    assert await store.export_snapshot(snapshot_id="batch") == before  # nosec B101
