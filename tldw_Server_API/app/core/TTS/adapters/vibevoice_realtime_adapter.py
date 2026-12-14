@@ -324,6 +324,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
         self._room.set()
         self._finishing = False
         self._closed = False
+        self._aborted = False
         self._error: Optional[Exception] = None
 
     @property
@@ -403,6 +404,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
 
     async def close(self) -> None:
         """Abort without sending final or waiting for downstream capacity."""
+        self._aborted = True
         task = self._recv_task
         if task is not None and not task.done():
             task.cancel()
@@ -415,7 +417,7 @@ class _VibeVoiceRealtimeWebSocketSession(RealtimeTTSSession):
         try:
             while True:
                 chunk = await self._queue.get()
-                if chunk is None:
+                if chunk is None or self._aborted:
                     return
                 self._room.set()
                 yield chunk
