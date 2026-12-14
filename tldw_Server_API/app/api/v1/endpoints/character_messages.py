@@ -284,7 +284,7 @@ def _publish_history_messages(
 def _verify_conversation_access(
     db: CharactersRAGDB,
     conversation_id: str,
-    user_id: int,
+    user_id: int | str,
     scope: ConversationScopeParams | None = None,
 ) -> dict[str, Any]:
     """
@@ -567,13 +567,14 @@ async def save_character_alternative(
     if chat_request.document or _active_message_sync_service(user, scope) is not None:
         raise HTTPException(409, detail="Alternatives require a personal character chat without Sync v2.")
     try:
-        return await run_in_threadpool(
+        receipt: dict[str, Any] = await run_in_threadpool(
             db.message_store.add_character_alternative,
             chat_id, message_id, body.selection.model_dump(mode="json"),
             owner_client_id=str(user.id), owner_key=native_history_owner_key(request, user.id),
             message_id=str(body.id), content=body.content,
             validate_limit=lambda count: limiter.validate_message_limit(chat_id, count),
         )
+        return receipt
     except HistorySelectionError as exc:
         raise HTTPException(409, detail={"code": exc.code}) from exc
     except (NotFoundError, InputError, ConflictError, CharactersRAGDBError) as exc:
