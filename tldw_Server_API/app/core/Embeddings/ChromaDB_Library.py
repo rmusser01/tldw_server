@@ -2223,15 +2223,6 @@ _PERSISTENT_CLIENTS: dict[str, _PersistentClientState] = {}
 _STORAGE_SESSIONS: WeakValueDictionary[str, StorageSession] = WeakValueDictionary()
 
 
-def _use_in_memory(config: dict[str, Any]) -> bool:
-    """Use the same explicit in-memory settings for existing reads and new writes."""
-    return (
-        is_truthy(str(config.get("use_in_memory_stub", "")).strip())
-        or str(config.get("backend", "persistent")).lower() == "stub"
-        or env_flag_enabled("CHROMADB_FORCE_STUB")
-    )
-
-
 @contextlib.contextmanager
 def open_media_store(user_id: str, config: dict[str, Any]) -> Iterator[ChromaDBManager | None]:
     """Use the normal recovering SDK only for a present store, with no fallback or provisioning."""
