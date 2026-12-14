@@ -719,7 +719,7 @@ def get_paginated_files(
 
 
 def list_media_vector_tombstones(
-    db: MediaDbLike, *, owner_id: int, after_id: int, limit: int
+    db: "MediaDatabase", *, owner_id: int, after_id: int, limit: int
 ) -> list[int]:
     """Page ordinary tombstones for the owner-specific vector maintenance job."""
     if owner_id <= 0 or limit <= 0:
