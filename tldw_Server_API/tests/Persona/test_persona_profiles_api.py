@@ -172,87 +172,156 @@ def test_persona_profile_projection_fails_open_when_buddy_lookup_breaks(
     fastapi_app.dependency_overrides.clear()
 
 
-def test_create_persona_profile_sanitizes_buddy_rollback_failure(
-    persona_db: CharactersRAGDB,
-    monkeypatch,
-):
-    def _raise_buddy_failure(*args, **kwargs):
-        _ = (args, kwargs)
-        raise ValueError("buddy validation exploded")
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def profile_store(request, tmp_path):
+    """Exercise the HTTP handlers with a separate ChaCha operation per request."""
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 
-    def _raise_rollback_failure(*args, **kwargs):
-        _ = (args, kwargs)
-        raise persona_ep.PersonaBuddyRollbackError("rollback create exploded")
-
-    monkeypatch.setattr(
-        persona_ep,
-        "_ensure_persona_buddy_after_profile_mutation",
-        _raise_buddy_failure,
-    )
-    monkeypatch.setattr(
-        persona_ep,
-        "_rollback_created_persona_profile_after_buddy_failure",
-        _raise_rollback_failure,
-    )
-
-    with _client_for_user(1, persona_db) as client:
-        created = client.post(
-            "/api/v1/persona/profiles",
-            json={
-                "name": "Rollback Create Persona",
-                "mode": "persistent_scoped",
-                "system_prompt": "Trigger rollback failure.",
-            },
-        )
-
-    assert created.status_code == 500, created.text
-    assert created.json()["detail"] == "Failed to roll back persona profile creation"
-    fastapi_app.dependency_overrides.clear()
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    db = CharactersRAGDB(str(tmp_path / "publish.db"), client_id="1", backend=backend)
+    request.addfinalizer(db.close_all_connections)
+    app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
+    app.include_router(persona_ep.router, prefix="/api/v1/persona")
+    app.dependency_overrides[get_request_user] = lambda: User(id=1, username="profile-owner", is_active=True)
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+    with TestClient(app) as client:
+        yield client, db
 
 
-def test_update_persona_profile_sanitizes_buddy_rollback_failure(
-    persona_db: CharactersRAGDB,
-    monkeypatch,
-):
-    with _client_for_user(1, persona_db) as client:
-        created = client.post(
-            "/api/v1/persona/profiles",
-            json={
-                "name": "Rollback Update Persona",
-                "mode": "persistent_scoped",
-                "system_prompt": "Create before update rollback failure.",
-            },
-        )
-        assert created.status_code == 201, created.text
-        persona_id = created.json()["id"]
+def test_profile_page_ends_without_creating_a_default(profile_store, monkeypatch):
+    from unittest.mock import Mock
 
-        def _raise_buddy_failure(*args, **kwargs):
-            _ = (args, kwargs)
-            raise ValueError("buddy validation exploded")
+    client, db = profile_store
+    for name in ("First", "Second"):
+        db.create_persona_profile({"user_id": "1", "name": name})
 
-        def _raise_rollback_failure(*args, **kwargs):
-            _ = (args, kwargs)
-            raise persona_ep.PersonaBuddyRollbackError("rollback update exploded")
+    create = Mock(wraps=db.create_persona_profile)
+    replace = Mock(wraps=db.replace_persona_policy_rules)
+    monkeypatch.setattr(db, "create_persona_profile", create)
+    monkeypatch.setattr(db, "replace_persona_policy_rules", replace)
+    page = client.get("/api/v1/persona/profiles?limit=1&offset=2")
+    assert (page.status_code, page.json()) == (200, [])
+    create.assert_not_called()
+    replace.assert_not_called()
 
-        monkeypatch.setattr(
-            persona_ep,
-            "_ensure_persona_buddy_after_profile_mutation",
-            _raise_buddy_failure,
-        )
-        monkeypatch.setattr(
-            persona_ep,
-            "_rollback_updated_persona_profile_after_buddy_failure",
-            _raise_rollback_failure,
-        )
 
-        updated = client.patch(
-            f"/api/v1/persona/profiles/{persona_id}",
-            json={"mode": "session_scoped"},
-        )
+def test_profile_page_bootstraps_only_a_fresh_catalog(profile_store):
+    client, db = profile_store
+    path = "/api/v1/persona/profiles"
+    assert client.get(path, params={"include_deleted": True}).json() == []
+    assert client.get(path, params={"offset": 1}).json() == []
+    assert db.list_persona_profiles(user_id="1", include_deleted=True) == []
 
-    assert updated.status_code == 500, updated.text
-    assert updated.json()["detail"] == "Failed to roll back persona profile update"
-    fastapi_app.dependency_overrides.clear()
+    first = client.get(path, params={"active_only": True, "limit": 1})
+    assert first.status_code == 200, first.text
+    (default,) = first.json()
+    assert default["name"] == "Research Assistant"
+    assert default["is_active"]
+    owner = {"user_id": "1", "persona_id": default["id"]}
+    assert db.update_persona_profile(**owner, update_data={"is_active": False})
+    assert client.get(path, params={"active_only": True}).json() == []
+    assert [item["id"] for item in client.get(path).json()] == [default["id"]]
+    assert db.soft_delete_persona_profile(**owner)
+    assert client.get(path).json() == []
+    assert client.get(path, params={"active_only": True, "include_deleted": True}).json() == []
+    assert [item["id"] for item in client.get(path, params={"include_deleted": True}).json()] == [default["id"]]
+
+
+@pytest.mark.parametrize(
+    "stage", ["create_persona_profile", "replace_persona_policy_rules", "get_persona_profile", "upsert_persona_buddy"]
+)
+def test_create_persona_profile_rolls_back_and_can_retry(profile_store, monkeypatch, stage):
+    client, db = profile_store
+    path = "/api/v1/persona/profiles"
+    data = {"id": "retry-profile", "name": "Retry"}
+    owner = {"user_id": "1", "persona_id": data["id"]}
+    original = getattr(db, stage)
+
+    def fail_after_write(*args, **kwargs):
+        original(*args, **kwargs)
+        raise CharactersRAGDBError("internal test failure")
+
+    with monkeypatch.context() as overrides:
+        overrides.setattr(db, stage, fail_after_write)
+        response = client.post(path, json=data)
+    assert response.status_code == (400 if stage == "upsert_persona_buddy" else 500), response.text
+    assert "internal test failure" not in response.text
+    with db.transaction():
+        assert db.list_persona_profiles(user_id="1", include_deleted=True) == []
+        assert db.list_persona_policy_rules(**owner, include_deleted=True) == []
+        assert db.get_persona_buddy(**owner, include_deleted_personas=True) is None
+
+    created = client.post(path, json=data)
+    assert created.status_code == 201, created.text
+    assert created.json()["id"] == data["id"]
+    with db.transaction():
+        assert len(db.list_persona_profiles(user_id="1", include_deleted=True)) == 1
+        assert len(db.list_persona_policy_rules(**owner)) == len(persona_ep._DEFAULT_PERSONA_POLICY_RULES)
+        assert db.get_persona_buddy(**owner)["version"] == 1
+
+
+def test_generated_profile_id_is_not_stranded_by_short_policy_write(profile_store, monkeypatch):
+    client, db = profile_store
+    replace = db.replace_persona_policy_rules
+
+    def write_partial_policy(*, rules, **owner):
+        return replace(rules=rules[:-1], **owner)
+
+    monkeypatch.setattr(db, "replace_persona_policy_rules", write_partial_policy)
+    failed = client.post("/api/v1/persona/profiles", json={"name": "Generated ID"})
+    assert (failed.status_code, failed.json()["detail"]) == (500, "Failed to create persona profile")
+    assert db.list_persona_profiles(user_id="1", include_deleted=True) == []
+
+
+def test_profile_failure_preserves_a_racing_versioned_edit(profile_store, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    client, db = profile_store
+    path = "/api/v1/persona/profiles"
+    created = client.post(path, json={"id": "overlap", "name": "Before"})
+    assert created.status_code == 201, created.text
+    revision = created.json()["version"]
+    target = f"{path}/overlap?expected_version={revision}"
+    started, release, second_request = Event(), Event(), Event()
+    user = client.app.dependency_overrides[get_request_user]
+
+    def signal_request():
+        if started.is_set():
+            second_request.set()
+        return user()
+
+    client.app.dependency_overrides[get_request_user] = signal_request
+    upsert = db.upsert_persona_buddy
+
+    def fail_first(**kwargs):
+        row = upsert(**kwargs)
+        if not started.is_set():
+            started.set()
+            assert release.wait(10)
+            raise ValueError("buddy validation failed")
+        return row
+
+    monkeypatch.setattr(db, "upsert_persona_buddy", fail_first)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending = executor.submit(client.patch, target, json={"name": "Rejected"})
+        try:
+            assert started.wait(10)
+            visible = db.get_persona_profile("overlap", user_id="1")
+            later = executor.submit(client.patch, target, json={"name": "Winner"})
+            assert second_request.wait(10)
+        finally:
+            release.set()
+        failed = pending.result(timeout=15)
+        success = later.result(timeout=15)
+
+    assert visible["name"] == "Before"
+    assert (failed.status_code, failed.json()["detail"]) == (400, "Persona buddy validation failed")
+    assert success.status_code == 200, success.text
+    persisted = client.get(f"{path}/overlap").json()
+    assert (persisted["name"], persisted["version"]) == ("Winner", revision + 1)
+    assert persisted["buddy_summary"]["persona_name"] == "Winner"
 
 
 def test_list_persona_profiles_uses_bulk_buddy_lookup_for_profile_collections(
