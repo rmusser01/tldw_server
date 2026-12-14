@@ -17,7 +17,7 @@ from typing import Any, Optional, Union, cast
 
 #
 # 3rd-party imports
-from cachetools import LRUCache
+from cachetools import LRUCache  # type: ignore[import-untyped]  # Static CI lacks the cachetools stubs.
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -1355,7 +1355,7 @@ def _import_prompts(payload: schemas.PromptImportRequest, db: PromptsDatabase) -
 
     # Only keep recent suffix hints. The database remains authoritative for
     # every candidate, including names added by earlier rows and concurrent imports.
-    suffixes = LRUCache(maxsize=_PROMPT_BATCH_PAGE_SIZE)
+    suffixes: typing.MutableMapping[str, int] = LRUCache(maxsize=_PROMPT_BATCH_PAGE_SIZE)
     failed = skipped = 0
     prompt_ids: list[int] = []
     for prompt in payload.prompts:
