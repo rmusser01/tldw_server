@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import sys
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -76,11 +77,23 @@ def _sliding_spans(text: str, span_chars: int, stride: int, max_spans: int) -> l
     return spans
 
 
+def _vector_with_norm(values: list[float]) -> tuple[list[float], float]:
+    """Preserve direction when the true length overflows or rounds to a subnormal."""
+    norm = math.hypot(*values)
+    if math.isinf(norm) or 0 < norm < sys.float_info.min:
+        scale = max(map(abs, values))
+        if math.isfinite(scale):
+            values = [x / scale for x in values]
+            norm = math.hypot(*values)
+    return values, norm
+
+
 def _cosine(a: list[float], b: list[float]) -> float:
     """Score matching coordinates, using zero for empty, mismatched or degenerate vectors."""
     if len(a) != len(b) or not len(a):
         return 0.0
-    norm_a, norm_b = math.hypot(*a), math.hypot(*b)
+    a, norm_a = _vector_with_norm(a)
+    b, norm_b = _vector_with_norm(b)
     if not norm_a or not norm_b or not math.isfinite(norm_a) or not math.isfinite(norm_b):
         return 0.0
     # Normalize before multiplying to avoid overflowing or underflowing the raw dot product.
