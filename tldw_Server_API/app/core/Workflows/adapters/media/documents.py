@@ -17,7 +17,7 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from loguru import logger
@@ -37,6 +37,9 @@ from tldw_Server_API.app.core.Workflows.adapters.media._config import (
     OCRConfig,
     PDFExtractConfig,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
 
 _DOCUMENT_PATH_RESOLUTION_EXCEPTIONS = (
     OSError,
@@ -484,7 +487,7 @@ def _process_image(
 
 
 def _recognize(
-    backend: Any,
+    backend: OCRBackend,
     image_bytes: bytes,
     language: str,
     output_format: str,
