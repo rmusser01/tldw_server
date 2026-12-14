@@ -244,6 +244,12 @@ signature = {
 }
 ```
 
+### Python prompt generation
+
+`PromptGenerator(db).generate_prompt(..., template_name="json")` includes the selected system and user templates in one generation request. The default request stays unchanged. Unknown templates raise `ValueError` before a provider call or database write. Use `generate_react_prompt(..., tools=["lookup", "read"])` to include available tool names in that request.
+
+`PromptGenerator().generate(..., max_length=500)` limits the combined character count of the returned `system` and `user` strings, including any JSON schema. Omit the limit for unrestricted length. A positive integer limit can shorten a plain task. A limit that would remove required text or cut a composed prompt raises `ValueError`.
+
 ### Test Case Management
 
 ```python
