@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any
 
 
 class ScoreSeverity(str, Enum):
@@ -24,7 +25,7 @@ class ScoreResult:
     details: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def skipped_result(cls, *, scorer: str, reason: str) -> "ScoreResult":
+    def skipped_result(cls, *, scorer: str, reason: str) -> ScoreResult:
         return cls(
             scorer=scorer,
             score=None,
@@ -41,6 +42,11 @@ class AggregateScoreResult:
     skipped_results: list[ScoreResult]
     failed_results: list[ScoreResult]
     contributing_count: int
+
+    @property
+    def eligible_for_selection(self) -> bool:
+        """A failed scorer excludes a candidate regardless of its numeric average."""
+        return not self.failed_results
 
 
 def policy_score(candidate: Mapping[str, Any]) -> ScoreResult:
