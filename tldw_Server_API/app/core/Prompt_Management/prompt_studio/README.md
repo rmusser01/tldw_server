@@ -244,6 +244,14 @@ signature = {
 }
 ```
 
+### Local prompt improvement
+
+The clarity, specificity, simplification and formalization heuristics replace complete lowercase phrases. They preserve case elsewhere and skip placeholders, code spans, quoted examples and labeled example blocks. Use these heuristics on prose.
+
+`PromptImprover(db, enable_cache=True)` reuses the 128 most recently used successful results per instance. Inputs include the requested strategy, context, examples, constraints, fallback flag and current policy. Callers receive independent results. Custom options that cannot be serialized as JSON bypass caching. Use `clear_cache()` to release entries.
+
+`fuzzy_compare_outputs` measures sequence similarity after trimming and case folding. The threshold is inclusive and must be between 0 and 1. Missing, blank and non-string text never matches.
+
 ### Test Case Management
 
 ```python
