@@ -131,8 +131,8 @@ def _build_conflict(
     reason: str,
 ) -> dict[str, Any]:
     return {
-        "entry_id_a": int(entry_a.get("id")),
-        "entry_id_b": int(entry_b.get("id")),
+        "entry_id_a": int(entry_a["id"]),
+        "entry_id_b": int(entry_b["id"]),
         "pattern_a": _entry_pattern(entry_a),
         "pattern_b": _entry_pattern(entry_b),
         "type_a": _entry_type(entry_a),
