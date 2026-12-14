@@ -611,7 +611,17 @@ Example response for the curl request with scikit-learn available
 ### OCR Evaluation
 `POST /api/v1/evaluations/ocr` - Evaluate OCR text quality on provided content
 
-`POST /api/v1/evaluations/ocr-pdf` - Evaluate OCR text quality on uploaded PDF
+`POST /api/v1/evaluations/ocr-pdf` - Evaluate OCR text quality on uploaded PDFs
+
+The multipart route accepts up to 16 PDFs by default, with a 64 MiB limit per file and a 256 MiB limit across all files. Set positive integer values in the server environment to change these limits.
+
+| Setting | Default |
+| --- | ---: |
+| `EVALS_OCR_PDF_MAX_FILES` | 16 |
+| `EVALS_OCR_PDF_MAX_FILE_BYTES` | 67108864 |
+| `EVALS_OCR_PDF_MAX_TOTAL_BYTES` | 268435456 |
+
+The route counts actual PDF bytes after multipart parsing. Exact limits are accepted. Exceeding any limit returns HTTP 413 before OCR or token reservation. Invalid settings use the defaults. The server copies one upload at a time in chunks up to 64 KiB and uses temporary disk space up to the batch limit in addition to multipart storage. Results and ground truths follow upload order, even when filenames repeat.
 
 Both routes accept `max_cer`, `max_wer`, `min_coverage`, and `min_page_coverage` as inclusive thresholds. Each threshold requires its metric to be selected. An unknown threshold, an incompatible metric selection, or a limit outside its valid range returns HTTP 422.
 
