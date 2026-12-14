@@ -600,6 +600,144 @@ def _add_legacy_prompt(db_path: str, *, name: str, deleted: bool = False) -> dic
         db.close_connection()
 
 
+@pytest.fixture
+def search_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[int]]:
+    """Return matching IDs in the library's newest-first order."""
+    path = str(tmp_path / "prompts.db")
+    db = PromptsDatabase(db_path=path, client_id="catalog_search")
+    monkeypatch.setattr(db, "_get_current_utc_timestamp_str", lambda: "2026-01-01T00:00:00.000Z")
+    try:
+        ids = []
+        for index in range(12):
+            prompt_id, _, _ = db.add_prompt(
+                name=f"Example {index}", author="tester", details="body", keywords=["shared"]
+            )
+            ids.append(prompt_id)
+        deleted_id, _, _ = db.add_prompt(name="Example deleted", author="tester", details="body", keywords=["shared"])
+        db.soft_delete_prompt(deleted_id)
+        return path, ids[::-1]
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("offset", [2, 3, 12, 14])
+def test_search_returns_the_full_final_slice(search_library: tuple[str, list[int]], offset: int) -> None:
+    path, ids = search_library
+    module = PromptsModule(ModuleConfig(name="prompts"))
+    result = module._search_sync(_context_for_prompts_db(path), "Example", ["name"], 10, offset, 300)
+
+    assert [row["id"] for row in result["results"]] == ids[offset:]
+    assert result["total_estimated"] == len(ids)
+    assert result["has_more"] is False
+    assert result["next_offset"] is None
+
+
+@pytest.mark.parametrize(
+    ("query", "fields"),
+    [("Example", ["name"]), ("body", []), ("author:tester", []), ("keyword:shared", []), ("shared", ["keywords"])],
+)
+def test_search_paginates_only_visible_matches(
+    search_library: tuple[str, list[int]], query: str, fields: list[str]
+) -> None:
+    path, ids = search_library
+    visible = ids[3:5] + ids[-1:]
+    context = _context_for_prompts_db(path, scoped_ids=[str(value) for value in visible])
+    module = PromptsModule(ModuleConfig(name="prompts"))
+    first = module._search_sync(context, query, fields, 2, 0, 300)
+    assert [row["id"] for row in first["results"]] == visible[:2]
+    assert first["has_more"] is True
+    assert first["next_offset"] == 2
+    assert first["total_estimated"] == 3
+
+    last = module._search_sync(context, query, fields, 2, first["next_offset"], 300)
+    assert [row["id"] for row in last["results"]] == visible[2:]
+    assert last["total_estimated"] == 3
+    assert last["has_more"] is False
+    assert last["next_offset"] is None
+
+
+def test_search_counts_visible_matches_even_when_first_page_is_allowed(search_library: tuple[str, list[int]]) -> None:
+    path, ids = search_library
+    module = PromptsModule(ModuleConfig(name="prompts"))
+    context = _context_for_prompts_db(path, scoped_ids=[str(value) for value in ids[:2]])
+    result = module._search_sync(context, "Example", ["name"], 2, 0, 300)
+    assert result["total_estimated"] == 2
+    assert result["next_offset"] is None
+
+
+@pytest.mark.parametrize("scope", [[], ["01", "1.0", "١", "9223372036854775808"]])
+def test_empty_or_noncanonical_scope_has_no_visible_matches(
+    search_library: tuple[str, list[int]], scope: list[str]
+) -> None:
+    path, _ = search_library
+    context = _context_for_prompts_db(path, scoped_ids=scope)
+    module = PromptsModule(ModuleConfig(name="prompts"))
+    assert module._search_sync(context, "Example", ["name"], 10, 0, 300) == {
+        "results": [],
+        "has_more": False,
+        "next_offset": None,
+        "total_estimated": 0,
+    }
+    source = UserPromptCatalogSource(MCPPromptFormatter(max_rendered_chars=10_000))
+    result = source.list_prompts(context, PromptCatalogCursor(), 50)
+    assert result.prompts == []
+    assert result.warnings == []
+
+
+def test_catalog_list_and_get_use_stored_library_keywords(tmp_path: Path) -> None:
+    path = str(tmp_path / "prompts.db")
+    db = PromptsDatabase(db_path=path, client_id="catalog_keywords")
+    expected = {}
+    try:
+        for name, keywords in [("First", ["zulu", "apple"]), ("Second", ["zulu", "beta"]), ("Third", [])]:
+            prompt_id, prompt_uuid, _ = db.add_prompt(
+                name=name, author="tester", details="body", user_prompt="hello", keywords=keywords
+            )
+            expected[f"{LIBRARY_PROMPT_PREFIX}{prompt_uuid}"] = db.fetch_keywords_for_prompt(prompt_id)
+    finally:
+        db.close_connection()
+
+    source = UserPromptCatalogSource(MCPPromptFormatter(max_rendered_chars=10_000))
+    context = _context_for_prompts_db(path)
+    listing = source.list_prompts(context, PromptCatalogCursor(), 50)
+    assert {item["name"]: item["_meta"]["tldw"]["tags"] for item in listing.prompts} == expected
+    for name, keywords in expected.items():
+        assert source.get_prompt(context, name, {})["_meta"]["tldw"]["tags"] == keywords
+
+
+def test_catalog_fetches_only_returned_keyword_rows_in_one_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = str(tmp_path / "prompts.db")
+    db = PromptsDatabase(db_path=path, client_id="catalog_batch")
+    try:
+        denied_id, denied_uuid, _ = db.add_prompt("Denied", "tester", "body", user_prompt="hello", keywords=["hidden"])
+        ids = [
+            db.add_prompt(f"Prompt {i:02d}", "tester", "body", user_prompt="hello", keywords=["shared"])[0]
+            for i in range(51)
+        ]
+    finally:
+        db.close_connection()
+
+    queries = []
+    execute = PromptsDatabase.execute_query
+
+    def record_query(self: PromptsDatabase, query: str, params: tuple | None = None, *, commit: bool = False) -> Any:
+        if "PromptKeywordLinks" in query and query.lstrip().startswith("SELECT"):
+            queries.append(tuple(params))
+        return execute(self, query, params, commit=commit)
+
+    monkeypatch.setattr(PromptsDatabase, "execute_query", record_query)
+    source = UserPromptCatalogSource(MCPPromptFormatter(max_rendered_chars=10_000))
+    context = _context_for_prompts_db(path, scoped_ids=[str(value) for value in ids] + [f"0{denied_id}"])
+    listing = source.list_prompts(context, PromptCatalogCursor(), 50)
+    assert listing.next_cursor is not None
+    assert [item["_meta"]["tldw"]["tags"] for item in listing.prompts] == [["shared"]] * 50
+    with pytest.raises(PromptCatalogError, match="access denied"):
+        source.get_prompt(context, f"{LIBRARY_PROMPT_PREFIX}{denied_uuid}", {})
+    assert queries == [tuple(ids[:50])]
+
+
 def test_user_source_lists_non_deleted_library_prompts_with_uuid_names(tmp_path: Path) -> None:
     db_path = str(tmp_path / "prompts.db")
     alpha = _add_legacy_prompt(db_path, name="Alpha")
