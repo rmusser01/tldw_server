@@ -731,7 +731,7 @@ def process_pdf(
     vlm_detect_tables_only: bool = True,
     vlm_max_pages: Optional[int] = None,
     base_dir: Optional[Path] = None,
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """
     Processes a single PDF (from path or bytes): extracts text & metadata, chunks, summarizes.
     Returns a dictionary with processed data, status, and errors. *No DB interaction.*
@@ -1636,8 +1636,11 @@ async def process_pdf_task(
         if prepared_path is None:
             if not isinstance(file_bytes, bytes):
                 raise ValueError("PDF bytes or a scoped prepared path are required.")
-        elif file_bytes is not None or base_dir is None or not isinstance(prepared_path, Path):
-            raise ValueError("Prepared PDFs require a path and base directory without bytes.")
+            file_input: bytes | Path = file_bytes
+        else:
+            if file_bytes is not None or base_dir is None or not isinstance(prepared_path, Path):
+                raise ValueError("Prepared PDFs require a path and base directory without bytes.")
+            file_input = prepared_path
 
         chunk_options_dict = None
         if perform_chunking and batch_chunker is None:
@@ -1645,7 +1648,7 @@ async def process_pdf_task(
 
         worker = partial(
             process_pdf,
-            file_input=prepared_path if prepared_path is not None else file_bytes,
+            file_input=file_input,
             base_dir=base_dir,
             filename=filename,
             parser=parser,
@@ -1676,7 +1679,7 @@ async def process_pdf_task(
         if prepared_path is not None or batch_chunker is not None:
             # The request owns both the temp directory and the planning context.
             # Do not let cancellation tear either down while the worker uses it.
-            result = await await_owned_worker(anyio.to_thread.run_sync(worker))
+            result: dict[str, Any] = await await_owned_worker(anyio.to_thread.run_sync(worker))
             if prepared_path is not None and isinstance(result, dict):
                 result["processing_source"] = filename
             return result

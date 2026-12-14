@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .chunking_options import (
     async_resolve_chunking_for_result,
     attach_chunking_plan_to_result,
     uses_hierarchical_chunking,
 )
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker
 
 
 @dataclass
@@ -23,7 +26,7 @@ class BatchResultChunker:
     plan: dict[str, Any] | None
     _assisted: bool = field(default=False, init=False)
     _plan_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
-    _hierarchy: Any = field(default=None, init=False)
+    _hierarchy: Chunker | None = field(default=None, init=False)
 
     async def resolve(self, result: dict[str, Any]) -> dict[str, Any] | None:
         """Use normalized text for Auto and retain manual/template options."""
