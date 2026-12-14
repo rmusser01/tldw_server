@@ -789,3 +789,50 @@ def test_llamacpp_existing_management_api_compatibility_after_admin_facade(monke
     assert status_response.status_code == 200, status_response.text
     assert models_response.status_code == 200, models_response.text
     assert models_response.json()["available_models"] == ["existing.gguf"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("run_probe", [False, True])
+def test_llamacpp_validate_rejects_directory(tmp_path: Path, monkeypatch, run_probe: bool) -> None:
+    """A searchable directory must never count as an executable."""
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_config_service as service
+
+    monkeypatch.setattr(service, "load_comprehensive_config", lambda: _llamacpp_parser(executable_path=str(tmp_path)))
+    monkeypatch.setattr(service.subprocess, "run", lambda *a, **kw: pytest.fail("probed a directory"))
+    result = service.validate_binary(str(tmp_path), run_probe=run_probe)
+    assert result["exists"]
+    assert not result["valid"]
+    assert not result["executable"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("help_status", [0, 2, None], ids=["fallback", "failed", "timeout"])
+def test_llamacpp_validate_uses_probe_exit_status(monkeypatch, help_status: int | None) -> None:
+    """Version failure allows a help fallback, with bounded diagnostics for rejected probes."""
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_config_service as service
+
+    calls = []
+
+    def probe(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(args[1])
+        if args[1] == "--help":
+            if help_status is None:
+                raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            if help_status == 0:
+                return subprocess.CompletedProcess(args, 0, stdout="Usage", stderr="")
+        return subprocess.CompletedProcess(args, 2, stdout="", stderr="broken" + "!" * 5000 + "omitted")
+
+    monkeypatch.setattr(service, "load_comprehensive_config", lambda: _llamacpp_parser(executable_path=sys.executable))
+    monkeypatch.setattr(service.subprocess, "run", probe)
+    with TestClient(_make_app_with_manager(_ManagerWithoutHandler())) as client:
+        response = client.post("/api/v1/llamacpp/validate", json={"binary_path": sys.executable, "run_probe": True})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert calls == ["--version", "--help"]
+    assert body["valid"] is (help_status == 0)
+    assert body["version_output"] is None
+    assert body["help_output"] == ("Usage" if help_status == 0 else None)
+    assert any("broken" in line and "--version" in line for line in body["warnings"])
+    assert "omitted" not in response.text
+    if help_status is None:
+        assert any("timed out" in line for line in body["warnings"])
