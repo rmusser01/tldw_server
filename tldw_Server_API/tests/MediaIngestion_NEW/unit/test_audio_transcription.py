@@ -1,4 +1,4 @@
-import importlib
+import importlib.util
 import json
 import os
 import wave
@@ -290,12 +290,13 @@ def test_audio_transcription_lib_processing_choice_safe_when_config_missing(monk
     should safely default to 'cpu'.
     """
     import tldw_Server_API.app.core.config as core_config
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
 
-    # Force load_and_log_configs used by the STT module to return None
-    monkeypatch.setattr(core_config, "load_and_log_configs", lambda: None, raising=True)
-
-    reloaded = importlib.reload(atlib)
+    # Exercise import-time defaults without replacing the shared STT module's device.
+    monkeypatch.delenv("PROCESSING_CHOICE", raising=False)
+    monkeypatch.setattr(core_config, "load_and_log_configs", lambda: None)
+    spec = importlib.util.spec_from_file_location(atlib.__name__, atlib.__file__)
+    reloaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reloaded)
 
     assert hasattr(reloaded, "processing_choice")
     assert reloaded.processing_choice == "cpu"
