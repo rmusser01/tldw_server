@@ -189,6 +189,37 @@ async def test_overlapping_closes_acknowledge_and_publish_once(harness):
     assert harness.events.qsize() == 1
 
 
+@pytest.mark.parametrize("phase", ["acknowledge_close", "finish_acknowledged_close"])
+async def test_cancel_after_runner_reply_preserves_close_and_event(harness, monkeypatch, phase):
+    """Retry after a disconnect must not repeat the RPC or lose the close event."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = getattr(harness.store, phase)
+
+    async def pause(*args):
+        if phase == "finish_acknowledged_close":
+            result = await original(*args)
+        entered.set()
+        await release.wait()
+        if phase == "acknowledge_close":
+            return await original(*args)
+        return result
+
+    monkeypatch.setattr(harness.store, phase, pause)
+    first = asyncio.create_task(_invoke("close"))
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+        first.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert (await _invoke("admin_close"))["status"] == "ok"
+    harness.runner.close_session.assert_awaited_once_with(SID)
+    assert harness.events.qsize() == 1
+
+
 async def test_reopen_pre_receipt_store_creates_receipt_without_changing_schema_version(harness):
     import sqlite3
     from contextlib import closing

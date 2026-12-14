@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any
 from weakref import WeakValueDictionary
 
+from anyio import CancelScope
 from fastapi import (
     APIRouter,
     Depends,
@@ -3636,30 +3637,50 @@ async def _close_session_locked(
                 raise _close_failure(session_id, actor_id, action, metadata, "timed_out", 504) from exc
             raise _close_failure(session_id, actor_id, action, metadata, "failed_runtime", 502) from exc
 
+    async def persist_close(session: SessionRecord | None, receipt: dict[str, Any] | None) -> dict[str, Any]:
+        """Record the runner reply and publish the transition under the session lock."""
+        try:
+            if receipt is None:
+                if session is None:
+                    # Runtime creation may have succeeded while metadata storage was down.
+                    session = await store.register_session(session_id, user_id=owner_id)
+                receipt = await store.acknowledge_close(session, action, actor_id)
+            metadata.update(acknowledged_action=receipt["action"], acknowledged_by=receipt["actor_user_id"])
+            closed = await store.finish_acknowledged_close(session_id, receipt)
+        except Exception as exc:
+            raise _close_failure(session_id, actor_id, action, metadata, "failed_persistence", 503) from exc
+
+        record = _acp_mark_reconciliation(
+            session_id=session_id,
+            status_value="reconciled" if action == "reconcile" else "teardown_completed",
+            reason_code="success",
+        )
+        _acp_record_audit_event(
+            action=action if closed else f"{action}_noop", user_id=actor_id, session_id=session_id, metadata=metadata
+        )
+        if closed:
+            from tldw_Server_API.app.api.v1.endpoints.admin.admin_events_stream import emit_admin_event
+
+            await emit_admin_event("acp_session_closed", {"session_id": session_id, "user_id": owner_id}, category="acp")
+        return record
+
+    # The runner has replied. Keep the lock until a retry can see the receipt
+    # and the caller that committed the transition has published its event.
+    finalization = asyncio.create_task(persist_close(session, receipt))
     try:
-        if receipt is None:
-            if session is None:
-                # Runtime creation may have succeeded while metadata storage was down.
-                session = await store.register_session(session_id, user_id=owner_id)
-            receipt = await store.acknowledge_close(session, action, actor_id)
-        metadata.update(acknowledged_action=receipt["action"], acknowledged_by=receipt["actor_user_id"])
-        closed = await store.finish_acknowledged_close(session_id, receipt)
-    except Exception as exc:
-        raise _close_failure(session_id, actor_id, action, metadata, "failed_persistence", 503) from exc
-
-    record = _acp_mark_reconciliation(
-        session_id=session_id,
-        status_value="reconciled" if action == "reconcile" else "teardown_completed",
-        reason_code="success",
-    )
-    _acp_record_audit_event(
-        action=action if closed else f"{action}_noop", user_id=actor_id, session_id=session_id, metadata=metadata
-    )
-    if closed:
-        from tldw_Server_API.app.api.v1.endpoints.admin.admin_events_stream import emit_admin_event
-
-        await emit_admin_event("acp_session_closed", {"session_id": session_id, "user_id": owner_id}, category="acp")
-    return record
+        return await asyncio.shield(finalization)
+    except asyncio.CancelledError:
+        with CancelScope(shield=True):
+            while not finalization.done():
+                try:
+                    await asyncio.shield(finalization)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+        if not finalization.cancelled() and finalization.exception() is not None:
+            logger.error("ACP close finalization failed after caller cancellation")
+        raise
 
 
 @router.post(
