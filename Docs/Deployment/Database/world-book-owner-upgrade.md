@@ -6,6 +6,10 @@ are restricted to the current account;
 book names are unique within that account. SQLite keeps its existing per-user
 files and names.
 
+## First use and upgrades
+
+The service checks the database catalog when opening a book service. A ready installation issues no World Book schema writes. When a schema needs installation or an upgrade, SQLite takes the writer lock and PostgreSQL owners take a transaction-scoped advisory lock. The service checks again under the lock so concurrent requests can use the completed installation. A failed installation rolls back and the next request can retry. Ordinary PostgreSQL roles continue to validate the deployed schema and require the owner to resolve incompatible changes.
+
 ## Existing PostgreSQL installations
 
 The old World Book tables recorded no owner. The upgrade adds a nullable owner

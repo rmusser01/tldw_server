@@ -36,18 +36,24 @@ def count_tokens(text: Optional[str], strategy: Optional[str] = None) -> int:
     if not text:
         return 0
 
-    chosen = (strategy or settings.get("TOKEN_ESTIMATOR_MODE") or "whitespace").lower()
-
-    if chosen == "char_approx":
-        divisor = settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4)
-        try:
-            div = int(divisor) if int(divisor) > 0 else 4
-        except Exception:
-            div = 4
-        return int(ceil(len(text) / div))
+    divisor = character_token_divisor(strategy)
+    if divisor is not None:
+        return int(ceil(len(text) / divisor))
 
     # default: whitespace
     return len(text.split())
+
+
+def character_token_divisor(strategy: Optional[str] = None) -> int | None:
+    """Resolve character estimation once for streamed inputs, or return None for whitespace."""
+    chosen = (strategy or settings.get("TOKEN_ESTIMATOR_MODE") or "whitespace").lower()
+    if chosen != "char_approx":
+        return None
+    try:
+        divisor = int(settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4))
+    except (TypeError, ValueError, OverflowError):
+        return 4
+    return divisor if divisor > 0 else 4
 
 
 def redact_data_uris(text: str) -> str:
