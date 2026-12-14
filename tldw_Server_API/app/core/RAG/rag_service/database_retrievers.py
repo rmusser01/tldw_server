@@ -1583,7 +1583,7 @@ class MediaDBRetriever(BaseRetriever):
 
         # Add ordering and limit (bm25: lower is better on SQLite)
         sql += " ORDER BY rank ASC LIMIT ?"
-        params.append(self.config.max_results)
+        params.append(kwargs.get("query_max_results", self.config.max_results))
 
         # Execute query and normalize scores to [0,1] (higher is better)
         rows = list(self._execute_query(sql, tuple(params)))
@@ -1663,9 +1663,8 @@ class MediaDBRetriever(BaseRetriever):
         except (TypeError, ValueError):
             late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
-        for parent_rank, media_doc in enumerate(
-            media_documents[: max(1, min(self.config.max_results, late_chunk_doc_cap))]
-        ):
+        max_results = kwargs.get("query_max_results", self.config.max_results)
+        for parent_rank, media_doc in enumerate(media_documents[: max(1, min(max_results, late_chunk_doc_cap))]):
             parent_text = str(media_doc.content or "").strip()
             if not parent_text:
                 continue
@@ -1753,7 +1752,7 @@ class MediaDBRetriever(BaseRetriever):
                 late_chunk_docs.append(doc)
 
         late_chunk_docs.sort(key=lambda item: float(getattr(item, "score", 0.0)), reverse=True)
-        return late_chunk_docs[: self.config.max_results]
+        return late_chunk_docs[:max_results]
 
     def _retrieve_chunk_fts_with_stats(
         self,
@@ -1866,7 +1865,7 @@ class MediaDBRetriever(BaseRetriever):
             sql += " ORDER BY rank ASC LIMIT ?"
         else:
             sql += " ORDER BY rank DESC LIMIT ?"
-        params.append(self.config.max_results)
+        params.append(kwargs.get("query_max_results", self.config.max_results))
 
         try:
             execute_query = getattr(self.media_db, "execute_query", None)
@@ -2065,7 +2064,7 @@ class MediaDBRetriever(BaseRetriever):
                 date_range=date_range,
                 media_ids_filter=list(allowed_media_ids) if allowed_media_ids else None,
                 sort_by=sort_by,
-                results_per_page=self.config.max_results,
+                results_per_page=kwargs.get("query_max_results", self.config.max_results),
                 page=1,
                 include_trash=False,
                 include_deleted=False,
@@ -2422,6 +2421,8 @@ class MediaDBRetriever(BaseRetriever):
         Args:
             query: Search query text
             media_type: Optional media type filter
+            query_max_results: Per-call limit, also forwarded to FTS fallback.
+                Shared retrievers keep their configured default across awaits.
 
         Returns:
             List of documents from vector search
@@ -2611,7 +2612,7 @@ class MediaDBRetriever(BaseRetriever):
                 hyde_k_frac = 0.5
                 hyde_weight = 0.05
 
-            k = int(self.config.max_results or 10)
+            k = int(kwargs.get("query_max_results", self.config.max_results) or 10)
 
             async def _search_with_filter(kind_filter: Optional[str], k_: int):
                 # Merge kind filter with base_filter
