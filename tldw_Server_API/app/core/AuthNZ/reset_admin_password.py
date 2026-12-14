@@ -72,8 +72,11 @@ async def reset_user_password(
         user_id = user["id"]
         user_role = user.get("role", "unknown")
 
+        pool = users_db.db_pool
+        if pool is None:
+            raise RuntimeError("User database pool is unavailable")
         new_hash = password_service.hash_password(new_password)
-        async with users_db.db_pool.transaction() as connection:
+        async with pool.transaction() as connection:
             await replace_password_and_revoke_sessions(
                 connection, user_id=user_id, new_password_hash=new_hash, now_utc=datetime.now(timezone.utc),
             )

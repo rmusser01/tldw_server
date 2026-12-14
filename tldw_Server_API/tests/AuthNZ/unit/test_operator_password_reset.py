@@ -51,3 +51,17 @@ async def test_operator_reset_refuses_an_account_removed_during_hashing(monkeypa
             connection, user_id=12, new_password_hash=secrets.token_hex(16), now_utc=datetime.now(timezone.utc),
         )
     blacklist.revoke_all_user_tokens.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_operator_reset_requires_pool_before_hashing(monkeypatch):
+    """Fail before processing a replacement password when no transaction can start."""
+    from unittest.mock import Mock
+
+    users = SimpleNamespace(db_pool=None, get_user_by_username=AsyncMock(return_value={"id": 12}))
+    service = SimpleNamespace(min_length=10, hash_password=Mock())
+    monkeypatch.setattr(cli, "get_settings", lambda: SimpleNamespace(AUTH_MODE="multi_user"))
+    monkeypatch.setattr(cli, "get_users_db", AsyncMock(return_value=users))
+    monkeypatch.setattr(cli, "PasswordService", lambda: service)
+    assert not await cli.reset_user_password("owner", secrets.token_hex(16))
+    service.hash_password.assert_not_called()
