@@ -266,6 +266,15 @@ def _normalize_user_embedding_config(raw_config: Any) -> dict[str, Any]:
     return normalized
 
 
+def _use_in_memory(config: dict[str, Any]) -> bool:
+    """Use the same explicit in-memory settings for existing reads and new writes."""
+    return (
+        is_truthy(str(config.get("use_in_memory_stub", "")).strip())
+        or str(config.get("backend", "persistent")).lower() == "stub"
+        or env_flag_enabled("CHROMADB_FORCE_STUB")
+    )
+
+
 def _persistent_client_cache_key(user_chroma_path: Path) -> str:
     """Return a stable key for process-local PersistentClient reuse.
 
@@ -2183,15 +2192,6 @@ _TEST_STUB_CLIENTS: dict[str, Any] = {}
 _TEST_STUB_CLIENTS_LOCK = threading.Lock()
 _PERSISTENT_CLIENTS: dict[str, _PersistentClientState] = {}
 _STORAGE_SESSIONS: WeakValueDictionary[str, StorageSession] = WeakValueDictionary()
-
-
-def _use_in_memory(config: dict[str, Any]) -> bool:
-    """Use the same explicit in-memory settings for existing reads and new writes."""
-    return (
-        is_truthy(str(config.get("use_in_memory_stub", "")).strip())
-        or str(config.get("backend", "persistent")).lower() == "stub"
-        or env_flag_enabled("CHROMADB_FORCE_STUB")
-    )
 
 
 @contextlib.contextmanager
