@@ -35,7 +35,7 @@ async def request_reply(
 ) -> str | None:
     """Use ordinary chat's provider selection and keep provider diagnostics out of voice responses."""
     from tldw_Server_API.app.core.config_llm_providers import get_default_provider
-    from tldw_Server_API.app.core.LLM_Calls import gateway
+    from tldw_Server_API.app.core.LLM_Calls import gateway as llm_gateway
     from tldw_Server_API.app.core.LLM_Calls.provider_results import (
         PROVIDER_STREAM_ERROR_MESSAGES,
         extract_response_content,
@@ -44,7 +44,7 @@ async def request_reply(
     )
 
     try:
-        response = await gateway.perform_chat_api_call_async(
+        response = await llm_gateway.perform_chat_api_call_async(
             messages_payload=messages,
             system_message=system_prompt,
             api_endpoint=get_default_provider(),

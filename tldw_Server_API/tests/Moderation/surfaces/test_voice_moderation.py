@@ -7,7 +7,9 @@ surface. The provider stub is the gateway's adapter registry, never ``perform_ch
 
 from __future__ import annotations
 
+import ast
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,6 +41,7 @@ from tldw_Server_API.tests.Moderation.conftest import DONE, finish_frame, openai
 pytestmark = pytest.mark.integration
 
 _PROVIDER = "e2e-fake"
+_APP_ROOT = Path(__file__).resolve().parents[3] / "app"
 
 
 class _Runtime:
@@ -306,8 +309,28 @@ def test_realtime_pipeline_block_is_a_refusal_the_provider_never_saw(realtime_ch
     assert stub_llm_registry.requests == []
 
 
+def test_voice_assistant_calls_name_their_surface():
+    """Every voice provider call in the shared dispatcher carries the voice surface label."""
+    tree = ast.parse((_APP_ROOT / "core" / "VoiceAssistant" / "llm.py").read_text())
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "llm_gateway"
+        and node.func.attr == "perform_chat_api_call_async"
+    ]
+    assert calls
+    for call in calls:
+        assert any(
+            kw.arg == "llm_surface" and isinstance(kw.value, ast.Constant) and kw.value.value == "voice.assistant"
+            for kw in call.keywords
+        )
+
+
 @pytest.mark.parametrize("blocked", [False, True])
-async def test_voice_assistant_calls_name_their_surface(
+async def test_voice_assistant_moderates_classification_and_chat(
     surfaces, stub_llm_registry, moderation_hooks, monkeypatch, blocked
 ):
     """Both voice calls use the gateway. A blocked classification must not be replayed as chat."""
