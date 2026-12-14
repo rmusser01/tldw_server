@@ -4,7 +4,7 @@
 
 - Task: `TASK-2294.3`
 - Parent: `TASK-2294`
-- Status: `TASK-2294.3.3` Stage 3 verified locally; Stage 2 hosted CI pending, runner not yet registered
+- Status: `TASK-2294.3.3` Stage 4 paused for mounted Skill authorization review; runner unavailable, Stage 2 hosted CI pending
 - Last reviewed: 2026-12-10
 - Plan: [Strict snapshot loader and opt-in runner](../plans/2026-12-10-mcp-skills-runner-implementation-plan.md)
 

@@ -1202,6 +1202,19 @@ class MCPServer:
                     })
                 logger.info("MCP_ENABLE_RPG_MODULE=true; queuing RPGModule for registration")
 
+            # TASK-2294.3.3: the mounted host has no independent Skill(name)
+            # decision and lease evaluator yet. Reserve both YAML and env entries
+            # before resolving settings, importing a module or constructing a port.
+            for index, entry in enumerate(modules_to_load):
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("id") == "skills_runner" or entry.get("class") == (
+                    "tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_runner_module:SkillsRunnerModule"
+                ):
+                    if entry.get("enabled", True) is not False:
+                        logger.warning("MCP skills_runner unavailable: per-Skill authorization is not configured")
+                    modules_to_load[index] = {"id": "skills_runner", "enabled": False}
+
             self._remember_configured_modules_for_status(modules_to_load)
 
             # Register all specified modules

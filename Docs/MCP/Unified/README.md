@@ -27,6 +27,21 @@ The MCP Unified stack is the production Model Context Protocol surface that ship
 - `External_Federation.md` - Enabling and operating external MCP server federation (read + write policy controls)
 - `../../API-related/Tools_API_Documentation.md` - REST facade for listing/executing tools via MCP
 
+## Skills execution status
+
+The embedded server provides the read-only `skills.list`, `skills.get`, and
+`skills.render` tools when the `skills` module is enabled. They do not invoke
+a model. The separate `skills_runner` entry is reserved and disabled.
+`/api/v1/mcp/status` classifies it as **Configured model execution** because
+a future run could send Skill instructions and arguments to a provider and
+incur charges.
+
+Keep `skills_runner` disabled. Neither YAML nor `MCP_MODULES` can activate
+`skills.run` on the embedded server. Its mounted transports must first enforce
+both permission to run the tool and a decision for the named Skill, including
+any required approval lease. A gateway profile alone does not supply this
+check to the embedded server.
+
 ## When to Use MCP Unified
 
 - You are contributing new modules, endpoints, or protocol features.

@@ -254,7 +254,27 @@ rate-limit, governance, hooks, audit, metrics, and replay ownership intact.
 (new); existing `test_skill_mcp_integration.py` under Skills integrations,
 and in-app prepared-policy, rate-limit and idempotency suites.
 
-**Status**: Not Started
+**Status**: In Progress, stopped at the direct-transport review gate.
+
+2026-12-13 checkpoint: the gateway's `gateway/profile_runtime.py` evaluates
+permission-rule subjects and approval leases. Mounted HTTP and WebSocket
+requests instead reach `tool_execution/security.py` and
+`adapters/tldw_policy.py`. The host's `mcp_hub_approval_service.py` evaluates
+tool policy, not an independent `Skill(skill_name)` decision and lease.
+The gateway also continues on absent or unmatched rules. That behavior
+does not meet the runner's positive authorization requirement.
+
+- [x] Reserve the disabled YAML entry and `model_execution` status tier.
+  Block registration before settings resolution or provider construction.
+  Mounted tests verify read-only discovery, serialized status and exact
+  tool-not-found responses for single, batch, WebSocket and `/tools/execute`
+  calls. YAML and environment configuration never reach the factory.
+- [ ] Decide how the host obtains authoritative Skill rules and active leases.
+  Recommended: require a shared decision in tool preparation for all mounted
+  paths, independently of tool authorization, before execution or replay.
+  Require an explicit positive Skill decision, with an active matching lease
+  for `ask`. Missing, unmatched or unavailable policy must not grant execution.
+  Review this design and its ADR implications before removing the guard.
 
 - [ ] First test actual mounted `tools/list` and `tools/call` transport paths
   with a fake port factory. Assert disabled/invalid config creates no port or
@@ -276,9 +296,8 @@ and in-app prepared-policy, rate-limit and idempotency suites.
   a host-bound dependency; `lifespan_startup_sequence.py` can publish it after
   MCP initialization. Test missing-at-startup and enforcing-at-capture
   behavior without reordering startup.
-- [ ] Add the disabled entry in `tldw_Server_API/Config_Files/mcp_modules.yaml`
-  and the risk tier in `tldw_Server_API/app/core/MCP_unified/module_surface.py`.
-  Set `write_capable`, `uses_network`, and `rate_limit_fail_closed` true,
+- [ ] Verify the registered tool sets `write_capable`, `uses_network`, and
+  `rate_limit_fail_closed` true,
   `readOnlyHint` false, and explicit write classification for `skills.run`.
   Require positive finite bounded concurrency and zero retries. Reject unknown,
   secret-bearing or fallback settings, booleans, and invalid bounds. Keep
