@@ -709,6 +709,7 @@ jobs:
           - name: writing-db-services
             paths: >-
               tldw_Server_API/tests/Writing/test_llm_providers_tokenizer_metadata.py
+              tldw_Server_API/tests/Writing/test_custom_tokenizer_slots.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_db.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_service.py
               tldw_Server_API/tests/Writing/test_manuscript_annotation_review_jobs.py
@@ -2562,6 +2563,7 @@ jobs:
           - name: writing-db-services
             paths: >-
               tldw_Server_API/tests/Writing/test_llm_providers_tokenizer_metadata.py
+              tldw_Server_API/tests/Writing/test_custom_tokenizer_slots.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_db.py
               tldw_Server_API/tests/Writing/test_manuscript_analysis_service.py
               tldw_Server_API/tests/Writing/test_manuscript_annotation_review_jobs.py
