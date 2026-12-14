@@ -270,6 +270,16 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     expect(before.selectedSystemPrompt).toBe("p1")
   })
 
+  // Improve sits beside Send only while there is a draft; recipes are still reachable from an empty one.
+  it("Build from recipe… in the attach menu opens the recipe builder on an empty draft", async () => {
+    const view = await renderPlayground({ server: createFakeTldwServer() })
+    expect(view.composer).toHaveValue("")
+    await view.user.click(screen.getByRole("button", { name: "More attachments" }))
+    await view.user.click(await screen.findByRole("button", { name: "Build from recipe…" }, HARNESS_WAIT))
+    // antd names every dialog "test-id" here, so find the builder by its own control.
+    expect(await screen.findByRole("combobox", { name: "Recipe source" }, HARNESS_WAIT)).toBeInTheDocument()
+  })
+
   it("/prompt opens the message picker with its search", async () => {
     await seedSavedPrompts()
     const view = await renderPlayground({ server: createFakeTldwServer() })
@@ -296,11 +306,22 @@ describe("Playground slash commands", { timeout: 60_000 }, () => {
     await view.user.click(view.composer)
     await view.user.type(view.composer, "/ti")
     expect(await screen.findByText("Show the current time", {}, HARNESS_WAIT)).toBeInTheDocument()
+    // Local matches (e.g. "active") stay ahead of server commands.
+    const list = within(screen.getByRole("listbox", { name: "Commands" }))
+    const options = list.getAllByRole("option")
+    const time = list.getByRole("option", { name: /Show the current time/ })
+    for (let i = 0; i < options.indexOf(time); i++) {
+      await view.user.keyboard("{ArrowDown}")
+    }
+    expect(time).toHaveAttribute("aria-selected", "true")
     await view.user.keyboard("{Enter}")
     await waitFor(() => expect(view.composer).toHaveValue("/time "), HARNESS_WAIT)
+    expect(server.completionRequests()).toHaveLength(0)
 
     await view.user.type(view.composer, "UTC")
+    expect(view.composer).toHaveValue("/time UTC")
     await view.user.keyboard("{Enter}")
+    await waitFor(() => expect(server.completionRequests()).toHaveLength(1), HARNESS_WAIT)
     await waitForChatIdle()
     const completions = server.completionRequests()
     expect(completions).toHaveLength(1)

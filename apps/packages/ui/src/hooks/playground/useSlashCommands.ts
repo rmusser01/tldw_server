@@ -593,6 +593,10 @@ export function useSlashCommands({
         | LocalSlashCommandItem
         | undefined
       if (!command || (!command.action && !command.actionWithArgs)) {
+        // A listed server command runs at submission, not in the composer.
+        if (command?.source === "server") {
+          return { handled: false, message: text }
+        }
         return {
           handled: false,
           message: text,

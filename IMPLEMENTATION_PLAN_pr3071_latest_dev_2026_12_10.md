@@ -127,3 +127,10 @@ PR #3071 Stage 11: integrated 394d76138b, preserving ADR-307 creation behavior, 
 **Goal**: Exercise the visible notification rather than its live-region copy and open the dock by its current accessible name. No production behavior or timeout changes.
 **Tests**: R2-WRI-01 and R2-XS-01/03 against isolated services, then actual hosted E2E.
 **Status**: Complete locally. Job 151456626406 failed both cases. Both corrected test bodies passed against isolated real Chrome and API with existing profile sign-in (not the hosted auth fixture); nine page-object guard tests and ESLint passed. Hosted verification pending. ADR required: no, existing UI contract only.
+
+## Server slash command submission (TASK-15568.1)
+**Goal**: Keep local-first menu order and two-Enter protection for unknown commands, while sending listed server commands exactly as typed. No new ADR: existing C03 and server command contract.
+**Tests**: Keyboard selection, no early request, exact single submission, unknown confirmation, local command precedence, connected composer and history tests.
+**Status**: In Progress. Preview with 938ad3d84e: 594/595; selecting /time by keyboard succeeded but no request even after waiting. Reassessment identified unknown-command routing for known actionless server commands. Hook scope initially 4 failures, then one focused RED after aligning C03 inventory. Corrected 661/661 across 12 files, typecheck and scoped ESLint passed. Hosted and native recheck pending.
+
+67e8f2f1df aggregate 151712099491 passed. Merged 938ad3d84e locally. Menu keyboard selection verifies /time and first submission now passes through only known server commands without local handlers. Unknown C03 two-Enter guard retained. 661/661 UI, frontend types, scoped ESLint, production build/tokens/budgets passed; 8904 app inputs matched. Native fork + history transactions on isolated SQLite and official PostgreSQL 18: 186 passed, one SQLite connection lifetime skip. Bandit: no production findings, 595 test assertions and two unchanged test-only B608 with fixed column parameters. Native and hosted checks pending on successor.
