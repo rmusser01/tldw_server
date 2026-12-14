@@ -44,6 +44,12 @@ The Jobs notifications bridge reads completed and failed Jobs events in event-ID
 
 During an upgrade, drain bridge processes from the previous version before starting the new ones. The previous checkpoint writer can replace a live lease without checking its identity.
 
+## Inbox delivery and snoozes
+
+The event stream reopens Collections after recoverable polling failures and retries from its last emitted notification ID. A terminal producer failure ends the response so clients can reconnect with `Last-Event-ID`. Disconnecting cancels and joins the producer.
+
+The snoozed inbox counts and pages active one-time links inside one read snapshot, ordered by notification creation time and ID descending. The earliest explicit link reserves a task even before dismissal. Archived dismissed owners remain eligible. Only unlinked historical snooze reminders use the legacy signature and nearest-time matching rules across pages.
+
 ## Extension Points
 
 - Add a new core delivery channel by adding a focused method returning
