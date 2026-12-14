@@ -3,6 +3,8 @@
 import base64
 import json
 import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import create_autospec, patch
@@ -20,6 +22,8 @@ from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import (
     ROLEPLAY_RESUME_CONTRACT_VERSION,
     ROLEPLAY_RESUME_FEATURES,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 TINY_PNG = base64.b64decode(
@@ -29,9 +33,20 @@ TINY_PNG = base64.b64decode(
 
 def create_fixture(root: Path) -> FastAPI:
     """Use one disposable owner and a fresh attached conversation per browser."""
-    db = CharactersRAGDB(db_path=str(root / "chacha.db"), client_id="1", owner_user_id="1")
+    # A path alone can still select the configured shared PostgreSQL store.
+    path = str(root / "chacha.db")
+    backend = SQLiteBackend(DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=path))
+    db = CharactersRAGDB(db_path=path, client_id="1", owner_user_id="1", backend=backend)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            db.close_all_connections()
+
     user = User(id=1, username="tester", email="t@example.com", is_active=True, roles=["user"])
-    app = FastAPI(openapi_url=None)
+    app = FastAPI(openapi_url=None, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=r"(http://(localhost|127\.0\.0\.1):\d+|chrome-extension://[a-z]+)",

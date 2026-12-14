@@ -68,7 +68,10 @@ for (const surface of ["web", "extension"]) {
         const base = ext
           ? ext.optionsUrl + "#/chat"
           : process.env.TLDW_BUDDY_WEB_URL + "/chat"
-        await page.goto(base + "?chat=" + chat.id)
+        // The first WebUI request compiles /chat on a cold Next.js server.
+        await page.goto(base + "?chat=" + chat.id, {
+          timeout: ext ? 15000 : 75000
+        })
         const input = page.getByTestId("chat-input")
         await expect(input).toBeEditable({ timeout: 75000 })
         const frame = page.getByTestId("persona-visual-frame")
@@ -173,6 +176,8 @@ for (const surface of ["web", "extension"]) {
           conversation_id: child
         })
         await expect(page).toHaveURL(new RegExp("chat=" + child))
+        await expect(frame).toHaveAttribute("data-visual-state", "idle")
+        await noReplay()
         await page.reload()
         await expect(message(copy)).toContainText("Hello")
         await expect(frame).toHaveAttribute("data-visual-state", "idle")
