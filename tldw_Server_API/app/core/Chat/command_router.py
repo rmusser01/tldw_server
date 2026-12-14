@@ -37,7 +37,7 @@ from tldw_Server_API.app.core.Chat.command_authorization import (
     authorize_command,
     build_command_authorization_context,
 )
-from tldw_Server_API.app.core.Chat.rate_limiter import TokenBucket
+from tldw_Server_API.app.core.Chat.rate_limiter import TokenBucket, UserCommandBuckets
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked
@@ -295,7 +295,7 @@ class CommandSpec:
 
 
 _registry: dict[str, CommandSpec] = {}
-_buckets: dict[tuple[str, str], TokenBucket] = {}
+_buckets = UserCommandBuckets()
 _global_buckets: dict[str, TokenBucket] = {}
 _bucket_registry_lock = threading.RLock()
 
@@ -374,18 +374,6 @@ def parse_slash_command(message: str) -> tuple[str, str | None] | None:
     if cmd in _registry:
         return cmd, args
     return None
-
-
-def _acquire_bucket(user_id: str, command: str) -> TokenBucket:
-    key = (user_id or "anonymous", command)
-    with _bucket_registry_lock:
-        bucket = _buckets.get(key)
-        if bucket is not None:
-            return bucket
-        rpm = _per_command_user_rpm()
-        bucket = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
-        _buckets[key] = bucket
-        return bucket
 
 
 def _acquire_global_bucket(command: str) -> TokenBucket:
@@ -493,8 +481,7 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
             )
         )
 
-    bucket = _acquire_bucket(ctx.user_id, cmd)
-    allowed = await bucket.consume(1)
+    allowed = await _buckets.consume(ctx.user_id, cmd, _per_command_user_rpm)
     if not allowed:
         with contextlib.suppress(_COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS):
             await global_bucket.refund(1)
