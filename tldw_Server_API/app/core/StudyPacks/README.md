@@ -39,6 +39,8 @@ StudyPacks generates flashcard study packs from notes, media, and chat messages.
 
 ## Jobs redelivery
 
+Each study pack creates a fresh deck. The requested title is tried first, then `Title (2)`, `Title (3)` and so on, up to 1,000 candidates. Both live and soft-deleted decks reserve their names. If another writer claims a name after the lookup, generation advances to the next suffix.
+
 The worker stores the original Jobs result in the same ChaChaNotes transaction as the deck, cards, citations, study pack and any supersession. A redelivery after that commit returns the stored result, even if the source or model is unavailable. Two deliveries can generate drafts concurrently. Only one transaction publishes content for a given owner and Jobs UUID. Older Jobs rows without a UUID use their numeric ID. Packs created before receipt support have no recorded Jobs identity.
 
 On PostgreSQL deployments with separate schema and runtime roles, initialize ChaChaNotes once as the Study Pack table owner during upgrade. This installs the receipt relation with forced owner isolation and copies the runtime role’s existing Study Pack read, insert and update grants.

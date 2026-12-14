@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -509,12 +509,12 @@ class StudyPackGenerationService:
 
         # A deck-name collision rolls back one attempt while a job keeps its receipt claim.
         transaction = self.note_db.savepoint_transaction if inside_job_transaction else self.note_db.transaction
-        for _ in range(_MAX_DECK_NAME_ATTEMPTS):
-            deck_name = self._next_destination_deck_name(request.title)
+        for deck_name in self._destination_deck_names(cleaned_base_name):
             try:
                 with transaction():
                     deck_id = self.note_db.flashcard_store.add_deck(
                         deck_name,
+                        restore_deleted=False,
                         workspace_id=request.workspace_id,
                         scheduler_type="sm2_plus",
                         scheduler_settings=get_default_scheduler_settings(),
@@ -590,49 +590,15 @@ class StudyPackGenerationService:
         version = original_pack.get("version")
         return int(version) if version is not None else None
 
-    def _next_destination_deck_name(self, base_name: str) -> str:
-        cleaned_base_name = _clean_text(base_name) or "Study Pack"
-        existing_names = None if callable(getattr(getattr(self.note_db, "flashcard_store", None), "get_deck_by_name", None)) else self._existing_deck_names()
-        if not self._deck_name_exists(cleaned_base_name, existing_names=existing_names):
-            return cleaned_base_name
-
-        for suffix in range(2, _MAX_DECK_NAME_ATTEMPTS + 1):
-            candidate_name = f"{cleaned_base_name} ({suffix})"
-            if not self._deck_name_exists(candidate_name, existing_names=existing_names):
-                return candidate_name
-
-        raise CharactersRAGDBError(f"Could not allocate a unique deck name for '{cleaned_base_name}'")  # noqa: TRY003
-
-    def _existing_deck_names(self) -> set[str]:
-        """Fetch deck names once for stores without an exact name lookup API."""
-
-        list_decks = getattr(getattr(self.note_db, "flashcard_store", None), "list_decks", None)
-        if not callable(list_decks):
-            return set()
-        try:
-            decks = list_decks(limit=10_000, include_deleted=True, include_workspace_items=True)
-        except TypeError:
-            decks = list_decks()
-        return {
-            _clean_text(deck.get("name"))
-            for deck in decks
-            if isinstance(deck, Mapping) and _clean_text(deck.get("name"))
-        }
-
-    def _deck_name_exists(self, deck_name: str, *, existing_names: set[str] | None = None) -> bool:
-        """Return whether a deck name already exists, preferring exact DB lookup."""
-
-        if existing_names is not None:
-            return deck_name in existing_names
-
-        get_deck_by_name = getattr(getattr(self.note_db, "flashcard_store", None), "get_deck_by_name", None)
-        if callable(get_deck_by_name):
-            try:
-                return bool(get_deck_by_name(deck_name, include_deleted=True))
-            except TypeError:
-                return bool(get_deck_by_name(deck_name))
-
-        return deck_name in self._existing_deck_names()
+    def _destination_deck_names(self, base_name: str) -> Iterator[str]:
+        """Advance past each conflict without looking up earlier names again."""
+        lookup = getattr(self.note_db.flashcard_store, "get_deck_by_name", None)
+        for suffix in range(1, _MAX_DECK_NAME_ATTEMPTS + 1):
+            candidate = base_name if suffix == 1 else f"{base_name} ({suffix})"
+            if callable(lookup) and lookup(candidate, include_deleted=True):
+                continue
+            # Only the create-only insert can reserve the name, even after a negative read.
+            yield candidate
 
     async def _call_generation_model(self, *, system_prompt: str, user_prompt: str) -> str:
         from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
