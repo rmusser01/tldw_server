@@ -18,6 +18,7 @@ Found by the PR A task review of TASK-16022. admin_guardrails_service.step_up_tr
 <!-- AC:BEGIN -->
 - [ ] #1 A unit test shows step_up_transaction commits and re-raises StepUpPasswordRefused, and that a write made inside it is gone after any other exception.
 - [ ] #2 A unit test shows verify_privileged_action counts a wrong password and raises StepUpPasswordRefused, and over the limit answers 429 with Retry-After without checking the password.
+- [ ] #3 A test over every verify_privileged_action caller fails if one runs the step-up on get_db_transaction without returning StepUpPasswordRefused as its response (the count would be rolled back) or outside step_up_transaction.
 <!-- AC:END -->
 
 ## Implementation Notes
