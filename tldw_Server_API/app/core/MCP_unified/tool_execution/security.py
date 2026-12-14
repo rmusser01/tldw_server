@@ -124,10 +124,10 @@ class _CheckedToolCall:
     module: BaseModule
     module_id: str | None
     tool_name: str
-    tool_args: dict[str, Any]
+    tool_args: JsonValue
     tool_def: dict[str, Any] | None
     arguments_snapshot: CanonicalJsonSnapshot
-    is_write: bool | None
+    is_write: bool
     config: Any
     normalized_idempotency_key: str | None
     idempotency_cache_key: str | None
@@ -1114,7 +1114,7 @@ class ToolExecutionSecurity:
             raise InvalidParamsException("idempotencyKey must not be empty")
         return normalized
 
-    def validate_input_schema(self, schema: dict[str, Any], args: dict[str, Any]) -> None:
+    def validate_input_schema(self, schema: dict[str, Any], args: JsonValue) -> None:
         """Quick JSON Schema checks: required keys, primitive types, unknown fields.
 
         Only applies when schema.type == object.
