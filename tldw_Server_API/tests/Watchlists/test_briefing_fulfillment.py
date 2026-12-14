@@ -916,8 +916,9 @@ async def test_persist_retry_reuses_durable_render_without_rerendering(
     template = SimpleNamespace(content="# Original render")
     render_calls = 0
 
-    def load_template(_name: str) -> SimpleNamespace:
+    def load_template(_name: str, *, owner_id: int) -> SimpleNamespace:
         nonlocal render_calls
+        assert owner_id == 1
         render_calls += 1
         return template
 
@@ -1284,7 +1285,7 @@ async def test_default_markdown_and_template_context_disclose_omissions(
 
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Watchlists.template_store.load_template",
-        lambda _name: SimpleNamespace(content="ignored"),
+        lambda _name, *, owner_id: SimpleNamespace(content="ignored"),
         raising=False,
     )
     monkeypatch.setattr(

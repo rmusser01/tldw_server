@@ -153,3 +153,51 @@ def test_seed_watchlists_templates_preserves_concurrent_owner_insert(seeded_db, 
     monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "true")
     reopened = CollectionsDatabase.for_user(user_id=906)
     assert reopened.get_output_template_by_name("seeded") == inserted[0]  # nosec B101
+
+
+def test_multi_user_seeding_quarantines_historic_catalog_copies(seeded_db, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    db = CollectionsDatabase.for_user(user_id=901)
+    old = db.get_output_template_by_name("seeded")
+    db.create_output_template("owned", "summary", "md", "original", None, False)
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    other = CollectionsDatabase.for_user(user_id=902)
+    assert other.get_output_template_by_name("briefing_markdown").body
+    with pytest.raises(KeyError):
+        other.get_output_template_by_name("seeded")
+    with pytest.raises(KeyError):
+        db.get_output_template(old.id)
+    with pytest.raises(KeyError):
+        db.get_output_template_by_name("seeded")
+    assert db.list_output_templates(q="seeded", limit=5, offset=0) == ([], 0)
+    assert db.get_output_template_by_name("owned").body == "original"
+    with pytest.raises(KeyError):
+        db.update_output_template(old.id, {"body": "changed"})
+    assert not db.delete_output_template(old.id)
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    assert db.get_output_template(old.id) == old
+
+
+def test_multi_user_quarantine_checks_only_the_seed_source(seeded_db, monkeypatch):
+    """Unrelated local metadata must not turn a user's own default into a hidden legacy import."""
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "single_user")
+    db = CollectionsDatabase.for_user(user_id=907)
+    owned = db.create_output_template(
+        "owned", "summary", "md", "user content", None, True,
+        metadata_json=json.dumps({"seeded_from": "personal", "label": "watchlists_templates"}),
+    )
+    old = db.create_output_template(
+        "legacy", "summary", "md", "legacy", None, True,
+        metadata_json=json.dumps({"seeded_from": "watchlists_templates"}, separators=(",", ":")),
+    )
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", "multi_user")
+    monkeypatch.setenv("WATCHLISTS_SEED_OUTPUT_TEMPLATES", "false")
+    reopened = CollectionsDatabase.for_user(user_id=907)
+    assert reopened.get_default_output_template_by_type("summary") == owned
+    with pytest.raises(KeyError):
+        reopened.get_output_template(old.id)

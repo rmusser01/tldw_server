@@ -165,3 +165,67 @@ def test_generated_summaries_reach_grouped_items(client_with_user, monkeypatch):
     )
     assert output.status_code == 200, output.text
     assert "Generated digest" in output.json()["content"]
+
+
+def test_accounts_have_independent_templates_and_output_history(client_with_user, monkeypatch):
+    from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
+
+    monkeypatch.setattr(auth_settings.get_settings(), "AUTH_MODE", "multi_user")
+    client = client_with_user
+    path = "/api/v1/watchlists/templates"
+    payload = {"name": "digest", "content": "first", "composer_ast": {"title": "private"}}
+    assert client.post(path, json=payload).status_code == 200
+    assert client.post(path, json={**payload, "content": "second", "overwrite": True}).status_code == 200
+    alice = client.app.dependency_overrides[get_request_user]
+
+    async def bob():
+        return User(id=945, username="second", email="second@example.com", is_active=True)
+
+    client.app.dependency_overrides[get_request_user] = bob
+    assert "digest" not in {item["name"] for item in client.get(path).json()["items"]}
+    for suffix in ("", "?version=1", "/versions"):
+        assert client.get(f"{path}/digest{suffix}").status_code == 404
+    assert client.delete(f"{path}/digest").status_code == 404
+    render = {"run_id": _create_run(client), "template_name": "digest", "temporary": True}
+    outputs = "/api/v1/watchlists/outputs"
+    assert client.post(outputs, json=render).json()["detail"] == "template_not_found"
+    mine = client.post(path, json={"name": "digest", "content": "Bob"})
+    assert mine.json()["version"] == 1
+    assert mine.json().get("composer_ast") is None
+    assert client.post(outputs, json=render).json()["content"] == "Bob"
+    assert client.delete(f"{path}/digest").status_code == 200
+    client.app.dependency_overrides[get_request_user] = alice
+    assert client.get(f"{path}/digest?version=1").json()["content"] == "first"
+    latest = client.get(f"{path}/digest").json()
+    assert latest["content"] == "second"
+    assert latest["composer_ast"] == payload["composer_ast"]
+
+
+def test_ownerless_templates_are_reversible_and_cannot_replace_published_defaults(
+    client_with_user, monkeypatch, tmp_path
+):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+
+    mode = get_settings()
+    root = tmp_path / "watchlist_templates"
+    (root / "old.md").write_text("owner unknown", encoding="utf-8")
+    (root / "briefing_markdown.md").write_text("untrusted", encoding="utf-8")
+    client = client_with_user
+    path = "/api/v1/watchlists/templates"
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    assert client.get(f"{path}/old").status_code == 404
+    assert "{{ title }}" in client.get(f"{path}/briefing_markdown").json()["content"]
+    assert client.get(f"{path}/briefing_markdown/versions").json()["items"][0]["version"] == 1
+    assert client.get(f"{path}/briefing_markdown?version=2").status_code == 404
+    for name in ("briefing_markdown", "grouped_briefing_markdown"):
+        assert client.get(f"{path}/{name}").status_code == 200
+        assert client.delete(f"{path}/{name}").status_code == 403
+        assert client.post(path, json={"name": name, "content": "x", "overwrite": True}).status_code == 403
+    assert client.post(path, json={"name": "old", "content": "private"}).status_code == 200
+    monkeypatch.setattr(mode, "AUTH_MODE", "single_user")
+    assert client.get(f"{path}/old").json()["content"] == "owner unknown"
+    assert client.post(path, json={"name": "old", "content": "local", "overwrite": True}).status_code == 200
+    assert client.get(f"{path}/old?version=1").json()["content"] == "owner unknown"
+    assert client.delete(f"{path}/old").status_code == 200
+    monkeypatch.setattr(mode, "AUTH_MODE", "multi_user")
+    assert client.get(f"{path}/old").json()["content"] == "private"
