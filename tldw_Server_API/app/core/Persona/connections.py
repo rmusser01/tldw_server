@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, Mapping
+import re
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -18,6 +20,7 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 
 PERSONA_CONNECTION_STATUS_FIELD = "secret_configured"
+_DOUBLE_BRACE_FIELD = re.compile(r"(?<!\{)\{\{([^{}]*)\}\}(?!\})")
 
 
 class PersonaConnectionError(ValueError):
@@ -204,18 +207,29 @@ def safe_template_context(*payloads: Mapping[str, Any]) -> dict[str, str]:
 
 
 def render_template_value(value: str, context: dict[str, str]) -> str:
-    rendered = str(value)
-    for key, replacement in context.items():
-        rendered = rendered.replace(f"{{{{{key}}}}}", replacement)
+    """Format original template fragments only, keeping replacement text literal."""
+    template = str(value)
+    fields = _SafeFormatDict(context)
+    parts: list[str] = []
+    start = 0
     try:
-        return rendered.format_map(_SafeFormatDict(context))
+        for match in _DOUBLE_BRACE_FIELD.finditer(template):
+            key = match[1]
+            if key not in fields:
+                continue
+            parts.append(template[start : match.start()].format_map(fields))
+            parts.append(fields[key])
+            start = match.end()
+        parts.append(template[start:].format_map(fields))
+        return "".join(parts)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "Failed to render persona connection template '{}': {}",
             redact_sensitive_payload(value),
             exc,
         )
-        return rendered
+        # Preserve the previous fallback for malformed single-brace syntax.
+        return _DOUBLE_BRACE_FIELD.sub(lambda match: context.get(match[1], match[0]), template)
 
 
 def render_nested_templates(value: Any, context: dict[str, str]) -> Any:
