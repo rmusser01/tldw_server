@@ -51,7 +51,7 @@ def _handle_error(e: Exception) -> HTTPException:
     description="Create a new comment on a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.comments.create"))]
 )
-async def create_comment(
+def create_comment(
     card_id: int,
     comment_in: CommentCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -82,7 +82,7 @@ async def create_comment(
     description="Get all comments for a card with pagination.",
     dependencies=[Depends(kanban_rate_limit("kanban.comments.list"))]
 )
-async def list_comments(
+def list_comments(
     card_id: int,
     limit: int = Query(50, ge=1, le=100, description="Maximum comments to return"),
     offset: int = Query(0, ge=0, description="Number of comments to skip"),
@@ -122,7 +122,7 @@ async def list_comments(
     description="Get a comment by ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.comments.get"))]
 )
-async def get_comment(
+def get_comment(
     comment_id: int,
     include_deleted: bool = Query(False, description="Include soft-deleted comment"),
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -151,7 +151,7 @@ async def get_comment(
     description="Update an existing comment. Only the comment author can edit their comments.",
     dependencies=[Depends(kanban_rate_limit("kanban.comments.update"))]
 )
-async def update_comment(
+def update_comment(
     comment_id: int,
     comment_in: CommentUpdate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -183,7 +183,7 @@ async def update_comment(
     description="Soft delete a comment. The comment can be recovered within the retention period.",
     dependencies=[Depends(kanban_rate_limit("kanban.comments.delete"))]
 )
-async def delete_comment(
+def delete_comment(
     comment_id: int,
     hard_delete: bool = Query(False, description="Permanently delete the comment"),
     db: KanbanDB = Depends(get_kanban_db_for_user)
