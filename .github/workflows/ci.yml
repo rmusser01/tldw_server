@@ -602,6 +602,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Audiobooks
               tldw_Server_API/tests/Image_Generation
+          - name: image-search
+            paths: >-
+              tldw_Server_API/tests/Image_Search
           - name: gap-verified-2
             paths: >-
               tldw_Server_API/tests/Calendar
@@ -2480,6 +2483,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Audiobooks
               tldw_Server_API/tests/Image_Generation
+          - name: image-search
+            paths: >-
+              tldw_Server_API/tests/Image_Search
           - name: gap-verified-2
             paths: >-
               tldw_Server_API/tests/Calendar
