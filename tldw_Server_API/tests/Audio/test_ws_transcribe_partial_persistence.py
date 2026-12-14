@@ -58,8 +58,12 @@ if "transformers" not in sys.modules:
     _fake_tf.Qwen2AudioForConditionalGeneration = _StubModel
     sys.modules["transformers"] = _fake_tf
 
+from tldw_Server_API.app.api.v1.API_Deps import DB_Deps
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_streaming
 from tldw_Server_API.app.core import config as config_module
+from tldw_Server_API.app.core.DB_Management.media_db import legacy_transcripts
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_policy
+from tldw_Server_API.app.core.Usage import audio_quota
 
 
 class DummyWebSocket:
@@ -296,7 +300,10 @@ async def test_stream_transcribe_persists_partial_and_final(monkeypatch: pytest.
         await _emit_result(_websocket, on_transcript_result, full, "hello world final")
         await _websocket.send_json(full)
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -353,7 +360,10 @@ async def test_stream_transcribe_skips_persistence_when_disabled(monkeypatch: py
         await _emit_result(_websocket, on_transcript_result, {"type": "partial", "text": "hello", "is_final": False})
         await _emit_result(_websocket, on_transcript_result, {"type": "full_transcript", "text": "hello final"}, "hello final")
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -410,7 +420,10 @@ async def test_stream_transcribe_persistence_fail_open(monkeypatch: pytest.Monke
             _websocket, on_transcript_result, {"type": "full_transcript", "text": "hello world final"}, "hello world final",
         )
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -448,7 +461,10 @@ async def test_stream_transcribe_uses_default_streaming_model_from_config(monkey
         captured["model"] = str(getattr(config, "model", ""))
         captured["variant"] = str(getattr(config, "model_variant", ""))
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -520,7 +536,10 @@ async def test_stream_transcribe_emits_redaction_metric_for_outbound_payload(
         )
 
     monkeypatch.setattr("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy.resolve_effective_stt_policy", _resolve_policy)
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     try:
         await audio_streaming.websocket_transcribe(ws, token=None)
@@ -565,7 +584,10 @@ async def test_stream_transcribe_emits_started_metric_with_resolved_provider(
         if on_stream_config_resolved is not None:
             await on_stream_config_resolved({"type": "config", "transcription_model": "parakeet-ctc-0.6b"}, config)
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     try:
         await audio_streaming.websocket_transcribe(ws, token=None)
@@ -650,7 +672,10 @@ async def test_stream_transcribe_redacts_partial_and_final_payloads_when_partial
             "contact alice@example.com now",
         )
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -731,7 +756,10 @@ async def test_stream_transcribe_allows_unredacted_partials_but_redacts_final_pa
             "contact alice@example.com now",
         )
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", _mock_handle)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        _mock_handle,
+    )
 
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -807,7 +835,10 @@ async def test_billing_distinguishes_periodic_and_final_flushes_across_sockets(m
         for seconds in (60, 60, 35):
             await kwargs["on_audio_seconds"](seconds, 16000)
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", deliver)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        deliver,
+    )
     for _ in range(2):
         ws = DummyWebSocket(query_params={"request_id": "shared-trace"})
         await audio_streaming.websocket_transcribe(ws)
@@ -897,9 +928,9 @@ async def test_history_work_tracks_only_eligible_snapshots(monkeypatch: pytest.M
         return {"id": 1}
 
     monkeypatch.setattr(unified, "UnifiedStreamingTranscriber", Transcriber)
-    monkeypatch.setattr(audio_streaming._stt_policy, "get_moderation_service", CountingRedactor)
-    monkeypatch.setattr(audio_streaming._DB_Deps, "_resolve_media_db_for_user", lambda _user: DummyMediaDB())
-    monkeypatch.setattr(audio_streaming.legacy_transcripts, "upsert_transcript", save)
+    monkeypatch.setattr(stt_policy, "get_moderation_service", CountingRedactor)
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", lambda _user: DummyMediaDB())
+    monkeypatch.setattr(legacy_transcripts, "upsert_transcript", save)
     ws = Socket({"media_id": "42", "persist_transcript": "0"})
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -946,10 +977,13 @@ async def test_slow_transcript_write_allows_second_socket_heartbeat_and_frame(mo
             await callbacks["on_heartbeat"]()
         await _emit_result(socket, callbacks["on_transcript_result"], {"type": "full_transcript", "text": "words"})
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", handle)
-    monkeypatch.setattr(audio_streaming, "_heartbeat_stream", heartbeat)
-    monkeypatch.setattr(audio_streaming._DB_Deps, "_resolve_media_db_for_user", lambda _user: DummyMediaDB())
-    monkeypatch.setattr(audio_streaming.legacy_transcripts, "upsert_transcript", write)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        handle,
+    )
+    monkeypatch.setattr(audio_quota, "heartbeat_stream", heartbeat)
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", lambda _user: DummyMediaDB())
+    monkeypatch.setattr(legacy_transcripts, "upsert_transcript", write)
     task = asyncio.create_task(audio_streaming.websocket_transcribe(first, token=None))
     try:
         await asyncio.wait_for(writing.wait(), timeout=3)
@@ -981,7 +1015,7 @@ async def test_real_sqlite_transcript_write_drains_before_close(
     final_started = asyncio.Event()
     unblock = threading.Event()
     events = []
-    upsert = audio_streaming.legacy_transcripts.upsert_transcript
+    upsert = legacy_transcripts.upsert_transcript
     release = MediaDbSession.release_context_connection
 
     def resolve(_user: Any) -> MediaDbSession:
@@ -1011,10 +1045,13 @@ async def test_real_sqlite_transcript_write_drains_before_close(
     async def finish(_user: int) -> None:
         released_at_quota_exit.append(sum(name == "released" for name, _ in events))
 
-    monkeypatch.setattr(audio_streaming, "_finish_stream", finish)
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", handle)
-    monkeypatch.setattr(audio_streaming._DB_Deps, "_resolve_media_db_for_user", resolve)
-    monkeypatch.setattr(audio_streaming.legacy_transcripts, "upsert_transcript", save)
+    monkeypatch.setattr(audio_quota, "finish_stream", finish)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        handle,
+    )
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", resolve)
+    monkeypatch.setattr(legacy_transcripts, "upsert_transcript", save)
     monkeypatch.setattr(MediaDbSession, "release_context_connection", observe_release)
     ws = DummyWebSocket({"persist_transcript": "1", "media_id": str(media_id)})
     task = asyncio.create_task(audio_streaming.websocket_transcribe(ws, token=None))
@@ -1072,8 +1109,11 @@ async def test_unavailable_transcript_storage_warns_once_and_keeps_sending_frame
         for text in ("first", "second"):
             await _emit_result(socket, callbacks["on_transcript_result"], {"type": "full_transcript", "text": text})
 
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", handle)
-    monkeypatch.setattr(audio_streaming._DB_Deps, "_resolve_media_db_for_user", unavailable)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        handle,
+    )
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", unavailable)
     ws = DummyWebSocket({"persist_transcript": "1", "media_id": "" if missing_id else "42"})
     await audio_streaming.websocket_transcribe(ws, token=None)
 
@@ -1103,9 +1143,12 @@ async def test_worker_latency_does_not_extend_partial_interval(monkeypatch: pyte
 
     monkeypatch.setenv("AUDIO_STREAM_TRANSCRIBE_PARTIAL_INTERVAL_S", "2.0")
     monkeypatch.setattr(audio_streaming, "time", SimpleNamespace(monotonic=lambda: now))
-    monkeypatch.setattr(audio_streaming, "handle_unified_websocket", handle)
-    monkeypatch.setattr(audio_streaming._DB_Deps, "_resolve_media_db_for_user", lambda _user: DummyMediaDB())
-    monkeypatch.setattr(audio_streaming.legacy_transcripts, "upsert_transcript", save)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Streaming_Unified.handle_unified_websocket",
+        handle,
+    )
+    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", lambda _user: DummyMediaDB())
+    monkeypatch.setattr(legacy_transcripts, "upsert_transcript", save)
     ws = DummyWebSocket({"persist_transcript": "1", "media_id": "42"})
     await audio_streaming.websocket_transcribe(ws, token=None)
     assert writes == ["first", "next"]
