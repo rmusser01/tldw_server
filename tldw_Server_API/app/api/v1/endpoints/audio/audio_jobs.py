@@ -499,9 +499,10 @@ async def stream_audio_job_progress(
                 continue
 
             await asyncio.sleep(poll_interval)
-            current = jm.get_job(int(job_id))
-            if not current:
+            updated = jm.get_job(int(job_id))
+            if not updated:
                 raise LookupError("Audio job unavailable")
+            current = updated
 
     async def _producer() -> None:
         try:
