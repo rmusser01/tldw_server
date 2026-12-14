@@ -27,7 +27,7 @@ import ssl  # noqa: E402
 import sys  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
-import zlib  # noqa: E402
+import zlib
 from collections.abc import (  # noqa: E402
     AsyncGenerator,
     AsyncIterator,
@@ -48,7 +48,7 @@ from contextlib import (  # noqa: E402
     suppress,
 )
 from dataclasses import dataclass  # noqa: E402
-from functools import partial, wraps  # noqa: E402
+from functools import partial, wraps
 from pathlib import Path  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, TypedDict, TypeVar, overload  # noqa: E402
