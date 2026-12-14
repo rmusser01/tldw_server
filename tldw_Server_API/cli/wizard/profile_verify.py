@@ -57,7 +57,8 @@ def _valid_response(path: str, response: httpx.Response, body: Any, quickstart: 
     """Check the actual control-plane contracts before reporting a successful probe."""
     if path == "/api/v1/config/quickstart" and response.status_code == 307:
         target = quickstart if quickstart.startswith(("/", "http://", "https://")) else "/" + quickstart
-        return response.headers.get("location") == target
+        location: str | None = response.headers.get("location")
+        return location == target
     if not response.is_success:
         return False
     if path in ("/health", "/ready"):
