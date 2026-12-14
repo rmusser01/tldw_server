@@ -690,13 +690,24 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
     )
 
 
+def _repair_lost_to_cancellation(updated: Any, expected_uuid: str | None) -> bool:
+    """Only a cancelled row with matching identity can cancel the corresponding Jobs attempt."""
+    if not isinstance(updated, tuple) or len(updated) != 2 or updated[1]:
+        return False
+    row = updated[0]
+    if row.get("status") == "cancelled" and (not expected_uuid or row.get("uuid") == expected_uuid):
+        return True
+    logger.warning("Skipped Prompt Studio repair after status or identity changed")
+    return False
+
+
 def _mark_failed_safely(
     processor: JobProcessor,
     optimization_id: int,
     error: PromptStudioJobError,
     *,
     expected_uuid: str | None,
-) -> None:
+) -> bool:
     try:
         updated = processor.db.update_optimization(
             optimization_id,
@@ -709,15 +720,13 @@ def _mark_failed_safely(
             set_completed_at=True,
             _return_transition_applied=True,
         )
-        if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
-            logger.warning(
-                "Skipped Prompt Studio failure repair after row identity changed"
-            )
+        return _repair_lost_to_cancellation(updated, expected_uuid)
     except Exception as exc:  # noqa: BLE001 - preserve the bounded primary failure
         logger.warning(
             "Failed to mark Prompt Studio optimization failed; error_type={}",
             type(exc).__name__,
         )
+    return False
 
 
 def _retry_attempt_remains(
@@ -761,7 +770,7 @@ def _mark_retry_pending_safely(
     error: PromptStudioJobError,
     *,
     expected_uuid: str | None,
-) -> None:
+) -> bool:
     """Keep an optimization nonterminal while its Jobs retry is pending."""
 
     try:
@@ -777,15 +786,13 @@ def _mark_retry_pending_safely(
             expected_uuid=expected_uuid,
             _return_transition_applied=True,
         )
-        if isinstance(updated, tuple) and len(updated) == 2 and not bool(updated[1]):
-            logger.warning(
-                "Skipped Prompt Studio retry repair after row identity changed"
-            )
+        return _repair_lost_to_cancellation(updated, expected_uuid)
     except Exception as exc:  # noqa: BLE001 - preserve the bounded primary failure
         logger.warning(
             "Failed to mark Prompt Studio optimization retry pending; error_type={}",
             type(exc).__name__,
         )
+    return False
 
 
 def _read_exact_job_state(
@@ -1723,16 +1730,22 @@ async def _handle_job(
                 mark_lock = asyncio.Lock()
                 cancellation_sync_lock = asyncio.Lock()
 
-                async def _sync_cancellation_after_provider_success() -> None:
+                # These strategies check cancellation between dispatches. Let the
+                # current result reach the grader before they return partial metrics.
+                cooperative = strategy in {"mipro", "bootstrap"} and not measured
+
+                def _job_cancelled() -> bool:
+                    # The engine checks Prompt state itself. Sync both stores once at finalization.
                     if job_manager is None:
+                        return False
+                    live = _read_live_job_state(job, job_manager)
+                    return live.get("status") == "cancelled" or live.get("cancel_requested_at") is not None
+
+                async def _sync_cancellation_after_provider_success() -> None:
+                    if job_manager is None or cooperative:
                         return
                     async with cancellation_sync_lock:
-                        if _sync_live_job_cancellation(
-                            processor=processor,
-                            optimization_id=entity_id,
-                            job=job,
-                            job_manager=job_manager,
-                        ):
+                        if await _before_finalize():
                             raise _cancelled_job_error()
 
                 async def _mark_provider_success() -> None:
@@ -1864,6 +1877,8 @@ async def _handle_job(
                         processor_kwargs["validate_holdout_access"] = validate_holdout_access
                     processor_kwargs["on_completion_applied"] = _record_prompt_completion
                     processor_kwargs["before_finalize"] = _before_finalize
+                    if cooperative:
+                        processor_kwargs["job_cancelled"] = _job_cancelled
                     if _sync_live_job_cancellation(
                         processor=processor,
                         optimization_id=entity_id,
@@ -1965,7 +1980,14 @@ async def _handle_job(
                 )
                 with guard:
                     mark = _mark_retry_pending_safely if _retry_attempt_remains(job, bounded) else _mark_failed_safely
-                    mark(processor, entity_id, bounded, expected_uuid=expected_optimization_uuid)
+                    cancelled = mark(processor, entity_id, bounded, expected_uuid=expected_optimization_uuid)
+                if cancelled:
+                    if job_manager is None:
+                        return {"optimization_id": entity_id, "status": "cancelled"}
+                    _cancel_live_job_for_prompt_outcome(
+                        processor=processor, optimization_id=entity_id, job=job, job_manager=job_manager
+                    )
+                    raise_detached_error(_cancelled_job_error())
                 raise_detached_error(bounded)
             finally:
                 if runtime is not None:
