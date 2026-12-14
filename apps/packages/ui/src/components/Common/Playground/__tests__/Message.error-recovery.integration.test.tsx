@@ -31,11 +31,12 @@ const antdMessageApi = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string | { defaultValue?: string }, options?: Record<string, unknown>) => {
+    t: (key: string, fallback?: string | ({ defaultValue?: string } & Record<string, unknown>), options?: Record<string, unknown>) => {
       const template = typeof fallback === "string" ? fallback : fallback?.defaultValue || key
-      if (!options) return template
+      const values = typeof fallback === "object" ? fallback : options
+      if (!values) return template
       return template.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
-        const value = options[token]
+        const value = values[token]
         return value == null ? "" : String(value)
       })
     }
@@ -2221,3 +2222,33 @@ it("offers honest recovery for only orphan reasoning markup", () => {
   render(<PlaygroundMessage {...baseProps} message="</think>" />);
   expect(screen.getByText(/No final answer/)).toBeInTheDocument();
 });
+
+it("moves transcript focus between the named user bubble and assistant article", () => {
+  storedPreferences.set("userChatBubble", true)
+  storedPreferences.set("chatShowCharacterPortraits", false)
+  const previousMessages = parentChat.messages
+  parentChat.messages = [
+    { id: "reading-question", message: "Where should we start?", name: "You", isBot: false, role: "user" },
+    { id: "reading-answer", message: "Start with a summary.", name: "Assistant", isBot: true, role: "assistant" }
+  ]
+
+  try {
+    render(<SidePanelBody />)
+    const transcript = screen.getByRole("log", { name: "Chat messages" })
+    transcript.focus()
+    fireEvent.keyDown(transcript, { key: "ArrowDown", altKey: true })
+
+    const question = within(transcript).getByRole("article", { name: "User message 1 of 2" })
+    expect(question).toHaveFocus()
+    expect(question).toHaveAttribute("tabindex", "-1")
+
+    fireEvent.keyDown(question, { key: "ArrowDown", altKey: true })
+    const answer = within(transcript).getByRole("article", { name: /^Assistant message 2 of 2/ })
+    expect(answer).toHaveFocus()
+
+    fireEvent.keyDown(answer, { key: "ArrowUp", altKey: true })
+    expect(question).toHaveFocus()
+  } finally {
+    parentChat.messages = previousMessages
+  }
+})

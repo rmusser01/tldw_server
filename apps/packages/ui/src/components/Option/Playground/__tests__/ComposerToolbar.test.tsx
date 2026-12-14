@@ -69,13 +69,9 @@ vi.mock("../playground-features", () => ({
   ParameterPresetsDropdown: () => (
     <div data-testid="parameter-presets-dropdown" />
   ),
-  SystemPromptTemplatesButton: () => <button type="button">Templates</button>,
   SessionCostEstimation: () => <div data-testid="session-cost" />,
 }));
 
-vi.mock("../ComposerToolbarOverflow", () => ({
-  ComposerToolbarOverflow: () => <div data-testid="toolbar-overflow" />,
-}));
 
 const createProps = (
   overrides: Partial<React.ComponentProps<typeof ComposerToolbar>> = {},
@@ -604,6 +600,31 @@ describe("composer context review actions", () => {
       if (selection.opensSetup) expect(action).not.toHaveBeenCalled();
     },
   );
+
+  it("opens Generation style from the generation chip", async () => {
+    const action = vi.fn();
+    const setup = vi.fn();
+    render(
+      <ToolbarHarness
+        rolePlayActions={{ onOpenRolePlaySetup: setup }}
+        contextItems={[
+          {
+            id: "rolePlayGenerationStyle",
+            label: "Generation style",
+            value: "Precise",
+            tone: "active",
+            onClick: action,
+          },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByTitle("Generation style: Precise"));
+    expect(
+      await screen.findByTestId("parameter-presets-dropdown"),
+    ).toBeInTheDocument();
+    expect(setup).not.toHaveBeenCalled();
+    expect(action).not.toHaveBeenCalled();
+  });
 
   it("opens attached context instead of closing an already open search panel", () => {
     const onOpenKnowledgePanel = vi.fn();

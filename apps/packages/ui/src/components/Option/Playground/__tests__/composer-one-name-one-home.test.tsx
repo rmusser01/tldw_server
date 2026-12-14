@@ -6,7 +6,7 @@ import React from "react"
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
@@ -78,7 +78,7 @@ const modeLauncherProps = (
   compareFeatureEnabled,
   onToggleCompare: vi.fn(),
   selectedCharacterName: null,
-  onOpenActorSettings: vi.fn(),
+  onOpenCharacterScene: vi.fn(),
   onModeAnnouncement: vi.fn(),
   t
 })
@@ -138,7 +138,7 @@ describe("CC-08: one name and one home per composer feature", () => {
     render(<PlaygroundModeLauncher {...modeLauncherProps(true)} />)
 
     expect(
-      screen.getByRole("button", { name: /Character \/ Scene/ })
+      screen.getByRole("button", { name: /Character & scene/ })
     ).toBeInTheDocument()
     // The glossary's name for Compare (CC-08 review).
     expect(
@@ -182,13 +182,14 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(props.onOpenSearchContext).toHaveBeenCalledTimes(1)
   })
 
-  it("names Search & Context in the attach menu", () => {
+  it("shows readable document formats alongside Search & Context in the attachment menu", () => {
+    const onDocumentUpload = vi.fn()
     render(
       <PlaygroundAttachmentButton
         isProMode={false}
         chatMode="rag"
         onImageUpload={vi.fn()}
-        onDocumentUpload={vi.fn()}
+        onDocumentUpload={onDocumentUpload}
         onOpenKnowledgePanel={vi.fn()}
         attachmentMenuOpen
         onAttachmentMenuChange={vi.fn()}
@@ -200,6 +201,12 @@ describe("CC-08: one name and one home per composer feature", () => {
       screen.getByRole("button", { name: "Manage in Search & Context" })
     ).toBeInTheDocument()
     expect(screen.queryByText(/Knowledge Panel/i)).not.toBeInTheDocument()
+    const documentAction = screen.getByRole("button", { name: /^Attach document/ })
+    expect(within(documentAction).getByText("PDF/DOCX/TXT/CSV/MD")).toHaveClass(
+      "text-caption"
+    )
+    fireEvent.click(documentAction)
+    expect(onDocumentUpload).toHaveBeenCalledTimes(1)
   })
 
   it("uses one name for the knowledge feature and one spelling for web search in the English copy", () => {
@@ -288,10 +295,7 @@ describe("CC-08: one name and one home per composer feature", () => {
   })
 
   it("keeps the system prompt in one Instructions home", () => {
-    const files = [
-      "components/Option/Playground/ComposerToolbar.tsx",
-      "components/Option/Playground/ComposerToolbarOverflow.tsx"
-    ]
+    const files = ["components/Option/Playground/ComposerToolbar.tsx"]
     for (const file of files) {
       const source = readFileSync(path.resolve(srcRoot, file), "utf8")
       expect(source, file).not.toMatch(/SystemPromptTemplatesModal/)
@@ -329,7 +333,7 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(toolbar).not.toMatch(/<PromptSelect\b/)
   })
 
-  it("keeps Character / Scene in Modes and announces it", () => {
+  it("opens Character & scene from Modes", () => {
     const props = modeLauncherProps(false)
     render(<PlaygroundModeLauncher {...props} />)
 
@@ -337,7 +341,55 @@ describe("CC-08: one name and one home per composer feature", () => {
       .getAllByRole("button")
       .filter((button) => button.textContent !== "Modes")
     expect(entries).toHaveLength(1)
-    fireEvent.click(screen.getByRole("button", { name: /Character \/ Scene/ }))
-    expect(props.onOpenActorSettings).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: /Character & scene/ }))
+    expect(props.onOpenCharacterScene).toHaveBeenCalledTimes(1)
+  })
+
+  it("moves focus to Modes before opening Character & scene, so the sheet can return it there", () => {
+    let focusedOnOpen: Element | null = null
+    const props = { ...modeLauncherProps(false), onOpenCharacterScene: vi.fn(() => { focusedOnOpen = document.activeElement }) }
+    render(<PlaygroundModeLauncher {...props} />)
+
+    const entry = screen.getByRole("button", { name: /Character & scene/ })
+    entry.focus()
+    fireEvent.click(entry)
+    // The menu closes after the click, so its item can't take focus back from the sheet.
+    expect(focusedOnOpen).toBe(screen.getByRole("button", { name: "Modes" }))
+  })
+
+  it("keeps character, scene and avatar in one Character & scene home", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    const source = (file: string) =>
+      readFileSync(path.resolve(playgroundDir, file), "utf8")
+    expect(source("ComposerToolbar.tsx")).not.toMatch(/BuddyManagementButton/)
+
+    const playground = readLocale("playground.json")
+    expect(playground.composer.characterScene).toBe("Character & scene")
+    const offenders: string[] = []
+    const walk = (value: unknown, key: string) => {
+      if (typeof value === "string") {
+        if (/role-play setup/i.test(value)) offenders.push(`${key} = ${value}`)
+      } else if (value && typeof value === "object") {
+        for (const [child, nested] of Object.entries(value)) walk(nested, key ? `${key}.${child}` : child)
+      }
+    }
+    walk(playground, "")
+    expect(offenders).toEqual([])
+
+    // Comments too: the old name should not survive anywhere in the feature's code.
+    const named: string[] = []
+    const scan = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__") scan(full)
+        } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (/role-play setup/i.test(readFileSync(full, "utf8")))
+            named.push(path.relative(playgroundDir, full))
+        }
+      }
+    }
+    scan(playgroundDir)
+    expect(named).toEqual([])
   })
 })

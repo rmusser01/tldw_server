@@ -939,16 +939,70 @@
     "message": "External"
   },
   "composer_modeCharacter": {
-    "message": "Character / Scene"
+    "message": "Character & scene"
   },
   "composer_modeCharacterNotice": {
-    "message": "Character / scene settings opened."
+    "message": "Character & scene opened."
   },
   "composer_modeCharacterActive": {
     "message": "Active: {{name}}"
   },
-  "composer_rolePlaySetup": {
-    "message": "Role-play setup"
+  "composer_noCharacter": {
+    "message": "No character"
+  },
+  "composer_startsNewChat": {
+    "message": "Starts a new chat"
+  },
+  "composer_switchStartsNewChatTemporary": {
+    "message": "Switching character starts a new chat, and this temporary chat isn't kept."
+  },
+  "composer_switchStartsNewChat": {
+    "message": "Switching character starts a new chat. This one stays in History, and your draft comes with you."
+  },
+  "composer_openSceneDirector": {
+    "message": "Open Scene Director"
+  },
+  "composer_avatar": {
+    "message": "Avatar"
+  },
+  "composer_avatarNone": {
+    "message": "No avatar"
+  },
+  "composer_avatarDecoration": {
+    "message": "Decoration only; doesn't change the conversation"
+  },
+  "composer_avatarChange": {
+    "message": "Change"
+  },
+  "composer_characterSceneAppliedNotice": {
+    "message": "Character & scene applied."
+  },
+  "composer_setupAppliedNotice": {
+    "message": "Setup applied."
+  },
+  "composer_setupSavedNotice": {
+    "message": "Setup saved."
+  },
+  "composer_noSavedSetups": {
+    "message": "No saved setups yet."
+  },
+  "composer_savedSetupList": {
+    "message": "Saved setup list"
+  },
+  "composer_savedSetupListItem": {
+    "message": "{{name}} setup"
+  },
+  "composer_characterScene": {
+    "message": "Character & scene"
+  },
+  "composer_savedSetups": {
+    "message": "Saved setups"
+  },
+  "composer_discardSetupTitle": {
+    "message": "Discard unsaved changes?"
+  },
+  "composer_discardSetupHelp": {
+    "message": "Your character and scene changes will be discarded."
   },
   "composer_rolePlayPreview": {
     "message": "Role-play preview"
@@ -3954,7 +4008,7 @@
     "message": "Resume role-play"
   },
   "characterChatSessions_resumeDetail": {
-    "message": "Recent character conversations stay separate from saved role-play setups."
+    "message": "Recent character conversations stay separate from saved setups."
   },
   "characterChatSessions_characterFallback": {
     "message": "Character {{id}}"
@@ -5261,6 +5315,18 @@
   },
   "instructions_sourceLibrary": {
     "message": "Library · {{title}}"
+  },
+  "instructions_characterOwnPrompt": {
+    "message": "{{name}}'s own prompt"
+  },
+  "instructions_characterReplaces": {
+    "message": "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
+  },
+  "instructions_characterAfter": {
+    "message": "{{name}}'s prompt is sent after these instructions."
+  },
+  "instructions_savedPromptAsTyped": {
+    "message": "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
   },
   "instructions_sourceTyped": {
     "message": "Typed"
