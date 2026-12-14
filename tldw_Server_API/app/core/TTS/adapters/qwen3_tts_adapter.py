@@ -10,6 +10,7 @@ import contextlib
 import importlib
 import inspect
 import tempfile
+import weakref
 from collections.abc import AsyncGenerator, Iterable
 from pathlib import Path
 from typing import Any, Callable
@@ -32,7 +33,7 @@ from ..tts_exceptions import (
     TTSStreamingError,
     TTSValidationError,
 )
-from ..utils import hold_tts_engine, parse_bool, resolve_qwen3_runtime_name, tts_model_load_lock
+from ..utils import hold_tts_engine, parse_bool, resolve_qwen3_runtime_name, tts_generation_lock, tts_model_load_lock
 from ..waveform_streamer import stream_audio_chunks
 from .base import (
     AudioFormat,
@@ -80,6 +81,26 @@ _QWEN3_WORKER_EXCEPTIONS = (
     TTSStreamingError,
     TTSValidationError,
 )
+
+
+class _PipelineOwners:
+    """Track loop-local aliases without retaining adapters or requiring hashable pipelines."""
+
+    _live: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, int], _PipelineOwners] = (
+        weakref.WeakValueDictionary()
+    )
+
+    def __init__(self) -> None:
+        self.adapters: weakref.WeakSet[Qwen3TTSAdapter] = weakref.WeakSet()
+        self.retiring = False
+
+    @classmethod
+    def for_pipeline(cls, pipeline: Any) -> _PipelineOwners:
+        key = (asyncio.get_running_loop(), id(pipeline))
+        owners = cls._live.get(key)
+        if owners is None:
+            owners = cls._live[key] = cls()
+        return owners
 
 
 class Qwen3TTSAdapter(TTSAdapter):
@@ -176,6 +197,8 @@ class Qwen3TTSAdapter(TTSAdapter):
         self._runtime_impl: Qwen3Runtime | None = None
         self._pipeline_builders: list[tuple[str, Callable[[str], Any]]] = []
         self._pipelines: dict[str, Any] = {}
+        self._owners: dict[int, _PipelineOwners] = {}
+        self._retiring: dict[int, asyncio.Task[None]] = {}
         self._audio_normalizer = AudioNormalizer()
         self._model_aliases = {
             self.MODEL_CUSTOMVOICE_17B.lower(): self.MODEL_CUSTOMVOICE_17B,
@@ -641,11 +664,18 @@ class Qwen3TTSAdapter(TTSAdapter):
             if load_id in self._pipelines:
                 return self._pipelines[load_id]
             pipeline = await run(self._build_pipeline, load_id)
+            owners = _PipelineOwners.for_pipeline(pipeline)
+            if owners.retiring:
+                raise TTSProviderInitializationError("Qwen3 pipeline is retiring", provider=self.PROVIDER_KEY)
+            owners.adapters.add(self)
+            self._owners[id(pipeline)] = owners
             self._pipelines[load_id] = pipeline
-            # Register pipeline with resource manager for cache tracking (best-effort)
-            try:
-                from ..tts_resource_manager import get_resource_manager
-                resource_manager = await get_resource_manager()
+
+        # Registration may re-enter the adapter. Never hold a load or generation lock here.
+        try:
+            from ..tts_resource_manager import get_resource_manager
+            resource_manager = await get_resource_manager()
+            if self._pipelines.get(load_id) is pipeline:
                 await self._register_managed_model(
                     resource_manager,
                     provider=self.PROVIDER_KEY,
@@ -653,23 +683,62 @@ class Qwen3TTSAdapter(TTSAdapter):
                     cleanup_callback=lambda: self._drop_pipeline(load_id, pipeline),
                     model_key=str(load_id),
                 )
-            except _QWEN3_NONCRITICAL_EXCEPTIONS:
-                pass
-            return pipeline
+        except _QWEN3_NONCRITICAL_EXCEPTIONS:
+            pass
+        if self._pipelines.get(load_id) is not pipeline:
+            raise TTSProviderInitializationError("Qwen3 pipeline was evicted", provider=self.PROVIDER_KEY)
+        return pipeline
 
     async def _cleanup_resources(self) -> None:
         for load_id, pipeline in list(self._pipelines.items()):
             self._drop_pipeline(load_id, pipeline)
+        if self._retiring:
+            await asyncio.wait(tuple(self._retiring.values()))
 
     def _drop_pipeline(self, load_id: str, pipeline: Any) -> None:
-        """Remove cached pipeline and run any best-effort cleanup."""
-        if self._pipelines.get(load_id) is pipeline:
-            del self._pipelines[load_id]
-        for attr in ("close", "shutdown", "cleanup"):
-            handler = getattr(pipeline, attr, None)
-            if callable(handler):
-                with contextlib.suppress(_QWEN3_NONCRITICAL_EXCEPTIONS):
-                    handler()
+        """Detach matching aliases immediately; a queued call must not use a retired pipeline."""
+        if self._pipelines.get(load_id) is not pipeline:
+            return
+        owners = self._owners[id(pipeline)]
+        owners.retiring = True
+        adapters = list(owners.adapters)
+        detached = []
+        for adapter in adapters:
+            for key, cached in list(adapter._pipelines.items()):
+                if cached is pipeline:
+                    del adapter._pipelines[key]
+                    detached.append((adapter, key))
+
+        async def retire() -> None:
+            try:
+                # Another alias may still be registered even after the first key's eviction.
+                for adapter, key in detached:
+                    if key not in adapter._pipelines:
+                        try:
+                            await adapter._unregister_managed_model(
+                                adapter.PROVIDER_KEY, str(key), model_instance=pipeline,
+                            )
+                        except _QWEN3_NONCRITICAL_EXCEPTIONS as exc:
+                            logger.warning("Qwen3 alias release failed: {}", type(exc).__name__)
+                async with hold_tts_engine(tts_generation_lock(pipeline)) as run:
+                    for name in ("close", "shutdown", "cleanup"):
+                        handler = getattr(pipeline, name, None)
+                        if callable(handler):
+                            await self._invoke_backend(handler, {}, run=run)
+                            break
+            finally:
+                for adapter in adapters:
+                    adapter._owners.pop(id(pipeline), None)
+                    adapter._retiring.pop(id(pipeline), None)
+
+        def observe(task: asyncio.Task[None]) -> None:
+            if not task.cancelled() and (exc := task.exception()) is not None:
+                logger.warning("Qwen3 pipeline cleanup failed: {}", type(exc).__name__)
+
+        task = asyncio.create_task(retire())
+        task.add_done_callback(observe)
+        for adapter in adapters:
+            adapter._retiring[id(pipeline)] = task
 
     def _build_pipeline(self, model_id: str) -> Any:
         last_error: Exception | None = None
@@ -738,13 +807,24 @@ class Qwen3TTSAdapter(TTSAdapter):
                 kwargs[canonical] = value
         return kwargs
 
-    async def _invoke_backend(self, fn: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
+    async def _invoke_backend(
+        self, fn: Callable[..., Any], kwargs: dict[str, Any], *, run: Callable,
+        cleanup: contextlib.ExitStack | None = None,
+    ) -> Any:
+        """Run synchronous dispatch under the caller's generation lock."""
         if inspect.iscoroutinefunction(fn):
             return await fn(**kwargs)
-        result = await asyncio.to_thread(fn, **kwargs)
-        if asyncio.iscoroutine(result):
-            return await result
-        return result
+
+        def dispatch():
+            result = fn(**kwargs)
+            # A synchronous factory can return a coroutine after its caller has left.
+            # Register it before the worker returns; close is harmless after completion.
+            if cleanup is not None and inspect.iscoroutine(result):
+                cleanup.callback(result.close)
+            return result
+
+        result = await run(dispatch)
+        return await result if inspect.isawaitable(result) else result
 
     def _coerce_audio_output(self, output: Any) -> np.ndarray:
         if output is None:
@@ -1323,7 +1403,7 @@ class Qwen3TTSAdapter(TTSAdapter):
         if min_new_tokens is not None:
             payload["min_new_tokens"] = min_new_tokens
 
-        call_target = pipeline or module
+        call_target = pipeline if pipeline is not None else module
         cleanup_path: str | None = None
 
         if mode == "custom_voice":
@@ -1339,6 +1419,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                 payload["instruct"] = instruct.strip()
             fn = self._select_backend_callable(call_target, self._CUSTOMVOICE_METHODS)
             if fn is None and module is not None:
+                call_target = module
                 fn = self._select_backend_callable(module, self._CUSTOMVOICE_METHODS)
             alias_map = {
                 "text": ("text", "input", "utterance", "sentence"),
@@ -1364,6 +1445,7 @@ class Qwen3TTSAdapter(TTSAdapter):
             payload["instruct"] = instruct.strip()
             fn = self._select_backend_callable(call_target, self._VOICEDESIGN_METHODS)
             if fn is None and module is not None:
+                call_target = module
                 fn = self._select_backend_callable(module, self._VOICEDESIGN_METHODS)
             alias_map = {
                 "text": ("text", "input", "utterance", "sentence"),
@@ -1413,6 +1495,7 @@ class Qwen3TTSAdapter(TTSAdapter):
 
             fn = self._select_backend_callable(call_target, self._VOICECLONE_METHODS)
             if fn is None and module is not None:
+                call_target = module
                 fn = self._select_backend_callable(module, self._VOICECLONE_METHODS)
             if voice_bytes:
                 if fn is not None and self._wants_ref_audio_path(fn):
@@ -1448,8 +1531,15 @@ class Qwen3TTSAdapter(TTSAdapter):
 
         try:
             kwargs = self._build_call_kwargs(fn, payload, alias_map, prefer_ref_path=prefer_ref_path)
-            result = await self._invoke_backend(fn, kwargs)
-            return self._coerce_audio_output(result)
+            cleanup = contextlib.ExitStack()
+            async with hold_tts_engine(tts_generation_lock(call_target), close=cleanup.close) as run:
+                if cleanup_path:
+                    cleanup.callback(Path(cleanup_path).unlink, missing_ok=True)
+                    cleanup_path = None  # The worker now owns the file, even after cancellation.
+                if call_target is pipeline and self._pipelines.get(self.model_path or model_id) is not pipeline:
+                    raise TTSGenerationError("Qwen3 pipeline was evicted", provider=self.PROVIDER_KEY)
+                result = await self._invoke_backend(fn, kwargs, run=run, cleanup=cleanup)
+                return self._coerce_audio_output(result)
         except Exception as exc:
             raise TTSGenerationError(
                 "Qwen3-TTS generation failed",

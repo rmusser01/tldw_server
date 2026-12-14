@@ -50,7 +50,7 @@ Adjacent only: #4919 pronunciation, #4946 realtime VibeVoice, #4990 registry hea
 ```bash
 git fetch origin dev
 git log --oneline 7df9a0e8c2..origin/dev -- tldw_Server_API/app/core/TTS
-for n in 4921 4923 4980 4981 4991 5326; do
+for n in 4921 4923 4980 4981 4991 5326 5375; do
   gh pr view "$n" -R rmusser01/tldw_server --json number,state,headRefOid,mergeCommit
 done
 ```
@@ -185,15 +185,17 @@ async with hold_tts_engine(tts_generation_lock(engine), close=chunks.close) as r
 
 ## Stage 3: Share ownership across Qwen3 entry points (TASK-13906, part 2)
 
-**Status:** Not Started\
+**Status:** In Progress — independent work complete; native streaming deferred.\
 **Goal:** Use Stage 2’s generation lock for MLX, upstream pipelines and fallback module calls.\
 **Files:** `$A/qwen3_runtime_mlx.py` (187–206), `$A/qwen3_tts_adapter.py` (740–747, 975–1237, 1291–1462), `$C`, `$Q`.\
 **Interface:** Pass the acquired worker callable as a keyword-only `run` to `_invoke_backend`. Resolve **both** target object and callable when selecting fallback methods.\
 **Success criteria:** Both cancel modes cover MLX, pipeline dispatch and a pending pull. Buffered and streamed calls cannot bypass each other, including aliases.
 
-- [ ] Recheck #5326 first. If open, separate MLX coverage from stream work and defer the contested block. If merged, extend its per-stream owner rather than nesting another lock. If closed without landing, replace `_iterate_sync_generator` and its detached producer with one demand-driven pull per consumer request as below. Retain outer explicit async-generator closure for raw PCM and transcode writers.
-- [ ] Replace destructive _drop_pipeline and direct shutdown cleanup with identity-based retirement. Share one retirement record across aliases; retain it through queued acquisitions and closer completion. Under the generation lock run the first supported native teardown off-loop exactly once. Test eviction while pulling, while waiting and after disconnect, duplicate callbacks and replacement under the same key. Assert no early close, stale dispatch or double close.
-- [ ] **Red:** In `$Q` use `fake_qwen_module`, return the same fake backend for both requests, and gate its custom-voice dispatch or first iterator pull. In `$C` use `_qwen3_mlx_runtime` with a preloaded model and gate `_run_generation` (not the loader). For example, given the active runtime and gate:
+- [x] Rechecked #5326: closed unmerged, superseded by [#5375](https://github.com/rmusser01/tldw_server/pull/5375) at `cc11e75935`. Verified the same contested producer and per-stream lock. User confirmed deferral. MLX and buffered upstream dispatch now serialize by actual engine; buffered clone references and late coroutine results remain owned through cleanup. Reviewed and verified offline: 161 passed, Ruff and Bandit clean.
+- [ ] Recheck #5375 and any successor before resuming. If open, defer the contested block. If merged, extend its per-stream owner rather than nesting another lock. If closed without a successor or merge, replace the detached producer with demand-driven pulls. Preserve outer explicit closure for PCM and transcoding. Until then, native streaming can still overlap buffered calls and retirement; do not mark TASK-13906 complete.
+- [x] Replace destructive _drop_pipeline and direct shutdown cleanup with identity-based retirement. Share one retirement record across aliases; retain it through queued acquisitions and closer completion. Under the generation lock run the first supported native teardown off-loop exactly once. Test eviction while waiting and after disconnect, duplicate callbacks and replacement under the same key. Assert no early close, stale dispatch or double close.
+- [ ] Test eviction during a pending native stream pull and close, including mixed buffered contention. Ensure the selected pipeline is still current after acquisition.
+- [x] **Red:** In `$Q` use `fake_qwen_module`, return the same fake backend for both requests, and gate its custom-voice dispatch or first iterator pull. In `$C` use `_qwen3_mlx_runtime` with a preloaded model and gate `_run_generation` (not the loader). For example, given the active runtime and gate:
 
 ```python
 def blocked_generation(model, **kwargs):
@@ -213,7 +215,7 @@ await _assert_cancelled_call_keeps_the_engine(
 ```
 
 - [ ] Run `python -m pytest -q "$C" "$Q" -k qwen`. Require overlap or early cleanup on the original paths. Test two model aliases returning one pipeline, two independent pipelines, a shared fallback module, and buffered/stream contention. Confirm no lock is acquired while merely creating an idle stream.
-- [ ] **Green:** Keep strong references to the selected object. For MLX wrap only the native call, leaving response conversion and existing exceptions intact.
+- [x] **Green:** Keep strong references to the selected object. For MLX wrap only the native call, leaving response conversion and existing exceptions intact.
 
 ```python
 async with hold_tts_engine(tts_generation_lock(model)) as run:
