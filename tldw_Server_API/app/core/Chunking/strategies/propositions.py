@@ -115,8 +115,8 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
         for i in window_starts(total, max_size, overlap):
             if extracted.spans is not None:
                 window = extracted.spans[i:i + max_size]
-                start = window[0][0]
-                end = self._expand_end_to_grapheme_boundary(text, window[-1][1], options=options)
+                start: int | None = window[0][0]
+                end: int | None = self._expand_end_to_grapheme_boundary(text, window[-1][1], options=options)
                 value = text[start:end]
             else:
                 start = end = None

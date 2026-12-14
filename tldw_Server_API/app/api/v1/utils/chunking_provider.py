@@ -181,8 +181,8 @@ def _prepare_saved_template(
     from tldw_Server_API.app.core.Chunking.templates import ChunkingTemplate, TemplateStage
 
     operation = definition["chunking"]
-    options = {}
-    step_options = {}
+    options: dict[str, Any] = {}
+    step_options: dict[str, Any] = {}
     for layer in (operation.get("config") or {}, operation.get("params") or {}):
         options.update(layer)
         if "engine" in layer or "proposition_engine" in layer:
@@ -268,7 +268,7 @@ async def _execute_saved_template(
             credentials_resolved=credentials.credentials_resolved,
         ):
             _raise_missing_chunking_key(provider_key)
-        tracker = {}
+        tracker: dict[str, Any] = {}
         config = {
             "api_name": provider,
             "model": model,
