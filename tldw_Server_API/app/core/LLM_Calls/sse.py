@@ -47,7 +47,8 @@ class ProviderStreamDecoder:
         if self._pending.startswith((":", *SSE_CONTROL_FIELD_PREFIXES)) and decoded.startswith(
             ("data:", *SSE_CONTROL_FIELD_PREFIXES)
         ):
-            yield self._pending, True
+            # An initial id/retry without a line ending can be literal assistant text.
+            yield self._pending, self._framed or not self._pending.startswith(("id:", "retry:"))
             self._pending = ""
         text = self._pending + decoded
         self._pending = ""
@@ -61,9 +62,15 @@ class ProviderStreamDecoder:
         if not final and start and any(field.startswith(start) for field in ("data:", *SSE_CONTROL_FIELD_PREFIXES)):
             self._pending = text
             return
+        ambiguous = start.startswith(("id:", "retry:"))
+        line_ended = "\n" in start or "\r" in start
+        if ambiguous and not self._framed and not line_ended and not final and len(text) <= self._max_pending:
+            # Wait for a split terminator before deciding this is ordinary text.
+            self._pending = text
+            return
         if not (
             start.startswith(("data:", "event:", ":"))
-            or (start.startswith(("id:", "retry:")) and (self._framed or "\n" in start))
+            or (ambiguous and (self._framed or line_ended))
         ):
             self._framed = False
             yield text, False

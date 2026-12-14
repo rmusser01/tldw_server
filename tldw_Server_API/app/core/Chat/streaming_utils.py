@@ -11,7 +11,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from datetime import datetime, timezone
 from typing import Any, Optional, Union
 
@@ -1062,7 +1062,7 @@ class _TextTransformStopped(Exception):
     """Carry a synchronous clean-stop signal across a coroutine boundary."""
 
 
-async def _decoded_stream(source: AsyncIterator[Any]) -> AsyncIterator[tuple[Any, bool]]:
+async def _decoded_stream(source: AsyncIterable[Any]) -> AsyncIterator[tuple[Any, bool]]:
     """Keep trusted local frames and structured adapter objects out of the wire decoder."""
     decoder = ProviderStreamDecoder()
     async for chunk in source:
@@ -2348,7 +2348,7 @@ class StreamingResponseHandler:
             # Hard timeouts require every synchronous provider iterator to stay
             # off the event loop. The legacy flag is retained for configuration
             # compatibility but can no longer disable this safety invariant.
-            if hasattr(stream, "__aiter__"):
+            if isinstance(stream, AsyncIterable):
                 async_stream = stream
             else:
                 bridged_stream = _async_iter_sync_stream(
