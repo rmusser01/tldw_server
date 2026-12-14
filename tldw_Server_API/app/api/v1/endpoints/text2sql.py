@@ -6,8 +6,16 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user, rbac_rate_limit, RequirePermission, TokenScopeGuard, User
 
+import tldw_Server_API.app.core.Text2SQL.service as _service
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    TokenScopeGuard,
+    User,
+    check_rate_limit,
+    get_request_user,
+    rbac_rate_limit,
+)
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import require_rag_query_quota
@@ -21,10 +29,9 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
 )
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
-from tldw_Server_API.app.core.Text2SQL.executor import SqliteReadOnlyExecutor
+from tldw_Server_API.app.core.Text2SQL.executor import SqliteReadOnlyExecutor, SqlResultTooLarge
 from tldw_Server_API.app.core.Text2SQL.source_registry import normalize_source
 from tldw_Server_API.app.core.Text2SQL.sql_guard import SqlPolicyViolation
-import tldw_Server_API.app.core.Text2SQL.service as _service
 
 router = APIRouter(prefix="/text2sql", tags=["text2sql"])
 
@@ -131,6 +138,11 @@ async def query_text2sql(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": "sql_policy_violation", "message": str(exc)},
+        ) from exc
+    except SqlResultTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail={"code": "sql_result_too_large", "message": "SQL result exceeds the size limit"},
         ) from exc
     except ValueError as exc:
         raise HTTPException(

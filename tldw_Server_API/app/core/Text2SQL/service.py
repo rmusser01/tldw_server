@@ -5,30 +5,10 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from .result_budget import MAX_CELL_CHARS, normalize_budgeted_row
 from .sql_guard import SqlGuard
 
-MAX_CELL_CHARS = 512
 MAX_ROWS = 500
-
-
-def _normalize_budgeted_row(row: Any) -> tuple[Any, int]:
-    """Clamp oversized text cells for a row and return (row, truncated_cells)."""
-    truncated_cells = 0
-
-    def _trim(value: Any) -> Any:
-        nonlocal truncated_cells
-        if isinstance(value, str) and len(value) > MAX_CELL_CHARS:
-            truncated_cells += 1
-            return value[:MAX_CELL_CHARS]
-        return value
-
-    if isinstance(row, dict):
-        return ({str(key): _trim(value) for key, value in row.items()}, truncated_cells)
-    if isinstance(row, list):
-        return ([_trim(value) for value in row], truncated_cells)
-    if isinstance(row, tuple):
-        return (tuple(_trim(value) for value in row), truncated_cells)
-    return (_trim(row), truncated_cells)
 
 
 def _resolve_max_rows(requested_max_rows: int | None, guard: SqlGuard) -> int:
@@ -71,14 +51,14 @@ class Text2SQLCoreService:
         if not isinstance(raw_rows, list):
             raw_rows = []
         rows_before_budget = len(raw_rows)
-        executor_truncated = bool(out.get("truncated", False))
+        executor_truncated = bool(out.get("rows_truncated", out.get("truncated", False)))
         rows_truncated = executor_truncated or rows_before_budget > applied_max_rows
         bounded_rows = raw_rows[:applied_max_rows]
 
         budgeted_rows: list[Any] = []
-        cells_truncated = 0
+        cells_truncated = int(out.get("cells_truncated", 0))
         for row in bounded_rows:
-            normalized_row, truncated_count = _normalize_budgeted_row(row)
+            normalized_row, truncated_count = normalize_budgeted_row(row)
             cells_truncated += int(truncated_count)
             budgeted_rows.append(normalized_row)
 
