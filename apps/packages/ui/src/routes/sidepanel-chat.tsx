@@ -721,6 +721,7 @@ const SidepanelChatContent = ({
     containerRef,
     isAutoScrollToBottom,
     autoScrollToBottom,
+    pauseAutoScroll,
     hasUnseenMessages
   } = useSmartScroll(messages, streaming, 100, { pinOnContentResize: true })
   const uiMode = useUiModeStore((state) => state.mode)
@@ -3267,6 +3268,7 @@ const SidepanelChatContent = ({
                 inputRef={textareaRef}
                 timelineAction={timelineAction}
                 onTimelineActionHandled={() => setTimelineAction(null)}
+                onTranscriptNavigate={pauseAutoScroll}
               />
               </>
             )}

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setTestViewportWidth } from "@/test-utils/viewportWidth";
 import React from "react";
 import {
   act,
@@ -595,6 +596,8 @@ const renderPlayground = () => render(<Playground />, {
   wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
 });
 afterEach(() => { cleanup(); queryClient.clear(); });
+
+setTestViewportWidth(1536);
 
 describe("Playground cockpit controls", () => {
   beforeEach(() => {
