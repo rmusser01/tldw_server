@@ -133,7 +133,7 @@ _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     json.JSONDecodeError,
 )
-_PERSISTENCE_ERRORS = (
+_PERSISTENCE_ERRORS: tuple[type[BaseException], ...] = (
     *_WEB_SCRAPE_NONCRITICAL_EXCEPTIONS,
     BackendDatabaseError,
     MediaDatabaseError,
