@@ -430,7 +430,9 @@ Manifest export includes approved items only:
 
 Single and bulk approval validate each selected item's generated-file registration and check that its stored file is available. A bulk approval updates every selected item in one transaction. If a checked file reference changes before review is written, the API returns `409` with `vn_asset_approval_asset_changed` and the affected item ID. Refresh the item before retrying.
 
-The manifest endpoint validates the approved assets it would return. Readiness checks the same file references and requires every required slot to have an asset in the manifest. A depth companion appears in the manifest when its background parent is approved.
+The manifest endpoint validates the approved assets it would return. Readiness checks the same file references and requires every required slot to have an asset in the manifest. A depth companion needs an approved background in the same pack. Any declared parent slot ID and key must match that background. Width and height must agree when both images record them. Older packs can still use an approved parent item link without slot dependencies or dimensions.
+
+If a pair conflicts, the manifest keeps the background and omits the depth image and its link. A required depth slot without a usable companion blocks readiness. Optional depth can fall back to the flat background.
 
 If a selected asset fails validation, approval and manifest requests return `409` with `vn_asset_runtime_integrity_failed`. Each entry in `detail.details.issues` includes an `item_id` and a code. Readiness reports the same codes as `code:item_id` in `errors`.
 

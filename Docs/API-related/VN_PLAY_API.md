@@ -299,7 +299,7 @@ Story choice selection appends `choice_selected` instead of `user_turn`. Its pay
 When a session has resolved visual state, scene responses also include render-ready asset payloads:
 
 - `background`: approved background asset payload for `current_background_item_id`, including `item_id`, `slot_key`, `content_url`, labels, dimensions, and storage metadata where available.
-- `depth`: approved depth companion payload for `current_depth_item_id`, when present.
+- `depth`: approved depth companion for the visible background. A background change resets the previous depth layer. If a saved depth ID belongs to a different background, the scene returns no depth image. Dialogue-only updates preserve the current pair.
 - `active_sprites`: approved sprite asset payloads for the current character staging.
 
 Visual directive event behavior:
