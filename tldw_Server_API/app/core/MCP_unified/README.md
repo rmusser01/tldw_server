@@ -236,6 +236,12 @@ Managed external MCP servers now follow a brokered runtime model instead of stat
 - Managed secret refs and legacy encrypted slot secrets are translated into transient execution headers/env only for the active tool call.
 - Transport adapters must not persist brokered secret values in long-lived state, config snapshots, telemetry, or logs.
 
+Calls to different servers can proceed concurrently. Each server queues calls,
+discovery and adapter replacement together. Queued calls recheck current policy
+before dispatch. A call waiting on a replaced adapter must be retried against the
+new catalog. Status probes can run during calls. Shutdown stops new calls and
+drains each adapter independently before closing it.
+
 Current enterprise support matrix for this path:
 
 - OIDC-backed AuthNZ federation is the supported identity source in phase 1.
