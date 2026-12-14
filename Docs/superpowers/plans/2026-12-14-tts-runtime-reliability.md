@@ -282,13 +282,14 @@ async with hold_tts_engine(tts_generation_lock(owner), close=finish) as run:
 
 ## Stage 4: Offload Dia and Higgs initialization (TASK-13908, part 1)
 
-**Status:** Not Started\
+**Status:** Complete\
+**Review:** Both adapters invalidate in-flight builds on close and recheck identity after registration. Offline verification: 156 targeted tests and 250 combined tests passed. #4923 and #4991 remain open; reconcile their registration and Dia model changes before integration.\
 **Goal:** Keep the loop responsive throughout both cold starts and serialize retries for the same model across instances.\
 **Files:** `$A/dia_adapter.py` (173–280), `$A/higgs_adapter.py` (180–263), `$C`, `$S/adapters/test_dia_adapter_mock.py`, `$S/adapters/test_higgs_adapter_mock.py`, `$S/adapters/test_higgs_adapter_integration_stub.py`.\
 **Interface:** Private synchronous builders take captured configuration and return complete resources. Keep asynchronous initialization and registration signatures.\
 **Success criteria:** A cancelled loader never publishes or registers a late result. Same-key retries wait for the worker; unrelated keys run independently.
 
-- [ ] Recheck #4923 and #4991. In `$C` add `dia-processor`, `dia-weights`, `higgs-engine` and `higgs-mps-tokenizer` cases to `_NEW_INSTANCE_LOADS`. Each factory accepts (monkeypatch, tmp_path, gate), installs fake dependencies from the adapter tests, and returns a zero-argument function creating a **fresh** adapter and calling ensure_initialized each time. Provide local files and sufficient memory. Gate only the selected operation; use the following inside each factory, capturing loop_thread on the test loop:
+- [x] Recheck #4923 and #4991. In `$C` add `dia-processor`, `dia-weights`, `higgs-engine` and `higgs-mps-tokenizer` cases to `_NEW_INSTANCE_LOADS`. Each factory accepts (monkeypatch, tmp_path, gate), installs fake dependencies from the adapter tests, and returns a zero-argument function creating a **fresh** adapter and calling ensure_initialized each time. Provide local files and sufficient memory. Gate only the selected operation; use the following inside each factory, capturing loop_thread on the test loop:
 
 ```python
 loop_thread = threading.get_ident()
@@ -298,8 +299,8 @@ def blocked_factory(*args, **kwargs):
     return fake_resource
 ```
 
-- [ ] Run `python -m pytest -q "$C" -k 'new_adapter_instance and (dia or higgs)'`. Confirm failures come from synchronous execution, not missing mocks. The existing matrix checks both cancellation modes. Add a heartbeat scheduled while the worker is gated, a different-path control and assertions on the abandoned instance after release.
-- [ ] Extract Dia processor, weights, device transfer and eval from _load_dia_model. Extract HiggsAudioServeEngine construction and MPS CPU tokenizer setup together, including dependent fields. Keep dependency errors, file checks, memory and auto-download policy intact. Use the registered model identity, not adapter identity. Example Dia shape:
+- [x] Run `python -m pytest -q "$C" -k 'new_adapter_instance and (dia or higgs)'`. Confirm failures come from synchronous execution, not missing mocks. The existing matrix checks both cancellation modes. Add a heartbeat scheduled while the worker is gated, a different-path control and assertions on the abandoned instance after release.
+- [x] Extract Dia processor, weights, device transfer and eval from _load_dia_model. Extract HiggsAudioServeEngine construction and MPS CPU tokenizer setup together, including dependent fields. Keep dependency errors, file checks, memory and auto-download policy intact. Use the registered model identity, not adapter identity. Example Dia shape:
 
 ```python
 model_key = str(self.model_path)
@@ -308,8 +309,8 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, model_key)) as
     self.processor, self.model = processor, model
 ```
 
-- [ ] Include any additional loader options in captured arguments. Keep async registration on the event loop after success only. Preserve active-engine pinning and stale-registration checks if #4923 lands. Verify failure followed by retry, and cancellation followed by a late exception with no stale state.
-- [ ] Run `python -m pytest -q "$C" "$S/adapters/test_dia_adapter_mock.py" "$S/adapters/test_higgs_adapter_mock.py" "$S/adapters/test_higgs_adapter_integration_stub.py"`. Apply commit gate; `git commit -m "fix(tts): offload and serialize Dia and Higgs loads (TASK-13908)"`.
+- [x] Include any additional loader options in captured arguments. Keep async registration on the event loop after success only. Preserve active-engine pinning and stale-registration checks if #4923 lands. Verify failure followed by retry, and cancellation followed by a late exception with no stale state.
+- [x] Run `python -m pytest -q "$C" "$S/adapters/test_dia_adapter_mock.py" "$S/adapters/test_higgs_adapter_mock.py" "$S/adapters/test_higgs_adapter_integration_stub.py"`. Apply commit gate; `git commit -m "fix(tts): offload and serialize Dia and Higgs loads (TASK-13908)"`.
 
 ## Stage 5: Protect lazy loading and downloads (TASK-13908, part 2)
 

@@ -2,7 +2,6 @@
 # Description: Dia TTS adapter implementation for ultra-realistic dialogue generation
 #
 # Imports
-import asyncio
 import contextlib
 import importlib
 import os
@@ -25,7 +24,7 @@ from ..tts_exceptions import (
 )
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import validate_tts_request
-from ..utils import parse_bool, run_tts_blocking_call
+from ..utils import hold_tts_engine, parse_bool, run_tts_blocking_call, tts_model_load_lock
 
 #
 # Local Imports
@@ -38,11 +37,10 @@ from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSR
 
 torch: Any | None = None
 _TORCH_IMPORT_ERROR: Exception | None = None
-_TORCH_IMPORT_ATTEMPTED: bool = False
 
 
 def _get_torch(*, allow_import: bool) -> Any | None:
-    global torch, _TORCH_IMPORT_ERROR, _TORCH_IMPORT_ATTEMPTED
+    global torch, _TORCH_IMPORT_ERROR
 
     if torch is not None:
         return torch
@@ -50,10 +48,7 @@ def _get_torch(*, allow_import: bool) -> Any | None:
         return None
     if not allow_import:
         return None
-    if _TORCH_IMPORT_ATTEMPTED:
-        return None
-
-    _TORCH_IMPORT_ATTEMPTED = True
+    # Let importlib coordinate concurrent first imports. In progress is not unavailable.
     try:
         torch = importlib.import_module("torch")
         _TORCH_IMPORT_ERROR = None
@@ -159,6 +154,7 @@ class DiaAdapter(TTSAdapter):
         self.sample_rate = self.config.get("dia_sample_rate", 24000)
 
         # Model instances
+        self._load_epoch = 0
         self.model = None
         self.processor = None
 
@@ -172,7 +168,11 @@ class DiaAdapter(TTSAdapter):
 
     async def initialize(self) -> bool:
         """Initialize the Dia TTS model"""
-        if _get_torch(allow_import=True) is None:
+        epoch = self._load_epoch
+        torch_mod = await run_tts_blocking_call(_get_torch, allow_import=True)
+        if epoch != self._load_epoch:
+            return False
+        if torch_mod is None:
             logger.warning(
                 f"{self.provider_name}: torch unavailable; disabling provider. "
                 f"exception_type={_safe_exception_label(_TORCH_IMPORT_ERROR)}"
@@ -185,12 +185,12 @@ class DiaAdapter(TTSAdapter):
             # Get resource manager for memory monitoring
             resource_manager = await get_resource_manager()
 
-            # Load model and processor (callable for testing patching)
-            await self._load_dia_model()
+            if epoch != self._load_epoch or not await self._load_dia_model():
+                return False
 
             # Register model with resource manager
             engine = self.model
-            if engine:
+            if engine is not None:
                 await self._register_managed_model(
                     resource_manager,
                     provider=self.provider_name.lower(),
@@ -208,7 +208,9 @@ class DiaAdapter(TTSAdapter):
             self._status = ProviderStatus.AVAILABLE
             return True
 
-        except TTSModelLoadError:
+        except TTSModelLoadError as exc:
+            if isinstance(exc.__cause__, ImportError):
+                self._status = ProviderStatus.NOT_CONFIGURED
             raise
         except RuntimeError as e:
             if "CUDA" in str(e) or "GPU" in str(e):
@@ -231,52 +233,55 @@ class DiaAdapter(TTSAdapter):
             ) from e
 
     async def _load_dia_model(self) -> bool:
-        """Load Dia processor and model. Split out for easier testing/mocking."""
+        """Publish the pair only when this caller receives a complete worker result."""
+        epoch = self._load_epoch
+        async with hold_tts_engine(tts_model_load_lock(self.provider_key, str(self.model_path))) as run:
+            if epoch != self._load_epoch:
+                return False
+            resources = await run(
+                self._build_dia, self.model_path, self.device,
+                revision=self.model_revision, local_only=not self.auto_download,
+                use_safetensors=self.use_safetensors, use_bf16=self.use_bf16,
+            )
+            if epoch != self._load_epoch:
+                return False
+            self.processor, self.model = resources
+        return True
+
+    @staticmethod
+    def _build_dia(
+        model_path: str, device: str, *, revision: str | None, local_only: bool,
+        use_safetensors: bool, use_bf16: bool,
+    ) -> tuple[Any, Any]:
+        """Build local resources without mutating the adapter after cancellation."""
         try:
             from transformers import AutoModelForCausalLM, AutoProcessor  # type: ignore
-        except ImportError as e:
-            logger.error(f"{self.provider_name}: transformers library not installed")
-            self._status = ProviderStatus.NOT_CONFIGURED
+        except ImportError as exc:
+            logger.error("Dia: transformers library not installed")
             raise TTSModelLoadError(
-                "Failed to import required dependencies",
-                provider=self.provider_name,
-                details={"error": str(e), "suggestion": "pip install transformers torch"}
-            ) from e
+                "Failed to import required dependencies", provider="Dia",
+                details={"error": str(exc), "suggestion": "pip install transformers torch"},
+            ) from exc
 
-        # Load processor
-        logger.info(f"{self.provider_name}: Loading processor from {self.model_path}")
-        self.processor = AutoProcessor.from_pretrained(
-            self.model_path,
-            revision=self.model_revision,
-            trust_remote_code=True,
-            local_files_only=(not self.auto_download)
+        processor = AutoProcessor.from_pretrained(
+            model_path, revision=revision, trust_remote_code=True, local_files_only=local_only,
         )  # nosec B615
-
-        # Load model with appropriate dtype
-        logger.info(f"{self.provider_name}: Loading model from {self.model_path}")
-        model_kwargs = {
-            "trust_remote_code": True,
-            "use_safetensors": self.use_safetensors,
-        }
-        torch_mod = _get_torch(allow_import=True)
-        if torch_mod is None:
-            raise TTSModelLoadError(
-                "Failed to import required dependencies",
-                provider=self.provider_name,
-                details={"error": str(_TORCH_IMPORT_ERROR), "suggestion": "pip install torch"},
-            )
-        if self.use_bf16:
+        model_kwargs: dict[str, Any] = {"trust_remote_code": True, "use_safetensors": use_safetensors}
+        if use_bf16:
+            torch_mod = _get_torch(allow_import=True)
+            if torch_mod is None:
+                raise TTSModelLoadError(
+                    "Failed to import required dependencies", provider="Dia",
+                    details={"error": str(_TORCH_IMPORT_ERROR), "suggestion": "pip install torch"},
+                )
             model_kwargs["torch_dtype"] = torch_mod.bfloat16
 
-        self.model = AutoModelForCausalLM.from_pretrained(
-            self.model_path,
-            revision=self.model_revision,
-            local_files_only=(not self.auto_download),
-            **model_kwargs,
+        model = AutoModelForCausalLM.from_pretrained(
+            model_path, revision=revision, local_files_only=local_only, **model_kwargs,
         )  # nosec B615
-        self.model = self.model.to(self.device)
-        self.model.eval()
-        return True
+        model = model.to(device)
+        model.eval()
+        return processor, model
 
     async def get_capabilities(self) -> TTSCapabilities:
         """Get Dia TTS capabilities"""
@@ -617,6 +622,7 @@ class DiaAdapter(TTSAdapter):
 
     async def _cleanup_resources(self):
         """Clean up Dia model resources"""
+        self._load_epoch += 1
         if self.model:
             del self.model
         if self.processor:

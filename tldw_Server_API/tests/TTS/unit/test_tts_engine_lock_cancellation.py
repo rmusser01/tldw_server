@@ -929,7 +929,225 @@ def _new_supertonic_load(monkeypatch, tmp_path, gate, version):
     return call
 
 
+def _stub_cold_start(monkeypatch, stage, on_load, registrations):
+    """Use real initialization and registration, gating only the selected native operation."""
+    from tldw_Server_API.app.core.TTS.adapters import dia_adapter, higgs_adapter
+
+    loop_thread = threading.get_ident()
+
+    def register_model(**kwargs):
+        assert threading.get_ident() == loop_thread
+        registrations.append(kwargs)
+
+    async def manager():
+        return types.SimpleNamespace(
+            memory_monitor=types.SimpleNamespace(is_memory_critical=lambda: False),
+            register_model=register_model,
+        )
+
+    if stage.startswith("dia"):
+        module = dia_adapter
+        adapter_cls = module.DiaAdapter
+        device = "cpu"
+
+        def processor(path, **kwargs):
+            if stage == "dia-processor":
+                on_load(path)
+            return object()
+
+        def weights(path, **kwargs):
+            if stage == "dia-weights":
+                on_load(path)
+            model = types.SimpleNamespace(to=lambda device: model, eval=lambda: None)
+            return model
+
+        monkeypatch.setitem(sys.modules, "transformers", types.SimpleNamespace(
+            AutoProcessor=types.SimpleNamespace(from_pretrained=processor),
+            AutoModelForCausalLM=types.SimpleNamespace(from_pretrained=weights),
+        ))
+    else:
+        module = higgs_adapter
+        adapter_cls = module.HiggsAdapter
+        device = "mps" if stage == "higgs-mps-tokenizer" else "cpu"
+
+        def engine(model_name_or_path, **kwargs):
+            if stage == "higgs-engine":
+                on_load(model_name_or_path)
+            return types.SimpleNamespace(audio_num_codebooks=4)
+
+        def tokenizer(path, *, device):
+            assert device == "cpu"
+            on_load(path)
+            return types.SimpleNamespace(tps=25, sampling_rate=24000)
+
+        monkeypatch.setitem(sys.modules, "boson_multimodal.serve.serve_engine",
+                            types.SimpleNamespace(HiggsAudioServeEngine=engine))
+        monkeypatch.setitem(sys.modules, "boson_multimodal.audio_processing.higgs_audio_tokenizer",
+                            types.SimpleNamespace(load_higgs_audio_tokenizer=tokenizer))
+
+    monkeypatch.setattr(module, "get_resource_manager", manager)
+    monkeypatch.setattr(module, "_get_torch", lambda **kwargs: object())
+    monkeypatch.setattr(module, "_torch_cuda_available", lambda **kwargs: False)
+    provider = stage.split("-")[0]
+
+    def create(path):
+        return adapter_cls({
+            f"{provider}_model_path": str(path), f"{provider}_device": device,
+            f"{provider}_auto_download": False, "higgs_tokenizer_path": str(path),
+        })
+
+    return create
+
+
+def _new_cold_start(monkeypatch, tmp_path, gate, stage):
+    registrations = []
+    adapters = []
+    create = _stub_cold_start(monkeypatch, stage, gate.enter, registrations)
+
+    async def call():
+        adapter = create(tmp_path)
+        adapters.append(adapter)
+        assert await adapter.ensure_initialized()
+        abandoned, current = adapters
+        assert abandoned.model is None and getattr(abandoned, "processor", None) is None
+        assert getattr(abandoned, "serve_engine", None) is None
+        assert not abandoned._initialized
+        assert len(registrations) == 1
+        assert registrations[0]["model_instance"] is getattr(current, "serve_engine", current.model)
+        if stage == "higgs-mps-tokenizer":
+            assert current.serve_engine.hamming_window_len == 7680
+
+    return call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-processor", "dia-weights", "higgs-engine", "higgs-mps-tokenizer"])
+async def test_cold_start_leaves_loop_and_other_models_free(monkeypatch, tmp_path, stage):
+    loop_thread = threading.get_ident()
+    threads = []
+    gate = _Gate()
+
+    def load(path):
+        threads.append(threading.get_ident())
+        if path == str(tmp_path) and threads[-1] != loop_thread:
+            gate.enter(path)
+
+    other = tmp_path / "other"
+    other.mkdir()
+    create = _stub_cold_start(monkeypatch, stage, load, [])
+    first = asyncio.create_task(create(tmp_path).ensure_initialized())
+    try:
+        await _until(lambda: gate.started or first.done(), "the first native load")
+        assert threads and loop_thread not in threads
+        assert await asyncio.wait_for(create(other).ensure_initialized(), 2)
+        assert len(threads) == 2 and loop_thread not in threads
+        assert not first.done()
+    finally:
+        gate.release.set()
+        assert await asyncio.wait_for(first, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_failure_does_not_publish_partial_model(monkeypatch, tmp_path, stage):
+    registrations = []
+    attempts = iter([False, True])
+
+    def fail_once(path):
+        if not next(attempts):
+            raise RuntimeError("load failed")
+
+    adapter = _stub_cold_start(monkeypatch, stage, fail_once, registrations)(tmp_path)
+    assert not await adapter.ensure_initialized()
+    assert not registrations
+    assert adapter.model is None and getattr(adapter, "processor", None) is None
+    assert getattr(adapter, "serve_engine", None) is None
+    assert await adapter.ensure_initialized()
+    assert len(registrations) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_eviction_during_registration_keeps_adapter_unready(monkeypatch, tmp_path, stage):
+    adapter = _stub_cold_start(monkeypatch, stage, lambda path: None, [])(tmp_path)
+
+    async def evict(manager, **kwargs):
+        assert not tts_utils.tts_model_load_lock(adapter.provider_key, str(tmp_path)).locked()
+        await kwargs["cleanup_callback"]()
+
+    monkeypatch.setattr(adapter, "_register_managed_model", evict)
+    assert not await adapter.ensure_initialized()
+    assert not adapter._initialized
+    assert adapter.status is ProviderStatus.EVICTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_close_invalidates_pending_result(monkeypatch, tmp_path, stage):
+    gate = _Gate()
+    registrations = []
+    adapter = _stub_cold_start(monkeypatch, stage, gate.enter, registrations)(tmp_path)
+    pending = asyncio.create_task(adapter.ensure_initialized())
+    try:
+        await _until(lambda: gate.started, "model construction")
+        await asyncio.wait_for(adapter.close(), 2)
+    finally:
+        gate.release.set()
+    assert not await asyncio.wait_for(pending, 5)
+    assert not registrations and not adapter._initialized
+    assert adapter.model is None and getattr(adapter, "serve_engine", None) is None
+    assert await adapter.ensure_initialized()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["dia-weights", "higgs-engine"])
+async def test_cold_start_late_failure_does_not_poison_retry(monkeypatch, tmp_path, stage):
+    gate = _Gate()
+    registrations = []
+
+    def load(path):
+        gate.enter(path)
+        if len(gate.started) == 1:
+            raise RuntimeError("abandoned load")
+
+    adapter = _stub_cold_start(monkeypatch, stage, load, registrations)(tmp_path)
+    first = asyncio.create_task(adapter.ensure_initialized())
+    try:
+        await _until(lambda: gate.started, "model construction")
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, 2)
+        assert not registrations
+    finally:
+        gate.release.set()
+    assert await asyncio.wait_for(adapter.ensure_initialized(), 5)
+    assert len(registrations) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["dia", "higgs"])
+async def test_cold_start_torch_preflight_off_loop(monkeypatch, provider):
+    from tldw_Server_API.app.core.TTS.adapters import dia_adapter, higgs_adapter
+
+    module, cls = (dia_adapter, dia_adapter.DiaAdapter) if provider == "dia" else (higgs_adapter, higgs_adapter.HiggsAdapter)
+    adapter = cls({f"{provider}_device": "cpu"})
+    threads = []
+
+    def missing_torch(*, allow_import):
+        threads.append(threading.get_ident())
+        return None
+
+    monkeypatch.setattr(module, "_get_torch", missing_torch)
+    assert not await adapter.initialize()
+    assert adapter.status is ProviderStatus.NOT_CONFIGURED
+    assert threads and threading.get_ident() not in threads
+
+
 _NEW_INSTANCE_LOADS = {
+    "dia-processor": lambda m, t, g: _new_cold_start(m, t, g, "dia-processor"),
+    "dia-weights": lambda m, t, g: _new_cold_start(m, t, g, "dia-weights"),
+    "higgs-engine": lambda m, t, g: _new_cold_start(m, t, g, "higgs-engine"),
+    "higgs-mps-tokenizer": lambda m, t, g: _new_cold_start(m, t, g, "higgs-mps-tokenizer"),
     "kokoro-onnx": lambda m, t, g: _new_kokoro_load(m, t, g, "onnx"),
     "kokoro-pytorch": lambda m, t, g: _new_kokoro_load(m, t, g, "pytorch"),
     "echo_tts": _new_echo_load,

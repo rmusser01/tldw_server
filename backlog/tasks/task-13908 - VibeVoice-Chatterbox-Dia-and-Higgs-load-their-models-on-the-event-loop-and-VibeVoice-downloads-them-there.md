@@ -2,7 +2,7 @@
 id: TASK-13908
 title: VibeVoice, Chatterbox, Dia and Higgs load their models on the event loop (and
   VibeVoice downloads them there)
-status: To Do
+status: In Progress
 labels:
 - tts
 - bug
@@ -25,6 +25,8 @@ Four local adapters load model weights synchronously on the event loop, so each 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 2026-12-14 PR reconciliation: #4923 changes registration, #4991 changes Dia model selection and #4981 touches reference decoding. None covers cross-instance cold starts. Recheck those patches before Stages 4–5. Plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md. ADR check: ADR required: no. ADR path: Docs/ADR/011-audio-api-semantics.md. Existing Audio API and in-process ownership contracts stay unchanged. Planning only; offline baseline: 77 passed. Bandit not applicable to documentation.
 Revised design supersedes initial assessment. ADR check: ADR required: yes. ADR path: Docs/ADR/319-local-tts-engine-retirement.md (Proposed). Shared engine retirement and ordered lifecycle ownership outlive request cancellation. See revised plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md.
+Stage 4 started. Rechecked #4923 and #4991 (registration and Dia loader changes still open), #4921 and #4981 (streaming and reference handling). Baseline: 133 offline tests passed. Work from current dev adapter contracts; retain local build results and check identity after registration.
+Stage 4 complete: worker-only Dia/Higgs model construction, shared load locks through cancellation, off-loop Torch preflight, MPS tokenizer metadata, close invalidation and registration identity checks. Red: all four native sites ran on-loop, both adapters could resurrect after close or eviction, Dia retained a partial processor. Verified different-key progress, retries and late failures; corrected Higgs memory monitor test mock. 156 targeted and 250 combined offline tests passed with RuntimeWarning treated as error. Ruff and Bandit clean (test B101 excluded), diff check passed. #4923 and #4991 still open at same heads; reconcile before integration. Keep In Progress pending Stage 5 (Chatterbox and VibeVoice).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
