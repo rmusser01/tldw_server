@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import zipfile
 import zlib
+from contextlib import suppress
 from io import BytesIO
 from pathlib import PurePosixPath
 
@@ -20,11 +21,9 @@ from tldw_Server_API.app.core.Skills.exceptions import SkillValidationError
 _ARCHIVE_ERRORS: tuple[type[Exception], ...] = (
     zipfile.BadZipFile, RuntimeError, OSError, EOFError, zlib.error, UnicodeDecodeError,
 )
-try:
+with suppress(ImportError):  # ZIP support for LZMA is optional in Python.
     import lzma
-except ImportError:  # ZIP support for LZMA is optional in Python.
-    lzma = None
-else:
+
     _ARCHIVE_ERRORS += (lzma.LZMAError,)
 
 MAX_ZIP_IMPORT_ENTRIES = 100
@@ -89,7 +88,7 @@ def _supporting_entries(
     entries: list[zipfile.ZipInfo], main: zipfile.ZipInfo, prefix: str,
 ) -> dict[str, zipfile.ZipInfo]:
     """Check every selected member and the aggregate before decompressing any."""
-    selected = {}
+    selected: dict[str, zipfile.ZipInfo] = {}
     total = 0
     for entry in entries:
         if entry is main or entry.is_dir() or not entry.filename.startswith(prefix):
