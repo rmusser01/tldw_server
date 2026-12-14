@@ -1851,6 +1851,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_delivery_*.py
               tldw_Server_API/tests/Watchlists/test_e2e_*.py
               tldw_Server_API/tests/Watchlists/test_fetchers_*.py
+              tldw_Server_API/tests/Watchlists/test_feed_poll_validators.py
               tldw_Server_API/tests/Watchlists/test_filter_*.py
               tldw_Server_API/tests/Watchlists/test_filters_*.py
               tldw_Server_API/tests/Watchlists/test_first_*.py
@@ -3617,6 +3618,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_delivery_*.py
               tldw_Server_API/tests/Watchlists/test_e2e_*.py
               tldw_Server_API/tests/Watchlists/test_fetchers_*.py
+              tldw_Server_API/tests/Watchlists/test_feed_poll_validators.py
               tldw_Server_API/tests/Watchlists/test_filter_*.py
               tldw_Server_API/tests/Watchlists/test_filters_*.py
               tldw_Server_API/tests/Watchlists/test_first_*.py
@@ -5155,6 +5157,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_delivery_*.py
               tldw_Server_API/tests/Watchlists/test_e2e_*.py
               tldw_Server_API/tests/Watchlists/test_fetchers_*.py
+              tldw_Server_API/tests/Watchlists/test_feed_poll_validators.py
               tldw_Server_API/tests/Watchlists/test_filter_*.py
               tldw_Server_API/tests/Watchlists/test_filters_*.py
               tldw_Server_API/tests/Watchlists/test_first_*.py
