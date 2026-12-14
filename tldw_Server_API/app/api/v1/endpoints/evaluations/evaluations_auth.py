@@ -146,13 +146,13 @@ async def verify_api_key(
         )
 
     if cookie_candidate:
-        user = await _auth_deps.get_request_user(
+        cookie_user = await _auth_deps.get_request_user(
             request=request,
             api_key=None,
             token=None,
             legacy_token_header=None,
         )
-        return f"user_{user.id_str}"
+        return f"user_{cookie_user.id_str}"
 
     if settings.AUTH_MODE == "single_user":
         expected_token = (
