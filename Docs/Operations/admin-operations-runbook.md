@@ -79,6 +79,12 @@ curl -X POST http://localhost:8000/api/v1/auth/admin/disable-user \
 
 ## Backup Operations
 
+### Backup bundle listing
+
+Each server worker indexes the ZIP manifest when it publishes a bundle. On a list request the worker checks the bundle directory and reads each new or changed ZIP once. The first request after a restart can take longer because it must read existing archives to return an exact total. Sidecar files do not determine ownership or recovery scope.
+
+When copying a bundle into the directory, finish writing it under a temporary name and rename it to a `.zip` file. Unreadable archives are excluded. Listings sort by newest creation time, then by ascending bundle ID for ties. Detail and restore operations read the archive directly.
+
 ### Manual Backup
 
 ```bash

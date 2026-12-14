@@ -434,6 +434,7 @@ def _prune_expired_bundles(
 
         try:
             os.remove(entry.path)
+            _forget_bundle(entry.path)
             removed += 1
         except OSError as exc:
             logger.warning("Failed to prune bundle {}: {}", entry.path, exc)
@@ -559,6 +560,8 @@ def create_bundle(
         stat = os.stat(zip_path)
         os.replace(zip_path, final_path)
         _publish_sidecar(final_path, manifest_path)
+        with _inventory_lock:
+            _index_bundle(final_path)
 
         if retention_hours is not None:
             try:
@@ -625,6 +628,117 @@ def is_postgresql_bundle(manifest: dict[str, Any]) -> bool:
     )
 
 
+def _bundle_metadata(bundle_id: str, manifest: dict[str, Any], stat: os.stat_result) -> BundleMetadata:
+    """Project a ZIP manifest onto the fields exposed by list and detail."""
+    return BundleMetadata(
+        bundle_id=bundle_id,
+        user_id=manifest.get("user_id"),
+        created_at=(
+            datetime.fromisoformat(manifest["created_at"])
+            if manifest.get("created_at")
+            else datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+        ),
+        size_bytes=int(stat.st_size),
+        datasets=tuple(manifest.get("datasets", [])),
+        schema_versions=MappingProxyType(manifest.get("schema_versions", {})),
+        app_version=manifest.get("app_version"),
+        manifest_version=manifest.get("manifest_version", 0),
+        notes=manifest.get("notes"),
+        recovery_scope=manifest.get("recovery_scope"),
+    )
+
+
+@dataclass(frozen=True)
+class _InventoryEntry:
+    signature: tuple[int, ...]
+    metadata: BundleMetadata | None
+
+
+_inventory_lock = threading.Lock()
+_inventory: dict[str, _InventoryEntry] = {}
+_ordered_bundles: tuple[BundleMetadata, ...] | None = None
+
+
+def _signature(stat: os.stat_result) -> tuple[int, ...]:
+    """Detect same-name replacements, in-place writes and permission changes."""
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _forget_bundle(path: str) -> None:
+    """Release deleted rows even when there are no listing requests."""
+    global _ordered_bundles
+    with _inventory_lock:
+        _inventory.pop(path, None)
+        _ordered_bundles = None
+
+
+def _index_bundle(path: str) -> None:
+    """Under the inventory lock, index only stable ZIPs via the canonical reader."""
+    global _ordered_bundles
+    try:
+        stat = os.stat(path)
+        signature = _signature(stat)
+        cached = _inventory.get(path)
+        if cached is not None and cached.signature == signature:
+            return
+        name = os.path.basename(path)
+        try:
+            metadata = _bundle_metadata(name, _read_manifest_from_zip(path), stat)
+        except OSError:
+            raise
+        except Exception:
+            logger.warning("Skipping unreadable bundle: {}", name)
+            metadata = None
+        # Do not associate an old owner with a concurrently replaced archive.
+        if _signature(os.stat(path)) == signature:
+            _inventory[path] = _InventoryEntry(signature, metadata)
+        else:
+            _inventory.pop(path, None)
+    except OSError as exc:
+        logger.bind(error_type=type(exc).__name__).debug("Bundle inventory entry unavailable")
+        _inventory.pop(path, None)
+    _ordered_bundles = None
+
+
+def _inventory_snapshot(base: str) -> tuple[BundleMetadata, ...]:
+    """Reconcile one directory walk per listing, opening only unknown or changed ZIPs.
+
+    Exact totals require a first pass over pre-existing archives in each worker.
+    Keep only list fields and cache invalid archives until they change. Transient
+    filesystem errors are retried on the next request. Sidecars never confer scope.
+    """
+    global _ordered_bundles
+    with _inventory_lock:
+        unseen = set(_inventory)
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".zip"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                _index_bundle(entry.path)
+                unseen.discard(entry.path)
+
+        for path in unseen:
+            del _inventory[path]
+            _ordered_bundles = None
+
+        if _ordered_bundles is None:
+            rows = [item.metadata for item in _inventory.values() if item.metadata is not None]
+            rows.sort(key=lambda row: row.bundle_id)
+            rows.sort(
+                key=lambda row: (
+                    row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+                ),
+                reverse=True,
+            )
+            _ordered_bundles = tuple(rows)
+        return _ordered_bundles
+
+
 def list_bundles(
     *,
     user_id: int | None = None,
@@ -638,42 +752,16 @@ def list_bundles(
         return [], 0
 
     items: list[BundleMetadata] = []
-    for entry in os.scandir(base):
-        if not entry.is_file() or not entry.name.endswith(".zip"):
+    total = 0
+    for row in _inventory_snapshot(base):
+        if user_id is not None and row.user_id != user_id:
             continue
-        try:
-            manifest = _read_manifest_from_zip(entry.path)
-        except Exception:
-            logger.warning("Skipping unreadable bundle: {}", entry.name)
+        if not include_database and row.requires_platform_admin:
             continue
-
-        if not include_database and is_postgresql_bundle(manifest):
-            continue
-        bundle_user_id = manifest.get("user_id")
-        if user_id is not None and bundle_user_id != user_id:
-            continue
-
-        stat = entry.stat()
-        items.append(
-            BundleMetadata(
-                bundle_id=entry.name,
-                user_id=bundle_user_id,
-                created_at=datetime.fromisoformat(manifest["created_at"])
-                if manifest.get("created_at")
-                else datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-                size_bytes=int(stat.st_size),
-                datasets=tuple(manifest.get("datasets", [])),
-                schema_versions=MappingProxyType(manifest.get("schema_versions", {})),
-                app_version=manifest.get("app_version"),
-                manifest_version=manifest.get("manifest_version", 0),
-                notes=manifest.get("notes"),
-                recovery_scope=manifest.get("recovery_scope"),
-            )
-        )
-
-    items.sort(key=lambda m: m.created_at, reverse=True)
-    total = len(items)
-    return items[offset : offset + limit], total
+        if offset <= total < offset + limit:
+            items.append(row)
+        total += 1
+    return items, total
 
 
 def get_bundle_metadata(bundle_id: str) -> BundleMetadata:
@@ -681,20 +769,7 @@ def get_bundle_metadata(bundle_id: str) -> BundleMetadata:
     path = _resolve_bundle_path(bundle_id)
     manifest = _read_manifest_from_zip(path)
     stat = os.stat(path)
-    return BundleMetadata(
-        bundle_id=bundle_id,
-        user_id=manifest.get("user_id"),
-        created_at=datetime.fromisoformat(manifest["created_at"])
-        if manifest.get("created_at")
-        else datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc),
-        size_bytes=int(stat.st_size),
-        datasets=tuple(manifest.get("datasets", [])),
-        schema_versions=MappingProxyType(manifest.get("schema_versions", {})),
-        app_version=manifest.get("app_version"),
-        manifest_version=manifest.get("manifest_version", 0),
-        notes=manifest.get("notes"),
-        recovery_scope=manifest.get("recovery_scope"),
-    )
+    return _bundle_metadata(bundle_id, manifest, stat)
 
 
 def get_bundle_path(bundle_id: str) -> str:
@@ -706,6 +781,7 @@ def delete_bundle(bundle_id: str) -> None:
     """Delete a bundle ZIP and its sidecar manifest from disk."""
     path = _resolve_bundle_path(bundle_id)
     os.remove(path)
+    _forget_bundle(path)
     sc = _sidecar_path(path)
     if os.path.isfile(sc):
         try:
