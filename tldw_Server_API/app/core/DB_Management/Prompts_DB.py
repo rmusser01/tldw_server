@@ -390,6 +390,7 @@ class PromptsDatabase:
                 self.close_connection()
 
         if is_closed:
+            conn = None
             try:
                 conn = sqlite3.connect(
                     self.db_path_str,
@@ -397,9 +398,6 @@ class PromptsDatabase:
                     check_same_thread=False,  # Required for threading.local
                     timeout=1.0  # seconds; keep short to avoid long blocking on locks
                 )
-                self._local.conn = conn
-                with self._connections_lock:
-                    self._open_connections.add(conn)
                 conn.row_factory = sqlite3.Row
                 journal_mode = self._sqlite_journal_mode()
                 if journal_mode:
@@ -419,12 +417,17 @@ class PromptsDatabase:
                     self._unicode_contains,
                     deterministic=True,
                 )
+                self._local.conn = conn
+                with self._connections_lock:
+                    self._open_connections.add(conn)
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
             except sqlite3.Error as e:
                 logging.error(f"Failed to connect to database at {self.db_path_str}: {e}", exc_info=True)
-                self.close_connection()
                 raise DatabaseError(f"Failed to connect to database '{self.db_path_str}': {e}") from e  # noqa: TRY003
+            finally:
+                if conn is not None and getattr(self._local, "conn", None) is not conn:
+                    self._close_handle(conn)
         return self._local.conn
 
     def get_connection(self) -> sqlite3.Connection:

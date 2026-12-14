@@ -300,3 +300,25 @@ async def test_cancelled_stop_still_drains_and_releases_worker(prompt_cache):
     assert closed == [True]
     assert deps.start_prompts_pending_close_worker()
     assert deps._pending_close_task is not worker
+
+
+@pytest.mark.unit
+def test_failed_connection_setup_never_publishes_a_handle(tmp_path, monkeypatch):
+    """A failed setup closes the connection without exposing a partially configured handle."""
+    from tldw_Server_API.app.core.DB_Management import Prompts_DB
+
+    database = PromptsDatabase(str(tmp_path / "setup.db"), "client")
+    database.close_connection()
+    observed = []
+
+    def fail_setup(conn, **kwargs):
+        observed.append((conn, getattr(database._local, "conn", None)))
+        raise sqlite3.OperationalError("setup failed")
+
+    monkeypatch.setattr(Prompts_DB, "configure_sqlite_connection", fail_setup)
+    with pytest.raises(Prompts_DB.DatabaseError, match="setup failed"):
+        database.get_connection()
+    ((connection, published),) = observed
+    assert published is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("SELECT 1")
