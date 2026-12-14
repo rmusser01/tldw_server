@@ -1506,10 +1506,14 @@ def decode_json(value: str | None, *, default: Any) -> Any:
 
 
 def _domain_filter_sql(domains: Sequence[SyncDomain] | None, params: list[Any]) -> str:
-    """Append a portable domain IN predicate and return its SQL fragment."""
+    """Append a portable domain predicate and return its SQL fragment."""
 
     if domains is None:
         return ""
+    # Equality lets SQLite use per-value statistics for sparse single-domain reads.
+    if len(domains) == 1:
+        params.append(domains[0])
+        return " AND domain = ?"
     placeholders = ", ".join("?" for _ in domains)
     params.extend(domains)
     return f" AND domain IN ({placeholders})"
@@ -10610,21 +10614,18 @@ class SyncDatabase:
         *,
         since_cursor: int = 0,
         limit: int = 1000,
+        domains: Sequence[SyncDomain] | None = None,
+        connection: Any | None = None,
     ) -> list[SyncEnvelope]:
-        if limit < 1:
-            return []
-        result = self.execute(
-            """
-            SELECT * FROM sync_envelopes
-             WHERE dataset_id = ?
-               AND server_sequence > ?
-               AND status = 'accepted'
-             ORDER BY server_sequence ASC
-             LIMIT ?
-            """,
-            (dataset_id, since_cursor, limit),
+        """Page accepted history in server order, filtering domains before the limit."""
+        return self.list_envelopes_after(
+            dataset_id,
+            since_cursor,
+            limit=limit,
+            domains=domains,
+            status="accepted",
+            connection=connection,
         )
-        return [_envelope_from_row(row) for row in result.rows]
 
     def update_device_cursor(self, cursor: SyncDeviceCursor) -> SyncDeviceCursor:
         now = utcnow_iso()
