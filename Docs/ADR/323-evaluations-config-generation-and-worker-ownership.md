@@ -1,8 +1,8 @@
-# ADR-321: Evaluations configuration generations and worker ownership
+# ADR-323: Evaluations configuration generations and worker ownership
 
 **Status:** Proposed
 **Date:** 2026-12-11
-**Related task:** TASK-16432
+**Related task:** TASK-16439
 **Source:** [Stage 2 proposal](https://github.com/rmusser01/tldw_server/blob/92bfcda5ec4191c8463b360442d599fd3f4136f7/Docs/ADR/108-evaluations-config-generation-and-worker-ownership.md)
 
 ## Context
