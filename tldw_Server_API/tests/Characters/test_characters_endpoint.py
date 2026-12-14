@@ -1600,7 +1600,7 @@ def test_unit_import_character_conflict_without_existing_payload_returns_409(
             return_value=build_import_rate_limiter_stub(),
         ),
         patch.object(
-            test_db,
+            test_db.character_store,
             "add_character_card",
             side_effect=conflict,
         ),
