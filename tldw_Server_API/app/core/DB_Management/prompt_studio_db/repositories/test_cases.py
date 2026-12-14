@@ -145,6 +145,44 @@ class TestCasesRepository:
                 )
             yield conn
 
+    def _active_count(self, conn: Any, project_id: int) -> int:
+        """Read only the live row count on this operation's connection."""
+        row = self.session._cursor_exec(
+            conn,
+            "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = FALSE",
+            (project_id,),
+        ).fetchone()
+        return int(row[0])
+
+    def count(self, project_id: int) -> int:
+        """Read the committed total without building tag or signature statistics."""
+
+        def read() -> int:
+            conn = self.session._active_write_connection or self.session.get_connection()
+            return self._active_count(conn, project_id)
+
+        try:
+            return run_with_contention_retry(read)
+        except DB_ERRORS as exc:
+            raise DatabaseError("Failed to count project test cases") from exc
+
+    def _require_capacity(self, conn: Any, project_id: int, limit: int, amount: int, *, name: str = "") -> None:
+        """Run under the project write lock, after checking for reviewed-case replay."""
+        if self._active_count(conn, project_id) + amount <= limit:
+            return
+        # A retry of an already imported row is still a duplicate at the cap.
+        if (
+            name
+            and self.session._cursor_exec(
+                conn,
+                "SELECT 1 FROM prompt_studio_test_cases WHERE project_id = ? AND name = ? AND deleted = FALSE",
+                (project_id, name),
+            ).fetchone()
+        ):
+            raise ConflictError("Test case already exists")
+        message = f"Project test case limit reached ({limit})"
+        raise InputError(message, safe_message=message)
+
     def _insert(self, conn: Any, project_id: int, case: dict[str, Any], client_id: Optional[str]) -> dict[str, Any]:
         db = self.session
         name = str(case.get("name") or "").strip()
@@ -192,6 +230,7 @@ class TestCasesRepository:
         is_generated: bool = False,
         signature_id: Optional[int] = None,
         client_id: Optional[str] = None,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         if not name or not name.strip():
             raise InputError("Test case name cannot be empty")  # noqa: TRY003
@@ -201,7 +240,7 @@ class TestCasesRepository:
             "signature_id": signature_id,
         }
 
-        return self.create_bulk(project_id, [case], client_id=client_id)[0]
+        return self.create_bulk(project_id, [case], client_id=client_id, limit=limit)[0]
 
     def create_reviewed(self, project_id: int, case: dict[str, Any], capture: dict[str, Any],
                         *, creator: str, limit: int) -> dict[str, Any]:
@@ -231,10 +270,7 @@ class TestCasesRepository:
                     if existing["capture_digest"] != digest or existing["deleted"]:
                         raise ConflictError("Capture key has already been used")
                     return _format_record(existing) or {}
-                total = db._cursor_exec(conn, "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? "
-                                        "AND deleted = FALSE", (project_id,)).fetchone()[0]
-                if total >= limit:
-                    raise InputError("Project test case limit reached")
+                self._require_capacity(conn, project_id, limit, 1)
                 record = self._insert(conn, project_id, {**case, "name": case.get("name") or f"Review {key}"}, None)
                 evidence = {**capture, "source_prompt_uuid": str(source[0]), "family_uuid": str(source[1])}
                 updated = db._cursor_exec(conn, "UPDATE prompt_studio_test_cases SET grading_mode = ?, family_uuid = ?, "
@@ -268,13 +304,22 @@ class TestCasesRepository:
         *,
         signature_id: Optional[int] = None,
         client_id: Optional[str] = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Insert the ordered batch atomically, checking active names within its project."""
         if not test_cases:
             return []
 
+        if limit is None:
+            # Non-HTTP writers (including generation jobs) share the configured quota.
+            from tldw_Server_API.app.core.config import settings
+
+            limit = int(settings.get("PROMPT_STUDIO_MAX_TEST_CASES", 1000))
+
         def _create_all() -> list[dict[str, Any]]:
             with self._create_transaction(project_id) as conn:
+                name = str(test_cases[0].get("name") or "").strip() if len(test_cases) == 1 else ""
+                self._require_capacity(conn, project_id, limit, len(test_cases), name=name)
                 return [
                     self._insert(
                         conn,

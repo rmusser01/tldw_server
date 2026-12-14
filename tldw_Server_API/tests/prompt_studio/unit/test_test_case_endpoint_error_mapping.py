@@ -181,12 +181,11 @@ class _FakeUploadFile:
         return self._content
 
 
-class _LimitImportTestCaseManager:
-    def __init__(self, _db):
-        pass
+class _LimitedImportDatabase:
+    client_id = "test"
 
-    def get_test_case_stats(self, _project_id: int):
-        return {"total": 9}
+    def count_test_cases(self, project_id: int) -> int:
+        return 10
 
 
 class _SuccessfulImportTestCaseIO:
@@ -210,7 +209,7 @@ def _patch_test_case_dependencies(
     monkeypatch.setattr(test_cases_endpoint, "logger", logger_stub, raising=True)
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager.TestCaseManager",
-        lambda db: _BrokenTestCaseManager(db, manager_exc, get_result=get_result),
+        lambda db, *, max_test_cases=None: _BrokenTestCaseManager(db, manager_exc, get_result=get_result),
         raising=True,
     )
 
@@ -237,11 +236,6 @@ def _patch_test_case_dependencies(
 def _patch_successful_import_dependencies(monkeypatch: pytest.MonkeyPatch) -> _LoggerStub:
     logger_stub = _LoggerStub()
     monkeypatch.setattr(test_cases_endpoint, "logger", logger_stub, raising=True)
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager.TestCaseManager",
-        _LimitImportTestCaseManager,
-        raising=True,
-    )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io.TestCaseIO",
         _SuccessfulImportTestCaseIO,
@@ -553,7 +547,7 @@ async def test_import_test_cases_sanitizes_generic_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_import_test_cases_limit_warning_log_is_sanitized(monkeypatch):
+async def test_import_test_cases_reads_committed_total_without_overage_warning(monkeypatch):
     logger_stub = _patch_successful_import_dependencies(monkeypatch)
 
     response = await import_test_cases(
@@ -562,15 +556,15 @@ async def test_import_test_cases_limit_warning_log_is_sanitized(monkeypatch):
             format="json",
             data='{"test_cases":[]}',
         ),
-        db=object(),
+        db=_LimitedImportDatabase(),
         security_config=_SecurityConfig(),
         user_context={"user_id": "tester"},
     )
 
     assert response.success is True
     assert response.data["imported"] == 2
-    assert response.data["total_test_cases"] == 11
-    _assert_sanitized_warning_log(logger_stub, "Import would exceed test case limit")
+    assert response.data["total_test_cases"] == 10
+    assert not logger_stub.warning_calls  # nosec B101
 
 
 @pytest.mark.asyncio

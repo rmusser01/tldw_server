@@ -7,9 +7,11 @@ import csv
 import json
 from datetime import datetime
 from io import StringIO
-from typing import Optional
+from typing import Any, Optional
 
 from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import ConflictError, DatabaseError, InputError
 
 from .test_case_manager import TestCaseManager
 
@@ -22,14 +24,22 @@ _IMPORT_DECODE_EXCEPTIONS = (
 _IMPORT_ROW_EXCEPTIONS = (
     AttributeError,
     KeyError,
-    OSError,
-    RuntimeError,
     TypeError,
     ValueError,
 )
 
 ########################################################################################################################
 # Test Case I/O Manager
+
+class ImportStorageError(DatabaseError):
+    """An interrupted import with only confirmed progress, never driver details."""
+
+    def __init__(self, imported: int, errors: list[str], stopped_at: str):
+        super().__init__("Failed to import test cases")
+        self.imported = imported
+        self.errors = errors
+        self.stopped_at = stopped_at
+
 
 class TestCaseIO:
     """Handles import and export of test cases in various formats."""
@@ -42,6 +52,20 @@ class TestCaseIO:
             test_case_manager: TestCaseManager instance
         """
         self.manager = test_case_manager
+
+    def _save_row(self, position: str, imported: int, errors: list[str], **case: Any) -> int:
+        """Continue on row conflicts, but stop if storage cannot confirm a write."""
+        try:
+            self.manager.create_test_case(**case)
+        except ConflictError:
+            errors.append(f"{position}: Test case already exists")
+        except InputError as exc:
+            errors.append(f"{position}: {exc.safe_message}")
+        except (DatabaseError, OSError, RuntimeError) as exc:
+            raise ImportStorageError(imported, errors, position) from exc
+        else:
+            return imported + 1
+        return imported
 
     ####################################################################################################################
     # Export Functions
@@ -193,11 +217,14 @@ class TestCaseIO:
                 errors.append("Invalid JSON format: expected array or object with 'test_cases'")
                 return 0, errors
 
+            if not isinstance(test_cases, list):
+                return 0, ["Invalid JSON format: expected a test case array"]
+
             # Import each test case
             for idx, tc_data in enumerate(test_cases):
                 try:
                     # Validate required fields
-                    if "inputs" not in tc_data:
+                    if not isinstance(tc_data, dict) or "inputs" not in tc_data:
                         errors.append(f"Test case {idx}: missing 'inputs' field")
                         continue
 
@@ -207,7 +234,10 @@ class TestCaseIO:
                         name = f"Imported Test {idx + 1}"
 
                     # Create test case
-                    self.manager.create_test_case(
+                    imported_count = self._save_row(
+                        f"Test case {idx}",
+                        imported_count,
+                        errors,
                         project_id=project_id,
                         name=name,
                         description=tc_data.get("description"),
@@ -215,9 +245,8 @@ class TestCaseIO:
                         expected_outputs=tc_data.get("expected_outputs"),
                         tags=tc_data.get("tags"),
                         is_golden=tc_data.get("is_golden", False),
-                        signature_id=signature_id
+                        signature_id=signature_id,
                     )
-                    imported_count += 1
 
                 except _IMPORT_ROW_EXCEPTIONS as e:
                     errors.append(f"Test case {idx}: {str(e)}")
@@ -311,7 +340,10 @@ class TestCaseIO:
                     is_golden = row.get("is_golden", "").lower() in ["yes", "true", "1"]
 
                     # Create test case
-                    self.manager.create_test_case(
+                    imported_count = self._save_row(
+                        f"Row {row_idx + 2}",
+                        imported_count,
+                        errors,
                         project_id=project_id,
                         name=name,
                         description=row.get("description", "").strip() or None,
@@ -319,9 +351,8 @@ class TestCaseIO:
                         expected_outputs=expected_outputs if expected_outputs else None,
                         tags=tags if tags else None,
                         is_golden=is_golden,
-                        signature_id=signature_id
+                        signature_id=signature_id,
                     )
-                    imported_count += 1
 
                 except _IMPORT_ROW_EXCEPTIONS as e:
                     errors.append(f"Row {row_idx + 2}: {str(e)}")

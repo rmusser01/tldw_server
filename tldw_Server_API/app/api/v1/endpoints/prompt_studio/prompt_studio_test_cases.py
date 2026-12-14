@@ -320,16 +320,7 @@ async def create_test_case(
             )
             return StandardResponse(success=True, data=ReviewedCaseSummary(**row))
 
-        # Check test case limit
-        manager = _test_case_manager.TestCaseManager(db)
-        current_count = manager.get_test_case_stats(test_case_data.project_id)["total"]
-
-        if current_count >= security_config.max_test_cases:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Project has reached maximum of {security_config.max_test_cases} test cases"
-            )
-
+        manager = _test_case_manager.TestCaseManager(db, max_test_cases=security_config.max_test_cases)
         # Create test case
         test_case = manager.create_test_case(
             project_id=test_case_data.project_id,
@@ -423,17 +414,7 @@ async def create_bulk_test_cases(
         # Enforce project write access
         await _prompt_studio_deps.require_project_write_access(bulk_data.project_id, user_context=user_context, db=db)
 
-        manager = _test_case_manager.TestCaseManager(db)
-
-        # Check test case limit
-        current_count = manager.get_test_case_stats(bulk_data.project_id)["total"]
-        new_total = current_count + len(bulk_data.test_cases)
-
-        if new_total > security_config.max_test_cases:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Would exceed maximum of {security_config.max_test_cases} test cases"
-            )
+        manager = _test_case_manager.TestCaseManager(db, max_test_cases=security_config.max_test_cases)
 
         # Create test cases
         serialized_cases: list[dict[str, Any]] = []
@@ -768,6 +749,24 @@ async def delete_test_case(
 ########################################################################################################################
 # Import/Export Endpoints
 
+def _import_result(db: PromptStudioDatabase, project_id: int, imported: int, errors: list[str]) -> StandardResponse:
+    """Read the actual final count, including any concurrent changes."""
+    try:
+        total = db.count_test_cases(project_id)
+    except (DatabaseError, OSError, RuntimeError) as exc:
+        raise _test_case_io.ImportStorageError(imported, errors, "total_test_cases") from exc
+    return StandardResponse(success=True, data={"imported": imported, "errors": errors, "total_test_cases": total})
+
+
+def _interrupted_import(exc: _test_case_io.ImportStorageError) -> HTTPException:
+    """Surface partial progress separately from an ordinary row rejection."""
+    logger.error("Test case storage failed after {} confirmed imports", exc.imported)
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail={"message": str(exc), "imported": exc.imported, "errors": exc.errors, "stopped_at": exc.stopped_at},
+    )
+
+
 @router.post(
     "/import",
     response_model=StandardResponse,
@@ -823,6 +822,10 @@ async def import_test_cases(
     """
     Import test cases from CSV or JSON.
 
+    Duplicate, invalid and excess rows are reported in errors. JSON indices start
+    at zero and CSV row numbers include the header. On a storage failure, HTTP
+    500 detail includes confirmed imports, prior row errors and the stopping point.
+
     Args:
         import_data: Import request data
         db: Database instance
@@ -836,11 +839,8 @@ async def import_test_cases(
         # Ensure write access
         await _prompt_studio_deps.require_project_write_access(import_data.project_id, user_context=user_context, db=db)
 
-        manager = _test_case_manager.TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db, max_test_cases=security_config.max_test_cases)
         io_manager = _test_case_io.TestCaseIO(manager)
-
-        # Check test case limit
-        current_count = manager.get_test_case_stats(import_data.project_id)["total"]
 
         # Import based on format
         if import_data.format == "csv":
@@ -858,22 +858,10 @@ async def import_test_cases(
                 auto_generate_names=import_data.auto_generate_names
             )
 
-        # Check if we exceeded the limit
-        new_total = current_count + imported
-        if new_total > security_config.max_test_cases:
-            logger.warning("Import would exceed test case limit")
-
         logger.info(f"User {user_context['user_id']} imported {imported} test cases")
-
-        return StandardResponse(
-            success=True,
-            data={
-                "imported": imported,
-                "errors": errors,
-                "total_test_cases": new_total
-            }
-        )
-
+        return _import_result(db, import_data.project_id, imported, errors)
+    except _test_case_io.ImportStorageError as exc:
+        raise _interrupted_import(exc) from exc
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Error importing test cases")
         raise map_db_error_to_http(
@@ -883,8 +871,7 @@ async def import_test_cases(
     except PROMPT_STUDIO_TEST_CASE_EXCEPTIONS as e:
         logger.error("Error importing test cases")
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to import test cases"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to import test cases"
         ) from e
 
 
@@ -934,11 +921,14 @@ async def import_test_cases_csv_upload(
     security_config: SecurityConfig = Depends(get_security_config),
     user_context: dict = Depends(get_prompt_studio_user)
 ) -> StandardResponse:
-    """Import test cases from a CSV file upload (multipart/form-data)."""
+    """Import CSV with row-level errors, including duplicate and over-limit cases.
+
+    A storage failure returns HTTP 500 with confirmed progress in detail.
+    """
     try:
         await _prompt_studio_deps.require_project_write_access(project_id, user_context=user_context, db=db)
 
-        manager = _test_case_manager.TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db, max_test_cases=security_config.max_test_cases)
         io_manager = _test_case_io.TestCaseIO(manager)
 
         # Read file content
@@ -955,17 +945,9 @@ async def import_test_cases_csv_upload(
             auto_generate_names=auto_generate_names
         )
 
-        # Count current total
-        current_total = manager.get_test_case_stats(project_id)["total"]
-
-        return StandardResponse(
-            success=True,
-            data={
-                "imported": imported,
-                "errors": errors,
-                "total_test_cases": current_total
-            }
-        )
+        return _import_result(db, project_id, imported, errors)
+    except _test_case_io.ImportStorageError as exc:
+        raise _interrupted_import(exc) from exc
     except (DatabaseError, InputError, ConflictError) as e:
         logger.error("Error importing test cases via upload")
         raise map_db_error_to_http(
@@ -974,7 +956,9 @@ async def import_test_cases_csv_upload(
         ) from e
     except PROMPT_STUDIO_TEST_CASE_EXCEPTIONS as e:
         logger.error("Error importing test cases via upload")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to import CSV test cases") from e
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to import CSV test cases"
+        ) from e
 
 
 @router.get(
@@ -1342,18 +1326,8 @@ async def generate_test_cases(
         # Enforce project write access
         await _prompt_studio_deps.require_project_write_access(generate_request.project_id, user_context=user_context, db=db)
 
-        manager = _test_case_manager.TestCaseManager(db)
+        manager = _test_case_manager.TestCaseManager(db, max_test_cases=security_config.max_test_cases)
         generator = _test_case_generator.TestCaseGenerator(manager)
-
-        # Check test case limit
-        current_count = manager.get_test_case_stats(generate_request.project_id)["total"]
-        new_total = current_count + generate_request.num_cases
-
-        if new_total > security_config.max_test_cases:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Would exceed maximum of {security_config.max_test_cases} test cases"
-            )
 
         # Generate based on strategy
         description = (generate_request.base_on_description or "").strip() or None
@@ -1394,13 +1368,14 @@ async def generate_test_cases(
             data=[TestCaseResponse(**tc) for tc in generated]
         )
 
+    except InputError as e:
+        raise map_db_error_to_http(e, input_detail_attr="safe_message") from e
     except ValueError as e:
         logger.warning("Invalid test case generation request")
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid test case generation request"
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid test case generation request"
         ) from e
-    except (DatabaseError, InputError, ConflictError) as e:
+    except DatabaseError as e:
         logger.error("Error generating test cases")
         raise map_db_error_to_http(
             e,
@@ -1409,6 +1384,5 @@ async def generate_test_cases(
     except PROMPT_STUDIO_TEST_CASE_EXCEPTIONS as e:
         logger.error("Error generating test cases")
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate test cases"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to generate test cases"
         ) from e

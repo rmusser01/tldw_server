@@ -66,14 +66,16 @@ class TestResult:
 class TestCaseManager:
     """Manages test cases for Prompt Studio projects."""
 
-    def __init__(self, db: PromptStudioDatabase):
+    def __init__(self, db: PromptStudioDatabase, *, max_test_cases: int | None = None):
         """
         Initialize TestCaseManager with database instance.
 
         Args:
             db: PromptStudioDatabase instance
+            max_test_cases: Request quota, defaulting to the configured limit for jobs.
         """
         self.db = db
+        self.max_test_cases = max_test_cases
         self.client_id = db.client_id
         self.test_cases = {}
         self.results = {}
@@ -116,6 +118,7 @@ class TestCaseManager:
                 is_golden=is_golden,
                 signature_id=signature_id,
                 client_id=self.client_id,
+                limit=self.max_test_cases,
             )
         except (ConflictError, InputError):
             raise
@@ -212,6 +215,7 @@ class TestCaseManager:
             return self.db.create_bulk_test_cases(
                 project_id,
                 test_cases,
+                limit=self.max_test_cases,
                 signature_id=signature_id,
             )
         except (ConflictError, InputError):
