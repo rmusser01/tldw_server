@@ -225,3 +225,25 @@ async def test_an_external_action_reads_its_connection_off_the_event_loop(pg_voi
         0,
     )
     assert pg_voice_db.outstanding() == []
+
+@pytest.mark.parametrize("hard_delete", [False, True])
+def test_voice_command_delete_requires_owner_and_persona(pg_voice_db, hard_delete):
+    from tldw_Server_API.app.core.VoiceAssistant.db_helpers import (
+        delete_voice_command,
+        get_user_voice_commands,
+        get_voice_command,
+        save_voice_command,
+    )
+    from tldw_Server_API.app.core.VoiceAssistant.schemas import VoiceCommand
+
+    db = pg_voice_db.db
+    command = VoiceCommand(
+        id="owned", user_id=1, persona_id="first", name="hello", phrases=["hello"], action_type=ActionType.LLM_CHAT
+    )
+    save_voice_command(db, command)
+    assert get_voice_command(db, "owned", 1, "first")
+    assert [row.id for row in get_user_voice_commands(db, 1, persona_id="first")] == ["owned"]
+    assert not delete_voice_command(db, "owned", 2, hard_delete, persona_id="first")
+    assert not delete_voice_command(db, "owned", 1, hard_delete, persona_id="second")
+    assert delete_voice_command(db, "owned", 1, hard_delete, persona_id="first")
+    assert not delete_voice_command(db, "owned", 1, hard_delete, persona_id="first")

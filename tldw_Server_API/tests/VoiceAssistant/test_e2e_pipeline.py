@@ -401,8 +401,10 @@ class TestPipelineExternalConnections:
     """Tests for persona connection-backed external command execution."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reply", ["direct", "confirm", "decline", "removed", "disabled", "edited", "mismatch"])
     async def test_connection_backed_custom_command_executes_external_request(
         self,
+        reply,
         command_router,
         session_manager,
         monkeypatch,
@@ -442,6 +444,7 @@ class TestPipelineExternalConnections:
                     persona_id=persona_id,
                     connection_id="conn-search",
                     name="Search External",
+                    requires_confirmation=reply != "direct",
                     phrases=["search external for {topic}"],
                     action_type=ActionType.CUSTOM,
                     action_config={
@@ -455,8 +458,10 @@ class TestPipelineExternalConnections:
             )
 
             captured: dict[str, Any] = {}
+            calls = []
 
             async def fake_afetch(**kwargs):
+                calls.append(kwargs)
                 captured.update(kwargs)
                 return _MockHTTPResponse(json_body={"message": "Queued external search"})
 
@@ -486,6 +491,32 @@ class TestPipelineExternalConnections:
                 persona_id=persona_id,
             )
 
+            if reply != "direct":
+                from tldw_Server_API.app.core.VoiceAssistant.db_helpers import delete_voice_command, get_voice_command
+
+                assert not calls and session.pending_intent is not None
+                if reply == "removed":
+                    assert delete_voice_command(db, "cmd-search-external", 1)
+                if reply in ("disabled", "edited"):
+                    command = get_voice_command(db, "cmd-search-external", 1)
+                    if reply == "disabled":
+                        command.enabled = False
+                    else:
+                        command.action_config["path"] = "other"
+                    save_voice_command(db, command)
+                result, _ = await command_router.process_command(
+                    text="no" if reply == "decline" else "yes",
+                    user_id=1,
+                    session_id=session.session_id,
+                    db=db,
+                    persona_id="other" if reply == "mismatch" else persona_id,
+                )
+                assert session.pending_intent is None
+                if reply != "confirm":
+                    assert not calls
+                    return
+
+            assert len(calls) == 1
             assert result.success is True
             assert result.action_type == ActionType.CUSTOM
             assert result.response_text == "Queued external search"

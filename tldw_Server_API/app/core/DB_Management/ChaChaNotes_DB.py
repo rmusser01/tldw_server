@@ -2623,6 +2623,27 @@ class CharactersRAGDB:
             )
             raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc
 
+    def delete_owned_voice_command(
+        self, command_id: str, user_id: int, *, persona_id: str | None = None, hard_delete: bool = False
+    ) -> dict[str, Any] | None:
+        """Delete one live user command and return the actual registry bucket in the same statement."""
+        if user_id == 0:
+            return None
+        params: list[Any] = []
+        if hard_delete:
+            query = "DELETE FROM voice_commands"
+        else:
+            query = "UPDATE voice_commands SET deleted = ?, updated_at = ?"
+            params.extend((1, self._get_current_utc_timestamp_iso()))
+        query += " WHERE id = ? AND user_id = ? AND deleted = ?"
+        params.extend((command_id, user_id, 0))
+        if persona_id is not None:
+            query += " AND persona_id = ?"
+            params.append(persona_id)
+        with self.transaction() as conn:
+            row = conn.execute(query + " RETURNING id, persona_id", tuple(params)).fetchone()
+            return dict(row) if row else None
+
     def upsert_voice_command(
         self,
         *,
@@ -2652,7 +2673,7 @@ class CharactersRAGDB:
                 id, user_id, persona_id, connection_id, name, phrases,
                 action_type, action_config, priority, enabled,
                 requires_confirmation, description, created_at, updated_at, deleted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 user_id = excluded.user_id,
                 persona_id = excluded.persona_id,
@@ -2666,7 +2687,7 @@ class CharactersRAGDB:
                 requires_confirmation = excluded.requires_confirmation,
                 description = excluded.description,
                 updated_at = excluded.updated_at,
-                deleted = 0
+                deleted = excluded.deleted
             """,
             (
                 command_id,
@@ -2683,6 +2704,7 @@ class CharactersRAGDB:
                 description,
                 created_at,
                 updated_at,
+                0,
             ),
             commit=True,
         )
