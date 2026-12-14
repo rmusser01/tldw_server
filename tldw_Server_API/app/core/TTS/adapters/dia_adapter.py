@@ -188,18 +188,10 @@ class DiaAdapter(TTSAdapter):
             if epoch != self._load_epoch or not await self._load_dia_model():
                 return False
 
-            # Register model with resource manager
-            engine = self.model
-            if engine is not None:
-                await self._register_managed_model(
-                    resource_manager,
-                    provider=self.provider_name.lower(),
-                    model_instance=engine,
-                    cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
-                    model_key=str(self.model_path),
-                )
-                if self.model is not engine:
-                    return False
+            if self.model is not None and not await self._register_loaded_slot(
+                resource_manager, "model", str(self.model_path),
+            ):
+                return False
 
             logger.info(
                 f"{self.provider_name}: Initialized successfully "

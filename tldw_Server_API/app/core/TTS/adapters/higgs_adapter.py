@@ -209,14 +209,7 @@ class HiggsAdapter(TTSAdapter):
                     return False
                 self.serve_engine = engine
 
-            await self._register_managed_model(
-                resource_manager,
-                provider=self.provider_name.lower(),
-                model_instance=engine,
-                cleanup_callback=self._model_slot_cleanup("serve_engine", self._release_evicted_model),
-                model_key=model_key,
-            )
-            if self.serve_engine is not engine:
+            if not await self._register_loaded_slot(resource_manager, "serve_engine", model_key):
                 return False
 
             logger.info(
