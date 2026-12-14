@@ -26,6 +26,7 @@ Current phase-1 scope is intentionally narrow:
 
 - `GET /api/v1/auth/federation/{provider_slug}/login`
 - `GET /api/v1/auth/federation/{provider_slug}/callback`
+  - For an account with MFA on, the callback answers `202` with an `MFAChallengeResponse` instead of tokens; finish at `POST /api/v1/auth/mfa/login` (needs Redis outside tests).
 - `POST /api/v1/admin/identity/providers/test`
 - `POST /api/v1/admin/identity/providers/dry-run`
 - `POST /api/v1/auth/admin/reauth/request`
@@ -340,6 +341,8 @@ export const useAuth = () => {
 ---
 
 ## MFA Integration
+
+With MFA on, `POST /api/v1/auth/login` and the SSO callback (`GET /api/v1/auth/federation/{provider_slug}/callback`) both answer `202` with a `session_token`; send it with the code to `POST /api/v1/auth/mfa/login` to get the tokens.
 
 ### Setting Up MFA
 
