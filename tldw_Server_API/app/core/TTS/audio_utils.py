@@ -16,7 +16,7 @@ import wave
 from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 
 #
 # Third-party Imports
@@ -40,6 +40,15 @@ _AUDIO_INT_PARSE_EXCEPTIONS = (OverflowError, TypeError, ValueError)
 #
 # Audio Processing Utilities for Voice Cloning
 
+class _ReferenceRequirements(TypedDict):
+    """Voice reference bounds and target format for one provider."""
+
+    min_duration: float
+    max_duration: float
+    preferred_sample_rate: int
+    formats: set[str]
+
+
 class AudioProcessor:
     """Process and validate audio for voice cloning/reference"""
 
@@ -47,7 +56,7 @@ class AudioProcessor:
     SUPPORTED_FORMATS = {'.wav', '.mp3', '.flac', '.ogg', '.m4a'}
 
     # Provider-specific requirements
-    PROVIDER_REQUIREMENTS = {
+    PROVIDER_REQUIREMENTS: dict[str, _ReferenceRequirements] = {
         'higgs': {
             'min_duration': 3.0,
             'max_duration': 10.0,
@@ -481,7 +490,8 @@ def _decode_reference(data: bytes) -> tuple[np.ndarray, int]:
     with tempfile.TemporaryDirectory() as directory:
         source = Path(directory) / "reference.wav"
         source.write_bytes(data)
-        return librosa.load(str(source), sr=None)
+        waveform, sample_rate = librosa.load(str(source), sr=None)
+        return waveform, sample_rate
 
 
 def _reference_pcm(data: bytes, rate: int) -> bytes | None:
