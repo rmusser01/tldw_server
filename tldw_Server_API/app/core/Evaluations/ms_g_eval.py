@@ -636,17 +636,19 @@ def detailed_api_error(api_name: str, error: Exception) -> str:
     )
 
 
-def save_eval_results(results: dict[str, Any], filename: str = "geval_results.json") -> None:
+def save_eval_results(results: dict[str, Any], filename: str = "geval_results.json", *, announce: bool = True) -> None:
     """
     Save evaluation results to a JSON file.
 
     Args:
         results (Dict[str, Any]): The evaluation results
         filename (str): The name of the file to save results to
+        announce (bool): Print a confirmation for standalone callers.
     """
-    with open(filename, 'w') as f:
+    with open(filename, "w") as f:
         json.dump(results, f, indent=2)
-    print(f"Results saved to {filename}")
+    if announce:
+        print(f"Results saved to {filename}")
 
 
 
