@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Response
 from fastapi.responses import PlainTextResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -73,17 +73,22 @@ async def debug_decode_token(
 
 @router.get("/dependencies/health")
 async def get_all_dependencies_health(
+    background_tasks: BackgroundTasks,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict:
-    """Probe all external service dependencies and return health status."""
-    return await admin_system_service.get_all_dependencies_health()
+    """Probe dependencies once and save those observations after sending the response."""
+    from tldw_Server_API.app.services.admin_uptime_history_service import record_health_report
+
+    report = await admin_system_service.get_all_dependencies_health()
+    background_tasks.add_task(record_health_report, report)
+    return report
 
 
 @router.get("/dependencies/uptime-history")
 async def get_dependencies_uptime_history(
     principal: AuthPrincipal = Depends(get_auth_principal),
     service: str | None = None,
-    range_days: int = 30,
+    range_days: int = Query(30, ge=0),
 ) -> dict:
     """Return uptime history for dependency health probes.
 
