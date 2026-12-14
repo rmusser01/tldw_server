@@ -3578,6 +3578,35 @@ class ChatDictionaryService:
             is_active = not current
         return self.update_dictionary(dictionary_id, is_active=is_active)
 
+    def get_entry_statistics(self, dictionary_id: int) -> list[dict[str, Any]]:
+        """Read entry metadata without compiling every stored rule before the conflict scan."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT e.id, e.key AS pattern, e.is_regex, e.group_name, e.enabled,
+                       e.probability, e.timed_effects, e.usage_count, e.last_used_at
+                FROM dictionary_entries e JOIN chat_dictionaries d ON d.id = e.dictionary_id
+                WHERE d.deleted = ? AND d.id = ?
+                ORDER BY COALESCE(e.sort_order, e.id), e.id
+                """,
+                (False, dictionary_id),
+            ).fetchall()
+
+        entries = []
+        for row in rows:
+            entry = dict(row)
+            entry["type"] = "regex" if entry.pop("is_regex") else "literal"
+            entry["group"] = entry.pop("group_name")
+            if entry["probability"] is None:
+                entry["probability"] = 1.0
+            try:
+                entry["timed_effects"] = _decode_timed_effects(entry["timed_effects"], stored=True)
+            except InputError:
+                logger.warning("Ignoring malformed stored dictionary timing")
+                entry["timed_effects"] = {}
+            entries.append(entry)
+        return entries
+
     def get_statistics(self, dictionary_id: Optional[int] = None) -> dict[str, Any]:
         """Get statistics for a specific dictionary (or global if None).
 

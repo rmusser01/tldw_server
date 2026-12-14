@@ -56,6 +56,12 @@ Regex safety:
 - Client-side syntax checks run while authoring.
 - Server-side validation is also used to catch unsafe patterns (including ReDoS-style risks).
 
+## Conflict Statistics
+
+`GET /api/v1/chat/dictionaries/{dictionary_id}/statistics` reports how many potential overlaps it found in `pattern_conflict_count`. The `pattern_conflicts` list shows up to 50 examples, highest severity first.
+
+Check `pattern_conflict_pairs_inspected` and `pattern_conflict_scan_complete` before treating the count as a total. A scan checks up to 2,400 pairs within a half-second budget. If it reaches a limit or cannot evaluate a rule, the count covers only the conflicts detected so far.
+
 ## Composition (Include Other Dictionaries)
 
 Dictionaries support include semantics through `included_dictionary_ids` (API-level metadata):
