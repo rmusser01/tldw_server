@@ -195,7 +195,7 @@ class VoiceSessionManager:
         """Claim the last observed snapshot, consuming any pending confirmation once."""
         if session.state == VoiceSessionState.PROCESSING:
             return False
-        claimed = await asyncio.to_thread(
+        claimed: bool = await asyncio.to_thread(
             chacha_operation()(db.transition_voice_session),
             session.session_id, session.user_id, activity=session.last_activity.isoformat(),
             previous=session.state.value, target=VoiceSessionState.PROCESSING.value,

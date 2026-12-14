@@ -6,7 +6,6 @@
 #######################################################################################################################
 import asyncio
 import time
-from datetime import datetime
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin
 
@@ -98,7 +97,7 @@ async def _close_response(response: Any) -> None:
 
 async def _persist_session(
     db: Any, session: VoiceSessionContext, event: dict[str, Any] | None = None,
-    *, expected_activity: datetime | None = None,
+    *, expected_activity: str | None = None,
 ) -> bool:
     """Save the session before attempting its optional analytics event."""
     from .db_helpers import record_voice_command_event, save_voice_session
@@ -250,7 +249,7 @@ class VoiceCommandRouter:
 
         try:
             previous_state = session.state
-            expected_activity = session.last_activity
+            expected_activity = session.last_activity.isoformat()
             if db and not await self.session_manager.claim_turn(session, db):
                 return ActionResult(
                     success=False, action_type=ActionType.CUSTOM,
