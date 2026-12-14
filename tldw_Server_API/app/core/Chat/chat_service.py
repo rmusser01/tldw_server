@@ -3721,7 +3721,8 @@ def _evaluate_chat_prompt_cost_guardrails(
                 {"role": "system", "content": system_message},
                 *envelope_messages,
             ]
-        envelope = build_prompt_cost_envelope(envelope_messages)
+        tools = cleaned_args.get("tools")
+        envelope = build_prompt_cost_envelope(envelope_messages, tools=tools if isinstance(tools, list) else None)
         from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import apply_commercial_output_default
 
         request_options = dict(cleaned_args, model=model, messages=templated_llm_payload, stream=streaming)
