@@ -2461,7 +2461,7 @@ class WorkflowsDatabase:
             WHERE run_id = ? AND status = 'queued'
         """
         params = (_utcnow_iso(), run_id)
-        if self._using_backend():
+        if self.backend is not None and self._using_backend():
             with self.backend.transaction() as conn:
                 self._execute_backend(query, params, connection=conn)
             return

@@ -14,6 +14,7 @@ from .authorization import AuthContext, get_authorizer
 from .backends import BackendManager
 from .base import Task, TaskPriority, TaskStatus
 from .base.exceptions import SchedulerError
+from .base.queue_backend import QueueBackend
 from .base.registry import get_registry
 from .config import SchedulerConfig, get_config
 from .core.leader_election import LeaderElection
@@ -203,7 +204,8 @@ class Scheduler:
         Returns:
             Task ID
         """
-        if not self._started:
+        backend: QueueBackend | None = self.backend
+        if not self._started or backend is None:
             raise SchedulerError("Scheduler not started")
 
         if recurring_occurrence is not None and (not recurring_occurrence or idempotency_key or depends_on):
@@ -221,17 +223,20 @@ class Scheduler:
             auth_context=auth_context
         )
 
-        if recurring_occurrence:
-            if recurring_skip is None:
-                return await self.backend.enqueue_occurrence(task, recurring_occurrence)
-            # A replay must not replace the guard for a later, active occurrence.
-            if await self.backend.prepare_occurrence(task, recurring_occurrence):
-                return task.id
-            await recurring_skip.claim(self.backend, task)
-            async with asyncio.timeout(60):
-                return await self.backend.enqueue_occurrence(task, recurring_occurrence)
         if existing_task_id:
             return existing_task_id
+        if task is None:
+            raise SchedulerError("Task preparation returned no submission")
+
+        if recurring_occurrence:
+            if recurring_skip is None:
+                return await backend.enqueue_occurrence(task, recurring_occurrence)
+            # A replay must not replace the guard for a later, active occurrence.
+            if await backend.prepare_occurrence(task, recurring_occurrence):
+                return task.id
+            await recurring_skip.claim(backend, task)
+            async with asyncio.timeout(60):
+                return await backend.enqueue_occurrence(task, recurring_occurrence)
 
         commit_keyed = task.idempotency_key is not None
         if commit_keyed and depends_on:
@@ -261,13 +266,13 @@ class Scheduler:
 
         if recurring_skip is not None:
             # Publish directly so admission can inspect the exact task after a restart.
-            await recurring_skip.claim(self.backend, task)
+            await recurring_skip.claim(backend, task)
             async with asyncio.timeout(60):
-                return await self.backend.enqueue(task)
+                return await backend.enqueue(task)
 
         # The backend decides which physical task ID a keyed submission returns.
         if commit_keyed:
-            return await self.backend.enqueue(task)
+            return await backend.enqueue(task)
 
         # Add to write buffer
         add_result = self.write_buffer.add(task)
