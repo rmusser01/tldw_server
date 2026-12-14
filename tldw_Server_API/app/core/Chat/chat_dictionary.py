@@ -382,22 +382,15 @@ def alert_token_budget_exceeded(entries: list[ChatDictionary], max_tokens: int) 
         log_counter("chat_dict_token_budget_exceeded", labels={"max_tokens": str(max_tokens)})
 
 
-def apply_replacement_once(text: str, entry: ChatDictionary) -> tuple[str, int]:
-    """
-    Apply a single pass replacement for the provided entry. Returns the new text
-    plus the number of replacements performed in that pass.
-    """
-    replacements_done = 0
-
+def apply_replacement_once(text: str, entry: ChatDictionary, *, count: int = 0) -> tuple[str, int]:
+    """Run one substitution pass, returning its actual hit count. Zero means an uncapped pass."""
     # Templating precedence:
     # 1) Global feature flag off -> disabled for all entries.
     # 2) Entry/dictionary override False -> disabled for that entry.
     # 3) Entry/dictionary override True -> force rendering.
     # 4) Otherwise auto-detect with "{{" syntax.
     templating_globally_on = _templates_enabled()
-    if not templating_globally_on:
-        has_tpl = False
-    elif entry.enable_templates is False:
+    if not templating_globally_on or entry.enable_templates is False:
         has_tpl = False
     elif entry.enable_templates is True:
         has_tpl = True
@@ -405,53 +398,24 @@ def apply_replacement_once(text: str, entry: ChatDictionary) -> tuple[str, int]:
         has_tpl = _has_template_syntax(entry.content)
 
     if isinstance(entry.key, re.Pattern):
-        if has_tpl:
-            def replacement(match: re.Match) -> str:
-                nonlocal replacements_done
-                replacements_done += 1
-                try:
-                    extra_ctx = {
-                        "match": _SafeMatch(match),
-                        "matched_text": match.group(0),
-                    }
-                    ctx = _build_template_context(extra=extra_ctx)
-                    rendered = render_template(entry.content, ctx)
-                    return rendered
-                except _CHAT_DICT_NONCRITICAL_EXCEPTIONS as _e:
-                    logger.debug(f"chat_dict.template_render_error(regex): {_e}")
-                    return entry.content
-
-            new_text, _ = entry.key.subn(replacement, text)
-            return new_text, replacements_done
-        else:
-            def replacement_plain(match: re.Match) -> str:
-                nonlocal replacements_done
-                replacements_done += 1
-                return entry.content
-
-            new_text, _ = entry.key.subn(replacement_plain, text)
-            return new_text, replacements_done
-
-    # Literal path
-    pattern = r"\b" + re.escape(str(entry.key)) + r"\b"
-    if has_tpl:
-        def replacement_lit(match: re.Match) -> str:
-            nonlocal replacements_done
-            replacements_done += 1
-            try:
-                extra_ctx = {"matched_text": match.group(0)}
-                ctx = _build_template_context(extra=extra_ctx)
-                return render_template(entry.content, ctx)
-            except _CHAT_DICT_NONCRITICAL_EXCEPTIONS as _e:
-                logger.debug(f"chat_dict.template_render_error(literal): {_e}")
-                return entry.content
-
-        new_text, count = re.subn(pattern, replacement_lit, text, flags=re.IGNORECASE)
-        return new_text, count
+        pattern = entry.key
     else:
-        new_text, count = re.subn(pattern, entry.content, text, flags=re.IGNORECASE)
-        replacements_done += count
-        return new_text, replacements_done
+        pattern = re.compile(r"\b" + re.escape(str(entry.key)) + r"\b", re.IGNORECASE)
+
+    def replacement(match: re.Match) -> str:
+        # This renderer exposes captures to templates. Plain content is always verbatim.
+        if not has_tpl:
+            return entry.content
+        try:
+            extra: dict[str, Any] = {"matched_text": match.group(0)}
+            if isinstance(entry.key, re.Pattern):
+                extra["match"] = _SafeMatch(match)
+            return render_template(entry.content, _build_template_context(extra=extra))
+        except _CHAT_DICT_NONCRITICAL_EXCEPTIONS as exc:
+            logger.debug("chat_dict.template_render_error: {}", type(exc).__name__)
+            return entry.content
+
+    return pattern.subn(replacement, text, count=count)
 
 
 def process_user_input(
@@ -554,19 +518,18 @@ def process_user_input(
             logging.error(f"Error applying strategy: {exc}")
             matched_entries = []
 
+        remaining = {entry: entry.max_replacements for entry in matched_entries}
         for entry in matched_entries:
             try:
                 logging.debug("Chat Dictionary: Applying replacements.")
                 replacements_done = 0
-                remaining_replacements = entry.max_replacements
-                while remaining_replacements > 0:
-                    temp_user_input, replaced = apply_replacement_once(temp_user_input, entry)
-                    if replaced > 0:
-                        replacements_done += replaced
-                        remaining_replacements -= 1
-                        entry.last_triggered = current_time
-                    else:
+                while remaining[entry] > 0:
+                    temp_user_input, replaced = apply_replacement_once(temp_user_input, entry, count=remaining[entry])
+                    if not replaced:
                         break
+                    replacements_done += replaced
+                    remaining[entry] -= replaced
+                    entry.last_triggered = current_time
                 if replacements_done > 0:
                     logging.debug(f"Replaced {replacements_done} occurrences of '{entry.key_raw}'.")
             except _CHAT_DICT_NONCRITICAL_EXCEPTIONS as exc:

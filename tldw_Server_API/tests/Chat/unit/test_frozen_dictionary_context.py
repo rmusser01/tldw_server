@@ -13,14 +13,18 @@ def plan(**entry_overrides):
             "created_at": "2020-01-01T00:00:00+00:00", **entry_overrides}]}]}
 
 
-@pytest.mark.parametrize("overrides,text,expected", [
-    ({}, "IN IN", "OUT OUT"),
-    ({"case_sensitive": False}, "in", "OUT"),
-    ({"probability": 0.0}, "IN", "IN"),
-    ({"enabled": False}, "IN", "IN"),
-    ({"is_regex": True, "key": r"IN-(\d+)", "content": r"OUT-\1"}, "IN-742", "OUT-742"),
-    ({"timed_effects": {"delay": 2147483647}}, "IN", "IN"),
-])
+@pytest.mark.parametrize(
+    "overrides,text,expected",
+    [
+        ({}, "IN IN", "OUT IN"),
+        ({"max_replacements": 0}, "IN IN", "OUT OUT"),
+        ({"case_sensitive": False}, "in", "OUT"),
+        ({"probability": 0.0}, "IN", "IN"),
+        ({"enabled": False}, "IN", "IN"),
+        ({"is_regex": True, "key": r"IN-(\d+)", "content": r"OUT-\1"}, "IN-742", "OUT-742"),
+        ({"timed_effects": {"delay": 2147483647}}, "IN", "IN"),
+    ],
+)
 def test_frozen_current_user_transform_reuses_literal_regex_probability_delay_and_iteration_semantics(overrides, text, expected):
     from tldw_Server_API.app.core.Character_Chat.frozen_dictionary_context import transform_frozen_user_content
 
