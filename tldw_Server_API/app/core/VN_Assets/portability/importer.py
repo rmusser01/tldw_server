@@ -539,7 +539,7 @@ class VNPackImporter:
             labels=_mapping_or_none(slot.get("labels")) or {},
             prompt_template=slot.get("prompt_template"),
             negative_prompt_template=slot.get("negative_prompt_template"),
-            variant_count=1 if count in (None, "") else int(count),
+            variant_count=1 if count is None or count == "" else int(count),
             width=_int_or_none(slot.get("width")),
             height=_int_or_none(slot.get("height")),
             backend_override=slot.get("backend_override"),
