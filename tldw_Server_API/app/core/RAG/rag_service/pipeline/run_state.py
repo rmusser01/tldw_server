@@ -91,6 +91,9 @@ class EarlyReturn(Exception):
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
 
+    claims_payload: list[dict[str, Any]] | None
+    factuality_payload: dict[str, Any] | None
+
     __slots__: tuple[str, ...] = (
         "rcfg",
         "adaptive_time_budget_sec",

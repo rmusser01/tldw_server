@@ -170,9 +170,12 @@ def _counts(summary: Any) -> tuple[int, int] | None:
     """Reject absent, partial and invalid verdict counts before computing ratios."""
     if not isinstance(summary, dict):
         return None
-    counts = [summary.get(key) for key in ("supported", "refuted", "nei")]
-    if not all(type(value) is int and value >= 0 for value in counts):
-        return None
+    counts: list[int] = []
+    for key in ("supported", "refuted", "nei"):
+        value = summary.get(key)
+        if type(value) is not int or value < 0:
+            return None
+        counts.append(value)
     return sum(counts), counts[1] + counts[2]
 
 
