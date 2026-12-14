@@ -9,6 +9,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional, TypedDict
 
@@ -61,6 +62,24 @@ _MCTS_NONCRITICAL_EXCEPTIONS = (
 import contextlib
 
 from tldw_Server_API.app.core.testing import is_truthy
+
+
+@dataclass
+class _Rollouts:
+    """Keep variant IDs and feedback evidence private to one search."""
+
+    variants: dict[tuple[int, int, str, str], int] = field(default_factory=dict)
+    errors: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+def _trace_identity(prompt: dict[str, Any]) -> dict[str, Any]:
+    """Describe exactly the stored version selected for this iteration."""
+    text = prompt.get("system_prompt") or ""
+    return {
+        "prompt_id": prompt["id"],
+        "system_hash": hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest(),
+        "system_preview": text[:160],
+    }
 
 
 class MCTSOptimizer:
@@ -195,6 +214,9 @@ class MCTSOptimizer:
 
         # Baseline evaluation
         best_prompt_id = initial_prompt_id
+        best_path = _trace_identity(base_prompt)
+        rollouts = _Rollouts()
+
         class BaselineOptions(TypedDict, total=False):
             provider_credentials: ProviderCallCredentials
             on_provider_success: Callable[[], Awaitable[None]] | None
@@ -329,6 +351,7 @@ class MCTSOptimizer:
                 score, prompt_id = await budget.run(
                     self._evaluate_with_feedback(
                         base_prompt=base_prompt,
+                        rollouts=rollouts,
                         system_text=eval_system,
                         user_text=base_user,
                         test_case_ids=test_case_ids,
@@ -351,24 +374,19 @@ class MCTSOptimizer:
                 p.n_visits += 1
                 p.q_sum += float(score)
 
-            # Update best and record
-            # Compact system trace info
-            import hashlib
-            sys_hash = hashlib.sha256((eval_system or "").encode("utf-8", errors="ignore")).hexdigest()
-            sys_preview = (eval_system or "")[:160]
+            identity = _trace_identity(self._get_prompt(prompt_id))
             iter_entry = {
+                **identity,
                 "simulation": sim,
-                "prompt_id": prompt_id,
                 "score": score,
                 "improvement": score - best_score,
-                "system_hash": sys_hash,
-                "system_preview": sys_preview,
             }
             iteration_history.append(iter_entry)
             improved = score > best_score
             if improved:
                 best_score = score
                 best_prompt_id = prompt_id
+                best_path = identity
                 no_improve_streak = 0
             else:
                 no_improve_streak += 1
@@ -378,6 +396,8 @@ class MCTSOptimizer:
             do_broadcast = (
                 (sim == 1)
                 or (sim == n_sims)
+                or stop_for_no_improvement
+                or budget.exhausted
                 or improved
                 or (sim % ws_throttle_every == 0)
             )
@@ -398,7 +418,7 @@ class MCTSOptimizer:
                             "token_spend_so_far": int(budget.spent),
                             "trace_summary": {
                                 "prompt_id": prompt_id,
-                                "system_hash": sys_hash,
+                                "system_hash": identity["system_hash"],
                             },
                         },
                     )
@@ -409,11 +429,7 @@ class MCTSOptimizer:
                     self.db.record_optimization_iteration(
                         optimization_id,
                         iteration_number=sim,
-                        prompt_variant={
-                            "prompt_id": prompt_id,
-                            "system_hash": sys_hash,
-                            "system_preview": sys_preview,
-                        },
+                        prompt_variant=identity,
                         metrics={
                             "score": float(score),
                             "best_metric": float(best_score),
@@ -480,12 +496,7 @@ class MCTSOptimizer:
         # Build compact final trace: best path + top-K candidates
         top_candidates = sorted(iteration_history, key=lambda e: e.get("score", 0.0), reverse=True)[: max(1, trace_top_k)]
         final_trace = {
-            "best_path": {
-                "prompt_id": best_prompt_id,
-                "system_hash": (top_candidates[0]["system_hash"] if top_candidates else None),
-                "system_preview": (top_candidates[0]["system_preview"] if top_candidates else None),
-                "depth": None,  # unknown without tracking full path; kept for schema stability
-            },
+            "best_path": {**best_path, "depth": None},
             "top_candidates": [
                 {
                     "simulation": tc.get("simulation"),
@@ -856,121 +867,115 @@ class MCTSOptimizer:
         feedback_enabled: bool,
         feedback_threshold: float,
         feedback_max_retries: int,
+        rollouts: _Rollouts | None = None,
         optimization_id: Optional[int] = None,
         provider_credentials: ProviderCallCredentials | None = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
     ) -> tuple[float, int]:
-        # Caching by content to reduce repeated evaluations
-        provider_call_kwargs = (
-            {"provider_credentials": provider_credentials}
-            if provider_credentials is not None
-            else {}
+        """Measure each variant once per evaluation, using that evidence for feedback."""
+        state = rollouts if rollouts is not None else _Rollouts()
+        refiner = (
+            self._refiner_cls(self.db, self.test_runner)
+            if feedback_enabled and feedback_max_retries > 0 and self._refiner_cls
+            else None
         )
-        test_case_fingerprint = self._test_case_behavior_fingerprint(test_case_ids)
-        cache_allowed = (
-            self._provider_result_cache_allowed(model_config)
-            and test_case_fingerprint is not None
-        )
-        eval_cache_key = self._make_eval_cache_key(
-            system_text,
-            user_text,
-            model_config,
-            test_case_ids,
-            target_metric,
-            test_case_fingerprint=test_case_fingerprint,
-        )
-        cached = self._eval_cache.get(eval_cache_key) if cache_allowed else None
-        prompt_id = self._create_ephemeral_prompt_version(
-            base_prompt=base_prompt,
-            system_text=system_text,
-            user_text=user_text,
-        )
-        if cached is not None:
-            score = cached
-        else:
+        runner_kwargs: dict[str, Any] = {}
+        if provider_credentials is not None:
+            runner_kwargs["provider_credentials"] = provider_credentials
+        if strict_provider_errors or on_provider_success is not None:
+            runner_kwargs.update(on_provider_success=on_provider_success, strict_provider_errors=strict_provider_errors)
+
+        # Even without cross-rollout caching, an identical feedback retry is
+        # not a new measurement. Keep only complete attempts for this rollout.
+        refinements: dict[str, tuple[float, int, list[dict[str, Any]]]] = {}
+
+        async def measure(
+            parent: dict[str, Any], text: str, *, refined: bool = False
+        ) -> tuple[float, int, list[dict[str, Any]]]:
+            # A score is portable across equivalent evaluations. A row ID belongs
+            # to exactly one project, parent and pair of prompt texts.
+            lineage = (parent["project_id"], parent["id"])
+            variant_key = (*lineage, text, user_text)
+            if variant_key not in state.variants:
+                state.variants[variant_key] = self._create_ephemeral_prompt_version(
+                    base_prompt=parent,
+                    system_text=text,
+                    user_text=user_text,
+                    refined=refined,
+                )
+            prompt_id = state.variants[variant_key]
+            fingerprint = self._test_case_behavior_fingerprint(test_case_ids)
+            cache_allowed = self._provider_result_cache_allowed(model_config) and fingerprint is not None
+            eval_cache_key = self._make_eval_cache_key(
+                text,
+                user_text,
+                model_config,
+                test_case_ids,
+                target_metric,
+                test_case_fingerprint=fingerprint,
+            )
+            eval_cache_key = f"{lineage[0]}:{lineage[1]}:{eval_cache_key}"
+            if refined and eval_cache_key in refinements:
+                return refinements[eval_cache_key]
+
             # DB cache (rollout)
             # Older rollout scores could omit failed cases from the denominator.
             db_key = "eval:fixed-cases-v1:" + eval_cache_key
             if cache_allowed:
-                try:
-                    cached_db = self._db_cache_get(db_key)
-                except _MCTS_NONCRITICAL_EXCEPTIONS:
-                    cached_db = None
-            else:
-                cached_db = None
-            if cached_db is not None:
-                score = float(cached_db)
-            else:
-                with collect_evaluation_failures() as failures:
-                    if not strict_provider_errors:
-                        score = await self._evaluate_prompt(
-                            prompt_id,
-                            test_case_ids,
-                            model_config,
-                            target_metric,
-                            **provider_call_kwargs,
-                        )
-                    else:
-                        score = await self._evaluate_prompt(
-                            prompt_id,
-                            test_case_ids,
-                            model_config,
-                            target_metric,
-                            on_provider_success=on_provider_success,
-                            strict_provider_errors=strict_provider_errors,
-                            **provider_call_kwargs,
-                        )
-                if cache_allowed and not failures:
-                    self._eval_cache[eval_cache_key] = score
-                    with contextlib.suppress(_MCTS_NONCRITICAL_EXCEPTIONS):
-                        self._db_cache_set(db_key, score, ttl_sec=3600)
-        scaled = score * 10.0
-        if not feedback_enabled or scaled >= feedback_threshold or not self._refiner_cls:
-            return score, prompt_id
-        refiner = self._refiner_cls(self.db, self.test_runner)
-        best_score = score
-        best_prompt_id = prompt_id
-        for _ in range(max(0, feedback_max_retries)):
-            try:
-                refiner_kwargs: dict[str, Any] = {
-                    "prompt_id": best_prompt_id,
-                    "test_case_ids": test_case_ids,
-                    "model_config": model_config,
-                    "max_iterations": 1,
-                    "optimization_id": optimization_id,
-                }
-                if on_provider_success is not None:
-                    refiner_kwargs["on_provider_success"] = on_provider_success
-                if provider_credentials is not None:
-                    refiner_kwargs["provider_credentials"] = provider_credentials
-                result = await refiner.optimize(
-                    **refiner_kwargs,
+                cached = self._eval_cache.get(eval_cache_key)
+                if cached is None:
+                    cached = self._db_cache_get(db_key)
+                # A durable score alone cannot supply examples for feedback.
+                if cached is not None and (
+                    refiner is None or float(cached) * 10 >= feedback_threshold or eval_cache_key in state.errors
+                ):
+                    return float(cached), prompt_id, state.errors.get(eval_cache_key, [])
+
+            runs: list[dict[str, Any]] = []
+            case_kwargs = {"case_results": runs} if refiner else {}
+            with collect_evaluation_failures() as failures:
+                score = await self._evaluate_prompt(
+                    prompt_id,
+                    test_case_ids,
+                    model_config,
+                    target_metric,
+                    **runner_kwargs,
+                    **case_kwargs,
                 )
-                cand_id = int(result.get("optimized_prompt_id", best_prompt_id))
-                if not strict_provider_errors:
-                    cand_score = await self._evaluate_prompt(
-                        cand_id,
-                        test_case_ids,
-                        model_config,
-                        target_metric,
-                        **provider_call_kwargs,
-                    )
-                else:
-                    cand_score = await self._evaluate_prompt(
-                        cand_id,
-                        test_case_ids,
-                        model_config,
-                        target_metric,
-                        on_provider_success=on_provider_success,
-                        strict_provider_errors=strict_provider_errors,
-                        **provider_call_kwargs,
-                    )
-                if cand_score > best_score:
-                    best_score = cand_score
-                    best_prompt_id = cand_id
-                if best_score * 10.0 >= feedback_threshold:
+            errors = refiner._analyze_errors(runs)[:5] if refiner and score * 10 < feedback_threshold else []
+            if cache_allowed and not failures:
+                self._eval_cache[eval_cache_key] = score
+                if refiner:
+                    state.errors[eval_cache_key] = errors
+                self._db_cache_set(db_key, score, ttl_sec=3600)
+            if refined and not failures and fingerprint is not None:
+                refinements[eval_cache_key] = (score, prompt_id, errors)
+            return score, prompt_id, errors
+
+        best_score, best_prompt_id, errors = await measure(base_prompt, system_text)
+        if not refiner:
+            return best_score, best_prompt_id
+        for _ in range(feedback_max_retries):
+            if not errors:
+                break
+            try:
+                refinement = await refiner._generate_refinement(
+                    best_prompt_id,
+                    errors,
+                    model_config=model_config,
+                    provider_credentials=provider_credentials,
+                    on_provider_success=on_provider_success,
+                )
+                if not refinement:
                     break
+                parent = self._get_prompt(best_prompt_id)
+                candidate = refiner.refined_system_text(parent, refinement)
+                if candidate == parent.get("system_prompt"):
+                    break
+                score, prompt_id, candidate_errors = await measure(parent, candidate, refined=True)
+                if score > best_score:
+                    best_score, best_prompt_id, errors = score, prompt_id, candidate_errors
             except OptimizationBudgetExhausted:
                 # Keep the last fully evaluated rollout if optional refinement runs out.
                 break
@@ -980,9 +985,12 @@ class MCTSOptimizer:
                 break
         return best_score, best_prompt_id
 
-    def _create_ephemeral_prompt_version(self, *, base_prompt: dict[str, Any], system_text: str, user_text: str) -> int:
-        # Compute next version number for the same prompt name within the project to avoid collisions
-        new_name = f"{base_prompt['name']} (MCTS)"
+    def _create_ephemeral_prompt_version(
+        self, *, base_prompt: dict[str, Any], system_text: str, user_text: str, refined: bool = False
+    ) -> int:
+        """Create a new variant in its parent's project and name sequence."""
+        suffix = "Refined" if refined else "MCTS"
+        new_name = f"{base_prompt['name']} ({suffix})"
         select_sql = """
             SELECT COALESCE(MAX(version_number), 0)
             FROM prompt_studio_prompts
@@ -1016,6 +1024,7 @@ class MCTSOptimizer:
         *,
         provider_credentials: ProviderCallCredentials | None = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
+        case_results: list[dict[str, Any]] | None = None,
         strict_provider_errors: bool = False,
     ) -> float:
         scores = CaseScores(prompt_id)
@@ -1040,6 +1049,8 @@ class MCTSOptimizer:
                 if provider_credentials is not None:
                     runner_kwargs["provider_credentials"] = provider_credentials
                 result = await self.test_runner.run_single_test(**runner_kwargs)
+                if case_results is not None:
+                    case_results.append(result)
             except _MCTS_NONCRITICAL_EXCEPTIONS as e:
                 if strict_provider_errors:
                     raise

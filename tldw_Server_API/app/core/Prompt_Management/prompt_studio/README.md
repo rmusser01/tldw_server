@@ -363,6 +363,10 @@ config = {
 #### MCTS (Sequence Optimization)
 Use Monte Carlo Tree Search inspired exploration to refine prompt sequences. The MCTS core performs full tree search with UCT selection, sibling deduplication via score bins, and contextual generation over decomposed segments. This MVP includes early stopping and optional pruning via a cheap heuristic quality scorer.
 
+Within one search, simulations with identical system and user text under the same parent reuse a prompt version. Each simulation still has its own history entry. The WebSocket and stored iteration records follow the same throttle, including the last simulation when early stopping triggers. The trace hash and preview always describe the selected version, including a winning baseline or feedback refinement.
+
+Feedback uses the completed case results to suggest a change. A changed prompt is measured against the requested metric once. The persistent score cache holds no feedback examples, so a low cached score alone can require a fresh measurement to supply them.
+
 ```python
 config = {
     "optimizer_type": "mcts",  # or "strategy": "mcts" (legacy key)
