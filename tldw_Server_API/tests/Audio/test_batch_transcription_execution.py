@@ -4,10 +4,10 @@ import asyncio
 import io
 import threading
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_u
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Transcription_Lib as lib
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter as adapters
+from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
 from tldw_Server_API.app.core.Usage import audio_quota, concurrency_quota
 
 
@@ -31,8 +32,57 @@ def _wav() -> bytes:
     return clip.getvalue()
 
 
+@dataclass
+class JobActivity:
+    """Per-request accounting observed by the audio quota hooks."""
+
+    started: list[int] = field(default_factory=list)
+    finished: list[int] = field(default_factory=list)
+    minutes: list[float] = field(default_factory=list)
+    heartbeat: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def start(self, user_id: int) -> None:
+        self.started.append(user_id)
+
+    async def finish(self, user_id: int) -> None:
+        self.finished.append(user_id)
+
+    async def pulse(self, user_id: int) -> None:
+        if user_id in self.started and user_id not in self.finished:
+            self.heartbeat.set()
+
+    async def consume(self, user_id: int, minutes: float, *, operation_id: str | None = None) -> tuple[bool, None]:
+        self.minutes.append(minutes)
+        return True, None
+
+
 @pytest.fixture
-async def batch_client(monkeypatch: pytest.MonkeyPatch, bypass_api_limits: Any) -> AsyncIterator[AsyncClient]:
+def jobs(monkeypatch: pytest.MonkeyPatch) -> JobActivity:
+    """Keep usage local and enforce one real transcription lease per user."""
+    activity = JobActivity()
+
+    async def limits(user_id: int) -> dict[str, float]:
+        return {}
+
+    async def quota(user_id: int | None, key: str) -> int | None:
+        return 1 if key == endpoint.TRANSCRIPTIONS_KEY else None
+
+    governor = MemoryResourceGovernor(policy_loader=concurrency_quota._QuotaPolicies())
+    monkeypatch.setattr(concurrency_quota, "_governor", governor)
+    monkeypatch.setattr(concurrency_quota, "user_quota", quota)
+    monkeypatch.setattr(audio_quota, "get_limits_for_user", limits)
+    monkeypatch.setattr(audio_quota, "consume_daily_minutes", activity.consume)
+    monkeypatch.setattr(audio_quota, "increment_jobs_started", activity.start)
+    monkeypatch.setattr(audio_quota, "finish_job", activity.finish)
+    monkeypatch.setattr(audio_quota, "heartbeat_jobs", activity.pulse)
+    monkeypatch.setattr(audio_quota, "get_job_heartbeat_interval_seconds", lambda: 0.005)
+    return activity
+
+
+@pytest.fixture
+async def batch_client(
+    monkeypatch: pytest.MonkeyPatch, bypass_api_limits: Any, jobs: JobActivity
+) -> AsyncIterator[AsyncClient]:
     """Mount the production routes with local quota accounting and no model downloads."""
     key = "test-api-key-1234567890"
     for name, value in {
@@ -51,12 +101,6 @@ async def batch_client(monkeypatch: pytest.MonkeyPatch, bypass_api_limits: Any) 
     async def health() -> bool:
         return True
 
-    for method in ("can_start_job", "consume_daily_minutes"):
-        monkeypatch.setattr(audio_quota, method, AsyncMock(return_value=(True, None)))
-    for method in ("increment_jobs_started", "finish_job"):
-        monkeypatch.setattr(audio_quota, method, AsyncMock(return_value=None))
-    monkeypatch.setattr(audio_quota, "get_job_heartbeat_interval_seconds", lambda: 0.005)
-    monkeypatch.setattr(audio_quota, "get_limits_for_user", AsyncMock(return_value={}))
     monkeypatch.setattr(lib, "convert_to_wav", lambda path, **kwargs: path)
     monkeypatch.setattr(Audio_Files, "check_transcription_model_status", lambda model: {"available": True})
     registry = adapters.SttProviderRegistry()
@@ -88,13 +132,19 @@ async def test_explicit_failure_never_loads_whisper(
     monkeypatch: pytest.MonkeyPatch, batch_client: AsyncClient, model: str, provider: str
 ) -> None:
     """A selected adapter cannot substitute Whisper after a provider failure."""
-    failed = Mock(side_effect=RuntimeError("offline provider"))
-    whisper = Mock(side_effect=AssertionError("unexpected secondary inference"))
-    monkeypatch.setattr(lib, f"speech_to_text_{provider}", failed)
-    monkeypatch.setattr(lib, "get_whisper_model", whisper)
+    attempted: list[str] = []
+
+    def offline(audio_file_path: str, **kwargs: Any) -> None:
+        attempted.append(audio_file_path)
+        raise RuntimeError("offline provider")
+
+    def unexpected_whisper(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Explicit provider failure triggered secondary Whisper inference")
+
+    monkeypatch.setattr(lib, f"speech_to_text_{provider}", offline)
+    monkeypatch.setattr(lib, "get_whisper_model", unexpected_whisper)
     response = await _request(batch_client, "transcriptions", model)
-    whisper.assert_not_called()
-    failed.assert_called_once()
+    assert len(attempted) == 1
     assert response.status_code == 500, response.text
     assert response.json()["detail"]["status"] == "transient_failure"
     assert response.json()["detail"]["provider"] == provider
@@ -109,21 +159,34 @@ def test_legacy_fallback_reports_actual_execution_and_never_retries_cancellation
     clip = tmp_path / "speech.wav"
     clip.write_bytes(_wav())
     provider = "parakeet" if model.startswith("parakeet") else "qwen2audio"
-    failed = Mock(side_effect=lib.TranscriptionCancelled("stop"))
-    monkeypatch.setattr(lib, f"speech_to_text_{provider}", failed)
-    segment = SimpleNamespace(start=0.01, end=0.09, text="fallback")
-    whisper = Mock()
-    whisper.return_value.transcribe.return_value = ([segment], SimpleNamespace(language="en", language_probability=1.0))
-    monkeypatch.setattr(lib, "get_whisper_model", whisper)
-    timed = Mock()
-    monkeypatch.setattr(lib, "log_histogram", timed)
+    failure: Exception = lib.TranscriptionCancelled("stop")
+    loaded: list[str] = []
+    timings: list[dict[str, str]] = []
+
+    def offline(**kwargs: Any) -> None:
+        raise failure
+
+    def transcribe(path: str, **kwargs: Any) -> tuple[list[SimpleNamespace], SimpleNamespace]:
+        segment = SimpleNamespace(start=0.01, end=0.09, text="fallback")
+        return [segment], SimpleNamespace(language="en", language_probability=1.0)
+
+    def load_whisper(name: str, *args: Any, **kwargs: Any) -> SimpleNamespace:
+        loaded.append(name)
+        return SimpleNamespace(transcribe=transcribe)
+
+    def record(name: str, seconds: float, *, labels: dict[str, str]) -> None:
+        if name == "speech_to_text_duration":
+            timings.append(labels)
+
+    monkeypatch.setattr(lib, f"speech_to_text_{provider}", offline)
+    monkeypatch.setattr(lib, "get_whisper_model", load_whisper)
+    monkeypatch.setattr(lib, "log_histogram", record)
     with pytest.raises(lib.TranscriptionCancelled):
         lib.speech_to_text(clip, whisper_model=model, base_dir=tmp_path, persist_segments=False)
-    whisper.assert_not_called()
-    failed.side_effect = RuntimeError("offline")
+    assert not loaded
+    failure = RuntimeError("offline")
     result = lib.speech_to_text(clip, whisper_model=model, base_dir=tmp_path, persist_segments=False)
-    whisper.assert_called_once()
-    assert whisper.call_args.args[0] == "distil-large-v3"
+    assert loaded == ["distil-large-v3"]
     assert result[0]["Text"].startswith("This text was transcribed using whisper model: distil-large-v3")
     assert (result[0]["start_seconds"], result[0]["end_seconds"]) == (0.01, 0.09)
     assert result[0]["metadata"] == {
@@ -131,8 +194,29 @@ def test_legacy_fallback_reports_actual_execution_and_never_retries_cancellation
         "model": "distil-large-v3",
         "fallback_from": provider,
     }
-    assert timed.call_args.kwargs["labels"]["model"] == "distil-large-v3"
-    assert timed.call_args.kwargs["labels"]["provider"] == "faster-whisper"
+    assert [(entry["model"], entry["provider"]) for entry in timings] == [("distil-large-v3", "faster-whisper")]
+
+
+@pytest.fixture
+def decoded(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Force the metadata fallback and observe SoundFile decoding real PCM off the request thread."""
+    request_thread = threading.get_ident()
+    paths: list[Path] = []
+    read = sf.read
+
+    def unavailable(path: str) -> None:
+        assert threading.get_ident() != request_thread
+        raise RuntimeError("missing audio metadata")
+
+    def decode(path: str) -> tuple[np.ndarray, int]:
+        assert threading.get_ident() != request_thread
+        audio, rate = read(path)
+        paths.append(Path(path))
+        return audio, rate
+
+    monkeypatch.setattr(sf, "info", unavailable)
+    monkeypatch.setattr(sf, "read", decode)
+    return paths
 
 
 @pytest.mark.integration
@@ -140,7 +224,13 @@ def test_legacy_fallback_reports_actual_execution_and_never_retries_cancellation
 @pytest.mark.parametrize(("route", "model"), [("translations", "whisper-1"), ("transcriptions", "qwen2audio")])
 @pytest.mark.parametrize("cancel_at", [None, "conversion", "inference"])
 async def test_workers_hold_files_and_slot_until_exit(
-    monkeypatch: pytest.MonkeyPatch, batch_client: AsyncClient, route: str, model: str, cancel_at: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    batch_client: AsyncClient,
+    jobs: JobActivity,
+    decoded: list[Path],
+    route: str,
+    model: str,
+    cancel_at: str | None,
 ) -> None:
     """Health, heartbeats, files and admission remain live through cancellation."""
     loop = asyncio.get_running_loop()
@@ -149,16 +239,6 @@ async def test_workers_hold_files_and_slot_until_exit(
     resume = threading.Event()
     paths = []
     stages = []
-    heartbeat = asyncio.Event()
-
-    async def pulse(user_id: int) -> None:
-        heartbeat.set()
-
-    monkeypatch.setattr(audio_quota, "heartbeat_jobs", pulse)
-    release = AsyncMock()
-    slot = SimpleNamespace(release=release)
-    acquire = AsyncMock(side_effect=[slot, concurrency_quota.ConcurrencyQuotaExceeded(1, None)])
-    monkeypatch.setattr(concurrency_quota, "acquire_slot", acquire)
 
     def pause(stage: str) -> None:
         stages.append(stage)
@@ -173,20 +253,14 @@ async def test_workers_hold_files_and_slot_until_exit(
         pause("conversion")
         return str(paths[1])
 
-    def decode(path: str) -> tuple[list[float], int]:
-        assert threading.get_ident() != request_thread
-        stages.append("decode")
-        return [0.0], 16000
-
     def infer(self: Any, path: str, **kwargs: Any) -> dict[str, Any]:
+        assert decoded == [paths[1]]
         assert Path(path) == paths[1]
         assert kwargs["task"] == ("translate" if route == "translations" else "transcribe")
         pause("inference")
         return {"text": "speech", "language": "en"}
 
     monkeypatch.setattr(lib, "convert_to_wav", convert)
-    monkeypatch.setattr(endpoint.sf, "info", Mock(side_effect=RuntimeError("use decoder")))
-    monkeypatch.setattr(endpoint.sf, "read", decode)
     adapter = adapters.FasterWhisperAdapter if model == "whisper-1" else adapters.Qwen2AudioAdapter
     monkeypatch.setattr(adapter, "transcribe_batch", infer)
     request = asyncio.create_task(_request(batch_client, route, model))
@@ -203,13 +277,14 @@ async def test_workers_hold_files_and_slot_until_exit(
                 request.cancel()
                 await asyncio.sleep(0)
                 request.cancel()
-            heartbeat.clear()
+            jobs.heartbeat.clear()
             assert (await batch_client.get("/health")).status_code == 200
-            await asyncio.wait_for(heartbeat.wait(), timeout=1)
+            await asyncio.wait_for(jobs.heartbeat.wait(), timeout=1)
             assert all(p.exists() for p in paths)
             assert not request.done()
-            release.assert_not_awaited()
-            audio_quota.finish_job.assert_not_awaited()
+            assert not jobs.finished
+            with pytest.raises(concurrency_quota.ConcurrencyQuotaExceeded):
+                await concurrency_quota.acquire_slot(1, endpoint.TRANSCRIPTIONS_KEY, "jobs")
             if stage == cancel_at:
                 assert (await _request(batch_client, route, model)).status_code == 429
                 break
@@ -221,10 +296,16 @@ async def test_workers_hold_files_and_slot_until_exit(
         assert request.cancelled()
     else:
         assert request.result().json()["text"] == "speech"
-    assert stages == (["conversion"] if cancel_at == "conversion" else ["conversion", "decode", "inference"])
+    if cancel_at == "conversion":
+        assert stages == ["conversion"]
+        assert not decoded and not jobs.minutes
+    else:
+        assert stages == ["conversion", "inference"]
+        assert jobs.minutes == pytest.approx([0.1 / 60])
     assert not any(p.exists() for p in paths)
-    release.assert_awaited_once()
-    audio_quota.finish_job.assert_awaited_once()
+    assert jobs.started == jobs.finished == [1]
+    next_slot = await concurrency_quota.acquire_slot(1, endpoint.TRANSCRIPTIONS_KEY, "jobs")
+    await next_slot.release()
 
 
 @pytest.mark.unit
@@ -235,11 +316,13 @@ def test_explicit_mlx_does_not_run_standard_parakeet(monkeypatch: pytest.MonkeyP
     clip = tmp_path / "speech.wav"
     clip.write_bytes(_wav())
     monkeypatch.setattr(mlx, "check_mlx_available", lambda: False)
-    standard = Mock(side_effect=AssertionError("unexpected NeMo load"))
+
+    def standard(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Unexpected NeMo load for MLX")
+
     monkeypatch.setattr(lib, "_load_audio_for_parakeet_nemo", standard)
     with pytest.raises(lib.STTTranscriptionError, match="MLX"):
         adapters.ParakeetAdapter().transcribe_batch(str(clip), model="parakeet-mlx", base_dir=tmp_path)
-    standard.assert_not_called()
 
 
 @pytest.mark.unit
@@ -248,8 +331,8 @@ async def test_batch_stage_does_not_start_after_scope_cancellation() -> None:
     """An already cancelled request must never schedule a second worker."""
     from anyio import CancelScope
 
-    worker = Mock()
+    started = threading.Event()
     with CancelScope() as scope:
         scope.cancel()
-        await endpoint._run_batch_stage(worker)
-    worker.assert_not_called()
+        await endpoint._run_batch_stage(started.set)
+    assert not started.is_set()
