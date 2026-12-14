@@ -55,6 +55,16 @@ const renderPanel = (overrides: Partial<React.ComponentProps<typeof NotesListPan
 }
 
 describe("NotesListPanel NL-16 loading and error states", () => {
+  it("shows a connection notice synchronously when no chunks can be fetched", () => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+    try {
+      renderPanel({ isOnline: false })
+      expect(screen.getByRole("status")).toHaveTextContent("Connect to use Notes")
+    } finally {
+      online.mockRestore()
+    }
+  })
+
   it("shows placeholder rows while the first page loads", () => {
     renderPanel({ isFetching: true, notes: undefined })
 

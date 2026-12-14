@@ -95,7 +95,7 @@ test.describe('Notes -> Flashcards journey', () => {
       });
 
       await test.step('Generate exactly five distinct supported drafts through the Note handoff', async () => {
-        await notes.overflowMenuButton.click();
+        await notes.studyMenuButton.click();
         const handoff = page.getByRole('menuitem', { name: /^Generate flashcards$/i });
         await expect(handoff).toBeVisible();
         await handoff.click();

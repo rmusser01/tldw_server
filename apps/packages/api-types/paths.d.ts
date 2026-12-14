@@ -1176,6 +1176,7 @@ export type ApiPath =
   | "/api/v1/notes/folders"
   | "/api/v1/notes/folders/"
   | "/api/v1/notes/graph"
+  | "/api/v1/notes/graph/hub"
   | "/api/v1/notes/graph/orphans"
   | "/api/v1/notes/graph/semantic-index"
   | "/api/v1/notes/graph/semantic-index/capabilities"
