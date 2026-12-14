@@ -300,6 +300,16 @@ describe("native plaintext Save authority", () => {
     expect(() => service.qualifyNativeMessageEditCapture(source, fresh, receipt)).not.toThrow()
   })
 
+  it("acknowledges a text-only save on older servers only when all metadata stays unchanged", () => {
+    const { source, fresh, receipt } = shortenedReply()
+    fresh.rows[1].metadata = [{ ...source.rows[1].metadata![0] }]
+    fresh.selected_content[1].extra_metadata = { ...source.selected_content[1].extra_metadata }
+    const qualify = () => service.qualifyNativeMessageEditCapture(source, fresh, receipt)
+    expect(qualify).not.toThrow()
+    fresh.selected_content[1].extra_metadata!.pinned = false
+    expect(qualify).toThrow()
+  })
+
   it("keeps the cue at the UTF-16 boundary and restores its mood", () => {
     const { source, fresh, receipt } = shortenedReply()
     const prefix = [{ state: "happy", at_char: 0 }, { state: "calm", at_char: 2 }]

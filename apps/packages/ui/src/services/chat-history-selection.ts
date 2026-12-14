@@ -562,6 +562,8 @@ const nativeEditPreservedState = (
 
 // Save trims only cues beyond the edited reply's UTF-16 length.
 // Recapture must match the surviving cues, their mood and all unrelated fields.
+// Older servers can save text alone. An unchanged metadata revision still requires
+// exact equality. Only an upgraded server can make that reply safe to fork.
 const expectedEditState = (
   before: ReturnType<typeof nativeEditTarget>,
   after: ReturnType<typeof nativeEditTarget>
