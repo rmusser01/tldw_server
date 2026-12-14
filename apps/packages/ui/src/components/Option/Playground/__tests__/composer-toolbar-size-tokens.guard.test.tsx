@@ -9,7 +9,9 @@ import { describe, expect, it, vi } from "vitest"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import { fontSize } from "@/styles/tokens/typography"
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
-import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
+import { CompareToggle } from "../CompareToggle"
+import { TokenProgressBar } from "../TokenProgressBar"
+import { PromptAssistMenu } from "@/components/Common/PromptAssist/PromptAssistMenu"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
 
@@ -97,20 +99,42 @@ describe("composer toolbar size tokens", () => {
     )
   })
 
-  it("sizes the Modes and More tools triggers with the tokens", () => {
+  it("sizes Improve beside Send with the icon-button token", () => {
+    render(
+      <PromptAssistMenu draft="Draft" capability="supported" modelSelection={null}
+        onImproveNow={vi.fn()} onReviewChanges={vi.fn()} compact iconButton />
+    )
+    expectTokens(screen.getByRole("button", { name: "Improve prompt" }), COMPOSER_TOOLBAR_TOKENS.iconButton)
+  })
+
+  it("sizes the token meter with the text-control token", () => {
+    render(
+      <TokenProgressBar conversationTokens={1200} draftTokens={80} maxTokens={4096} compact onClick={vi.fn()} />
+    )
+    expectTokens(screen.getByRole("button", { name: "Configure context window size" }), COMPOSER_TOOLBAR_TOKENS.textControl)
+  })
+
+  it("sizes the compact Compare pill with the text-control token", () => {
+    render(
+      <CompareToggle
+        featureEnabled
+        active
+        compact
+        onToggle={vi.fn()}
+        selectedModels={["a", "b"]}
+        availableModels={[{ model: "a" }, { model: "b" }]}
+        maxModels={3}
+        onAddModel={vi.fn()}
+        onRemoveModel={vi.fn()}
+      />
+    )
+    expectTokens(screen.getByTestId("compare-compact-pill"), COMPOSER_TOOLBAR_TOKENS.textControl)
+  })
+
+  // Modes is gone (Compare starts from the model picker); More tools keeps its token.
+  it("sizes the More tools trigger with the tokens", () => {
     render(
       <>
-        <PlaygroundModeLauncher
-          open={false}
-          onOpenChange={vi.fn()}
-          compareModeActive={false}
-          compareFeatureEnabled={false}
-          onToggleCompare={vi.fn()}
-          selectedCharacterName={null}
-          onOpenCharacterScene={vi.fn()}
-          onModeAnnouncement={vi.fn()}
-          t={t}
-        />
         <PlaygroundToolsPopover
           toolsPopoverOpen={false}
           onToolsPopoverChange={vi.fn()}
@@ -119,10 +143,6 @@ describe("composer toolbar size tokens", () => {
           useOCR={false}
           onUseOCRChange={vi.fn()}
           hasWebSearch={false}
-          simpleInternetSearch={false}
-          onSimpleInternetSearchChange={vi.fn()}
-          defaultInternetSearchOn={false}
-          onDefaultInternetSearchOnChange={vi.fn()}
           onNavigateWebSearchSettings={vi.fn()}
           advancedToolsExpanded={false}
           onAdvancedToolsExpandedChange={vi.fn()}
@@ -148,10 +168,6 @@ describe("composer toolbar size tokens", () => {
       </>
     )
 
-    expectTokens(
-      screen.getByRole("button", { name: "Modes" }),
-      COMPOSER_TOOLBAR_TOKENS.textControl
-    )
     expectTokens(
       screen.getByTestId("tools-button"),
       COMPOSER_TOOLBAR_TOKENS.iconButton

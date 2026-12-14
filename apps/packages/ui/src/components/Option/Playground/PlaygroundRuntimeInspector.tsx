@@ -35,6 +35,26 @@ export type RuntimeSettingSummary = {
   source?: "default" | "override";
 };
 
+/** Where a cockpit setting's value comes from: set for this chat or model ("override"), or the model default. */
+export const runtimeSettingSource = (
+  key: string,
+  settings: {
+    activeSettingsScope?: string;
+    scopedSettingsByModelKey?: Record<string, object>;
+    chatLevelKeys?: readonly string[];
+    globalSettings?: object;
+  },
+): RuntimeSettingSummary["source"] => {
+  const has = (record: object | undefined) =>
+    Object.prototype.hasOwnProperty.call(record || {}, key);
+  if (settings.chatLevelKeys?.includes(key))
+    return has(settings.globalSettings) ? "override" : "default";
+  if (!settings.activeSettingsScope) return undefined;
+  return has(settings.scopedSettingsByModelKey?.[settings.activeSettingsScope])
+    ? "override"
+    : "default";
+};
+
 export type RuntimeToolStateCount = {
   label: string;
   value: number | string;

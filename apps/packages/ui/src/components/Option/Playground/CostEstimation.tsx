@@ -210,6 +210,29 @@ type SessionCostProps = {
   className?: string
 }
 
+/** The session's cost line for the token meter's tooltip ("Cost: $0.01"), or null without pricing or usage. */
+export const useSessionCost = (
+  modelId: string | null | undefined,
+  provider: string | undefined,
+  messages: SessionCostProps["messages"]
+): string | null => {
+  const { t } = useTranslation(["playground"])
+  return React.useMemo(() => {
+    let input = 0
+    let output = 0
+    for (const msg of messages) {
+      const info = msg.generationInfo
+      if (info) {
+        input += info.prompt_eval_count ?? info.usage?.prompt_tokens ?? 0
+        output += info.eval_count ?? info.usage?.completion_tokens ?? 0
+      }
+    }
+    const pricing = modelId ? getModelPricing(modelId, provider) : null
+    if (!pricing || input === 0) return null
+    return `${t("playground:cost.costLabel", "Cost")}: ${formatCost(estimateCost(input, output, pricing))}`
+  }, [modelId, provider, messages, t])
+}
+
 export const SessionCostEstimation: React.FC<SessionCostProps> = ({
   modelId,
   provider,
