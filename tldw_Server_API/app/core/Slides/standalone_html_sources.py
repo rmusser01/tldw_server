@@ -218,6 +218,26 @@ async def _resolve_chat(
         max_bytes=limits.max_source_identifier_bytes,
         trim=True,
     )
+    text = read_chat_source(
+        conversation_id,
+        owner_user_id=owner_user_id,
+        max_chars=limits.max_source_chars,
+        chacha_db=chacha_db,
+    )
+    return text, StandaloneHtmlSourceProvenance(
+        source_kind="chat",
+        source_ref=conversation_id,
+    )
+
+
+def read_chat_source(
+    conversation_id: str,
+    *,
+    owner_user_id: str,
+    max_chars: int,
+    chacha_db: Any,
+) -> str:
+    """Read one complete bounded chat for structured or standalone slide generation."""
     store = _require_dependency(chacha_db, "message_store")
     project = getattr(store, "get_source_message_projection", None)
     if not callable(project):
@@ -229,7 +249,7 @@ async def _resolve_chat(
     try:
         projection = project(
             conversation_id,
-            max_chars=limits.max_source_chars,
+            max_chars=max_chars,
             owner_user_id=owner_user_id,
         )
     except Exception:  # noqa: BLE001 - repository failures cross a redacted boundary
@@ -261,7 +281,7 @@ async def _resolve_chat(
     if not isinstance(rows, list):
         raise StandaloneHtmlSourceError("source_invalid", status_code=422)
 
-    parts = _BoundedParts(limits.max_source_chars)
+    parts = _BoundedParts(max_chars)
     for row in rows:
         if not isinstance(row, Mapping):
             raise StandaloneHtmlSourceError("source_invalid", status_code=422)
@@ -275,10 +295,7 @@ async def _resolve_chat(
     text = parts.build().strip()
     if not text:
         raise StandaloneHtmlSourceError("conversation_empty", status_code=404)
-    return text, StandaloneHtmlSourceProvenance(
-        source_kind="chat",
-        source_ref=conversation_id,
-    )
+    return text
 
 
 async def _resolve_notes(
