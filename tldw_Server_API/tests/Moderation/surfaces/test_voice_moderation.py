@@ -7,9 +7,7 @@ surface. The provider stub is the gateway's adapter registry, never ``perform_ch
 
 from __future__ import annotations
 
-import ast
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,7 +39,6 @@ from tldw_Server_API.tests.Moderation.conftest import DONE, finish_frame, openai
 pytestmark = pytest.mark.integration
 
 _PROVIDER = "e2e-fake"
-_APP_ROOT = Path(__file__).resolve().parents[3] / "app"
 
 
 class _Runtime:
@@ -309,21 +306,35 @@ def test_realtime_pipeline_block_is_a_refusal_the_provider_never_saw(realtime_ch
     assert stub_llm_registry.requests == []
 
 
-@pytest.mark.parametrize("module", ["router.py", "intent_parser.py"])
-def test_voice_assistant_calls_name_their_surface(module):
-    """R8: the voice assistant stays dead; its LLM calls only carry the surface label."""
-    tree = ast.parse((_APP_ROOT / "core" / "VoiceAssistant" / module).read_text())
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "chat_api_call_async"
-    ]
-    assert calls
-    for call in calls:
-        assert any(
-            kw.arg == "llm_surface" and isinstance(kw.value, ast.Constant) and kw.value.value == "voice.assistant"
-            for kw in call.keywords
-        )
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_voice_assistant_calls_name_their_surface(
+    surfaces, stub_llm_registry, moderation_hooks, monkeypatch, blocked
+):
+    """Both voice calls use the gateway. A blocked classification must not be replayed as chat."""
+    from tldw_Server_API.app.core import config_llm_providers
+    from tldw_Server_API.app.core.VoiceAssistant import (
+        IntentParser,
+        VoiceCommandRegistry,
+        VoiceCommandRouter,
+        VoiceSessionManager,
+    )
+
+    monkeypatch.setattr(config_llm_providers, "get_default_provider", lambda: "local-llm")
+    sessions = VoiceSessionManager()
+    registry = VoiceCommandRegistry()
+    router = VoiceCommandRouter(registry=registry, parser=IntentParser(registry), session_manager=sessions)
+    try:
+        result, _ = await router.process_command("forbidden" if blocked else "compose a poem", 1)
+    finally:
+        await sessions.stop()
+
+    if blocked:
+        assert surfaces == ["voice.assistant"]
+        assert stub_llm_registry.requests == []
+        assert not result.success and result.error_message == "llm_policy_refused"
+    else:
+        assert surfaces == ["voice.assistant", "voice.assistant"]
+        assert result.success and result.response_text == "provider reply"
 
 
 def test_client_extra_params_cannot_name_the_surface():
@@ -335,6 +346,7 @@ def test_client_extra_params_cannot_name_the_surface():
 
 def test_realtime_refusal_reaches_the_client_as_llm_policy_refused():
     """A refusal at the LLM stage is a coded error event at the session boundary, not a generic failure, and is not retried."""
+    from tldw_Server_API.app.core.Audio.Realtime.default_pipeline import RealtimePipelineError
     from tldw_Server_API.app.core.Audio.Realtime.models import (
         AppendAudioCommand,
         CommitAudioCommand,
@@ -342,7 +354,6 @@ def test_realtime_refusal_reaches_the_client_as_llm_policy_refused():
         RealtimeErrorEvent,
         ResponseDoneEvent,
     )
-    from tldw_Server_API.app.core.Audio.Realtime.default_pipeline import RealtimePipelineError
     from tldw_Server_API.app.core.Audio.Realtime.session import RealtimeSession
 
     refusal = LLMPolicyRefusal("Input violates moderation policy")

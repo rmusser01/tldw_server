@@ -24,11 +24,18 @@ VoiceAssistant provides the core command-routing, session, registry, intent pars
 - Provide core schemas used by endpoint and workflow layers.
 - Support persona voice-command persistence through shared database helpers.
 
+## Conversation and help
+
+Unmatched speech uses the ordinary chat default provider through the async gateway. Classification receives at most one previous exchange and a conversational reply receives at most two. Both send only complete, successful conversations in the active persona. Standalone registered prompts, commands and failed replies stay out of follow-up context. Provider and policy refusals end the turn with a public failure message.
+
+The classifier and help share the enabled system commands and the selected persona's commands. Without a persona they use the system and unscoped user commands. The classifier accepts plain or fenced JSON with nested or empty entities.
+
 ## Module Map
 
 - `router.py` - command routing and dispatch.
 - `registry.py` - command registry.
 - `intent_parser.py` - intent parsing logic.
+- `llm.py` - provider dispatch and scoped conversation history.
 - `session.py` - session state handling.
 - `workflow_handler.py` - workflow execution/progress bridge.
 - `db_helpers.py` - persistence helpers.

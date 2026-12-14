@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from loguru import logger
 
+from .llm import VoiceProviderError, chat_messages, request_reply
 from .registry import VoiceCommandRegistry, get_voice_command_registry
 from .schemas import ActionType, ParsedIntent, VoiceCommand, VoiceIntent
 
@@ -124,7 +125,7 @@ class IntentParser:
 
         # Stage 4: LLM fallback for complex queries
         if self.llm_enabled:
-            llm_result = await self._llm_parse(text, user_id, context)
+            llm_result = await self._llm_parse(text, user_id, context, persona_id=persona_id)
             if llm_result:
                 llm_result.processing_time_ms = (time.time() - start_time) * 1000
                 return llm_result
@@ -363,19 +364,16 @@ class IntentParser:
         text: str,
         user_id: int,
         context: Optional[dict[str, Any]] = None,
+        *,
+        persona_id: str | None = None,
     ) -> Optional[ParsedIntent]:
         """Use LLM to parse complex or ambiguous intents."""
         try:
-            # Import here to avoid circular imports and allow graceful degradation
-            from tldw_Server_API.app.core.LLM_Calls import gateway as llm_gateway
-            from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
-
-            # Build prompt for intent classification
-            available_commands = self.registry.get_all_commands(user_id)
+            available_commands = self.registry.get_visible_commands(user_id, persona_id)
             command_descriptions = "\n".join(
                 [
                     f"- {cmd.name}: {cmd.description or 'No description'} (triggers: {', '.join(cmd.phrases[:3])})"
-                    for cmd in available_commands[:10]  # Limit to top 10
+                    for cmd in available_commands
                 ]
             )
 
@@ -392,31 +390,10 @@ If it's a general question or chat, respond with JSON:
 
 Only respond with valid JSON, no other text."""
 
-            # Add context if available
-            messages = []
-            if context and context.get("conversation_history"):
-                for turn in context["conversation_history"][-3:]:  # Last 3 turns
-                    messages.append(
-                        {
-                            "role": turn["role"],
-                            "content": turn["content"],
-                        }
-                    )
-
-            messages.append({"role": "user", "content": text})
-
-            # Call LLM
-            llm_response = await llm_gateway.perform_chat_api_call_async(
-                messages_payload=[{"role": "user", "content": text}],
-                system_message=system_prompt,
-                api_endpoint="openai",  # Use configured default
-                api_key=None,  # Use configured key
-                temp=0.1,
-                max_tokens=200,
-                streaming=False,
-                llm_surface="voice.assistant",
+            messages = chat_messages(
+                (context or {}).get("conversation_history") or [], text, persona_id=persona_id, exchanges=1
             )
-            response = extract_response_content(llm_response)
+            response = await request_reply(messages, system_prompt, temperature=0.1, max_tokens=200)
 
             if not response:
                 return None
@@ -473,6 +450,9 @@ Only respond with valid JSON, no other text."""
                 logger.debug("Failed to parse LLM response as JSON")
                 return None
 
+        except VoiceProviderError:
+            # Do not retry a failed or refused classification as a chat request.
+            raise
         except ImportError:
             logger.warning("LLM API not available for intent parsing")
             return None

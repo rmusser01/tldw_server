@@ -4,23 +4,21 @@
 # Tests the complete flow: STT -> Intent Parse -> Execute -> TTS
 #
 #######################################################################################################################
-import base64
 import json
 import time
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.VoiceAssistant import (
+    IntentParser,
     VoiceCommandRegistry,
     VoiceCommandRouter,
     VoiceSessionManager,
-    IntentParser,
 )
 from tldw_Server_API.app.core.VoiceAssistant.db_helpers import save_voice_command
 from tldw_Server_API.app.core.VoiceAssistant.schemas import (
@@ -30,7 +28,6 @@ from tldw_Server_API.app.core.VoiceAssistant.schemas import (
     VoiceIntent,
     VoiceSessionState,
 )
-
 
 pytestmark = pytest.mark.integration
 
@@ -174,7 +171,7 @@ def command_router(registry, session_manager, intent_parser, monkeypatch):
         )
 
     # Mock LLM chat
-    async def mock_llm_chat(intent, session):
+    async def mock_llm_chat(intent, session, *, persona_id=None):
         return ActionResult(
             success=True,
             action_type=ActionType.LLM_CHAT,
@@ -208,13 +205,11 @@ class TestFullPipelineWithTextInput:
         session = await session_manager.create_session(user_id=1)
 
         # Process a search command
-        start_time = time.time()
         result, session_id = await command_router.process_command(
             text="search for machine learning",
             user_id=1,
             session_id=session.session_id,
         )
-        elapsed_ms = (time.time() - start_time) * 1000
 
         # Verify result
         assert result.success is True
