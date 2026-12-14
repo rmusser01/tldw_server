@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     resolve_provider_section,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder
 from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     OUTPUT_REFUSAL_TEXT,
     _extract_text_from_upstream_sse,
@@ -409,12 +410,17 @@ def _summarize_via_adapter(
             ours = False  # the output hook's refusal delta was seen (wording by origin)
             try:
                 gen = adapter.stream(request, timeout=timeout)
-                for raw in gateway.run_policy_post_hooks(call, gen):
-                    line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                chunks = gateway.run_policy_post_hooks(call, gen)
+                for line, framed in ProviderStreamDecoder().decode(chunks):
+                    if not framed:
+                        yield line
+                        continue
                     ours = ours or OUTPUT_REFUSAL_TEXT in line
                     if sse_line_is_content_filtered(line):
                         raise content_filter_refusal(ours=ours)
-                    text_chunk, error_payload, _done = _extract_text_from_upstream_sse(line)
+                    text_chunk, error_payload, done = _extract_text_from_upstream_sse(line)
+                    if done:
+                        return
                     if error_payload is not None:
                         if raise_on_error:
                             raise SummaryProviderError(code="provider_failure", provider=provider)
