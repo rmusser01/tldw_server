@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 import tldw_Server_API.app.core.Chat.validate_dictionary as validate_module
+from tldw_Server_API.app.core.Chat.chat_dictionary import parse_user_dict_markdown_file
 from tldw_Server_API.app.core.Chat.validate_dictionary import validate_dictionary
+from tldw_Server_API.app.core.Templating.template_renderer import TemplateContext, render
 
 pytestmark = pytest.mark.unit
 
@@ -176,3 +179,47 @@ def test_cli_returns_2_on_file_read_error():
 
     rc = validate_module.main(["--file", "/definitely/not/here.json"])
     assert rc == 2
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("kind", ["missing", "directory", "invalid-utf8", "empty"])
+def test_markdown_read_failures_are_fatal_only_for_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], strict: bool, kind: str
+) -> None:
+    path = tmp_path / "dictionary.md"
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "invalid-utf8":
+        path.write_bytes(b"hello: world\n\xff")
+    elif kind == "empty":
+        path.touch()
+
+    assert parse_user_dict_markdown_file(str(path)) == {}  # nosec B101
+    args = ["--file", str(path)] + (["--strict"] if strict else [])
+    status = validate_module.main(args)
+    report = json.loads(capsys.readouterr().out)
+    if kind == "empty":
+        assert status == 0 and report["ok"]  # nosec B101
+        assert report["warnings"][0]["field"] == "entries"  # nosec B101
+    else:
+        assert status == 2 and not report["ok"]  # nosec B101
+        assert report["errors"][0]["message"].startswith("Failed to read file:")  # nosec B101
+
+
+@pytest.mark.parametrize(
+    "source, error",
+    [
+        ("{{ upper('hello') }}", None),
+        ("{% raw %}{{ x }}{% endraw %}", "template_forbidden_construct"),
+        ("{% if x %}hi{% endif %}", "template_forbidden_construct"),
+        ("{{ 'x' * 2 }}", "template_forbidden_construct"),
+        ("{{ broken(", "template_parse_error"),
+    ],
+)
+def test_expression_constructs_match_render_behavior(source: str, error: str | None) -> None:
+    result = validate_dictionary(_mk([{"type": "literal", "pattern": "key", "replacement": source}]))
+    assert result.ok is (error is None)  # nosec B101
+    if error:
+        assert result.errors[0]["code"] == error  # nosec B101
+        assert result.errors[0]["field"] == "replacement"  # nosec B101
+    assert render(source, TemplateContext()) == (source if error else "HELLO")  # nosec B101

@@ -115,7 +115,7 @@ class _SafeMatch:
         return self._m.end(*args)
 
 
-def parse_user_dict_markdown_file(file_path: str) -> dict[str, str]:
+def parse_user_dict_markdown_file(file_path: str, *, raise_read_errors: bool = False) -> dict[str, str]:
     """
     Parse a user-defined dictionary from a markdown-style file.
 
@@ -126,7 +126,8 @@ def parse_user_dict_markdown_file(file_path: str) -> dict[str, str]:
         ---@@@---                          # terminator (strip surrounding whitespace)
 
     Keys and single-line values are stripped of whitespace. Multi-line values
-    preserve internal whitespace until the terminator is reached.
+    preserve internal whitespace until the terminator is reached. Optional
+    chat loads tolerate unavailable inputs. The CLI requests read errors.
     """
     logger.debug(f"Parsing user dictionary file: {file_path}")
     replacement_dict: dict[str, str] = {}
@@ -174,8 +175,10 @@ def parse_user_dict_markdown_file(file_path: str) -> dict[str, str]:
                 replacement_dict[current_key] = "\n".join(current_value_lines).strip()
                 logger.debug(f"Finalizing last multi-line key '{current_key}' at EOF.")
 
-    except FileNotFoundError:
-        logger.error(f"Chat dictionary file not found: {file_path}")
+    except (OSError, UnicodeError) as exc:
+        if raise_read_errors:
+            raise
+        logger.error("Cannot read chat dictionary {}: {}", file_path, exc)
         return {}
     except _CHAT_DICT_NONCRITICAL_EXCEPTIONS as exc:
         logger.error(f"Error parsing chat dictionary file {file_path}: {exc}", exc_info=True)
