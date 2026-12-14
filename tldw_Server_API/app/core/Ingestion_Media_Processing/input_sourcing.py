@@ -514,9 +514,8 @@ async def save_uploaded_files(
                     local_file_path.unlink(missing_ok=True)
                 continue
 
-            working_path = local_file_path
-            if isinstance(getattr(validation_result, "file_path", None), Path):
-                working_path = validation_result.file_path
+            validated_path = getattr(validation_result, "file_path", None)
+            working_path = validated_path if isinstance(validated_path, Path) else local_file_path
             saved = {"path": working_path, "original_filename": original_filename, "input_ref": input_ref}
             if working_path != local_file_path:
                 saved["original_path"] = local_file_path
