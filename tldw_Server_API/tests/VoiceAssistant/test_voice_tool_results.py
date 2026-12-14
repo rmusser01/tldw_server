@@ -71,9 +71,9 @@ async def catalog(fresh_services, monkeypatch):
         monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_router", lambda: router)
         monkeypatch.setattr(voice_assistant._VoiceAssistant, "get_voice_command_registry", lambda: registry)
         monkeypatch.setattr(voice_assistant, "get_voice_command_db", lambda *args, **kwargs: command)
-        requests = AsyncMock(wraps=server.protocol.process_request)
-        monkeypatch.setattr(server.protocol, "process_request", requests)
-        yield router, requests
+        protocol_spy = AsyncMock(wraps=server.protocol.process_request)
+        monkeypatch.setattr(server.protocol, "process_request", protocol_spy)
+        yield router, protocol_spy
     finally:
         await server.module_registry.unregister_module("books")
         await server.shutdown()
@@ -82,7 +82,7 @@ async def catalog(fresh_services, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_validation_and_spoken_search_use_the_configured_catalog_and_caller(catalog):
-    router, requests = catalog
+    router, protocol_spy = catalog
     validation = await voice_assistant.validate_voice_command(
         "catalog",
         current_user=SimpleNamespace(id=42),
@@ -90,7 +90,7 @@ async def test_validation_and_spoken_search_use_the_configured_catalog_and_calle
         db=None,
     )
     assert validation.valid
-    assert requests.await_count == 1
+    assert protocol_spy.await_count == 1
     session = VoiceSessionContext(session_id="library", user_id=42)
     for limit, speech in (
         (0, "I didn't find any results."),
@@ -107,8 +107,8 @@ async def test_validation_and_spoken_search_use_the_configured_catalog_and_calle
         assert result.success and result.response_text == speech
         assert result.result_data["tool"] == "books.search"
         assert len(result.result_data["content"][0]["json"]["results"]) == limit
-    assert [call.args[0].method for call in requests.await_args_list] == ["tools/list"] + ["tools/call"] * 3
-    assert {(call.args[1].user_id, call.args[1].client_id) for call in requests.await_args_list} == {
+    assert [call.args[0].method for call in protocol_spy.await_args_list] == ["tools/list"] + ["tools/call"] * 3
+    assert {(call.args[1].user_id, call.args[1].client_id) for call in protocol_spy.await_args_list} == {
         ("42", "voice_assistant")
     }
 
@@ -116,7 +116,7 @@ async def test_validation_and_spoken_search_use_the_configured_catalog_and_calle
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_validation_refuses_a_tool_the_caller_cannot_use(catalog):
-    _, requests = catalog
+    _, protocol_spy = catalog
     validation = await voice_assistant.validate_voice_command(
         "catalog",
         current_user=SimpleNamespace(id=43),
@@ -124,7 +124,7 @@ async def test_validation_refuses_a_tool_the_caller_cannot_use(catalog):
         db=None,
     )
     assert not validation.valid
-    assert requests.await_args.args[1].user_id == "43"
+    assert protocol_spy.await_args.args[1].user_id == "43"
 
 
 @pytest.mark.unit
