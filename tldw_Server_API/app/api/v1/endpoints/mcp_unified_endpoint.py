@@ -1443,6 +1443,7 @@ async def execute_tool(
     auth: McpAuthContext = Depends(get_mcp_auth_context),
     _guard: None = Depends(enforce_http_security),
     server: MCPServer = Depends(get_mcp_server_dep),
+    mcp_session_id: Optional[str] = Header(None, alias="mcp-session-id"),
 ):
     """
     Execute a specific tool (requires authentication).
@@ -1480,6 +1481,8 @@ async def execute_tool(
 
     user = auth.user
     metadata = await _attach_api_key_metadata(auth, http_request, log_on_error=True, log_prefix="tools_execute")
+    if mcp_session_id:
+        metadata["session_id"] = mcp_session_id
     if user.roles:
         metadata["roles"] = user.roles
     if user.permissions:

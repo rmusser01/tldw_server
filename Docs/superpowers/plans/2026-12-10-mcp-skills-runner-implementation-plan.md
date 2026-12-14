@@ -354,7 +354,8 @@ and docs validation, lint, compile, and Bandit.
   retry/fallback, provider binding, or bypass was introduced.
 - [x] Record local evidence in `TASK-2294.3.3`, check criteria only after
   verification, and link the ADR/spec.
-- [ ] Link the eventual PR. Before integration, follow the
+- [x] Link [draft PR #5138](https://github.com/rmusser01/tldw_server/pull/5138).
+- [ ] Before integration, follow the
   repo's human Change summary gate and require green applicable CI and review.
 
 **Task coverage:** Stage 1 covers #2 and the bounded capture in #4; Stage 2
@@ -388,6 +389,13 @@ used the repository fixtures with a loopback service and
 191 affected database, snapshot and execution tests passed, including the
 new PostgreSQL contention case. No paid model calls.
 
-Integration remains open: obtain hosted PostgreSQL evidence for Stage 2,
-CodeRabbit review on the eventual PR, and the human Change summary before
-merge. Local checks do not satisfy those gates.
+Integration remains open: obtain hosted PostgreSQL evidence for Stage 2
+and CodeRabbit review. The requester waived the separate human Change
+summary for this draft. Local checks do not replace hosted qualification.
+
+Rebased onto `dev` at `69162789d7`. Retained the newer Hub insert-ID and
+RETURNING behavior; no second lookup is needed. Independent review caught
+missing session propagation on HTTP execution and a description fallback
+that differed between discovery and execution. Tests now use real mounted
+path resolution, including unavailable storage. The OpenAPI fingerprint
+was refreshed under Python 3.12; the route union is unchanged.

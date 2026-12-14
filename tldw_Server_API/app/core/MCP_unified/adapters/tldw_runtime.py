@@ -13,6 +13,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerConfig,
@@ -95,7 +96,7 @@ class TldwDatabasePathResolver:
 
             paths = DatabasePaths.get_all_user_db_paths(normalized_user_id)
             return {key: str(value) for key, value in paths.items()}
-        except _TLDW_RUNTIME_ADAPTER_EXCEPTIONS as exc:
+        except (*_TLDW_RUNTIME_ADAPTER_EXCEPTIONS, StorageUnavailableError) as exc:
             logger.debug(
                 "MCP user database path resolution failed; returning empty paths: {}",
                 exc.__class__.__name__,

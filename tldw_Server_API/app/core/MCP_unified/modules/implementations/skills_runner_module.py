@@ -81,13 +81,10 @@ def _identity(context: RequestContext | None) -> tuple[ModelInvocationIdentity, 
     if type(user) is str and re.fullmatch(r"[1-9][0-9]{0,18}", user):
         user = int(user)
     scope = context.server_auth_scope
-    path = context.db_paths.get("chacha") if type(context.db_paths) is dict else None
     if (
         type(user) is not int
         or not 0 < user < 2**63
         or (scope is not None and type(scope) is not AuthenticatedExecutionScope)
-        or not isinstance(path, (str, Path))
-        or not Path(path).is_absolute()
     ):
         raise PermissionError("skills_user_context_required")
     try:
@@ -99,6 +96,12 @@ def _identity(context: RequestContext | None) -> tuple[ModelInvocationIdentity, 
         )
     except (ValueError, TypeError):
         raise PermissionError("skills_user_context_required") from None
+    # The host returns empty paths when the authenticated user's storage is offline.
+    path = context.db_paths.get("chacha") if type(context.db_paths) is dict else None
+    if path is None:
+        raise ExpectedToolFailure(Reason.SKILLS_UNAVAILABLE)
+    if not isinstance(path, (str, Path)) or not Path(path).is_absolute():
+        raise PermissionError("skills_user_context_required")
     return identity, Path(path)
 
 

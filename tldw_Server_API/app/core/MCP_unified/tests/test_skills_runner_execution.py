@@ -196,7 +196,7 @@ async def test_malformed_identity_and_missing_explicit_fields(module, ctx, captu
         await invoke(module, ctx)
     ctx.server_auth_scope = None
     ctx.metadata["db_paths"] = ctx.db_paths
-    ctx.db_paths = {}
+    ctx.db_paths = {"chacha": "relative.db"}
     with pytest.raises(PermissionError):
         await invoke(module, ctx)
     capture.assert_not_called()
@@ -495,10 +495,12 @@ async def test_admission_does_not_wait_through_reserved_time_or_count_timeout(mo
     port.complete.assert_not_called()
 
 
-async def test_context_denial_is_breaker_neutral(module, ctx, capture, port):
+async def test_unavailable_storage_is_breaker_neutral(module, ctx, capture, port):
+    ctx.metadata["db_paths"] = ctx.db_paths.copy()
     ctx.db_paths.clear()
-    with pytest.raises(PermissionError):
+    with pytest.raises(ExpectedToolFailure) as caught:
         await invoke(module, ctx)
+    assert caught.value.reason_code == "skills_unavailable"
     assert module._circuit_breaker.failure_count == 0
     capture.assert_not_called()
     port.complete.assert_not_called()

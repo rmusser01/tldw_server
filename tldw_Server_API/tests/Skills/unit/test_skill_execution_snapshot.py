@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.DB_Management.chacha import skill_execution
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Skills import execution_snapshot as snapshot
+from tldw_Server_API.app.core.Skills.skill_parser import SkillParser
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
 
@@ -59,6 +60,15 @@ def _load(service, resolver, seconds=5):
         resolver=resolver,
         deadline=snapshot.time.monotonic() + seconds,
     )
+
+
+@pytest.mark.parametrize("description", ["", "description: Custom summary"])
+def test_runner_first_indexing_preserves_discovery_description(registry, description):
+    raw = _document(f"context: fork\n{description}", "# Heading\n\nFirst line\nand second.\n\nNext paragraph.")
+    (registry.skills_dir / "review" / "SKILL.md").write_bytes(raw)
+    expected = SkillParser().parse_content(raw.decode(), default_name="review").frontmatter.description
+    _load(registry, _approved(registry, raw))
+    assert registry.db.get_skill_registry("review")["description"] == expected
 
 
 def test_targeted_insert_reuse_and_refresh(registry, monkeypatch):

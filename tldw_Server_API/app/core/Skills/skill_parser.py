@@ -160,7 +160,7 @@ class SkillParser:
 
         # If no description, try to extract from first paragraph
         if not frontmatter.description:
-            frontmatter.description = self._extract_first_paragraph(markdown_content)
+            frontmatter.description = self.extract_first_paragraph(markdown_content)
 
         return ParsedSkill(
             frontmatter=frontmatter,
@@ -208,7 +208,8 @@ class SkillParser:
         parsed.supporting_files = supporting_files
         return parsed
 
-    def _extract_first_paragraph(self, content: str) -> Optional[str]:
+    @staticmethod
+    def extract_first_paragraph(content: str) -> Optional[str]:
         """Extract first non-empty paragraph from markdown content."""
         if not content:
             return None

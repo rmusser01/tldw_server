@@ -69,8 +69,6 @@ def host(tmp_path, monkeypatch):
             return_value=AuthenticatedIdentity(user_id="42", roles=["admin"], permissions=["*"])
         ),
     )
-    deps.database_path_resolver = Mock()
-    deps.database_path_resolver.resolve_user_db_paths.return_value = {"chacha": str(path)}
     deps.rbac_policy = Mock(check_permission=AsyncMock(return_value=True))
     deps.rate_limiter = Mock(check_rate_limit=AsyncMock(return_value=None))
     deps.tool_call_hook_manager = Mock(
@@ -456,6 +454,40 @@ async def test_request_identifiers_are_not_logged_or_traced(running, monkeypatch
     assert {"mcp.request", "mcp.tool_call"} <= {name for name, _ in observed}
     assert "private-request-id" not in repr(observed)
     assert "private-client-id" not in repr(observed)
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_mounted_path_resolution_keeps_storage_paths_private(running, monkeypatch, tmp_path, blocked):
+    root = tmp_path / "private-storage-root"
+    if blocked:
+        root.touch()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(root))
+    logs = []
+    sink = logger.add(lambda msg: logs.append((str(msg), msg.record["extra"])), level="DEBUG")
+    try:
+        response = await running.call()
+    finally:
+        logger.remove(sink)
+    running.port.complete.assert_not_called()
+    assert str(root) not in repr(logs)
+    assert response["result"]["content"][0]["json"]["reason_code"] == (
+        "skills_unavailable" if blocked else "skill_not_found"
+    )
+
+
+async def test_execute_binds_approval_to_the_mcp_session(running):
+    running.rules[0]["outcome"] = "ask"
+    running.policy["approval_policy_id"] = 11
+    for session in ("conversation-a", "conversation-b"):
+        response = await running.client.post(
+            "/api/v1/mcp/tools/execute",
+            headers={"mcp-session-id": session},
+            json={"tool_name": "skills.run", "arguments": {"skill_name": "review"}},
+        )
+        assert response.status_code == 403
+        assert running.repo.find_active_approval_decision.call_args.kwargs["conversation_id"] == session
+        assert response.json()["detail"]["approval"]["conversation_id"] == session
+    running.port.complete.assert_not_called()
 
 
 async def test_execute_preserves_approval_challenge(running):

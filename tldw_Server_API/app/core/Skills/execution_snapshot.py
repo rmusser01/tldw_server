@@ -26,7 +26,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import _acquire_platform_file_lock
 from tldw_Server_API.app.core.Skills.exceptions import SkillsError
-from tldw_Server_API.app.core.Skills.skill_parser import MAX_SKILL_MD_BYTES, SKILL_NAME_PATTERN
+from tldw_Server_API.app.core.Skills.skill_parser import MAX_SKILL_MD_BYTES, SKILL_NAME_PATTERN, SkillParser
 from tldw_Server_API.app.core.Skills.skills_service import skill_asset_id, skill_digest
 
 _MAIN_FILE = "SKILL.md"
@@ -463,7 +463,7 @@ def _reconcile(
 
     payload = {
         "name": name,
-        "description": parsed.description,
+        "description": parsed.description or SkillParser.extract_first_paragraph(parsed.content),
         "argument_hint": parsed.argument_hint,
         "context": parsed.context,
         "allowed_tools": None,

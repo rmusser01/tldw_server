@@ -110,15 +110,15 @@ def _ensure_dir(path: Path, *, label: str) -> bool:
     except FileExistsError as e:
         # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
         if path.is_symlink():
-            logger.error(f"Refusing to use symlinked {label} directory {path}")
+            logger.error(f"Refusing to use symlinked {label} directory")
             raise StorageUnavailableError(f"Failed to create {label} directory") from e
         # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
         if path.is_dir():
             return False
-        logger.error(f"Failed to create {label} directory {path}: {e}")
+        logger.error(f"Failed to create {label} directory: {type(e).__name__}")
         raise StorageUnavailableError(f"Failed to create {label} directory") from e
     except OSError as e:
-        logger.error(f"Failed to create {label} directory {path}: {e}")
+        logger.error(f"Failed to create {label} directory: {type(e).__name__}")
         raise StorageUnavailableError(f"Failed to create {label} directory") from e
 
 
@@ -521,7 +521,7 @@ class DatabasePaths:
             base_path = DatabasePaths.get_user_db_base_dir(allow_legacy_alias=allow_legacy_alias)
         user_dir, created = _build_user_dir(base_path, user_id)
         if created:
-            logger.debug(f"Created user directory: {user_dir}")
+            logger.debug("Created user database directory")
         return user_dir
 
     @staticmethod
