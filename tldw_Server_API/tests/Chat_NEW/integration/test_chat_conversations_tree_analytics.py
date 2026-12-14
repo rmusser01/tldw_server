@@ -285,3 +285,133 @@ def test_chat_analytics_range_limit(
         assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.text
     finally:
         test_client.app.dependency_overrides.pop(get_chacha_db_for_user, None)
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def analytics_db(request):
+    """Use the standard isolated ChaCha database for each analytics backend."""
+    if request.param == "sqlite":
+        yield request.getfixturevalue("chacha_db")
+        return
+
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(":memory:", client_id="1", owner_user_id="1", backend=backend)
+    try:
+        yield db
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
+@pytest.fixture
+def analytics_request(test_client, auth_headers, analytics_db, monkeypatch):
+    """Exercise mounted analytics without changing the shared chat tree fixture."""
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+
+    monkeypatch.setitem(test_client.app.dependency_overrides, get_chacha_db_for_user, lambda: analytics_db)
+
+    def request_page(**params):
+        return test_client.get(
+            "/api/v1/chat/analytics",
+            headers=auth_headers,
+            params={"start_date": "2024-02-04", "end_date": "2024-02-06", **params},
+        )
+
+    return request_page
+
+
+@pytest.mark.integration
+def test_chat_analytics_hydrates_only_requested_aggregate(analytics_db, analytics_request, monkeypatch):
+    """Bound the database result for both high row and high bucket cardinality."""
+    from types import SimpleNamespace
+
+    analytics_db.execute_many(
+        "INSERT INTO conversations (id, root_id, client_id, last_modified) VALUES (?, ?, ?, ?)",
+        [(f"c{n}", f"c{n}", "1", "2024-02-05T00:00:00Z") for n in range(1200)],
+        commit=True,
+    )
+    execute = analytics_db.execute_query
+    results = []
+
+    def observe(query, *args, **kwargs):
+        cursor = execute(query, *args, **kwargs)
+        if "FROM conversations" not in query:
+            return cursor
+        rows = cursor.fetchall()
+        results.append([dict(row) for row in rows])
+        return SimpleNamespace(fetchall=lambda: rows)
+
+    monkeypatch.setattr(analytics_db, "execute_query", observe)
+    first = analytics_request(limit=1)
+    assert first.status_code == 200, first.text
+    assert first.json()["buckets"][0]["count"] == 1200
+    assert first.json()["buckets"][0]["state"] == "in-progress"
+    assert first.json()["pagination"]["total"] == 1
+    assert [len(rows) for rows in results] == [1]
+    assert "id" not in results[0][0]
+
+    analytics_db.execute_query("UPDATE conversations SET topic_label = id", commit=True)
+    results.clear()
+    page = analytics_request(limit=1, offset=1)
+    assert page.status_code == 200, page.text
+    assert page.json()["buckets"][0]["topic_label"] == "c1"
+    assert page.json()["pagination"] == {"total": 1200, "limit": 1, "offset": 1, "has_more": True}
+    assert [len(rows) for rows in results] == [1]
+
+
+@pytest.mark.integration
+def test_chat_analytics_utc_paging_and_filters(analytics_db, analytics_request):
+    """Cover inclusive limits, Monday rollover, nulls last and owner filtering."""
+    analytics_db.execute_many(
+        "INSERT INTO conversations (id, root_id, client_id, last_modified, topic_label, state, deleted) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (key, key, owner, timestamp, topic, state, deleted)
+            for key, owner, timestamp, topic, state, deleted in [
+                ("before", "1", "2024-02-03T23:59:59Z", None, "resolved", False),
+                ("start", "1", "2024-02-04T00:00:00Z", None, "resolved", False),
+                ("sunday", "1", "2024-02-05T00:30:00+01:00", None, "resolved", False),
+                ("monday", "1", "2024-02-04T19:00:00-05:00", "Z", "resolved", False),
+                ("other-state", "1", "2024-02-05T01:00:00Z", "Z", "backlog", False),
+                ("lower", "1", "2024-02-05T01:00:00Z", "a", "resolved", False),
+                ("end", "1", "2024-02-06T00:00:00Z", None, "in-progress", False),
+                ("after", "1", "2024-02-06T00:00:01Z", None, "in-progress", False),
+                ("deleted", "1", "2024-02-05T01:00:00Z", "gone", "resolved", True),
+                ("other", "2", "2024-02-05T01:00:00Z", "foreign", "resolved", False),
+            ]
+        ],
+        commit=True,
+    )
+
+    def read(**params):
+        response = analytics_request(**params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    weekly = read(bucket_granularity="week")
+    assert [(row["bucket_start"], row["topic_label"], row["state"], row["count"]) for row in weekly["buckets"]] == [
+        ("2024-01-29T00:00:00Z", None, "resolved", 2),
+        ("2024-02-05T00:00:00Z", "Z", "backlog", 1),
+        ("2024-02-05T00:00:00Z", "Z", "resolved", 1),
+        ("2024-02-05T00:00:00Z", "a", "resolved", 1),
+        ("2024-02-05T00:00:00Z", None, "in-progress", 1),
+    ]
+    pages = [read(bucket_granularity="week", limit=2, offset=n) for n in (0, 2, 4, 6)]
+    assert [row for page in pages for row in page["buckets"]] == weekly["buckets"]
+    assert [page["pagination"]["has_more"] for page in pages] == [True, True, False, False]
+    assert pages[-1]["pagination"]["total"] == 5
+    assert pages[-1]["buckets"] == []
+    beyond_bigint = read(offset=2**63)
+    assert beyond_bigint["buckets"] == []
+    assert beyond_bigint["pagination"] == {"total": 5, "limit": 100, "offset": 2**63, "has_more": False}
+    assert read()["buckets"][-1]["bucket_start"] == "2024-02-06T00:00:00Z"
+    empty = read(start_date="2024-03-01", end_date="2024-03-02")
+    assert empty["pagination"]["total"] == 0
+    assert empty["buckets"] == []
+    assert analytics_request(start_date="bad").status_code == 400
+    assert analytics_request(start_date="2024-02-07").status_code == 400
+    assert analytics_request(start_date="2020-01-01").status_code == 400
+    assert analytics_request(limit=0).status_code == 422
+    assert analytics_request(offset=-1).status_code == 422
