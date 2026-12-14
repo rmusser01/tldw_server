@@ -117,7 +117,7 @@ class ResponseQualityEvaluator:
         metrics = {}
         unavailable = []
         scores = []
-        compliant = True
+        compliant: bool | None = True
         issues = []
         for outcome in [first, *remaining]:
             if isinstance(outcome, BaseException):
