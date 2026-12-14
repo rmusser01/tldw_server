@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from math import ceil
 from typing import Any, NoReturn
 
@@ -296,7 +296,8 @@ class MediaLookupRepository:
         Updating or deleting a transcript can change the selected text without
         incrementing the parent Media version. Resolve both in one statement.
         """
-        false_literal = "FALSE" if self.session.backend_type == BackendType.POSTGRESQL else "0"
+        is_postgres = getattr(self.session, "backend_type", None) == BackendType.POSTGRESQL
+        false_literal = "FALSE" if is_postgres else "0"
         query = f"""
             SELECT m.uuid, m.version, m.content_hash,
                    t.uuid AS transcript_uuid, t.version AS transcript_version
@@ -305,7 +306,9 @@ class MediaLookupRepository:
             WHERE m.id = ? AND m.system_operation_id IS NULL
               AND m.deleted = {false_literal} AND m.is_trash = {false_literal}
         """  # nosec B608 - fixed join and boolean literals, ID bound separately
-        row = self.session.execute_query(query, (media_id,), log_errors=False).fetchone()
+        # The native execution API also accepts log_errors, absent from the minimal read protocol.
+        execute: Callable[..., Any] = self.session.execute_query
+        row = execute(query, (media_id,), log_errors=False).fetchone()
         return dict(row) if row else None
 
     def source_projection_by_id(
