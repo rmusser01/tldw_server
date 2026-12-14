@@ -173,9 +173,9 @@ class ExternalServerDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_transport_fields(self) -> ExternalServerDefinition:
-        if self.command:
-            # Empty and whitespace-only arguments are meaningful after the executable.
-            self.command[0] = self.command[0].strip()
+        # Assign even an empty list so registry dumps with exclude_unset retain
+        # the command field. Only the executable is normalized.
+        self.command = [self.command[0].strip(), *self.command[1:]] if self.command else []
         if not self.enabled:
             return self
         if self.transport == "stdio" and (not self.command or not self.command[0]):
