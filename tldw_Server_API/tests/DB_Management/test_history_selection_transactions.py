@@ -103,6 +103,49 @@ def test_source_cas_owner_deleted_and_caller_rollback(history_db):
         confirm(db, cid, current)
 
 
+def test_shortened_emote_edit_is_atomic_and_obeys_utf16_boundaries(history_db):
+    db, cid = history_db
+    mid = add(db, cid, "Hello", sender="assistant")
+    emotes = {"mood_label": "joy", "emote_events": [{"state": "joy", "at_char": 2}]}
+    extra = {**emotes, "pinned": True}
+    calls = [{"id": "tool1", "name": "lookup"}]
+    assert db.add_message_metadata(mid, extra=extra, tool_calls=calls)
+    assert db.update_message(mid, {"content": "😀"}, expected_version=1)
+    assert db.get_message_metadata(mid)["extra"] == extra
+
+    before = snapshot(db, cid)
+    with pytest.raises(RuntimeError, match="abort edit"):
+        with db.transaction() as conn:
+            assert db.update_message(mid, {"content": "A"}, expected_version=2, conn=conn)
+            raise RuntimeError("abort edit")
+    assert db.get_message_metadata(mid)["extra"] == extra
+    assert snapshot(db, cid).fences == before.fences
+
+    assert db.update_message(mid, {"content": "A"}, expected_version=2)
+    metadata = db.get_message_metadata(mid)
+    assert metadata["extra"] == {"pinned": True}
+    assert metadata["tool_calls"] == calls
+    assert db.get_message_by_id(mid)["version"] == 3
+    assert int(snapshot(db, cid).fences.history) == int(before.fences.history) + 1
+
+
+def test_edit_does_not_launder_invalid_emotes_or_non_assistant_metadata(history_db):
+    db, cid = history_db
+    event = {"state": "joy", "at_char": 4}
+    pair = {"mood_label": "joy", "emote_events": [event]}
+    for role, extra in (
+        ("user", pair),
+        ("assistant", {**pair, "sender_role": "user"}),
+        ("assistant", {**pair, "mood_label": "other"}),
+        ("assistant", {**pair, "emote_events": [{**event, "at_char": 99}]}),
+        ("assistant", {**pair, "emote_events": [{**event, "unexpected": True}]}),
+    ):
+        mid = add(db, cid, "Hello", sender=role)
+        assert db.add_message_metadata(mid, extra=extra)
+        assert db.update_message(mid, {"content": "OK"}, expected_version=1)
+        assert db.get_message_metadata(mid)["extra"] == extra
+
+
 def test_snapshot_revisions_cover_metadata_assets_and_selected_content(history_db):
     db, cid = history_db
     mid = add(db, cid, images=[{"data": b"first", "mime": "image/png"}, {"data": b"other", "mime": "image/png"}])
