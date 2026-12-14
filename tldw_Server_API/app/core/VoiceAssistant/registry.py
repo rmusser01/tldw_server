@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -46,28 +47,40 @@ class VoiceCommandRegistry:
         return user_id, normalized_persona_id
 
     @staticmethod
-    def _phrase_has_slots(phrase: str) -> bool:
-        return bool(re.search(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}", str(phrase or "")))
+    @lru_cache(maxsize=512)
+    def phrase_pattern(phrase: str) -> re.Pattern[str]:
+        """Compile a literal prefix or a complete template. Repeated slots echo the first value."""
+        parts = re.split(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", phrase.strip())
+        if len(parts) == 1:
+            # Punctuation can delimit arguments, but "stopwatch" is not "stop".
+            boundary = r"(?!\w)" if re.search(r"\w$", parts[0]) else ""
+            return re.compile(re.escape(parts[0]) + boundary, re.IGNORECASE)
+
+        seen = set()
+        pattern = []
+        for index, part in enumerate(parts):
+            if index % 2 == 0:
+                pattern.append(re.escape(part).replace(r"\ ", r"\s+"))
+            elif part in seen:
+                pattern.append(f"(?P={part})")
+            else:
+                pattern.append(f"(?P<{part}>.+?)")
+                seen.add(part)
+        return re.compile("".join(pattern) + r"\Z", re.IGNORECASE)
 
     @classmethod
     def _matches_phrase(cls, text: str, phrase: str) -> float:
-        phrase_lower = str(phrase or "").lower().strip()
-        if not phrase_lower:
+        """Use the same match and original text spans as entity extraction."""
+        if not phrase or not phrase.strip():
             return 0.0
-        if text == phrase_lower:
+        match = cls.phrase_pattern(phrase).match(text)
+        if match is None:
+            return 0.0
+        if match.re.groups:
+            return 0.97
+        if match.end() == len(text):
             return 1.0
-        if cls._phrase_has_slots(phrase_lower):
-            pattern = "^" + re.sub(
-                r"\\\{([a-zA-Z_][a-zA-Z0-9_]*)\\\}",
-                r"(?P<\1>.+?)",
-                re.escape(phrase_lower),
-            ) + "$"
-            pattern = re.sub(r"\\ ", r"\\s+", pattern)
-            return 0.97 if re.match(pattern, text, re.IGNORECASE) else 0.0
-        if text.startswith(phrase_lower):
-            score = len(phrase_lower) / len(text)
-            return min(score + 0.1, 0.99)
-        return 0.0
+        return min(match.end() / len(text) + 0.1, 0.99)
 
     def _commands_for_user_scope(
         self,
@@ -407,7 +420,7 @@ class VoiceCommandRegistry:
         if not self._loaded:
             self.load_defaults()
 
-        text_lower = text.lower().strip()
+        text = text.strip()
         matches = []
 
         all_commands = self.get_all_commands(
@@ -419,7 +432,7 @@ class VoiceCommandRegistry:
 
         for command in all_commands:
             for phrase in command.phrases:
-                score = self._matches_phrase(text_lower, phrase)
+                score = self._matches_phrase(text, phrase)
                 if score > 0:
                     matches.append((command, phrase, score))
 
