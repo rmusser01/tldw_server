@@ -78,12 +78,14 @@ def test_sync_revision_hash_replay(db):
             db.note_provenance_store.apply_sync("own", PAYLOAD, revision, hash_value)
 
 
-def _seed_legacy_note(database: CharactersRAGDB) -> None:
-    """Populate the pre-provenance schema without requiring today's purge ledger."""
+def _seed_pre_purge_note(database: CharactersRAGDB) -> None:
+    """Seed the historical row without requiring the later purge barrier table."""
+    timestamp = "2026-01-01T00:00:00+00:00"
     with database.transaction() as conn:
         conn.execute(
-            "INSERT INTO notes(id, title, content, client_id) VALUES (?, ?, ?, ?)",
-            ("own", "Note", "Body", database.client_id),
+            """INSERT INTO notes (id, title, content, last_modified, client_id, version, deleted, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            ("own", "Note", "Body", timestamp, database.client_id, 2, False, timestamp),
         )
 
 
@@ -93,7 +95,7 @@ def test_upgrade_v76_repeatable(tmp_path, monkeypatch):
         patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 76)
         old = CharactersRAGDB(path, client_id="alice")
         try:
-            _seed_legacy_note(old)
+            _seed_pre_purge_note(old)
             assert old._get_db_version(old.get_connection()) == 76
         finally:
             old.close_all_connections()
@@ -101,6 +103,8 @@ def test_upgrade_v76_repeatable(tmp_path, monkeypatch):
         migrated = CharactersRAGDB(path, client_id="alice")
         try:
             assert migrated.note_provenance_store.get("own") is None
+            with pytest.raises(ConflictError, match="Version mismatch"):
+                migrated.delete_note("own", expected_version=1, hard_delete=True)
             assert migrated.get_note_by_id("own")["content"] == "Body"
             assert migrated._get_db_version(migrated.get_connection()) == CharactersRAGDB._CURRENT_SCHEMA_VERSION
         finally:
@@ -195,7 +199,7 @@ def test_postgres_v80_upgrade_and_reopen(pg_database_config, monkeypatch):
             ":memory:", client_id="alice", backend=DatabaseBackendFactory.create_backend(pg_database_config)
         )
         try:
-            _seed_legacy_note(old)
+            _seed_pre_purge_note(old)
             assert old.runtime_schema_version == 80
         finally:
             old.close_all_connections()
@@ -205,6 +209,8 @@ def test_postgres_v80_upgrade_and_reopen(pg_database_config, monkeypatch):
         )
         try:
             assert migrated.runtime_schema_version == CharactersRAGDB._POSTGRES_SCHEMA_VERSION
+            with pytest.raises(ConflictError, match="Version mismatch"):
+                migrated.delete_note("own", expected_version=1, hard_delete=True)
             assert migrated.get_note_by_id("own")["content"] == "Body"
             assert migrated.note_provenance_store.get("own") is None
         finally:
@@ -267,7 +273,7 @@ def test_upgrade_v77_receipts_repeatable(tmp_path, monkeypatch):
         patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 77)
         old = CharactersRAGDB(path, client_id="alice")
         try:
-            _seed_legacy_note(old)
+            _seed_pre_purge_note(old)
             assert old._get_db_version(old.get_connection()) == 77
         finally:
             old.close_all_connections()
@@ -275,6 +281,8 @@ def test_upgrade_v77_receipts_repeatable(tmp_path, monkeypatch):
         migrated = CharactersRAGDB(path, client_id="alice")
         try:
             assert migrated._get_db_version(migrated.get_connection()) == CharactersRAGDB._CURRENT_SCHEMA_VERSION
+            with pytest.raises(ConflictError, match="Version mismatch"):
+                migrated.delete_note("own", expected_version=1, hard_delete=True)
             assert migrated.get_note_by_id("own")["content"] == "Body"
             assert migrated.note_provenance_store.read_receipt("missing", "fp") is None
         finally:
