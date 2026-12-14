@@ -12,11 +12,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import llm_providers
+from tldw_Server_API.app.core.LLM_Calls import tokenizer_resolver
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import (
     ModelDiscoveryResult,
     provider_readiness,
 )
-from tldw_Server_API.app.core.LLM_Calls import tokenizer_resolver
 from tldw_Server_API.app.core.Security.egress import URLPolicyResult
 from tldw_Server_API.tests.helpers.offline_network import stub_host_resolution
 
@@ -56,7 +56,7 @@ def _client_for_config(monkeypatch: pytest.MonkeyPatch, parser: ConfigParser) ->
     monkeypatch.setattr(llm_providers, "get_provider_manager", lambda: _EmptyProviderManager())
     monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", lambda: [])
     monkeypatch.setattr(llm_providers, "discover_models_from_endpoint", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result, **_kwargs: result)
     monkeypatch.setattr(llm_providers, "_LLAMACPP_VISION_CACHE", {}, raising=False)
     unavailable_props = Mock(return_value=httpx.Response(404))
     monkeypatch.setattr(llm_providers, "_http_fetch", unavailable_props)

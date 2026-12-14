@@ -2970,3 +2970,12 @@ def test_the_server_key_listing_hides_denied_models() -> None:
         ["gpt-4o-mini"],
         "gpt-4o-mini",
     )
+
+
+def test_refresh_duration_rejects_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An invalid interval must not disable age-based refresh or expiry."""
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
+
+    setting = "TLDW_LLM_PROVIDER_OVERRIDE_REFRESH_INTERVAL_SECONDS"
+    monkeypatch.setenv(setting, "NaN")
+    assert llm_provider_overrides._configured_seconds(setting, 5.0, minimum=0.1) == 5.0

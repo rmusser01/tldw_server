@@ -15,12 +15,17 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
+    canonical_builtin_llm_provider_name,
+)
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model, canonical_anthropic_model_id
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     ServerFallbackCredentials,
     merge_server_fallback_snapshot,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.Provider_Credentials.repos.llm_provider_overrides_repo import (
     AuthnzLLMProviderOverridesRepo,
 )
@@ -29,11 +34,6 @@ from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import 
     fold_provider_credential_rows,
     loads_envelope,
 )
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import (
-    canonical_builtin_llm_provider_name,
-)
-from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import allowlist_has_model
-from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.testing import is_truthy
 
 
@@ -216,7 +216,7 @@ def _configured_seconds(name: str, default: float, *, minimum: float) -> float:
         value = float(os.getenv(name, str(default)))
     except (TypeError, ValueError):
         return default
-    if value < minimum or value > 3600.0:
+    if not minimum <= value <= 3600.0:
         return default
     return value
 
@@ -793,6 +793,16 @@ def _get_healthy_override_snapshot(
     provider: str = "provider-overrides",
 ) -> dict[str, LLMProviderOverride]:
     """Return one verified snapshot or fail closed and trigger recovery."""
+    return _read_override_cache(provider, copy_snapshot=True)
+
+
+def ensure_catalog_snapshot_healthy() -> None:
+    """Recheck store availability and expiry after discovery without replacing the request's policy."""
+    _read_override_cache("provider-overrides", copy_snapshot=False)
+
+
+def _read_override_cache(provider: str, *, copy_snapshot: bool) -> dict[str, LLMProviderOverride]:
+    """Check freshness under the same lock used for any requested snapshot."""
     global _OVERRIDE_CACHE_HEALTHY
     global _OVERRIDE_RECOVERY_NEXT_RETRY_AT
 
@@ -818,7 +828,7 @@ def _get_healthy_override_snapshot(
         ):
             schedule_refresh = True
         cache_healthy = _OVERRIDE_CACHE_HEALTHY
-        snapshot = _copy_override_map(_OVERRIDE_CACHE)
+        snapshot = _copy_override_map(_OVERRIDE_CACHE) if copy_snapshot and cache_healthy else {}
 
     if schedule_refresh or not cache_healthy:
         _schedule_override_recovery()
@@ -922,18 +932,80 @@ def set_llm_provider_overrides_cache_for_tests(
         raise drain_failures[0]
 
 
+def _catalog_entry(
+    provider: str, entry: dict[str, Any], override: LLMProviderOverride, *, personal: bool,
+) -> dict[str, Any]:
+    """Apply public model policy without copying the credential envelope into the response."""
+
+    def model_id(value: str) -> str:
+        return canonical_anthropic_model_id(value) if provider == "anthropic" else value
+
+    # Personal keys respect disables and denials, but never inherit server offers or rankings.
+    enabled = override.is_enabled if override.is_enabled is not None else entry.get("enabled", True)
+    config = {} if personal else override.config
+    allowed = None if personal else override.allowed_models
+    preferred = None if personal else _get_model_priority_from_override(override, "highest_quality")
+    authoritative = entry.get("model_inventory_source") == "provider"
+    models = list(entry.get("models") or [])
+    configured = config.get("models")
+    if personal and not enabled:
+        models = []
+    if isinstance(configured, list):
+        names = [str(v).strip() for v in configured if str(v).strip()]
+        if authoritative:
+            configured_ids = set(names)
+            models = [m for m in models if m in configured_ids]
+        else:
+            models = names
+    if allowed:
+        if authoritative or models:
+            allowed_ids = {model_id(m) for m in allowed}
+            models = [m for m in models if isinstance(m, str) and model_id(m) in allowed_ids]
+        else:
+            models = list(allowed)
+    if override.denied_models:
+        denied = {model_id(m.casefold()) for m in override.denied_models}
+        models = [m for m in models if isinstance(m, str) and model_id(m.casefold()) not in denied]
+
+    order = {name: index for index, name in enumerate(preferred or [])}
+
+    def rank(name: str) -> tuple[int, str]:
+        return order.get(name, len(order)), name
+
+    if order:
+        models.sort(key=rank)
+    merged = {**entry, "enabled": enabled, "models": models}
+    visible = {model_id(m) for m in models if isinstance(m, str)}
+    restricted = personal or allowed or override.denied_models or isinstance(configured, list)
+    info = entry.get("models_info")
+    if isinstance(info, list) and (restricted or order):
+        rows = [row for row in info if isinstance(row, dict)]
+        if restricted:
+            rows = [row for row in rows if isinstance(row.get("name"), str) and model_id(row["name"]) in visible]
+        if order:
+            rows.sort(key=lambda row: rank(str(row.get("name") or "")))
+        merged["models_info"] = rows
+
+    default = config.get("default_model")
+    if isinstance(default, str) and default.strip():
+        merged["default_model"] = default.strip()
+    candidate = merged.get("default_model")
+    if (authoritative or restricted) and (not isinstance(candidate, str) or model_id(candidate) not in visible):
+        merged["default_model"] = models[0] if models else None
+    return merged
+
+
 def apply_llm_provider_overrides_to_listing(
     payload: dict[str, Any],
     *,
     overrides: Mapping[str, LLMProviderOverride] | None = None,
+    own_key_providers: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
+    """Project one request's policy across its raw server and personal inventories."""
     if overrides is None:
         overrides = get_llm_provider_overrides_snapshot()
-    if not overrides:
-        return payload
-
     providers = payload.get("providers", [])
-    if not isinstance(providers, list):
+    if not isinstance(providers, list) or not (overrides or own_key_providers):
         return payload
 
     updated_providers = []
@@ -941,80 +1013,16 @@ def apply_llm_provider_overrides_to_listing(
         if not isinstance(entry, dict):
             updated_providers.append(entry)
             continue
-        provider_name = canonical_provider_name(entry.get("name"))
-        override = overrides.get(provider_name)
-        if not override:
-            entry.setdefault("enabled", True)
-            updated_providers.append(entry)
-            continue
-
-        merged = dict(entry)
-        merged["enabled"] = override.is_enabled if override.is_enabled is not None else merged.get("enabled", True)
-
-        models = list(merged.get("models") or [])
-        authoritative = merged.get("model_inventory_source") == "provider"
-        config_models = override.config.get("models")
-        if isinstance(config_models, list):
-            configured = [str(v).strip() for v in config_models if str(v).strip()]
-            models = [m for m in models if m in configured] if authoritative else configured
-        if override.allowed_models:
-            models = (
-                [m for m in models if _override_allows_model(provider_name, override.allowed_models, m)]
-                if authoritative or models
-                else list(override.allowed_models)
-            )
-
-        if override.denied_models:
-            models = [m for m in models if not _model_denied(provider_name, override.denied_models, m)]
-
-        preferred_order = _get_model_priority_from_override(override, "highest_quality")
-        if preferred_order:
-            order_index = {name: index for index, name in enumerate(preferred_order)}
-            models = sorted(
-                models,
-                key=lambda model_name: (order_index.get(model_name, len(order_index)), model_name),
-            )
-        merged["models"] = models
-
-        models_info = merged.get("models_info")
-        if isinstance(models_info, list) and (
-            override.allowed_models or override.denied_models or isinstance(config_models, list)
-        ):
-            filtered_info = []
-            for mi in models_info:
-                if not isinstance(mi, dict):
-                    continue
-                if _override_allows_model(provider_name, models, mi.get("name")):
-                    filtered_info.append(mi)
-            merged["models_info"] = filtered_info
-        if isinstance(merged.get("models_info"), list) and preferred_order:
-            order_index = {name: index for index, name in enumerate(preferred_order)}
-            models_info_entries = [
-                model_info for model_info in merged["models_info"]
-                if isinstance(model_info, dict)
-            ]
-            merged["models_info"] = sorted(
-                models_info_entries,
-                key=lambda model_info: (
-                    order_index.get(str(model_info.get("name") or ""), len(order_index)),
-                    str(model_info.get("name") or ""),
-                ),
-            )
-
-        default_model = override.config.get("default_model")
-        if isinstance(default_model, str) and default_model.strip():
-            if not authoritative or default_model.strip() in models:
-                merged["default_model"] = default_model.strip()
-        if authoritative and merged.get("default_model") not in models:
-            merged["default_model"] = models[0] if models else None
-        if override.denied_models and _model_denied(provider_name, override.denied_models, merged.get("default_model")):
-            merged["default_model"] = models[0] if models else None
-
-        updated_providers.append(merged)
-
-    updated = dict(payload)
-    updated["providers"] = updated_providers
-    return updated
+        provider = canonical_provider_name(entry.get("name") or "")
+        override = overrides.get(provider)
+        personal = provider in own_key_providers
+        if personal and override is None:
+            override = LLMProviderOverride(provider)
+        if override is None:
+            updated_providers.append({"enabled": True, **entry} if overrides else entry)
+        else:
+            updated_providers.append(_catalog_entry(provider, entry, override, personal=personal))
+    return {**payload, "providers": updated_providers}
 
 
 def validate_provider_override(provider: str, model: str | None, *, allowlist: bool = True) -> dict[str, str] | None:

@@ -8,7 +8,6 @@ from tldw_Server_API.app.core.LLM_Calls.provider_readiness import ModelDiscovery
 
 @pytest.fixture(autouse=True)
 def inventory_endpoint_for_filter_fixtures(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import llm_providers
 
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_model_inventory.resolve_provider_models_base_url", lambda *args, **kwargs: "https://fixture.example.invalid/v1")
 
@@ -41,11 +40,10 @@ def _fake_config_openrouter_mixed():
 
 
 def _patch_llm_providers(monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_providers
 
     monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", _fake_config)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_model_inventory.discover_provider_models", lambda *_args, **_kwargs: ModelDiscoveryResult("ready", ("gpt-4o-mini", "text-embedding-3-small")))
-    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result, **_kwargs: result)
     monkeypatch.setattr("tldw_Server_API.app.core.config_llm_providers.get_api_keys", lambda: {})
     monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", _fake_image_models)
 
@@ -119,7 +117,7 @@ def test_llm_models_metadata_handles_local_discovery_policy_errors(monkeypatch, 
 
     monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", _fake_config_with_local_discovery)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.provider_model_inventory.discover_provider_models", lambda *_args, **_kwargs: ModelDiscoveryResult("ready", ("gpt-4o-mini",)))
-    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result, **_kwargs: result)
     monkeypatch.setattr("tldw_Server_API.app.core.config_llm_providers.get_api_keys", lambda: {})
     monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", _fake_image_models)
     monkeypatch.setattr(llm_providers, "_http_fetch", _raise_egress_policy)
@@ -138,7 +136,6 @@ def test_llm_models_metadata_handles_local_discovery_policy_errors(monkeypatch, 
 
 
 def test_llm_models_metadata_includes_provider_reported_qwen_models(monkeypatch, client_user_only):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_providers
 
     _patch_llm_providers(monkeypatch)
     monkeypatch.setattr(
@@ -163,7 +160,6 @@ def test_llm_models_metadata_includes_provider_reported_qwen_models(monkeypatch,
 def test_llm_models_metadata_omits_unconfigured_provider_models(
     monkeypatch, client_user_only
 ):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_providers
 
     _patch_llm_providers(monkeypatch)
     monkeypatch.setattr(
@@ -205,7 +201,7 @@ def test_llm_models_filter_type_openrouter_image_hints(monkeypatch, client_user_
             else []
         )),
     )
-    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.apply_llm_provider_overrides_to_listing", lambda result, **_kwargs: result)
     monkeypatch.setattr("tldw_Server_API.app.core.config_llm_providers.get_api_keys", lambda: {"openrouter": "sk-or-test"})
     monkeypatch.setattr(llm_providers, "discover_openrouter_models", lambda *_args, **_kwargs: [])
     monkeypatch.setattr("tldw_Server_API.app.core.Image_Generation.listing.list_image_models_for_catalog", lambda: [])
@@ -252,7 +248,6 @@ def test_llm_models_metadata_lists_optional_sampling_fields_per_provider(monkeyp
 
 
 def test_llm_models_metadata_lists_top_k_and_min_p_for_openrouter(monkeypatch, client_user_only):
-    import tldw_Server_API.app.api.v1.endpoints.llm_providers as llm_providers
 
     _patch_llm_providers(monkeypatch)
     monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", _fake_config_openrouter_mixed)
