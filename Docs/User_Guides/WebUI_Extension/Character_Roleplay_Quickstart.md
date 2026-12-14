@@ -76,6 +76,15 @@ Ask:
 
 If yes, send.
 
+## Rewrite a reply or saved greeting
+
+1. In a saved personal character chat, choose a specific model and provider. Open **More → Guided rewrite** on the character’s greeting or a text reply, even if you have played several turns since then.
+2. Check the model and the original text. Enter a direction like “Keep the warning, but make the captain sound reluctant.” Choose **Preview rewrite**. The model receives the selected text and your direction with an editing instruction. The rest of the conversation stays out of that request.
+3. Compare both versions. Check any `{{user}}` or `{{char}}` placeholders. **Try again** requests another draft. Changing the direction clears the preview. **Cancel** leaves the chat as it was.
+4. Choose **Save and use alternative** to continue from the new version. Use the response arrows to return to the original and its later turns, including after reopening. Rewriting a greeting leaves the character card unchanged.
+
+If the server doesn’t confirm the save, **Retry save** checks the same alternative without adding a duplicate. If the alternative was saved but could not open, reopen the chat and use the response arrows. Guided rewrites require a tracked message history. Temporary chats, workspaces, Sync v2, document chats, comparison responses and messages with attachments or tool calls are unsupported.
+
 ## Fast fixes for common problems
 
 | If this happens | Do this immediately |
