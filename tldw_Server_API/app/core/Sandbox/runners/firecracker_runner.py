@@ -14,8 +14,10 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Buffer
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 from loguru import logger
 
@@ -134,9 +136,9 @@ def _fc_remaining(deadline: float) -> float:
 class _FirecrackerReader(io.BufferedReader):
     """Require complete HTTP lines and strict status codes on the control socket."""
 
-    def readline(self, size: int = -1) -> bytes:
+    def readline(self, size: int | None = -1) -> bytes:
         """HTTPResponse accepts nonnumeric HTTP/1.x versions and padded status codes."""
-        line = super().readline(size)
+        line = super().readline(-1 if size is None else size)
         if not line.endswith(b"\r\n"):
             raise http.client.HTTPException("incomplete HTTP line")
         if line.lstrip().startswith(b"HTTP/") and not re.match(rb"HTTP/1\.[01] [0-9]{3}(?: |\r\n)", line):
@@ -162,19 +164,24 @@ class _FirecrackerReply(io.RawIOBase):
         """Allow the HTTP parser to buffer reads from this stream."""
         return True
 
-    def readinto(self, buffer: bytearray | memoryview) -> int:
+    def readinto(self, buffer: Buffer) -> int:
         """Limit raw receives, including headers, chunk framing and trailers."""
-        self.sock.settimeout(_fc_remaining(self.deadline))
-        data = self.sock.recv(min(len(buffer), self.remaining + 1))
-        _fc_remaining(self.deadline)
-        if len(data) > self.remaining:
-            raise http.client.HTTPException("response too large")
-        # HTTPResponse otherwise accepts EOF in place of the header/trailer terminator.
-        if not data and not self.allow_eof:
-            raise http.client.IncompleteRead(b"")
-        self.remaining -= len(data)
-        buffer[: len(data)] = data
-        return len(data)
+        with memoryview(buffer).cast("B") as view:
+            if view.readonly:
+                raise TypeError("readinto requires a writable buffer")
+            if not view:
+                return 0
+            self.sock.settimeout(_fc_remaining(self.deadline))
+            data = self.sock.recv(min(len(view), self.remaining + 1))
+            _fc_remaining(self.deadline)
+            if len(data) > self.remaining:
+                raise http.client.HTTPException("response too large")
+            # HTTPResponse otherwise accepts EOF in place of the header/trailer terminator.
+            if not data and not self.allow_eof:
+                raise http.client.IncompleteRead(b"")
+            self.remaining -= len(data)
+            view[: len(data)] = data
+            return len(data)
 
 
 def _fc_read_response(sock: socket.socket, method: str, path: str, deadline: float) -> None:
@@ -182,7 +189,8 @@ def _fc_read_response(sock: socket.socket, method: str, path: str, deadline: flo
     stream = _FirecrackerReply(sock, deadline)
     context = f"firecracker API {method[:12]} {path[:80]}"
     try:
-        with http.client.HTTPResponse(stream, method=method) as response:
+        # HTTPResponse only needs makefile("rb") here. The adapter enforces the wire budget.
+        with http.client.HTTPResponse(cast("socket.socket", stream), method=method) as response:
             response.begin()
             if not 200 <= response.status < 300:
                 raise RuntimeError(f"{context}: HTTP {response.status}")

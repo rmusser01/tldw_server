@@ -152,3 +152,28 @@ def test_unix_peer_need_not_close_after_message(reply: bytes) -> None:
         runner._fc_read_response(client, "PUT", "/actions", time.monotonic() + 1)
         peer.sendall(b"open")
         assert client.recv(4) == b"open"
+
+
+def test_reply_reads_into_a_writable_buffer_in_bytes(transport: Mock) -> None:
+    from array import array
+
+    buffer = array("I", [0, 0])
+    data = b"x" * len(buffer.tobytes())
+    transport.recv.side_effect = lambda size: data[:size]
+    reply = runner._FirecrackerReply(transport, time.monotonic() + 3)
+    assert reply.readinto(buffer) == len(data)  # nosec B101
+    assert buffer.tobytes() == data  # nosec B101
+
+
+def test_readonly_buffer_does_not_consume_reply(transport: Mock) -> None:
+    reply = runner._FirecrackerReply(transport, time.monotonic() + 3)
+    with pytest.raises(TypeError):
+        reply.readinto(b"readonly")
+    transport.recv.assert_not_called()
+
+
+def test_empty_buffer_does_not_signal_an_incomplete_reply(transport: Mock) -> None:
+    transport.recv.return_value = b""
+    reply = runner._FirecrackerReply(transport, time.monotonic() + 3)
+    assert reply.readinto(bytearray()) == 0  # nosec B101
+    transport.recv.assert_not_called()
