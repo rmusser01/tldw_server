@@ -1849,23 +1849,34 @@ def _persona_visual_generation_job_payload(job: dict[str, Any]) -> dict[str, Any
     return {}
 
 
-def _persona_visual_generated_assets_for_candidate(
+def _persona_visual_candidate_assets(
     *,
     db: CharactersRAGDB,
-    candidate: dict[str, Any],
+    candidates: list[dict[str, Any]],
     pack_id: str,
     persona_id: str,
     user_id: str,
-) -> list[dict[str, Any]]:
-    generated_ids = {str(item) for item in list(candidate.get("generated_asset_ids") or [])}
-    if not generated_ids:
-        return []
-    assets = db.list_persona_visual_assets(
-        pack_id=pack_id,
-        persona_id=persona_id,
-        user_id=user_id,
-    )
-    return [asset for asset in assets if str(asset.get("id") or "") in generated_ids]
+) -> dict[str, list[dict[str, Any]]]:
+    """Resolve shared assets once and retain the pack's creation order for each candidate."""
+    references: dict[str, set[str]] = {}
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        candidate_id = str(candidate["id"])
+        grouped[candidate_id] = []
+        for asset_id in candidate.get("generated_asset_ids") or []:
+            references.setdefault(str(asset_id), set()).add(candidate_id)
+    if references:
+        assets = db.persona_state_store.list_persona_visual_assets(
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+            asset_ids=references,
+            limit=len(references),
+        )
+        for asset in assets:
+            for candidate_id in references[str(asset["id"])]:
+                grouped[candidate_id].append(asset)
+    return grouped
 
 
 def _persona_visual_service_error_to_http(exc: PersonaVisualServiceError) -> HTTPException:
@@ -4383,22 +4394,18 @@ async def list_persona_visual_generated_candidates(
             user_id=user_id,
             pack_id=pack_id,
         )
-        responses: list[PersonaVisualCandidateResponse] = []
-        for candidate in candidates:
-            generated_assets = await _run_persona_db_call(
-                _persona_visual_generated_assets_for_candidate,
-                db=db,
-                candidate=candidate,
-                pack_id=pack_id,
-                persona_id=persona_id,
-                user_id=user_id,
-            )
-            responses.append(
-                _persona_visual_candidate_to_response(
-                    candidate,
-                    generated_assets=generated_assets,
-                )
-            )
+        grouped = await _run_persona_db_call(
+            _persona_visual_candidate_assets,
+            db=db,
+            candidates=candidates,
+            pack_id=pack_id,
+            persona_id=persona_id,
+            user_id=user_id,
+        )
+        responses = [
+            _persona_visual_candidate_to_response(candidate, generated_assets=grouped[str(candidate["id"])])
+            for candidate in candidates
+        ]
         return PersonaVisualCandidateListResponse(candidates=responses)
     except HTTPException:
         raise
@@ -4440,17 +4447,17 @@ async def get_persona_visual_generated_candidate(
         )
         if candidate is None:
             raise HTTPException(status_code=404, detail="Persona visual candidate not found")
-        generated_assets = await _run_persona_db_call(
-            _persona_visual_generated_assets_for_candidate,
+        grouped = await _run_persona_db_call(
+            _persona_visual_candidate_assets,
             db=db,
-            candidate=candidate,
+            candidates=[candidate],
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
         )
         return _persona_visual_candidate_to_response(
             candidate,
-            generated_assets=generated_assets,
+            generated_assets=grouped[str(candidate["id"])],
         )
     except HTTPException:
         raise
@@ -5382,17 +5389,17 @@ async def review_persona_visual_candidate(
                 status=payload.status,
                 failure_reason=payload.failure_reason,
             )
-        generated_assets = await _run_persona_db_call(
-            _persona_visual_generated_assets_for_candidate,
+        grouped = await _run_persona_db_call(
+            _persona_visual_candidate_assets,
             db=db,
-            candidate=candidate,
+            candidates=[candidate],
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
         )
         return _persona_visual_candidate_to_response(
             candidate,
-            generated_assets=generated_assets,
+            generated_assets=grouped[str(candidate["id"])],
         )
     except HTTPException:
         raise
