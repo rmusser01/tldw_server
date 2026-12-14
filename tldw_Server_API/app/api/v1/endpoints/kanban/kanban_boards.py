@@ -77,7 +77,7 @@ def _export_board_data(
     description="Create a new Kanban board for the authenticated user.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.create"))]
 )
-async def create_board(
+def create_board(
     board_in: BoardCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BoardResponse:
@@ -109,7 +109,7 @@ async def create_board(
     description="Get a paginated list of boards for the authenticated user.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.list"))]
 )
-async def list_boards(
+def list_boards(
     include_archived: bool = Query(False, description="Include archived boards"),
     include_deleted: bool = Query(False, description="Include soft-deleted boards"),
     archived_only: bool = Query(False, description="Return only archived boards"),
@@ -153,7 +153,7 @@ async def list_boards(
     description="Get a board by ID, optionally including nested lists and cards.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.get"))]
 )
-async def get_board(
+def get_board(
     board_id: int,
     include_lists: bool = Query(True, description="Include lists in response"),
     include_cards: bool = Query(True, description="Include cards in each list"),
@@ -181,19 +181,14 @@ async def get_board(
         if "labels" not in board:
             board["labels"] = db.list_labels(board_id)
 
-        # If we didn't get nested data, add empty lists. NOTE: this was
-        # previously `if "lists" not in board:` which always won for the
-        # plain db.get_board() fetch below, making the lists-without-cards
-        # branch dead (get_board(include_lists=True, include_cards=False)
-        # returned no lists at all).
         if not include_lists:
             board["lists"] = []
             board["total_cards"] = 0
-        elif include_lists and not include_cards:
+        elif not include_cards:
             # Get lists without cards (one grouped COUNT query)
             lists = db.list_lists(board_id, include_archived=include_archived)
             card_counts = db.get_card_counts_for_list_ids(
-                [int(lst["id"]) for lst in lists]
+                [int(lst["id"]) for lst in lists], board_id=board_id, include_archived=include_archived
             ) if lists else {}
             for lst in lists:
                 lst["cards"] = []
@@ -213,7 +208,7 @@ async def get_board(
     description="Update board properties.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.update"))]
 )
-async def update_board(
+def update_board(
     board_id: int,
     board_in: BoardUpdate,
     x_expected_version: Optional[int] = Header(None, description="Expected version for optimistic locking"),
@@ -249,7 +244,7 @@ async def update_board(
     description="Archive a board. Archived boards are hidden from default listings but can be restored.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.archive"))]
 )
-async def archive_board(
+def archive_board(
     board_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BoardResponse:
@@ -269,7 +264,7 @@ async def archive_board(
     description="Restore an archived board to active status.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.archive"))]
 )
-async def unarchive_board(
+def unarchive_board(
     board_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BoardResponse:
@@ -293,7 +288,7 @@ async def unarchive_board(
     description="Soft-delete a board. The board can be restored within the retention period.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.delete"))]
 )
-async def delete_board(
+def delete_board(
     board_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> DetailResponse:
@@ -320,7 +315,7 @@ async def delete_board(
     description="Restore a soft-deleted board.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.delete"))]
 )
-async def restore_board(
+def restore_board(
     board_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BoardResponse:
@@ -342,7 +337,7 @@ async def restore_board(
     description="Get activity log for a board.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.get"))]
 )
-async def get_board_activities(
+def get_board_activities(
     board_id: int,
     list_id: Optional[int] = Query(None, description="Filter by list ID"),
     card_id: Optional[int] = Query(None, description="Filter by card ID"),
@@ -401,7 +396,7 @@ async def get_board_activities(
     description="Export a board with all its data as JSON.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.export"))]
 )
-async def export_board_get(
+def export_board_get(
     board_id: int,
     include_archived: bool = Query(False, description="Include archived items in export"),
     include_deleted: bool = Query(False, description="Include soft-deleted items in export"),
@@ -425,7 +420,7 @@ async def export_board_get(
     description="Export a board with all its data as JSON.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.export"))]
 )
-async def export_board(
+def export_board(
     board_id: int,
     export_request: BoardExportRequest = BoardExportRequest(),
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -456,7 +451,7 @@ async def export_board(
     description="Import a native export, an atomic generated draft, or a Trello board from JSON data.",
     dependencies=[Depends(kanban_rate_limit("kanban.boards.import"))]
 )
-async def import_board(
+def import_board(
     import_request: BoardImportRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> BoardImportResponse:

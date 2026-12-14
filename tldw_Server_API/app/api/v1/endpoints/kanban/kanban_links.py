@@ -68,7 +68,7 @@ def _validate_linked_type_or_400(linked_type: Optional[str]) -> Optional[str]:
     description="Link a card to a media item or note.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.create"))]
 )
-async def add_card_link(
+def add_card_link(
     card_id: int,
     link_in: CardLinkCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -96,7 +96,7 @@ async def add_card_link(
     description="Get all media and note links for a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.list"))]
 )
-async def get_card_links(
+def get_card_links(
     card_id: int,
     linked_type: Optional[str] = Query(None, description="Filter by type ('media' or 'note')"),
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -118,7 +118,7 @@ async def get_card_links(
     summary="Get link counts for a card",
     description="Get counts of linked content by type."
 )
-async def get_card_link_counts(
+def get_card_link_counts(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> CardLinkCountsResponse:
@@ -139,7 +139,7 @@ async def get_card_link_counts(
     description="Remove a specific link from a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.delete"))]
 )
-async def remove_card_link(
+def remove_card_link(
     card_id: int,
     linked_type: str,
     linked_id: str,
@@ -174,7 +174,7 @@ async def remove_card_link(
     description="Remove a card link by its ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.delete"))]
 )
-async def remove_card_link_by_id_for_card(
+def remove_card_link_by_id_for_card(
     card_id: int,
     link_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -198,7 +198,7 @@ async def remove_card_link_by_id_for_card(
     description="Remove a card link by its ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.delete"))]
 )
-async def remove_card_link_by_id(
+def remove_card_link_by_id(
     link_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> DetailResponse:
@@ -225,7 +225,7 @@ async def remove_card_link_by_id(
     description="Add multiple links to a card at once.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.bulk"))]
 )
-async def bulk_add_card_links(
+def bulk_add_card_links(
     card_id: int,
     request: BulkCardLinksRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -250,7 +250,7 @@ async def bulk_add_card_links(
     description="Remove multiple links from a card at once.",
     dependencies=[Depends(kanban_rate_limit("kanban.links.bulk"))]
 )
-async def bulk_remove_card_links(
+def bulk_remove_card_links(
     card_id: int,
     request: BulkCardLinksRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -279,7 +279,7 @@ async def bulk_remove_card_links(
     description="Find all cards that link to a specific media item or note (bidirectional lookup).",
     dependencies=[Depends(kanban_rate_limit("kanban.links.lookup"))]
 )
-async def get_cards_by_linked_content(
+def get_cards_by_linked_content(
     linked_type: str,
     linked_id: str,
     include_archived: bool = Query(False, description="Include archived cards"),

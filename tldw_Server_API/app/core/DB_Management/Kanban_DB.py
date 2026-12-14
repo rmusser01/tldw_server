@@ -5417,8 +5417,10 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             finally:
                 conn.close()
 
-    def get_card_counts_for_list_ids(self, list_ids: list[int]) -> dict[int, int]:
-        """Get non-deleted, non-archived card counts for many lists in batched queries.
+    def get_card_counts_for_list_ids(
+        self, list_ids: list[int], *, board_id: int | None = None, include_archived: bool = False
+    ) -> dict[int, int]:
+        """Count visible cards across the owner's requested lists in batches.
 
         Lists with zero cards are present with value 0. An empty id list
         returns ``{}`` without querying.
@@ -5434,10 +5436,12 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                     chunk = unique_ids[start:start + 900]
                     placeholders = ",".join("?" * len(chunk))
                     cur = conn.execute(
-                        "SELECT list_id, COUNT(*) as cnt FROM kanban_cards "
-                        f"WHERE list_id IN ({placeholders}) AND deleted = 0 AND archived = 0 "  # nosec B608 - placeholders only; values bound
-                        "GROUP BY list_id",
-                        tuple(chunk),
+                        "SELECT c.list_id, COUNT(*) as cnt FROM kanban_cards c "
+                        "JOIN kanban_boards b ON b.id = c.board_id "
+                        f"WHERE c.list_id IN ({placeholders}) AND c.deleted = 0 "  # nosec B608 - placeholders only
+                        "AND b.user_id = ? AND (? IS NULL OR b.id = ?) "
+                        "AND (? OR c.archived = 0) GROUP BY c.list_id",
+                        (*chunk, self.user_id, board_id, board_id, include_archived),
                     )
                     for row in cur.fetchall():
                         counts[row["list_id"]] = row["cnt"]

@@ -65,7 +65,7 @@ def _handle_error(e: Exception) -> HTTPException:
     description="Create a new list in a board.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.create"))]
 )
-async def create_list(
+def create_list(
     board_id: int,
     list_in: ListCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -96,7 +96,7 @@ async def create_list(
     description="Get all lists for a board, ordered by position.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.list"))]
 )
-async def get_lists(
+def get_lists(
     board_id: int,
     include_archived: bool = Query(False, description="Include archived lists"),
     include_deleted: bool = Query(False, description="Include soft-deleted lists"),
@@ -115,7 +115,7 @@ async def get_lists(
         )
         # Add card count to each list (one grouped COUNT query)
         card_counts = db.get_card_counts_for_list_ids(
-            [int(lst["id"]) for lst in lists]
+            [int(lst["id"]) for lst in lists], board_id=board_id, include_archived=include_archived
         ) if lists else {}
         for lst in lists:
             lst["card_count"] = card_counts.get(int(lst["id"]), 0)
@@ -129,7 +129,7 @@ async def get_lists(
     description="Set the order of lists in a board.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.reorder"))]
 )
-async def reorder_lists(
+def reorder_lists(
     board_id: int,
     reorder_in: ReorderRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -158,7 +158,7 @@ async def reorder_lists(
     description="Get a list by ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.get"))]
 )
-async def get_list(
+def get_list(
     list_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ListResponse:
@@ -181,7 +181,7 @@ async def get_list(
     description="Update list properties.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.update"))]
 )
-async def update_list(
+def update_list(
     list_id: int,
     list_in: ListUpdate,
     x_expected_version: Optional[int] = Header(None, description="Expected version for optimistic locking"),
@@ -216,7 +216,7 @@ async def update_list(
     description="Archive a list. Archived lists are hidden from default listings but can be restored.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.update"))]
 )
-async def archive_list(
+def archive_list(
     list_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ListResponse:
@@ -235,7 +235,7 @@ async def archive_list(
     description="Restore an archived list to active status.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.update"))]
 )
-async def unarchive_list(
+def unarchive_list(
     list_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ListResponse:
@@ -258,7 +258,7 @@ async def unarchive_list(
     description="Soft-delete a list. The list can be restored within the retention period.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.delete"))]
 )
-async def delete_list(
+def delete_list(
     list_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> DetailResponse:
@@ -285,7 +285,7 @@ async def delete_list(
     description="Restore a soft-deleted list.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.delete"))]
 )
-async def restore_list(
+def restore_list(
     list_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ListResponse:
@@ -308,7 +308,7 @@ async def restore_list(
     description="Get activity log for a list.",
     dependencies=[Depends(kanban_rate_limit("kanban.lists.get"))]
 )
-async def get_list_activities(
+def get_list_activities(
     list_id: int,
     created_after: Optional[datetime] = Query(None, description="Filter by created_at >= timestamp"),
     created_before: Optional[datetime] = Query(None, description="Filter by created_at <= timestamp"),

@@ -52,7 +52,7 @@ def _handle_error(e: Exception) -> HTTPException:
     description="Create a new label for a board.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.create"))]
 )
-async def create_label(
+def create_label(
     board_id: int,
     label_in: LabelCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -81,7 +81,7 @@ async def create_label(
     description="Get all labels for a board.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.list"))]
 )
-async def list_labels(
+def list_labels(
     board_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> LabelsListResponse:
@@ -102,7 +102,7 @@ async def list_labels(
     description="Get a label by ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.get"))]
 )
-async def get_label(
+def get_label(
     label_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> LabelResponse:
@@ -128,7 +128,7 @@ async def get_label(
     description="Update an existing label.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.update"))]
 )
-async def update_label(
+def update_label(
     label_id: int,
     label_in: LabelUpdate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -158,7 +158,7 @@ async def update_label(
     description="Delete a label (hard delete). This removes the label from all cards.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.delete"))]
 )
-async def delete_label(
+def delete_label(
     label_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> Response:
@@ -189,7 +189,7 @@ async def delete_label(
     description="Assign a label to a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.assign"))]
 )
-async def assign_label_to_card(
+def assign_label_to_card(
     card_id: int,
     label_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -215,7 +215,7 @@ async def assign_label_to_card(
     description="Remove a label from a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.remove"))]
 )
-async def remove_label_from_card(
+def remove_label_from_card(
     card_id: int,
     label_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -236,7 +236,7 @@ async def remove_label_from_card(
     description="Get all labels assigned to a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.labels.list"))]
 )
-async def get_card_labels(
+def get_card_labels(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> LabelsListResponse:

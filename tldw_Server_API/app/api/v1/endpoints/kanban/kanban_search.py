@@ -461,7 +461,7 @@ async def search_cards_post(
     description="Get the status of search capabilities and scoring configuration.",
     dependencies=[Depends(kanban_rate_limit("kanban.search.status"))]
 )
-async def search_status(
+def search_status(
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> dict[str, Any]:
     """
