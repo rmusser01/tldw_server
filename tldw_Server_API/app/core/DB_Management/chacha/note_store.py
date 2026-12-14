@@ -1177,10 +1177,14 @@ class NoteStore:
         note_id: str,
         include_deleted: bool = False,
         include_studio_summary: bool = False,
+        *,
+        summary_only: bool = False,
     ) -> dict[str, Any] | None:
+        """Read an owned note, optionally limiting the result to its heading and version."""
         self._require_deletion_authority()
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "")
-        query = f"SELECT * FROM notes WHERE id = ?{owner_clause}"  # nosec B608
+        columns = "id, title, version" if summary_only else "*"
+        query = f"SELECT {columns} FROM notes WHERE id = ?{owner_clause}"  # nosec B608 - fixed columns and owner filter
         params: list[Any] = [note_id, *owner_params]
         if not include_deleted:
             query += " AND deleted = ?"
