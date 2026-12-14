@@ -25,7 +25,7 @@ def search_db():
           deleted INTEGER DEFAULT 0, system_operation_id TEXT, visibility TEXT,
           owner_user_id INTEGER, team_id INTEGER, org_id INTEGER);
         CREATE TABLE DocumentVersions(id INTEGER PRIMARY KEY, media_id INTEGER,
-          version_number INTEGER, safe_metadata TEXT, deleted INTEGER);
+          version_number INTEGER, safe_metadata TEXT, analysis_content TEXT, deleted INTEGER);
         CREATE VIRTUAL TABLE media_fts USING fts5(title, content);
         CREATE TABLE Keywords(id INTEGER PRIMARY KEY, keyword TEXT COLLATE NOCASE, uuid TEXT,
           version INTEGER DEFAULT 1, deleted INTEGER DEFAULT 0);
@@ -121,13 +121,18 @@ def test_fallback_retains_media_ids_keywords_and_trash_controls(search_db):
 
 def test_result_only_fts_failure_recounts_literal_results(search_db):
     repo, connection, _, db = search_db
+    failed_page = False
+
     def execute(sql, params):
-        if "media_fts MATCH" in sql and "SELECT DISTINCT" in sql:
+        nonlocal failed_page
+        if "media_fts MATCH" in sql and "LIMIT ? OFFSET ?" in sql:
+            failed_page = True
             raise sqlite3.OperationalError("fts5: syntax error")
         return connection.execute(sql, params)
     db.execute_query = execute
     # FTS matches separate tokens; literal fallback must not reuse that count.
-    rows, total = repo.search("blue AND harbor")
+    rows, total = repo.search("blue AND harbor", include_analysis=True)
+    assert failed_page  # nosec B101
     assert (rows, total) == ([], 0)
 
 
@@ -167,12 +172,15 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
     add(12, "unrelated", author="Harbor outside IDs")
     connection.execute("INSERT INTO Keywords(id, keyword, uuid) VALUES(1, 'retain', 'kw-1')")
     connection.executemany("INSERT INTO MediaKeywords VALUES(?, 1)", [(i,) for i in (1, 3, 7, 8, 9, 10, 12)])
+    failed_page = False
     if failure == "missing_index":
         connection.execute("DROP TABLE media_fts")
     else:
 
         def execute(sql, params):
-            if " MATCH ?" in sql and sql.startswith("SELECT DISTINCT"):
+            nonlocal failed_page
+            if " MATCH ?" in sql and "LIMIT ? OFFSET ?" in sql:
+                failed_page = True
                 raise sqlite3.OperationalError("fts5: syntax error")
             return connection.execute(sql, params)
 
@@ -190,6 +198,7 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
                 media_ids_filter=list(range(1, 12)),
                 include_trash=include_inactive,
                 include_deleted=include_inactive,
+                include_analysis=True,
                 results_per_page=2,
                 page=page,
             )
@@ -197,6 +206,7 @@ def test_fallback_field_alternatives_keep_every_filter_and_page_count(search_db,
         ]
         assert [total for _, total in pages] == [len(expected)] * len(pages)
         assert [row["id"] for rows, _ in pages for row in rows] == expected
+    assert failed_page == (failure == "page_parser_error")  # nosec B101
 
 
 def test_fallback_retains_team_org_visibility_and_date_exclusion(search_db):
