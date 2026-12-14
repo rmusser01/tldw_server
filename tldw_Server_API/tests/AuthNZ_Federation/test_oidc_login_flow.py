@@ -788,6 +788,77 @@ def test_federation_callback_asks_for_the_code_of_an_account_with_mfa_on(
     assert int(payload["sub"]) == uid
 
 
+def test_federation_callback_enrols_an_account_the_admin_flagged(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The require-MFA flag: SSO into a flagged account without MFA answers 202 with an enrolment, no tokens."""
+    import json
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    reset_settings()
+
+    async def _seed_flagged_user() -> None:
+        pool = await get_db_pool()
+        users_db = UsersDB(pool)
+        await users_db.initialize()
+        user = await users_db.create_user(
+            username="alice",
+            email="alice@example.com",
+            password_hash=PasswordService(get_settings()).hash_password("FedLink!7Qx"),
+            is_active=True,
+            is_verified=True,
+        )
+        await pool.execute(
+            "UPDATE users SET metadata = ? WHERE id = ?", json.dumps({"require_mfa": True}), int(user["id"])
+        )
+
+    asyncio.run(_seed_flagged_user())
+
+    create_response = federation_client.post(
+        "/api/v1/admin/identity/providers",
+        json={
+            "slug": "corp",
+            "provider_type": "oidc",
+            "owner_scope_type": "global",
+            "enabled": True,
+            "display_name": "Corp SSO",
+            "issuer": "https://issuer.example.com",
+            "authorization_url": "https://issuer.example.com/oauth2/authorize",
+            "token_url": "https://issuer.example.com/oauth2/token",
+            "jwks_url": "https://issuer.example.com/.well-known/jwks.json",
+            "client_id": "client-123",
+            "claim_mapping": {"subject": "sub", "email": "email", "username": "preferred_username"},
+            "provisioning_policy": {"jit_create": True, "allow_email_account_linking": True},
+        },
+    )
+    assert create_response.status_code == 200, create_response.text
+    login_response = federation_client.get("/api/v1/auth/federation/corp/login", follow_redirects=False)
+    state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
+
+    async def _fake_exchange(self, **_kwargs: Any) -> dict:
+        return {
+            "sub": "external-subject-123",
+            "email": "alice@example.com",
+            "email_verified": True,
+            "iss": "https://issuer.example.com",
+        }
+
+    monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _fake_exchange, raising=False)
+
+    callback = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
+    assert callback.status_code == 202, callback.text
+    body = callback.json()
+    assert body["enrollment"]["secret"]
+    assert "access_token" not in body
+
+
 def test_federation_callback_refuses_a_locked_account_before_linking_it(
     federation_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
