@@ -339,6 +339,8 @@ class RegistrationService:
 
         if not self.db_pool:
             await self.initialize()
+        if self.db_pool is None:
+            raise RegistrationError("Registration database is unavailable")
         user = await AuthnzUsersRepo(self.db_pool).get_user_by_uuid(reserved_user_uuid)
         if not user:
             return None

@@ -2738,7 +2738,7 @@ class GuardianDB:
             if member["invite_status"] == "accepted" or (latest and latest["status"] == "accepted"):
                 raise InviteConflict("Member already accepted an invite")
             if latest and latest["status"] in ("ready", "sent"):
-                return latest["id"]
+                return str(latest["id"])
             if latest and latest["status"] in ("expired", "failed"):
                 return self.reissue_household_member_invite(latest["id"])
             now = _utcnow_iso()
@@ -2951,9 +2951,10 @@ class GuardianDB:
 
     @staticmethod
     def _invite_registration(conn: sqlite3.Connection, member_id: str) -> sqlite3.Row | None:
-        return conn.execute(
+        row: sqlite3.Row | None = conn.execute(
             "SELECT * FROM guardian_invite_registrations WHERE member_id = ?", (member_id,)
         ).fetchone()
+        return row
 
     def _redeemable_invite_member(self, invite_id: str) -> dict[str, Any]:
         invite = self.get_household_member_invite(invite_id)

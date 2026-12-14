@@ -240,7 +240,7 @@ def _apply_household_acceptance(
             raise HTTPException(status_code=409, detail="Guardian member draft is not provisioned")
         if not relationship_id:
             try:
-                relationship = db.create_relationship(
+                created = db.create_relationship(
                     guardian_user_id=guardian_member["user_id"],
                     dependent_user_id=resolved_user_id,
                     relationship_type=relationship_draft["relationship_type"],
@@ -248,7 +248,7 @@ def _apply_household_acceptance(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
-            relationship_id = relationship.id
+            relationship_id = created.id
         else:
             relationship = db.get_relationship(relationship_id)
             if (
