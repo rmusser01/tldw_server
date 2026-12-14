@@ -8,8 +8,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_number,
     custom_openai_section_name,
 )
-
-_TRUE_SET = {"1", "true", "yes", "on"}
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 _MIKUPAD_KNOWN_PARAMS = [
     "dynatemp_range",
@@ -67,6 +66,7 @@ _CATALOG: dict[str, dict[str, Any]] = {
     "openai": {"provider_default": _OPENAI_COMPAT_BASE, "models": {}},
     "custom_openai_api": {"provider_default": _OPENAI_COMPAT_BASE, "models": {}},
     "custom_openai_api_2": {"provider_default": _OPENAI_COMPAT_BASE, "models": {}},
+    "local_llm": {"provider_default": _OPENAI_COMPAT_BASE, "models": {}},
     "llama": {"provider_default": _LLAMA_COMPAT_BASE, "models": {}},
     "kobold": {"provider_default": _OPENAI_COMPAT_BASE, "models": {}},
     "ooba": {"provider_default": _OPENAI_COMPAT_BASE, "models": {}},
@@ -91,16 +91,6 @@ _PROVIDER_ALIASES: dict[str, str] = {
 }
 
 
-def _coerce_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in _TRUE_SET
-    if isinstance(value, (int, float)):
-        return bool(value)
-    return False
-
-
 def _normalize_provider(provider: str | None) -> str:
     raw = str(provider or "").strip().lower()
     if not raw:
@@ -119,7 +109,7 @@ def _normalize_model(model: str | None) -> str:
 
 def _default_runtime_context() -> dict[str, Any]:
     return {
-        "strict_openai_compat": _coerce_bool(os.getenv("LOCAL_LLM_STRICT_OPENAI_COMPAT", False)),
+        "strict_openai_compat": os.getenv("LOCAL_LLM_STRICT_OPENAI_COMPAT"),
         "thinking_budget_request_key": (os.getenv("LLAMA_CPP_THINKING_BUDGET_PARAM") or "").strip() or None,
     }
 
@@ -134,7 +124,7 @@ def _resolved_runtime_context(runtime_context: dict[str, Any] | None) -> dict[st
 def _apply_runtime_overrides(payload: dict[str, Any], runtime_context: dict[str, Any] | None) -> dict[str, Any]:
     out = deepcopy(payload)
     context = _resolved_runtime_context(runtime_context)
-    if _coerce_bool(context.get("strict_openai_compat")) and bool(out.get("supported")):
+    if parse_bool(context.get("strict_openai_compat"), default=False) and bool(out.get("supported")):
         out["supported"] = False
         out["effective_reason"] = "disabled by strict_openai_compat runtime setting"
     return out

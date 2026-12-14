@@ -86,6 +86,7 @@ from tldw_Server_API.app.core.Security.egress import (
     ConfiguredEndpointScope,
     URLPolicyResult,
 )
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.Image_Generation.listing as _listing
@@ -660,7 +661,9 @@ def _build_runtime_context(config_parser: Any) -> dict[str, Any]:
     thinking_budget_request_key = ""
     try:
         if config_parser.has_section("Local-API") and config_parser.has_option("Local-API", "strict_openai_compat"):
-            strict_openai_compat = _truthy(config_parser.get("Local-API", "strict_openai_compat", fallback="false"))
+            strict_openai_compat = parse_bool(
+                config_parser.get("Local-API", "strict_openai_compat", fallback="false"), default=False
+            )
         if config_parser.has_section("Local-API") and config_parser.has_option("Local-API", "llama_cpp_thinking_budget_param"):
             thinking_budget_request_key = (
                 config_parser.get("Local-API", "llama_cpp_thinking_budget_param", fallback="") or ""
@@ -671,7 +674,7 @@ def _build_runtime_context(config_parser: Any) -> dict[str, Any]:
 
     env_override = os.getenv("LOCAL_LLM_STRICT_OPENAI_COMPAT")
     if env_override is not None:
-        strict_openai_compat = _truthy(env_override)
+        strict_openai_compat = parse_bool(env_override, default=False)
     thinking_budget_env = os.getenv("LLAMA_CPP_THINKING_BUDGET_PARAM")
     if thinking_budget_env is not None:
         thinking_budget_request_key = thinking_budget_env.strip()

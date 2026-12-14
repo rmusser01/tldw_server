@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
 )
 from tldw_Server_API.app.core.Security.egress import ConfiguredEndpointScope
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 from tldw_Server_API.app.core.Utils.Utils import logging
 
 from .base import ChatProvider, apply_tool_choice, raise_if_in_band_provider_error
@@ -403,7 +404,9 @@ def _chat_with_openai_compatible_local_server(
     if user_identifier is not None:
         payload["user"] = user_identifier
 
-    if tool_choice is not None and not tools:
+    # The registry validates requests before provider defaults are applied.
+    # A configured choice may still require tools, except for explicit disabling.
+    if not tools and tool_choice not in (None, "none"):
         raise ChatBadRequestError(provider=provider_name, message="tool_choice requires tools")
 
     payload = merge_extra_body(payload, {"extra_body": extra_body})
@@ -754,7 +757,7 @@ def _local_llm_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
@@ -911,7 +914,7 @@ def _llama_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
@@ -1267,7 +1270,7 @@ def _ooba_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
@@ -1440,7 +1443,7 @@ def _tabbyapi_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
@@ -1620,7 +1623,7 @@ def _vllm_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
@@ -1791,7 +1794,7 @@ def _aphrodite_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
@@ -1987,7 +1990,7 @@ def _ollama_request(
         timeout=effective_timeout,
         api_retries=api_retries,
         api_retry_delay=api_retry_delay,
-        filter_unknown_params=bool(cfg.get('strict_openai_compat', False)),
+        filter_unknown_params=parse_bool(cfg.get("strict_openai_compat"), default=False),
         http_client_factory=http_client_factory,
         http_fetcher=http_fetcher,
         http_streamer=http_streamer,
