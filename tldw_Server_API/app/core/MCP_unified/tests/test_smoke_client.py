@@ -3057,3 +3057,46 @@ class _RealWorldJsonRpcFixture:
             "id": request_id,
             "error": {"code": code, "message": message},
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "step_name"),
+    [
+        ("echo.search", "tools/call"),
+        ("artifact.read", "artifact read"),
+        ("artifact.summarize", "artifact summarize"),
+        ("artifact.write", "artifact write"),
+        ("artifact.stat", "artifact verification"),
+    ],
+)
+async def test_smoke_fails_on_returned_tool_result_error(tmp_path: Path, tool: str, step_name: str) -> None:
+    """An otherwise valid tool response carrying isError cannot pass a smoke step."""
+    from mcp_unified.smoke.fixtures import SmokeFixtureGatewayRuntime
+    from mcp_unified.smoke.reporting import report_to_json
+    from mcp_unified.smoke.scenarios import run_baseline_scenario, run_real_world_scenario
+    from mcp_unified.smoke.transports import InProcessGatewayTransport
+
+    class ErrorTransport(InProcessGatewayTransport):
+        async def request(self, payload: dict[str, object] | list[object]) -> object | None:
+            response = await super().request(payload)
+            params = payload.get("params") if isinstance(payload, dict) else None
+            if isinstance(params, dict) and params.get("name") == tool and isinstance(response, dict):
+                result = response["result"]
+                result["isError"] = True
+                result["content"] = [{"type": "text", "text": "private-response-body"}]
+                result["diagnostic"] = "private-upstream-detail"
+            return response
+
+    runtime = SmokeFixtureGatewayRuntime(artifact_root=tmp_path, include_denied_tool=True)
+    if tool == "echo.search":
+        report = await run_baseline_scenario(ErrorTransport(runtime), mode="best_effort")
+    else:
+        report = await run_real_world_scenario(ErrorTransport(runtime), mode="strict", artifact_dir=tmp_path)
+    step = next(step for step in report.steps if step.name == step_name)
+    assert not report.ok
+    assert not step.ok
+    assert step.reason_code == "tool_result_error"
+    assert "private-" not in json.dumps(report_to_json(report))
+    if tool == "artifact.summarize":
+        assert not (tmp_path / "output" / "user-stories.md").exists()

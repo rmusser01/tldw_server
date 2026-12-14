@@ -616,3 +616,67 @@ async def test_jsonrpc_maps_external_resource_errors_to_stable_reason_codes() ->
     assert response.error is not None
     assert response.error.code == -32602
     assert response.error.data["reason_code"] == "external_resource_not_found"
+
+
+async def test_federated_tool_result_error_is_executed_but_not_successful(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve the upstream result while counting the executed failure without its text."""
+    from unittest.mock import AsyncMock
+
+    from mcp_unified.gateway.tool_use_reporting import ToolUseReportingGatewayRuntime
+    from mcp_unified.tool_use_reporting.models import ToolUseEventQuery, ToolUseReportQuery
+    from mcp_unified.tool_use_reporting.recorder import StoreBackedToolUseRecorder
+    from mcp_unified.tool_use_reporting.reporting import ToolUseReportService
+    from mcp_unified.tool_use_reporting.store import InMemoryToolUseEventStore
+
+    adapter, transport = await _started_runtime()
+    store = InMemoryToolUseEventStore()
+    runtime = ToolUseReportingGatewayRuntime(adapter, recorder=StoreBackedToolUseRecorder(store))
+    context = GatewayRequestContext(
+        request_id="call",
+        user_id="user-1",
+        metadata={
+            EFFECTIVE_POLICY_METADATA_KEY: {
+                "profile_id": "researcher",
+                "external_server_grants": [{"server_id": "research"}],
+            }
+        },
+    )
+    name = "ext.research.search"
+    success = await runtime.call_tool(name, {"query": "mcp"}, context)
+    assert success["isError"] is False
+    content = [{"type": "text", "text": "private-response-body"}]
+    upstream_error = ExternalToolCallResult(
+        content=content, is_error=True, metadata={"reason_code": "private-upstream-reason"}
+    )
+    monkeypatch.setattr(transport, "call_tool", AsyncMock(return_value=upstream_error))
+    error = await runtime.call_tool(name, {"query": "private-input"}, context)
+    assert error == {
+        "content": content,
+        "isError": True,
+        "metadata": {
+            "server_id": "research",
+            "upstream_tool_name": "search",
+            "virtual_tool_name": name,
+            "reason_code": "private-upstream-reason",
+        },
+    }
+
+    events = await store.query_events(ToolUseEventQuery())
+    report = await ToolUseReportService(store).build_report(ToolUseReportQuery(group_by="tool"))
+    assert report.events_scanned == 2
+    assert [event.execution_origin for event in events] == ["executed", "executed"]
+    assert sorted(event.status for event in events) == ["error", "success"]
+    assert all("private-" not in event.model_dump_json() for event in events)
+    assert "private-" not in report.model_dump_json()
+    (row,) = report.rows
+    assert row.call_count == 2
+    assert row.tool_call_success_rate == 0.5
+    assert row.top_reason_codes == [{"reason_code": "tool_result_error", "count": 1}]
+
+
+@pytest.mark.parametrize("marker", [False, None, "false", "true", 1])
+def test_tool_result_error_requires_literal_true_on_the_outer_result(marker: object) -> None:
+    """Nested application data and non-boolean values cannot mark a call failed."""
+    from mcp_unified.tool_results import is_tool_result_error
+
+    assert not is_tool_result_error({"isError": marker, "structuredContent": {"isError": True}})
