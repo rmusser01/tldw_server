@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import sys
+import threading
 import time
 import zipfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -79,6 +80,35 @@ _KOKORO_NONCRITICAL_EXCEPTIONS = (
 )
 
 _KOKORO_REPO_WARNING_PREFIX = "WARNING: Defaulting repo_id to "
+_probe_guard = threading.Lock()
+_pending_probe: concurrent.futures.Future[tuple[bool, bool]] | None = None
+
+
+def _probe_devices() -> tuple[bool, bool]:
+    """Check accelerators without retaining the requesting adapter."""
+    if is_test_mode() or is_explicit_pytest_runtime() or env_flag_enabled("MINIMAL_TEST_APP"):
+        return False, False
+    try:
+        torch = safe_import_torch()
+        cuda_ok = torch.cuda.is_available()
+        mps_ok = hasattr(torch.backends, 'mps') and getattr(torch.backends.mps, 'is_available', lambda: False)()
+        return cuda_ok, mps_ok
+    except _KOKORO_NONCRITICAL_EXCEPTIONS:
+        return False, False
+
+
+def _device_future() -> concurrent.futures.Future[tuple[bool, bool]]:
+    """Share only unfinished probes so repeated timeouts cannot pile up threads."""
+    global _pending_probe
+    with _probe_guard:
+        if _pending_probe is None or _pending_probe.done():
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            try:
+                _pending_probe = executor.submit(_probe_devices)
+            finally:
+                # A context manager would join here. Interpreter exit can still wait.
+                executor.shutdown(wait=False)
+        return _pending_probe
 
 
 async def get_resource_manager():
@@ -198,36 +228,21 @@ class KokoroAdapter(TTSAdapter):
         self.use_onnx = self.config.get("kokoro_use_onnx", False)
         # Device selection with fallback
         preferred = self.config.get("kokoro_device") or os.getenv("KOKORO_DEVICE")
-        probe_timeout_raw = (
-            self.config.get("kokoro_device_probe_timeout_sec")
-            or os.getenv("KOKORO_DEVICE_PROBE_TIMEOUT_SEC")
-        )
+        probe_timeout_raw = self.config.get("kokoro_device_probe_timeout_sec")
+        if probe_timeout_raw is None:
+            probe_timeout_raw = os.getenv("KOKORO_DEVICE_PROBE_TIMEOUT_SEC", "2")
         try:
-            self.device_probe_timeout_sec = float(probe_timeout_raw) if probe_timeout_raw is not None else 2.0
-        except _KOKORO_NONCRITICAL_EXCEPTIONS:
-            self.device_probe_timeout_sec = 2.0
-        cuda_avail = False
-        mps_avail = False
-
-        def _probe_devices() -> tuple[bool, bool]:
-            if is_test_mode() or is_explicit_pytest_runtime() or env_flag_enabled("MINIMAL_TEST_APP"):
-                return False, False
-            try:
-                torch = safe_import_torch()
-                cuda_ok = torch.cuda.is_available()
-                mps_ok = hasattr(torch.backends, 'mps') and getattr(torch.backends.mps, 'is_available', lambda: False)()
-                return cuda_ok, mps_ok
-            except _KOKORO_NONCRITICAL_EXCEPTIONS:
-                return False, False
+            timeout = float(probe_timeout_raw)
+        except (TypeError, ValueError, OverflowError):
+            timeout = 2.0
+        self.device_probe_timeout_sec = timeout if 0 < timeout <= threading.TIMEOUT_MAX else 2.0
 
         if preferred and str(preferred).lower() == "cpu":
             cuda_avail = False
             mps_avail = False
         else:
             try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                    future = executor.submit(_probe_devices)
-                    cuda_avail, mps_avail = future.result(timeout=self.device_probe_timeout_sec)
+                cuda_avail, mps_avail = _device_future().result(timeout=self.device_probe_timeout_sec)
             except concurrent.futures.TimeoutError:
                 logger.warning(f"{self.provider_name}: Device probe timed out; defaulting to CPU")
                 cuda_avail = False

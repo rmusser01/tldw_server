@@ -73,14 +73,14 @@ Baseline: 77 passed, 5 warnings on Python 3.12.13. This establishes existing cov
 
 ## Stage 1: Bound the Kokoro probe (TASK-13905)
 
-**Status:** In Progress\
+**Status:** Complete\
 **Goal:** Return CPU at the configured bound even when a worker is still inside torch.\
 **Files:** Modify `$A/kokoro_adapter.py` (194–249) and `$S/adapters/test_kokoro_adapter_mock.py`.\
 **Interface:** Keep `KokoroAdapter(config)` synchronous. Extract the nested probe as module-private `_probe_devices() -> tuple[bool, bool]`, retaining its test-mode checks.\
 **Success criteria:** CPU bypasses the probe; normal CUDA/MPS preference and fallback remain unchanged; a late success cannot overwrite CPU.
 
-- [ ] Accept finite positive timeouts within threading.TIMEOUT_MAX; invalid, nonpositive, nonfinite or overflowing values use 2 seconds. Explicit config takes precedence over environment. Test invalid settings without waiting for the default. A hung thread can still delay interpreter shutdown; the timeout bounds the probe wait only.
-- [ ] **Red:** Add this constructor regression. Initially patch the module's three test guards to return false and stub `safe_import_torch` with a fake CUDA object whose `is_available` calls the gated probe below. After extraction, patch the probe directly as shown so the permanent test never relies on detecting pytest.
+- [x] Accept finite positive timeouts within threading.TIMEOUT_MAX; invalid, nonpositive, nonfinite or overflowing values use 2 seconds. Explicit config takes precedence over environment. Test invalid settings without waiting for the default. A hung thread can still delay interpreter shutdown; the timeout bounds the probe wait only.
+- [x] **Red:** Add this constructor regression. Initially patch the module's three test guards to return false and stub `safe_import_torch` with a fake CUDA object whose `is_available` calls the gated probe below. After extraction, patch the probe directly as shown so the permanent test never relies on detecting pytest.
 
 ```python
 def test_constructor_stops_waiting_for_device_probe(monkeypatch):
@@ -107,8 +107,8 @@ def test_constructor_stops_waiting_for_device_probe(monkeypatch):
     assert adapter.device == "cpu"
 ```
 
-- [ ] Run `python -m pytest -q "$S/adapters/test_kokoro_adapter_mock.py" -k device_probe`. Require the old context manager to block the caller past the deadline, not an import failure. Add fast success, explicit CPU, probe error and repeated timeout cases.
-- [ ] **Green:** Replace the executor context manager (its exit joins the worker). Avoid spawning one abandoned thread per retry: guard a single in-flight probe future with a short module-level threading lock, never held during the wait. Reuse only while pending, not as a permanent result cache. Keep the worker independent of adapter state.
+- [x] Run `python -m pytest -q "$S/adapters/test_kokoro_adapter_mock.py" -k device_probe`. Require the old context manager to block the caller past the deadline, not an import failure. Add fast success, explicit CPU, probe error and repeated timeout cases.
+- [x] **Green:** Replace the executor context manager (its exit joins the worker). Avoid spawning one abandoned thread per retry: guard a single in-flight probe future with a short module-level threading lock, never held during the wait. Reuse only while pending, not as a permanent result cache. Keep the worker independent of adapter state.
 
 ```python
 # Module globals: _probe_guard = threading.Lock(); _pending_probe = None
@@ -127,8 +127,8 @@ def _device_future():
 cuda_avail, mps_avail = _device_future().result(timeout=self.device_probe_timeout_sec)
 ```
 
-- [ ] Preserve timeout handling. Verify two timed-out constructors share one blocked probe and a later constructor probes anew after completion. Drain the test future after releasing it to avoid test-order dependence. The bound covers this wait, not interpreter shutdown or other constructor work. Do not promise a zero-latency async constructor.
-- [ ] Run `python -m pytest -q "$S/adapters/test_kokoro_adapter_mock.py" "$C" -k kokoro`; expect all selected cases to pass. Apply the commit gate below, then `git commit -m "fix(tts): bound Kokoro device probe waits (TASK-13905)"`.
+- [x] Preserve timeout handling. Verify two timed-out constructors share one blocked probe and a later constructor probes anew after completion. Drain the test future after releasing it to avoid test-order dependence. The bound covers this wait, not interpreter shutdown or other constructor work. Do not promise a zero-latency async constructor.
+- [x] Run `python -m pytest -q "$S/adapters/test_kokoro_adapter_mock.py" "$C" -k kokoro`; expect all selected cases to pass. Apply the commit gate below, then `git commit -m "fix(tts): bound Kokoro device probe waits (TASK-13905)"`.
 
 ## Stage 2: Serialize IndexTTS2 inference (TASK-13906, part 1)
 
