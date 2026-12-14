@@ -38,6 +38,7 @@ async def load_gateway_default_assignment(
     """Load the effective gateway default assignment from an assignment store."""
     lookup = getattr(assignment_store, "get_gateway_default_assignment", None)
     if callable(lookup):
-        return await lookup()
+        assignment: ProfileAssignment | None = await lookup()
+        return assignment
     assignments = await assignment_store.list_assignments()
     return select_gateway_default_assignment(assignments)
