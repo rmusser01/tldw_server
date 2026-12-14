@@ -949,6 +949,8 @@ class DatabasePool:
         self._sqlite_memory_anchor: sqlite3.Connection | None = None
         self._initialized = False
         self._lock = asyncio.Lock()
+        self.mcp_hub_schema_lock = asyncio.Lock()
+        self.mcp_hub_ready_for: tuple[object, str | None] | None = None
         # Track the event loop this pool is attached to (Postgres only)
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -1891,6 +1893,7 @@ class DatabasePool:
                 self._sqlite_memory_anchor.close()
                 self._sqlite_memory_anchor = None
             self._initialized = False
+            self.mcp_hub_ready_for = None
         logger.info("Database pool closed")
         if cancelled:
             raise asyncio.CancelledError

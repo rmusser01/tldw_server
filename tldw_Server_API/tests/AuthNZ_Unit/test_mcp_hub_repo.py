@@ -354,26 +354,33 @@ async def test_workspace_profile_read_rejects_invalid_ids_and_active_flag(worksp
 
 @pytest.mark.asyncio
 async def test_workspace_profile_missing_pg_revision_schema_does_not_break_legacy_hub(monkeypatch) -> None:
+    from contextlib import nullcontext
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
     import asyncpg
 
     from tldw_Server_API.app.core.AuthNZ import pg_migrations_extra
-    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import MCP_HUB_REQUIRED_TABLES, McpHubRepo
 
-    monkeypatch.setattr(pg_migrations_extra, "ensure_authnz_core_tables_pg", AsyncMock(return_value=True))
-    pool = SimpleNamespace(
-        pool=object(),
-        _initialized=True,
-        execute=AsyncMock(),
+    # A serving role may inspect its Hub tables, but must never run revision DDL.
+    installer = AsyncMock()
+    monkeypatch.setattr(pg_migrations_extra, "ensure_mcp_permission_profile_revisions_pg", installer)
+    conn = SimpleNamespace(
         fetchval=AsyncMock(return_value=False),
-        transaction=Mock(side_effect=RuntimeError("Serving role cannot install revision DDL")),
-        fetchone=AsyncMock(side_effect=[asyncpg.UndefinedColumnError(), {"policy_document_json": "{}"}]),
+        fetch=AsyncMock(return_value=[{"table_name": name} for name in MCP_HUB_REQUIRED_TABLES]),
+        execute=AsyncMock(),
     )
+    pool = DatabasePool()
+    pool.pool = Mock(spec=asyncpg.Pool)
+    pool._initialized = True
+    pool.transaction = Mock(side_effect=lambda: nullcontext(conn))
+    pool.fetchone = AsyncMock(side_effect=[asyncpg.UndefinedColumnError(), {"policy_document_json": "{}"}])
     repo = McpHubRepo(pool)
     await repo.ensure_tables()
-    pool.transaction.assert_not_called()
+    conn.execute.assert_not_awaited()
+    installer.assert_not_awaited()
     assert await repo.get_workspace_tool_profile_snapshot(1, owner_user_id=7) is None
     pool.fetchone.assert_awaited_once()
     snapshot_sql = " ".join(pool.fetchone.await_args.args[0].split())

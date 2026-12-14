@@ -405,5 +405,5 @@ async def get_mcp_hub_approval_service() -> McpHubApprovalService:
     """Create an approval service backed by the current AuthNZ database."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubApprovalService(repo=repo)

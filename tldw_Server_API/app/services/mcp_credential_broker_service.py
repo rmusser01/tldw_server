@@ -603,5 +603,5 @@ async def get_mcp_credential_broker_service() -> McpCredentialBrokerService:
     """Resolve the MCP credential broker service backed by the current MCP Hub repo."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpCredentialBrokerService(repo=repo)

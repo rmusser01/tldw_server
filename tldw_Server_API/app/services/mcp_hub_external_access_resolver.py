@@ -427,5 +427,5 @@ async def get_mcp_hub_external_access_resolver() -> McpHubExternalAccessResolver
     """Resolve the external-access resolver backed by the current AuthNZ database."""
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
-    await repo.ensure_tables()
+    await repo.ensure_ready()
     return McpHubExternalAccessResolver(repo=repo)

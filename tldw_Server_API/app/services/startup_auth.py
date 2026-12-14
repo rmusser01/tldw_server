@@ -122,6 +122,17 @@ async def init_auth_services() -> object:
     # Seeding may replace the registered pool; keep refresh and teardown on its owner.
     db_pool = await _get_startup_db_pool()
 
+    # MCP Hub is optional. A failed check remains retryable by the next Hub
+    # caller, and must not prevent unrelated services from starting.
+    try:
+        from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+
+        await McpHubRepo(db_pool).ensure_ready()
+    except (*_STARTUP_GUARD_EXCEPTIONS, ImportError) as exc:
+        logger.bind(exception_type=type(exc).__name__).warning(
+            "App Startup: MCP Hub schema is not ready. Check AuthNZ migrations/bootstrap."
+        )
+
     override_store = await refresh_provider_override_snapshot(db_pool)
     # A TestClient's poller can replace the AuthNZ pool held by a test on another loop (TASK-15684).
     if override_store is not None and not is_explicit_pytest_runtime():

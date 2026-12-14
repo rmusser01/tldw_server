@@ -779,7 +779,7 @@ async def get_mcp_hub_policy_resolver() -> McpHubPolicyResolver:
     pool = await get_db_pool()
     repo = McpHubRepo(pool)
     try:
-        await repo.ensure_tables()
+        await repo.ensure_ready()
     except Exception as exc:
         logger.debug("MCP Hub policy resolver table ensure failed: {}", exc)
         raise
