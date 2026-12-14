@@ -132,6 +132,11 @@ class NoteProvenanceStore:
         row = conn.execute(query, (self._db.owner_user_id, note_id)).fetchone()
         if row is None:
             return None
+        return self._decode_record(row)
+
+    @staticmethod
+    def _decode_record(row: Any) -> dict[str, Any]:
+        """Decode both point and batch reads of a retained sidecar."""
         return {
             "payload": json.loads(row["payload_json"]),
             "version": row["version"],
@@ -147,6 +152,22 @@ class NoteProvenanceStore:
                 return None
             record = self._record(note_id, connection)
             return record if record and (include_deleted or not record["deleted"]) else None
+
+    def get_retained_for_notes(self, note_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Read owned sidecars, including tombstones needed for portable exports."""
+        records = {}
+        owner = self._db.owner_user_id
+        for start in range(0, len(note_ids), 500):
+            batch = note_ids[start : start + 500]
+            placeholders = ",".join("?" * len(batch))
+            query = f"""SELECT p.note_id, p.payload_json, p.version, p.object_hash, p.deleted
+                        FROM notes_knowledge_provenance p
+                        JOIN notes n ON n.id = p.note_id AND n.client_id = p.owner_user_id
+                        WHERE p.owner_user_id = ? AND p.note_id IN ({placeholders})"""  # nosec B608
+            rows = self._db.execute_query(query, (owner, *batch), read_only=True)
+            for row in rows.fetchall():
+                records[str(row["note_id"])] = self._decode_record(row)
+        return records
 
     def list_parent_notes(self, *, after_note_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         """Page this owner's retained parents, including trash, in stable ID order."""

@@ -64,7 +64,8 @@ Related Schemas
   - On create/update/bulk create, text is passed to `Monitoring.topic_monitoring_service.evaluate_and_alert` to emit alerts to configured sinks.
   - Related: `tldw_Server_API/app/core/Monitoring/topic_monitoring_service.py`.
 - Exports
-  - JSON or CSV. CSV uses `StreamingResponse` to avoid large in-memory payloads. Optional `include_keywords` column lists comma-separated keywords.
+  - `POST /export` and `POST /export.csv` preserve the requested order and repeated IDs. Missing and deleted notes are omitted.
+  - Set `include_keywords` to include keywords, comma-separated in CSV. If a required database read fails, the request returns an error before the download starts.
 - Configuration
 - `USER_DB_BASE_DIR` (from `tldw_Server_API.app.core.config`): per-user DB root directory (`<USER_DB_BASE_DIR>/<user_id>` by default); defaults to `Databases/user_databases/` under the project root. Override via environment variable or `Config_Files/config.txt` as needed.
   - `SERVER_CLIENT_ID` tags DB writes with the service client identity.
