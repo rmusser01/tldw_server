@@ -8165,3 +8165,53 @@ async def test_recovery_failed_chat_probe_reopens_breaker_once(monkeypatch, queu
     assert breaker.is_open
     assert breaker.half_open_calls == 0
     assert manager.health_status["anthropic"].failure_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued", [False, True])
+async def test_recovery_late_chat_eof_cannot_count_toward_next_round(monkeypatch, queued):
+    """An older stream is still usable but cannot certify the next recovery."""
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+
+    manager = ProviderManager(["openai"])
+    breaker = manager.circuit_breakers["openai"]._cb
+    breaker.force_half_open()
+    queue = RequestQueue(max_concurrent=2)
+    if queued:
+        await queue.start(num_workers=2)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", AsyncMock())
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def upstream():
+        entered.set()
+        await release.wait()
+        yield 'data: {"choices":[{"delta":{"content":"answer"}}]}\n\n'
+        yield "data: [DONE]\n\n"
+
+    async def consume():
+        kwargs = _streaming_call_kwargs(
+            llm_call_func=upstream,
+            provider_manager=manager,
+            metrics=_DummyMetrics(),
+            conversation_id="late-recovery",
+            save_message_fn=_noop_save_message,
+            audit_service=None,
+        )
+        kwargs.update(queue_execution_enabled=queued, queue_request_id="late-recovery", should_persist=False)
+        response = await execute_streaming_call(**kwargs)
+        return "".join([str(line) async for line in response.body_iterator])
+
+    task = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        breaker.record_failure()
+        breaker.force_half_open()
+        release.set()
+        assert "answer" in await asyncio.wait_for(task, 3)
+        assert breaker.success_count == 0
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        if queued:
+            await queue.stop()

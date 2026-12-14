@@ -350,7 +350,7 @@ async def save_callback(
             latency = _time.time() - cst.llm_start_time
             cst.metrics.track_llm_call(cst.selected_provider, cst.model, latency, success=True)
             if cst.provider_manager:
-                cst.provider_manager.record_success(cst.selected_provider, latency)
+                cst.provider_attempt.record_success(cst.selected_provider, latency)
             cst.stream_metrics_recorded = True
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
@@ -582,7 +582,7 @@ async def tracked_streaming_generator(cst: "StreamCall"):
                         cst.provider_manager and error and not cancelled
                         and not isinstance(cst.stream_mod_state.get("pending_stop_error"), ModerationExecutionError)
                     ):
-                        cst.provider_manager.record_failure(cst.selected_provider, RuntimeError(error_type))
+                        cst.provider_attempt.record_failure(cst.selected_provider, RuntimeError(error_type))
                     cst.stream_failure_recorded = True
                 except _CHAT_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -729,9 +729,9 @@ class _ProbeStream:
                 await self._upstream.aclose()
 
 
-def _dispatch_stream(manager: Any, provider: str, factory: Callable[[], Any]) -> Any:
+def _dispatch_stream(attempt: _provider_manager.ProviderAttempt, provider: str, factory: Callable[[], Any]) -> Any:
     """Reserve in the worker, including for a queued or fallback stream."""
-    with _provider_manager.reserve_provider_call(manager, provider) as reservation:
+    with attempt.reserve(provider) as reservation:
         stream = factory()
         if reservation is None:
             return stream
@@ -756,7 +756,7 @@ def _queued_processor(cst: "StreamCall"):
     local_start = _time.time()
     try:
         result = _call_stream_factory_from_isolated_worker(
-            functools.partial(_dispatch_stream, cst.provider_manager, cst.selected_provider, cst.llm_call_func),
+            functools.partial(_dispatch_stream, cst.provider_attempt, cst.selected_provider, cst.llm_call_func),
             functools.partial(_remaining_provider_factory_timeout, cst),
         )
         if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
@@ -784,7 +784,7 @@ def _queued_processor(cst: "StreamCall"):
         cst.stream_failure_recorded = True
         if cst.provider_manager:
             if not isinstance(proc_error, _provider_manager.ProviderBusyError):
-                cst.provider_manager.record_failure(
+                cst.provider_attempt.record_failure(
                     cst.selected_provider,
                     _streaming_utils.sanitized_provider_stream_exception(proc_error),
                 )
@@ -825,7 +825,7 @@ def _queued_processor(cst: "StreamCall"):
                     return _gateway.perform_chat_api_call(**refreshed_args, llm_surface="chat.completions")
                 try:
                     result = _call_stream_factory_from_isolated_worker(
-                        functools.partial(_dispatch_stream, cst.provider_manager, fallback_provider, llm_call_func_fb),
+                        functools.partial(_dispatch_stream, cst.provider_attempt, fallback_provider, llm_call_func_fb),
                         functools.partial(_remaining_provider_factory_timeout, cst),
                     )
                     if not hasattr(result, "__aiter__") and hasattr(result, "__iter__"):
@@ -851,7 +851,7 @@ def _queued_processor(cst: "StreamCall"):
                     raise  # the user's refusal, not the fallback provider's health (TASK-13955)
                 except _CHAT_NONCRITICAL_EXCEPTIONS as fallback_error:
                     if not isinstance(fallback_error, _provider_manager.ProviderBusyError):
-                        cst.provider_manager.record_failure(
+                        cst.provider_attempt.record_failure(
                             fallback_provider,
                             _streaming_utils.sanitized_provider_stream_exception(fallback_error),
                         )
@@ -1106,6 +1106,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
         model=cst.model,
         streaming=True,
     )
+    cst.provider_attempt = _provider_manager.ProviderAttempt(cst.provider_manager)
     cst.stream_metrics_recorded = False
     cst.stream_failure_recorded = False
     cst.stream_usage_recorded = False  # one usage row per stream, however it ends (TASK-13953)
@@ -1134,7 +1135,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
             # Execute provided LLM call function in a worker to avoid blocking the loop.
             # llm_call_func is a sync callable (partial of perform_chat_api_call or a mock).
             cst.raw_stream_iter = await _call_stream_factory_bounded(
-                functools.partial(_dispatch_stream, cst.provider_manager, cst.selected_provider, cst.llm_call_func),
+                functools.partial(_dispatch_stream, cst.provider_attempt, cst.selected_provider, cst.llm_call_func),
                 timeout=_remaining_provider_factory_timeout(cst),
             )
             if cst.selected_provider != cst.provider:
@@ -1173,7 +1174,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
         cst._fallback_stream_ok = False
         if cst.provider_manager and not queue_enabled:
             if not isinstance(e, _provider_manager.ProviderBusyError):
-                cst.provider_manager.record_failure(
+                cst.provider_attempt.record_failure(
                     cst.selected_provider,
                     _streaming_utils.sanitized_provider_stream_exception(e),
                 )
@@ -1231,7 +1232,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
                 try:
                     cst.raw_stream_iter = await _call_stream_factory_bounded(
                         functools.partial(
-                            _dispatch_stream, cst.provider_manager, cst.fallback_provider, llm_call_func_fb
+                            _dispatch_stream, cst.provider_attempt, cst.fallback_provider, llm_call_func_fb
                         ),
                         timeout=_remaining_provider_factory_timeout(cst),
                     )
@@ -1259,7 +1260,7 @@ async def run_streaming_call(cst: "StreamCall") -> _responses.StreamingResponse:
                     raise  # the user's refusal, not the fallback provider's health (TASK-13955)
                 except _CHAT_NONCRITICAL_EXCEPTIONS as fallback_error:
                     if not isinstance(fallback_error, _provider_manager.ProviderBusyError):
-                        cst.provider_manager.record_failure(
+                        cst.provider_attempt.record_failure(
                             cst.fallback_provider,
                             _streaming_utils.sanitized_provider_stream_exception(fallback_error),
                         )

@@ -1772,3 +1772,18 @@ def test_recovery_previous_probe_cannot_release_a_new_recovery_slot():
             old.close()
             assert not breaker.can_attempt()
     assert breaker.half_open_calls == 0
+
+
+def test_recovery_late_failure_does_not_reopen_a_new_round():
+    """A late synchronous error must propagate without counting against fresh probes."""
+    breaker = CircuitBreaker("recovery")
+    breaker.force_half_open()
+
+    def late_failure():
+        breaker.record_failure()
+        breaker.force_half_open()
+        raise RuntimeError("earlier probe")
+
+    with pytest.raises(RuntimeError, match="earlier probe"):
+        breaker.call(late_failure)
+    assert breaker.can_attempt()

@@ -15,7 +15,7 @@ from typing import Any, Optional
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import SanitizedProviderStreamError
-from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreakerOpenError
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitAdmission, CircuitBreakerOpenError
 
 #######################################################################################################################
 #
@@ -111,16 +111,16 @@ class CircuitBreaker:
     def half_open_count(self) -> int:
         return self._cb.success_count
 
-    def call_succeeded(self):
-        self._cb.record_success()
+    def call_succeeded(self, admission: CircuitAdmission | None = None) -> None:
+        self._cb.record_success(admission=admission)
 
-    def call_failed(self):
-        self._cb.record_failure()
+    def call_failed(self, admission: CircuitAdmission | None = None) -> None:
+        self._cb.record_failure(admission=admission)
 
     def can_attempt_call(self) -> bool:
         return self._cb.can_attempt()
 
-    def reserve(self) -> contextlib.AbstractContextManager[tuple[bool, str | None]]:
+    def reserve(self) -> contextlib.AbstractContextManager[CircuitAdmission]:
         """Hold capacity while the caller owns an upstream request."""
         return self._cb.reserve()
 
@@ -137,19 +137,41 @@ class ProviderBusyError(SanitizedProviderStreamError):
         )
 
 
-@contextlib.contextmanager
-def reserve_provider_call(manager: Any, provider: str) -> Iterator[contextlib.ExitStack | None]:
-    """Hold a registered provider's slot or transfer it to a stream via pop_all()."""
-    breaker = getattr(manager, "circuit_breakers", {}).get(provider)
-    if not isinstance(breaker, CircuitBreaker):
-        yield None
-        return
-    with contextlib.ExitStack() as reservation:
-        try:
-            acquired, _ = reservation.enter_context(breaker.reserve())
-        except CircuitBreakerOpenError:
-            raise ProviderBusyError() from None
-        yield reservation if acquired else None
+class ProviderAttempt:
+    """Carry a call's admission from dispatch to outcome, including across worker threads."""
+
+    def __init__(self, manager: Any) -> None:
+        self.manager = manager
+        self.admission: CircuitAdmission | None = None
+
+    @contextlib.contextmanager
+    def reserve(self, provider: str) -> Iterator[contextlib.ExitStack | None]:
+        """Hold capacity or transfer it to the stream via pop_all()."""
+        self.admission = None
+        breaker = getattr(self.manager, "circuit_breakers", {}).get(provider)
+        if not isinstance(breaker, CircuitBreaker):
+            yield None
+            return
+        with contextlib.ExitStack() as reservation:
+            try:
+                self.admission = reservation.enter_context(breaker.reserve())
+            except CircuitBreakerOpenError:
+                raise ProviderBusyError() from None
+            yield reservation if self.admission.acquired else None
+
+    def record_success(self, provider: str, response_time: float) -> None:
+        """Credit the round that admitted this call."""
+        if self.admission is None:
+            self.manager.record_success(provider, response_time)
+        else:
+            self.manager.record_success(provider, response_time, admission=self.admission)
+
+    def record_failure(self, provider: str, error: Exception) -> None:
+        """Count a failure against the original round."""
+        if self.admission is None:
+            self.manager.record_failure(provider, error)
+        else:
+            self.manager.record_failure(provider, error, admission=self.admission)
 
 
 class ProviderManager:
@@ -251,7 +273,7 @@ class ProviderManager:
                 health.success_count = int(health.success_count * 0.5)
                 health.failure_count = int(health.failure_count * 0.5)
 
-    def record_success(self, provider: str, response_time: float):
+    def record_success(self, provider: str, response_time: float, *, admission: CircuitAdmission | None = None) -> None:
         """
         Record a successful API call.
 
@@ -272,9 +294,11 @@ class ProviderManager:
             health.response_times.append(response_time)
 
         # Circuit breaker update (has its own synchronization)
-        self.circuit_breakers[provider].call_succeeded()
+        self.circuit_breakers[provider].call_succeeded(admission)
 
-    def record_failure(self, provider: str, error: Optional[Exception] = None):
+    def record_failure(
+        self, provider: str, error: Optional[Exception] = None, *, admission: CircuitAdmission | None = None
+    ) -> None:
         """
         Record a failed API call.
 
@@ -294,7 +318,7 @@ class ProviderManager:
             health.last_failure = time.time()
 
         # Circuit breaker update (has its own synchronization)
-        self.circuit_breakers[provider].call_failed()
+        self.circuit_breakers[provider].call_failed(admission)
 
         logger.warning(f"Provider {provider} failure recorded: {error}")
 

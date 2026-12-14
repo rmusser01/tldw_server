@@ -1647,3 +1647,23 @@ async def test_recovery_empty_stream_cannot_heal_provider_on_fallback():
     assert breaker._cb.is_open
     assert breaker._cb.half_open_calls == 0
     assert breaker.get_status()["stats"]["failure_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_recovery_late_speech_eof_cannot_admit_a_fourth_probe():
+    """Finishing a previous attempt cannot reopen capacity in a saturated recovery."""
+    from contextlib import AsyncExitStack
+
+    from tldw_Server_API.app.core.TTS.circuit_breaker import CircuitBreaker
+
+    breaker = CircuitBreaker("late", half_open_max_calls=3, success_threshold=2)
+    breaker._cb.force_half_open()
+    async with AsyncExitStack() as current:
+        async with breaker.stream_attempt(), breaker.stream_attempt():
+            await breaker.record_manual_failure(RuntimeError("another probe failed"))
+            breaker._cb.force_half_open()
+            for _ in range(3):
+                await current.enter_async_context(breaker.stream_attempt())
+        assert not breaker._cb.can_attempt()
+        assert breaker._cb.half_open_calls == 3
+    assert breaker._cb.can_attempt()

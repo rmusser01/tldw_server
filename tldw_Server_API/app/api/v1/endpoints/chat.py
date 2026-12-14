@@ -651,6 +651,7 @@ async def _select_auto_chat_llm_router_choice(
 
         metrics = _chat_metrics.get_chat_metrics()
         provider_manager = _provider_manager.get_provider_manager()
+        router_attempt = _provider_manager.ProviderAttempt(provider_manager)
         router_started_at = time.time()
 
         async def _mark_late_router_choice(response: Any) -> None:
@@ -660,7 +661,7 @@ async def _select_auto_chat_llm_router_choice(
         try:
             with (
                 llm_call_context(records_itself=True),
-                _provider_manager.reserve_provider_call(provider_manager, router_model.provider),
+                router_attempt.reserve(router_model.provider),
             ):
                 response = await await_owned_worker(
                     _gateway.perform_chat_api_call_async(
@@ -709,7 +710,7 @@ async def _select_auto_chat_llm_router_choice(
                 error_type=type(bounded_error).__name__,
             )
             if provider_manager and not isinstance(router_error, _provider_manager.ProviderBusyError):
-                provider_manager.record_failure(
+                router_attempt.record_failure(
                     router_model.provider,
                     bounded_error,
                 )
@@ -733,7 +734,7 @@ async def _select_auto_chat_llm_router_choice(
             success=True,
         )
         if provider_manager:
-            provider_manager.record_success(router_model.provider, latency)
+            router_attempt.record_success(router_model.provider, latency)
         usage = extract_router_usage(response)
         metrics.track_tokens(
             prompt_tokens=usage["prompt_tokens"],

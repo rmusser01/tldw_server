@@ -183,7 +183,7 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                     continuation_args["streaming"] = False
                     continuation_start_time = _time.time()
                     try:
-                        with _provider_manager.reserve_provider_call(cst.provider_manager, cst.selected_provider):
+                        with cst.provider_attempt.reserve(cst.selected_provider):
                             continuation_response = await _bounded_daemon.await_owned_worker(
                                 _gateway.perform_chat_api_call_async(
                                     **continuation_args, llm_surface="chat.completions"
@@ -208,7 +208,7 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                         if cst.provider_manager and not isinstance(
                             continuation_error, (_exceptions.LLMPolicyRefusal, _provider_manager.ProviderBusyError)
                         ):
-                            cst.provider_manager.record_failure(
+                            cst.provider_attempt.record_failure(
                                 cst.selected_provider,
                                 _streaming_utils.sanitized_provider_stream_exception(cst.bounded_error),
                             )
@@ -224,7 +224,7 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                         success=True,
                     )
                     if cst.provider_manager:
-                        cst.provider_manager.record_success(
+                        cst.provider_attempt.record_success(
                             cst.selected_provider,
                             continuation_latency,
                         )

@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 # Third-party Imports
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitAdmission
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     CircuitBreaker as _UnifiedCB,
 )
@@ -105,6 +106,12 @@ def _unified_to_str(s: _UnifiedState) -> str:
     elif s == _UnifiedState.OPEN:
         return CircuitState.OPEN
     return CircuitState.HALF_OPEN
+
+
+class SpeechReservation(contextlib.ExitStack):
+    """Carry the admission from adapter setup through the last audio chunk."""
+
+    admission: CircuitAdmission
 
 
 class CircuitBreaker:
@@ -227,13 +234,13 @@ class CircuitBreaker:
                     f"Error categories: {self._error_categories}"
                 )
 
-    async def guard(self) -> contextlib.ExitStack:
+    async def guard(self) -> SpeechReservation:
         """Reserve one stream attempt until the owner closes the returned stack."""
         from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreakerOpenError
 
-        reservation = contextlib.ExitStack()
+        reservation = SpeechReservation()
         try:
-            reservation.enter_context(self._cb.reserve())
+            reservation.admission = reservation.enter_context(self._cb.reserve())
         except CircuitBreakerOpenError as exc:
             raise self._build_open_error() from exc
         return reservation
@@ -241,21 +248,21 @@ class CircuitBreaker:
     @contextlib.asynccontextmanager
     async def stream_attempt(self) -> AsyncIterator[None]:
         """Count a stream once at EOF or failure. Early close and cancellation are neutral."""
-        with await self.guard():
+        with await self.guard() as reservation:
             try:
                 yield
             except Exception as exc:
-                await self.record_manual_failure(exc)
+                await self.record_manual_failure(exc, admission=reservation.admission)
                 raise
             else:
-                await self.record_manual_success()
+                await self.record_manual_success(admission=reservation.admission)
 
-    async def record_manual_success(self) -> None:
-        self._cb.record_success()
+    async def record_manual_success(self, *, admission: CircuitAdmission | None = None) -> None:
+        self._cb.record_success(admission=admission)
         await self._record_tts_success()
 
-    async def record_manual_failure(self, error: Exception) -> None:
-        self._cb.record_failure(error)
+    async def record_manual_failure(self, error: Exception, *, admission: CircuitAdmission | None = None) -> None:
+        self._cb.record_failure(error, admission=admission)
         await self._record_tts_failure(error)
 
     async def call(self, func: Callable, *args: Any, **kwargs: Any) -> Any:

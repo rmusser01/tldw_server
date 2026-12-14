@@ -255,6 +255,16 @@ Circuit-breaker optimistic-lock merge contract (Stage 1 design freeze):
 # CircuitBreaker
 # ---------------------------------------------------------------------------
 
+
+@dataclass(frozen=True)
+class CircuitAdmission:
+    """Identity of a dispatch, retained until its outcome is recorded."""
+
+    acquired: bool
+    lease_id: str | None
+    generation: int
+
+
 class CircuitBreaker:
     """Unified circuit breaker supporting sync and async callers.
 
@@ -818,20 +828,20 @@ class CircuitBreaker:
                     return False
             return True
 
-    def record_success(self) -> None:
+    def record_success(self, *, admission: CircuitAdmission | None = None) -> None:
         """Manually record a success (check-pattern API)."""
         with self._lock:
             self._sync_from_store_locked()
-            self._on_success()
+            self._on_success(admission=admission)
 
-    def record_failure(self, error: Exception | None = None) -> None:
+    def record_failure(self, error: Exception | None = None, *, admission: CircuitAdmission | None = None) -> None:
         """Manually record a failure (check-pattern API)."""
         with self._lock:
             self._sync_from_store_locked()
-            self._on_failure(error)
+            self._on_failure(error, admission=admission)
 
     @contextmanager
-    def reserve(self) -> Iterator[tuple[bool, str | None]]:
+    def reserve(self) -> Iterator[CircuitAdmission]:
         """Admit one call and release its probe even on cancellation.
 
         For manually accounted streams keep this scope open through iteration.
@@ -847,7 +857,7 @@ class CircuitBreaker:
                 self._raise_half_open_probe_limit_locked()
 
         try:
-            yield acquired_slot, lease_id
+            yield CircuitAdmission(acquired_slot, lease_id, generation)
         finally:
             if acquired_slot:
                 with self._lock:
@@ -865,7 +875,7 @@ class CircuitBreaker:
         (or HALF_OPEN with no probe slots left).  On failure, the original
         exception is re-raised after being recorded.
         """
-        with self.reserve() as (_, lease_id):
+        with self.reserve() as admission:
             try:
                 result = func(*args, **kwargs)
             except BaseException as exc:
@@ -873,11 +883,11 @@ class CircuitBreaker:
                     exc, self.config.ignored_exceptions
                 ):
                     with self._lock:
-                        self._on_failure(exc, lease_id=lease_id)
+                        self._on_failure(exc, admission=admission)
                 raise
             else:
                 with self._lock:
-                    self._on_success(lease_id=lease_id)
+                    self._on_success(admission=admission)
                 return result
 
     # -- async execution ----------------------------------------------------
@@ -889,7 +899,7 @@ class CircuitBreaker:
         If ``config.call_timeout`` is set, wraps the call in
         ``asyncio.wait_for()``.
         """
-        with self.reserve() as (_, lease_id):
+        with self.reserve() as admission:
             try:
                 if self.config.call_timeout is not None:
                     result = await asyncio.wait_for(
@@ -900,7 +910,7 @@ class CircuitBreaker:
                     result = await func(*args, **kwargs)
             except asyncio.TimeoutError:
                 with self._lock:
-                    self._on_failure(None, lease_id=lease_id)
+                    self._on_failure(None, admission=admission)
                     self._emit_timeout()
                 raise
             except BaseException as exc:
@@ -908,11 +918,11 @@ class CircuitBreaker:
                     exc, self.config.ignored_exceptions
                 ):
                     with self._lock:
-                        self._on_failure(exc, lease_id=lease_id)
+                        self._on_failure(exc, admission=admission)
                 raise
             else:
                 with self._lock:
-                    self._on_success(lease_id=lease_id)
+                    self._on_success(admission=admission)
                 return result
 
     # -- admin / introspection ----------------------------------------------
@@ -1234,11 +1244,19 @@ class CircuitBreaker:
         self._sync_from_store_locked(force=True)
         logger.warning("Circuit breaker '{}' probe outcome exceeded its persistence retry budget", self.name)
 
-    def _on_success(self, *, lease_id: str | None = None) -> None:
+    def _accept_local_outcome(self, admission: CircuitAdmission | None, *, succeeded: bool) -> bool:
+        """Settle distributed leases directly and discard stale local outcomes under the lock."""
+        if admission is None:
+            return True
+        if admission.lease_id is not None:
+            self._record_probe_result(admission.lease_id, succeeded=succeeded)
+            return False
+        return admission.generation == self._probe_generation
+
+    def _on_success(self, *, admission: CircuitAdmission | None = None) -> None:
         """Record a successful call.  Must be called while ``self._lock`` is held."""
         self._emit_success()
-        if lease_id is not None:
-            self._record_probe_result(lease_id, succeeded=True)
+        if not self._accept_local_outcome(admission, succeeded=True):
             return
         transitioned = False
 
@@ -1257,11 +1275,10 @@ class CircuitBreaker:
         if not transitioned:
             self._persist_state_locked(PersistMutationKind.SUCCESS)
 
-    def _on_failure(self, error: Exception | None = None, *, lease_id: str | None = None) -> None:
+    def _on_failure(self, error: Exception | None = None, *, admission: CircuitAdmission | None = None) -> None:
         """Record a failed call.  Must be called while ``self._lock`` is held."""
         self._emit_failure(error)
-        if lease_id is not None:
-            self._record_probe_result(lease_id, succeeded=False)
+        if not self._accept_local_outcome(admission, succeeded=False):
             return
         self._last_failure_time = time.time()
         transitioned = False
@@ -1303,6 +1320,9 @@ class CircuitBreaker:
         if old == new_state:
             return
 
+        # A previous round can finish after its slots have been reassigned.
+        if CircuitState.HALF_OPEN in (old, new_state):
+            self._probe_generation += 1
         self._state = new_state
         self._last_state_change_time = time.time()
 
@@ -1326,7 +1346,6 @@ class CircuitBreaker:
             self._half_open_calls = 0
             self._last_failure_time = time.time()
         elif new_state == CircuitState.HALF_OPEN:
-            self._probe_generation += 1
             self._success_count = 0
             self._failure_count = 0
             self._half_open_calls = 0

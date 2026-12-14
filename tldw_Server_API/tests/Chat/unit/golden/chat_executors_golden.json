@@ -1434,7 +1434,6 @@
       "provider_manager.get_available_provider:['openai']",
       "refresh_provider_params:anthropic",
       "provider_stream:F:anthropic",
-      "provider_manager.record_success:anthropic",
       "on_provider_output:anthropic",
       "submit_accounting",
       "provider_manager.record_success:anthropic",

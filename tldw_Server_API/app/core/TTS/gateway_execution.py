@@ -7,7 +7,7 @@ import inspect
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import ExitStack, suppress
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -18,6 +18,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ResolvedByokCredentials
 
 from .adapters.base import AudioFormat, TTSRequest, TTSResponse
+from .circuit_breaker import SpeechReservation
 from .gateway_config import (
     GatewayCapabilities,
     GatewaySpec,
@@ -82,7 +83,7 @@ class _PreparedAttempt:
     request: TTSRequest
     adapter: Any = field(repr=False)
     breaker: Any = field(repr=False)
-    reservation: ExitStack | None = field(repr=False)
+    reservation: SpeechReservation | None = field(repr=False)
     capabilities: GatewayCapabilities
     conversion_needed: bool
 
@@ -501,6 +502,7 @@ class GatewaySpeechExecutor:
                     await self._close(prepared.adapter)
                     await self._release_circuit(
                         prepared.breaker,
+                        reservation=prepared.reservation,
                         completed=completed,
                         failure=failure,
                         failure_category=failure_category,
@@ -838,12 +840,14 @@ class GatewaySpeechExecutor:
         completed: bool,
         failure: Exception | None,
         failure_category: str | None,
+        reservation: SpeechReservation | None = None,
     ) -> None:
         try:
+            kwargs = {"admission": reservation.admission} if reservation is not None else {}
             if completed:
-                await breaker.record_manual_success()
+                await breaker.record_manual_success(**kwargs)
             elif failure is not None and failure_category in _CIRCUIT_FAILURE_CATEGORIES:
-                await breaker.record_manual_failure(failure)
+                await breaker.record_manual_failure(failure, **kwargs)
             else:
                 release = getattr(breaker, "release", None)
                 if callable(release):
