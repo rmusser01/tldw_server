@@ -121,6 +121,8 @@ function keywordWriteFields(current: string[], previous: string[]) {
 
 export interface UseNotesEditorStateDeps {
   authorityScope?: string | null
+  /** The address at mount named a note or asked for a new one, so a left-behind new draft is not reopened (R2-WRI-07). */
+  skipInitialDraftRestore?: boolean
   connectionConfig?: TldwConfig | null
   isOnline: boolean
   isMobileViewport: boolean
@@ -222,6 +224,7 @@ const writeClipboardText = async (text: string): Promise<boolean> => {
 export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   const {
     authorityScope,
+    skipInitialDraftRestore = false,
     connectionConfig,
     isOnline,
     isMobileViewport,
@@ -484,6 +487,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
   }, [authorityScope, setScopedQueue])
   const offlineSyncInFlightRef = React.useRef<number | null>(null)
   const restoredInitialOfflineDraftRef = React.useRef(false)
+  const skipInitialDraftRestoreRef = React.useRef(skipInitialDraftRestore)
   const newDraftKeyRef = React.useRef(NOTES_OFFLINE_NEW_DRAFT_KEY)
 
   // ---- refs ----
@@ -1084,6 +1088,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
               'This note was changed in another tab or device. Your edits are still here: keep your version, use theirs, or copy your text.'
           })
         case 'validation':
+          if (failure.status === 400 && failure.message === 'Title is required unless auto_title=true') {
+            return t('option:notesSearch.saveTitleRequired', { defaultValue: 'Add a title to save.' })
+          }
           return [
             t('option:notesSearch.saveRejected', { defaultValue: 'The server did not accept this note.' }),
             failure.message
@@ -1540,7 +1547,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       const expectedNoteVersion = selectedVersion ?? task.projection?.note_version ?? null
       if (expectedNoteVersion == null) {
         setTaskConflictNotice(
-          t('option:notesSearch_taskConflictNotice', {
+          t('option:notesSearch.taskConflictNotice', {
             defaultValue: 'Task changed on the server. Reload the note and try again.'
           })
         )
@@ -1582,7 +1589,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       } catch (error: any) {
         if (!isCurrent()) return
         setTaskConflictNotice(
-          t('option:notesSearch_taskConflictNotice', {
+          t('option:notesSearch.taskConflictNotice', {
             defaultValue: 'Task changed on the server. Reload the note and try again.'
           })
         )
@@ -1774,6 +1781,13 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (!restoreProvenance && !snapshot.content.trim() && !snapshot.title.trim()) {
         if (showSuccessMessage) {
           message.warning('Nothing to save')
+        }
+        return false
+      }
+      // The server needs body text; say so instead of its raw validation message (R2-WRI-11).
+      if (!restoreProvenance && snapshot.content.length === 0) {
+        if (showSuccessMessage) {
+          message.warning(t('option:notesSearch.saveNeedsContent', { defaultValue: 'Add some text to save this note.' }))
         }
         return false
       }
@@ -2010,7 +2024,7 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
           const replayingUpdate = pendingUpdate?.authority === requestEpoch && pendingUpdate.selection === requestNoteEpoch &&
             pendingUpdate.request.path === noteResourcePath(noteId) && pendingUpdate.request.method === 'PUT'
           let expectedVersion = baseVersion
-          if (expectedVersion == null || (trigger === 'keep-mine' && !replayingUpdate)) {
+          if (expectedVersion == null || (trigger === 'keep-mine' && expectedVersionOverride == null && !replayingUpdate)) {
             const latest = await request({
               path: noteResourcePath(noteId),
               method: 'GET'
@@ -2965,7 +2979,9 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
 
   // Offline draft persistence
   React.useEffect(() => {
-    restoredInitialOfflineDraftRef.current = false
+    // Skip only the first account's restore; a later account switch restores as before.
+    restoredInitialOfflineDraftRef.current = skipInitialDraftRestoreRef.current
+    if (offlineDraftStorageKey) skipInitialDraftRestoreRef.current = false
     newDraftKeyRef.current = newOfflineDraftKey()
     if (!offlineDraftStorageKey) return
     if (typeof window === 'undefined') {
@@ -3252,11 +3268,11 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
     return copied
   }, [message, t])
 
-  /** Explicit overwrite: save over the server's latest version, never a stale one. */
-  const keepMyVersion = React.useCallback(async (): Promise<boolean> => {
+  /** The comparison authorizes only the version shown. The direct banner action has no comparison. */
+  const keepMyVersion = React.useCallback(async (expectedVersion?: number): Promise<boolean> => {
     if (selectedIdRef.current == null || !saveNoteRef.current) return false
     clearAutosaveTimeout()
-    return saveNoteRef.current({ showSuccessMessage: true, trigger: 'keep-mine' })
+    return saveNoteRef.current({ showSuccessMessage: true, trigger: 'keep-mine', expectedVersion })
   }, [clearAutosaveTimeout])
 
 
@@ -3354,9 +3370,8 @@ export function useNotesEditorState(deps: UseNotesEditorStateDeps) {
       if (backlinkConversationId) {
         return t('option:notesSearch.provenanceChat', { defaultValue: 'Origin: Saved from Chat' })
       }
-      return t('option:notesSearch.editingManual', {
-        defaultValue: 'Editing: Manual'
-      })
+      // A hand-written note has no origin worth a footer (R2-WRI-05).
+      return ''
     }
     const actionLabel =
       editProvenance.action === 'summarize'

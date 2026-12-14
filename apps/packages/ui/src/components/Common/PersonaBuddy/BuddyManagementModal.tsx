@@ -826,7 +826,7 @@ export const BuddyManagementModal = ({
                 <p role="status" className="text-sm text-text-muted">
                   {label(
                     "noConversations",
-                    "Start a conversation in Console, then return here to attach your avatar. Workspace attachments can be selected before conversations exist."
+                    "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat."
                   )}
                 </p>
               ) : null}

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from tldw_Server_API.app.core.AuthNZ import identity_write_limits
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.services import admin_guardrails_service
 
@@ -123,8 +124,14 @@ async def test_verify_privileged_action_requires_password_for_multi_user_admin(m
             "password_hash": "hashed-password",
         }
 
+    async def _no_wait(*_args, **_kwargs):
+        return None
+
     password_service = _PasswordService()
     monkeypatch.setattr(admin_guardrails_service, "fetch_active_user_by_id", _fake_fetch)
+    # this test covers the password branch; the limit is covered over HTTP in
+    # tests/AuthNZ_SQLite/test_admin_step_up_token_sqlite.py
+    monkeypatch.setattr(identity_write_limits, "seconds_until_allowed", _no_wait)
 
     reason = await admin_guardrails_service.verify_privileged_action(
         AuthPrincipal(

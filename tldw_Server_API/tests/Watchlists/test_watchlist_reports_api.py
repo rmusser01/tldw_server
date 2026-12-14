@@ -425,3 +425,80 @@ def test_output_evidence_rejects_non_watchlists_and_cross_user_artifacts(client_
     user_state["id"] = 888
     cross_user_response = client.get(f"/api/v1/watchlists/outputs/{int(foreign.id)}/evidence")
     assert cross_user_response.status_code == 404, cross_user_response.text
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_explicit_selection_never_falls_back_or_drops_missing_items(
+    client_with_user: TestClient, empty: bool
+) -> None:
+    """An empty or partially unavailable selection cannot produce a different report."""
+    seeded = _seed_report_case(client_with_user)
+    response = client_with_user.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": [] if empty else [*seeded["included_item_ids"], 987654321],
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "items_not_found"
+
+
+def test_combined_report_preserves_order_scope_and_private_evidence(
+    client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit multi-run selection cannot inherit a monitor's delivery or enrichment."""
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+    from tldw_Server_API.app.core.Watchlists import audio_briefing_workflow
+
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    scope = seeded["watchlist"]["id"]
+    db = WatchlistsDatabase.for_user(888)
+    source = _create_source(client, label="third", watchlist_id=scope)
+    job = _create_job(client, watchlist_id=scope, source_ids=[source["id"]])
+    run = db.create_run(job["id"], status="finished")
+    extra = db.record_scraped_item(
+        run_id=run.id, job_id=job["id"], source_id=source["id"], media_id=None, media_uuid=None,
+        url="https://third.example/story", title="Third story", summary="Another article",
+        content="Article body", published_at=None, tags=[], status="ingested",
+    )
+    notify = Mock()
+    audio = AsyncMock()
+    monkeypatch.setattr(watchlists, "NotificationsService", notify)
+    monkeypatch.setattr(audio_briefing_workflow, "trigger_audio_briefing", audio)
+    db.update_job(seeded["job"]["id"], {"output_prefs_json": json.dumps({
+        "generate_audio": True, "tts_brief": {"enabled": True},
+        "deliveries": {"email": {"enabled": True}, "chatbook": {"enabled": True}},
+        "template_name": "unavailable-template",
+    })})
+    ids = [extra.id, seeded["included_item_ids"][0]]
+    path = "/api/v1/watchlists/outputs"
+    legacy = {"run_id": seeded["run_id"], "item_ids": ids}
+    assert client.post(path, json=legacy).json()["detail"] == "items_must_belong_to_run"
+    request = {**legacy, "selection_watchlist_id": scope}
+    created = client.post(path, json=request)
+    assert created.status_code == 200, created.text
+    output = created.json()
+    assert output["metadata"]["item_ids"] == ids
+    assert "delivery_plan" not in output["metadata"]
+    notify.return_value.deliver_email.assert_not_called()
+    notify.return_value.deliver_chatbook.assert_not_called()
+    audio.assert_not_called()
+    snapshot = client.get(f"{path}/{output['id']}/evidence").json()["snapshot"]
+    assert snapshot["excluded_items"] == []
+    assert [(item["id"], item["run_id"], item["job_id"]) for item in snapshot["included_items"]] == [
+        (extra.id, run.id, job["id"]),
+        (ids[1], seeded["run_id"], seeded["job"]["id"]),
+    ]
+    assert snapshot["included_items"][0]["source_name"] == "third feed"
+    for patch in (
+        {"item_ids": None}, {"item_ids": [extra.id]}, {"item_ids": ids * 2},
+        {"generate_audio": True}, {"summarize": True}, {"deliveries": {"email": {"enabled": True}}},
+    ):
+        assert client.post(path, json={**request, **patch}).status_code in {400, 422}
+    other = _create_watchlist(client, domain="news")
+    db.update_job(job["id"], {"watchlist_id": other["id"]})
+    assert client.post(path, json=request).status_code == 400

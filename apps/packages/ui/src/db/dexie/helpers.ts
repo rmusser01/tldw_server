@@ -17,6 +17,7 @@ import { isDatabaseClosedError } from "@/utils/ff-error"
 import {
   type HistoryInfo,
   type CompareState,
+  type ChatToolStateRecord,
   type MessageHistory,
   type Message,
   type Prompts,
@@ -245,6 +246,25 @@ export const saveCompareState = async (state: CompareState) => {
   const db = new PageAssistDatabase()
   await db.setCompareState(state)
   return state
+}
+
+export const getChatToolState = async (
+  historyId: string
+): Promise<ChatToolStateRecord | undefined> => {
+  const db = new PageAssistDatabase()
+  return await db.getChatToolState(historyId)
+}
+
+export const saveChatToolState = async (record: ChatToolStateRecord) => {
+  const db = new PageAssistDatabase()
+  await db.setChatToolState(record)
+}
+
+/** A branch or fork starts with its source chat's values; the source's record is left alone. */
+export const copyChatToolState = async (fromHistoryId: string, toHistoryId: string) => {
+  const source = await getChatToolState(fromHistoryId)
+  if (!source) return
+  await saveChatToolState({ ...structuredClone(source), history_id: toHistoryId, updatedAt: Date.now() })
 }
 
 export const deleteCompareState = async (history_id: string) => {

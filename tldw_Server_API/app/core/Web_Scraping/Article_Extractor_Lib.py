@@ -85,6 +85,7 @@ from tldw_Server_API.app.core.Web_Scraping.filters import (
     ContentTypeFilter,
     FilterChain,
     URLPatternFilter,
+    is_content_page,
 )
 from tldw_Server_API.app.core.Web_Scraping.orchestration.article_browser import (
     GuardedArticleBrowser,
@@ -602,42 +603,6 @@ def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
     except (xET.ParseError, DefusedXmlException) as e:
         logging.error(f"Error parsing sitemap: {e}")
         return []
-
-
-def is_content_page(url: str) -> bool:
-    """
-    Determine if a URL is likely to be a content page.
-    This is a basic implementation and may need to be adjusted based on the specific website structure.
-
-    :param url: The URL to check
-    :return: True if the URL is likely a content page, False otherwise
-    """
-    # Exclude common non-content pages
-    exclude_patterns = [
-        "/tag/",
-        "/category/",
-        "/author/",
-        "/search/",
-        "/page/",
-        "wp-content",
-        "wp-includes",
-        "wp-json",
-        "wp-admin",
-        "login",
-        "register",
-        "cart",
-        "checkout",
-        "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
-    ]
-    chain = FilterChain(
-        [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
-    )
-    return chain.apply(url)
 
 
 def scrape_and_convert_with_filter(source: str, output_file: str, filter_function=is_content_page, level: int = None):

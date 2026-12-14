@@ -9,6 +9,7 @@ import { recordPromptUseServer } from "@/services/prompts-api"
 import { getServerPromptDetail } from "@/services/server-prompt-library"
 import { systemPromptForNonRagOption } from "@/services/tldw-server"
 import { useStoreChatModelSettings } from "@/store/model"
+import { useStoreMessageOption } from "@/store/option"
 import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
 import {
   dispatchOpenInstructions,
@@ -17,20 +18,23 @@ import {
 } from "@/utils/instructions-events"
 import { InstructionsImprove, type InstructionsImproveProps } from "./InstructionsImprove"
 import { InstructionsServerLibrary } from "./InstructionsServerLibrary"
-import { InstructionsSheet } from "./InstructionsSheet"
+import { InstructionsSheet, type InstructionsCharacter } from "./InstructionsSheet"
 import {
+  describeInstructions,
   InstructionsSourceError,
   promptSystemText,
   type InstructionsPromptRef,
+  type InstructionsSummary,
   type InstructionsWrite
 } from "./instructions-state"
+import { getPromptTemplateById } from "./SystemPromptTemplates"
 
 const TOOLBAR_BUTTON_SELECTOR = "[data-testid='composer-instructions-button']"
 
 export const openInstructionsFromComposer = () =>
   dispatchOpenInstructions({ source: "composer-toolbar" })
 
-/** Role-play setup stays open underneath; focus returns to its Behavior link. */
+/** Character & scene stays open underneath; focus returns to its Behavior link. */
 export const openInstructionsFromRolePlaySetup = () =>
   dispatchOpenInstructions({
     source: "role-play-setup",
@@ -75,12 +79,28 @@ function useInstructionsSources(libraryId: string) {
   }
 }
 
+/** What Instructions holds now, described as its sheet describes it; null while the sources resolve. */
+export function useInstructionsSummary(): InstructionsSummary | null {
+  const libraryId = useStoreMessageOption((state) => state.selectedSystemPrompt) || ""
+  const typedText = useStoreChatModelSettings((state) => state.systemPrompt)
+  const templateId = useStoreChatModelSettings((state) => state.systemPromptTemplateId)
+  const sources = useInstructionsSources(libraryId)
+  if (sources.libraryResolving) return null
+  return describeInstructions({
+    typedText: typedText ?? "",
+    template: getPromptTemplateById(templateId),
+    library: sources.library,
+    defaultText: sources.defaultText
+  })
+}
+
 type PlaygroundInstructionsProps = {
   selectedSystemPrompt: string | null | undefined
   /** Must clear typed text and the template id when the selection changes. */
   setSelectedSystemPrompt: (id: string | undefined) => void
   promptLibrary: Prompt[]
   formattingGuideOn: boolean
+  character?: InstructionsCharacter | null
   /** Omit to leave Improve out of the sheet. */
   improve?: Omit<InstructionsImproveProps, "text" | "setText" | "bodyTarget">
 }
@@ -107,6 +127,7 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
   setSelectedSystemPrompt,
   promptLibrary,
   formattingGuideOn,
+  character,
   improve,
   onClose
 }) => {
@@ -164,6 +185,7 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
       libraryPrompts={libraryPrompts}
       defaultText={sources.defaultText}
       formattingGuideOn={formattingGuideOn}
+      characterNote={character ?? null}
       onSave={onSave}
       renderImprove={improve ? (draft) => <InstructionsImprove {...draft} {...improve} /> : undefined}
       renderServerLibrary={({ search, beginUse }) => (

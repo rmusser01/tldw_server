@@ -1515,7 +1515,7 @@ export const CharacterSelect: React.FC<Props> = ({
       items.push({
         key: "mood-portraits-heading",
         label: (
-          <div className="w-full text-left text-[11px] font-semibold uppercase tracking-wide text-text-subtle">
+          <div className="w-full text-left text-label font-semibold uppercase tracking-wide text-text-subtle">
             {t("sidepanel:characterSelect.moodPortraits", {
               defaultValue: "Mood portraits"
             })}
@@ -1654,7 +1654,7 @@ export const CharacterSelect: React.FC<Props> = ({
                 className={`w-full rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
-                    : "border-border bg-background text-text hover:bg-surface2"
+                    : "border-border bg-bg text-text hover:bg-surface2"
                 }`}
                 onClick={() => {
                   void handlePersonaSelect(persona)
