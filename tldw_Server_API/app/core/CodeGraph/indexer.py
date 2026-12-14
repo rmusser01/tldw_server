@@ -8,7 +8,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol
 
 from loguru import logger
 
@@ -41,6 +41,12 @@ class IndexingResult:
     status: str
     counters: dict[str, int] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
+
+
+class _Extractor(Protocol):
+    """Common extraction contract for all registered languages."""
+
+    def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult: ...
 
 
 @dataclass(frozen=True)
@@ -90,7 +96,7 @@ class CodeGraphIndexer:
         self._settings = settings
         self._registry = registry
         self._monotonic = monotonic or time.monotonic
-        self._extractors = {
+        self._extractors: dict[str, _Extractor] = {
             "python": PythonAstExtractor(),
             "javascript": JavaScriptTreeSitterExtractor(),
             "typescript": TypeScriptTreeSitterExtractor(),
@@ -454,14 +460,14 @@ class CodeGraphIndexer:
         if extractor is None:
             return ExtractionResult()
         try:
-            kwargs = {
-                "workspace_key": workspace_key,
-                "file_path": candidate.relative_path,
-                "source": source,
-            }
-            if candidate.language_id in {"javascript", "typescript"}:
-                kwargs["workspace_root"] = workspace_root
-            return extractor.extract(**kwargs)
+            if isinstance(extractor, (JavaScriptTreeSitterExtractor, TypeScriptTreeSitterExtractor)):
+                return extractor.extract(
+                    workspace_key=workspace_key,
+                    file_path=candidate.relative_path,
+                    source=source,
+                    workspace_root=workspace_root,
+                )
+            return extractor.extract(workspace_key=workspace_key, file_path=candidate.relative_path, source=source)
         except (ValueError, OSError, ImportError, AttributeError, TypeError, RuntimeError) as exc:
             logger.opt(exception=exc).warning(f"CodeGraph extractor failed for {candidate.relative_path}: {exc}")
             return ExtractionResult(errors=(str(exc),))
