@@ -59,7 +59,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (  # noqa: F401 
     provider_stream_error_payload,
     sanitized_provider_stream_exception,
 )
-from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done, sse_event
+from tldw_Server_API.app.core.LLM_Calls.sse import ProviderStreamDecoder, is_done_line, sse_data, sse_done, sse_event
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -1062,6 +1062,21 @@ class _TextTransformStopped(Exception):
     """Carry a synchronous clean-stop signal across a coroutine boundary."""
 
 
+async def _decoded_stream(source: AsyncIterator[Any]) -> AsyncIterator[tuple[Any, bool]]:
+    """Keep trusted local frames and structured adapter objects out of the wire decoder."""
+    decoder = ProviderStreamDecoder()
+    async for chunk in source:
+        if is_trusted_local_stream_frame(chunk) or not isinstance(chunk, (str, bytes, bytearray)):
+            for line in decoder.feed(b"", final=True):
+                yield line
+            yield chunk, False
+        else:
+            for line in decoder.feed(chunk):
+                yield line
+    for line in decoder.feed(b"", final=True):
+        yield line
+
+
 async def _apply_text_transform(transform: Callable[[str], str | Awaitable[str]], text: str) -> str:
     """Support synchronous transforms and callables returning actual awaitables."""
     try:
@@ -1528,6 +1543,29 @@ class StreamingResponseHandler:
         self.error_occurred = True
         return sse_data(payload)
 
+    def _alternative_tails(self, choices: list[dict[str, Any]] | None = None) -> list[str]:
+        """Release buffered alternatives before their finish frames or a bare DONE."""
+        pending = getattr(self.text_transform, "alternatives", None)
+        if not isinstance(pending, dict) or not pending:
+            return []
+        indexes = (
+            list(pending)
+            if choices is None
+            else [
+                choice.get("index", pos)
+                for pos, choice in enumerate(choices)
+                if choice.get("finish_reason") is not None
+            ]
+        )
+        frames = []
+        for index in indexes:
+            tail = pending.pop(index, "")
+            if tail:
+                payload = {"choices": [{"index": index, "delta": {"content": tail}}]}
+                self._attach_stream_metadata(payload)
+                frames.append(sse_data(payload))
+        return frames
+
     def _append_provider_frame(self, data: Any, outputs: list[str]) -> bool:
         """Keep deltas live and stage terminal frames for the local settlement verdict."""
         if not self.defer_provider_finish or not self.valid_finish_received or not isinstance(data, dict):
@@ -1693,14 +1731,45 @@ class StreamingResponseHandler:
             )
         return settlement
 
-    def _accumulate_tool_calls(self, tool_calls: list[dict[str, Any]]) -> None:
+    def _charge_strings(self, *values: str | None) -> bool:
+        """Reserve UTF-8 payload bytes, including space to close retained reasoning."""
+        size = sum(len(value.encode("utf-8")) for value in values if value)
+        closing = len("</think>") if self.reasoning_open else 0
+        if self.response_size + size + closing > self.max_response_size:
+            return False
+        self.response_size += size
+        return True
+
+    def _charge_tool(self, entry: dict[str, Any]) -> bool:
+        """Count each transmitted field before retaining it, including repeated metadata."""
+        function = entry.get("function") or {}
+        extra = entry.get("extra_content")
+        google = extra.get("google") if isinstance(extra, dict) else None
+        return self._charge_strings(
+            entry.get("id"), entry.get("type"), function.get("name"), function.get("arguments"),
+            google.get("thought_signature") if isinstance(google, dict) else None,
+        )
+
+    def _charge_alternative(self, choice: dict[str, Any]) -> bool:
+        """Forward alternate choices within the same budget without storing their deltas."""
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            return not isinstance(delta, str) or self._charge_strings(delta)
+        legacy = delta.get("function_call")
+        return (
+            self._charge_strings(delta.get("content"))
+            and (not legacy or self._charge_tool({"function": legacy}))
+            and all(self._charge_tool(entry) for entry in delta.get("tool_calls") or [])
+        )
+
+    def _accumulate_tool_calls(self, tool_calls: list[dict[str, Any]]) -> bool:
         """Merge incremental tool call deltas into a final structure.
 
         This method includes bounds checking to prevent memory exhaustion from
         malformed tool call indices.
         """
         if not isinstance(tool_calls, list):
-            return
+            return True
         for idx, entry in enumerate(tool_calls):
             if not isinstance(entry, dict):
                 continue
@@ -1713,6 +1782,8 @@ class StreamingResponseHandler:
                 )
                 continue
 
+            if not self._charge_tool(entry):
+                return False
             if call_index not in self.tool_call_accumulator:
                 self.tool_call_accumulator[call_index] = {
                     "id": None,
@@ -1740,25 +1811,18 @@ class StreamingResponseHandler:
                 new_args = function_delta["arguments"]
                 fn_block = accumulator["function"]
                 current_len = fn_block["arguments_len"]
-                # Enforce bounds on accumulated argument length to prevent OOM
                 if current_len + len(new_args) > MAX_TOOL_ARGUMENT_LENGTH:
-                    logger.warning(
-                        f"Tool call arguments exceeded max length ({MAX_TOOL_ARGUMENT_LENGTH}), truncating"
-                    )
-                    # Truncate to fit within bounds
-                    remaining = MAX_TOOL_ARGUMENT_LENGTH - current_len
-                    if remaining > 0:
-                        fn_block["arguments_parts"].append(new_args[:remaining])
-                        fn_block["arguments_len"] = current_len + remaining
-                    # Skip further argument accumulation for this tool call
-                else:
-                    fn_block["arguments_parts"].append(new_args)
-                    fn_block["arguments_len"] = current_len + len(new_args)
+                    return False
+                fn_block["arguments_parts"].append(new_args)
+                fn_block["arguments_len"] = current_len + len(new_args)
+        return True
 
-    def _accumulate_function_call(self, function_delta: dict[str, Any]) -> None:
+    def _accumulate_function_call(self, function_delta: dict[str, Any]) -> bool:
         """Merge incremental function call deltas into a final structure."""
         if not isinstance(function_delta, dict):
-            return
+            return True
+        if not self._charge_tool({"function": function_delta}):
+            return False
         if self.function_call_accumulator is None:
             # Same list-buffer + running-counter scheme as tool call arguments.
             self.function_call_accumulator = {"name": None, "arguments_parts": [], "arguments_len": 0}
@@ -1767,18 +1831,11 @@ class StreamingResponseHandler:
         if function_delta.get("arguments"):
             new_args = function_delta["arguments"]
             current_len = self.function_call_accumulator["arguments_len"]
-            # Enforce bounds on accumulated argument length to prevent OOM
             if current_len + len(new_args) > MAX_TOOL_ARGUMENT_LENGTH:
-                logger.warning(
-                    f"Function call arguments exceeded max length ({MAX_TOOL_ARGUMENT_LENGTH}), truncating"
-                )
-                remaining = MAX_TOOL_ARGUMENT_LENGTH - current_len
-                if remaining > 0:
-                    self.function_call_accumulator["arguments_parts"].append(new_args[:remaining])
-                    self.function_call_accumulator["arguments_len"] = current_len + remaining
-            else:
-                self.function_call_accumulator["arguments_parts"].append(new_args)
-                self.function_call_accumulator["arguments_len"] = current_len + len(new_args)
+                return False
+            self.function_call_accumulator["arguments_parts"].append(new_args)
+            self.function_call_accumulator["arguments_len"] = current_len + len(new_args)
+        return True
 
     def get_accumulated_tool_calls(self) -> Optional[list[dict[str, Any]]]:
         """Return the finalized list of tool calls, if any were streamed."""
@@ -1958,17 +2015,6 @@ class StreamingResponseHandler:
             yield sse_event("stream_start", start_payload)
             self.update_activity()
 
-            def iter_logical_lines(raw_chunk: str) -> list[str]:
-                return raw_chunk.splitlines() if ("\n" in raw_chunk or raw_chunk.count("data:") > 1) else [raw_chunk]
-
-            def is_sse_framed(raw_chunk: str) -> bool:
-                stripped_chunk = raw_chunk.lstrip("\ufeff\u200b\u200c\u200d\u2060")
-                return (
-                    "\n\n" in raw_chunk
-                    or "\r\n\r\n" in raw_chunk
-                    or stripped_chunk.startswith((":", "event:", "data:"))
-                )
-
             async def canonical_provider_error(value: Any) -> str:
                 err_payload = provider_stream_error_payload(value)
                 self._attach_stream_metadata(err_payload)
@@ -2118,12 +2164,16 @@ class StreamingResponseHandler:
                                 and _complete_indexed_text_choices(choices)
                             )
                             self.openai_sse_seen = True
-                            for choice in choices:
+                            for position, choice in enumerate(choices):
                                 if not isinstance(choice, dict):
                                     outputs.append(
                                         await canonical_provider_error("provider_unavailable")
                                     )
                                     return outputs, True
+                                index = choice.get("index", position)
+                                primary = index == 0
+                                if not primary and not self._charge_alternative(choice):
+                                    return [response_size_error()], True
                                 finish_reason = choice.get("finish_reason")
                                 if finish_reason is not None:
                                     if (
@@ -2134,7 +2184,8 @@ class StreamingResponseHandler:
                                             await canonical_provider_error("provider_unavailable")
                                         )
                                         return outputs, True
-                                    self.finish_reason = finish_reason
+                                    if primary:
+                                        self.finish_reason = finish_reason
                                     if finish_reason == "content_filter":
                                         self.semantic_output_seen = True
                                         first_output_pending = True
@@ -2161,23 +2212,29 @@ class StreamingResponseHandler:
                                     )
                                 tool_calls_delta = delta.get("tool_calls")
                                 if tool_calls_delta:
-                                    self._accumulate_tool_calls(tool_calls_delta)
-                                elif finish_reason == "tool_calls" and self.visual_calls.calls and not self.tool_call_accumulator:
+                                    if primary and not self._accumulate_tool_calls(tool_calls_delta):
+                                        return [response_size_error()], True
+                                elif (
+                                    primary and finish_reason == "tool_calls"
+                                    and self.visual_calls.calls and not self.tool_call_accumulator
+                                ):
                                     self.finish_reason = choice["finish_reason"] = "stop"
                                 function_call_delta = delta.get("function_call")
-                                if function_call_delta:
-                                    self._accumulate_function_call(function_call_delta)
+                                if primary and function_call_delta and not self._accumulate_function_call(function_call_delta):
+                                    return [response_size_error()], True
                                 if has_thinking:
                                     self.semantic_output_seen = True
                                     first_output_pending = True
-                                    self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)
-                                self._record_provider_continuation(data)
+                                    if primary:
+                                        self._accumulate_thinking_delta(delta, extra_reasoning=extra_reasoning)
+                                if primary:
+                                    self._record_provider_continuation(data)
                                 reasoning = delta.get("reasoning_content")
                                 if reasoning is None:
                                     reasoning = extra_reasoning
                                 if (
                                     self.provider_reasoning is not None
-                                    and choice.get("index", 0) == 0
+                                    and primary
                                     and isinstance(reasoning, str)
                                     and reasoning
                                 ):
@@ -2188,7 +2245,7 @@ class StreamingResponseHandler:
                                         self.provider_reasoning = None
                                 if (
                                     self.retain_reasoning
-                                    and choice.get("index", 0) == 0
+                                    and primary
                                     and isinstance(reasoning, str)
                                     and not self._append_response_content(reasoning, reasoning=True)
                                 ):
@@ -2203,7 +2260,10 @@ class StreamingResponseHandler:
                                         self.semantic_output_seen = True
                                         first_output_pending = True
                                     try:
-                                        if self.text_transform:
+                                        alternative = getattr(self.text_transform, "alternative", None)
+                                        if not primary and callable(alternative):
+                                            text_piece = await alternative(index, text_piece)
+                                        elif self.text_transform:
                                             text_piece = await _apply_text_transform(self.text_transform, text_piece)
                                             if complete_choices:
                                                 # The whole candidate has been moderated. Never combine its
@@ -2245,13 +2305,15 @@ class StreamingResponseHandler:
                                         outputs.append(sse_data(err_payload))
                                         self.error_occurred = True
                                         return outputs, True
-                                    if not self._append_response_content(
-                                        text_piece, retain=not complete_choices or choice["index"] == 0,
-                                    ):
+                                    if primary and not self._append_response_content(text_piece):
                                         return [response_size_error()], True
-                                    delta["content"] = text_piece
+                                    if isinstance(choice.get("delta"), str):
+                                        choice["delta"] = text_piece
+                                    else:
+                                        delta["content"] = text_piece
                             # A transform can stop above without forwarding the choice.
                             self.valid_finish_received = self.finish_reason is not None
+                            outputs.extend(self._alternative_tails(choices))
                             self._attach_stream_metadata(data)
                             self.update_activity()
                             should_stop = self._append_provider_frame(data, outputs)
@@ -2299,7 +2361,7 @@ class StreamingResponseHandler:
 
             if async_stream is not None:
                 # Async iterator (native or bridged from sync)
-                async for chunk in async_stream:
+                async for chunk, sse_framed in _decoded_stream(async_stream):
                     if self.is_cancelled:
                         logger.info(f"Stream processing cancelled for {self.conversation_id}")
                         break
@@ -2333,48 +2395,16 @@ class StreamingResponseHandler:
                             if error_code is not None:
                                 yield await canonical_provider_error(error_code)
                                 break
-                        if isinstance(chunk, bytes):
-                            raw_str = chunk.decode(
-                                "utf-8", errors="strict" if self.selected_text_event_is_supported is not None else "replace"
-                            )
-                        elif isinstance(chunk, str):
-                            raw_str = chunk
-                        else:
-                            raw_str = json.dumps(chunk, default=str)
-                        stop_stream = False
-                        chunk_outputs: list[str] = []
-                        sse_framed = is_sse_framed(raw_str)
-                        for logical_line in iter_logical_lines(raw_str):
-                            if self.upstream_done_received and self.selected_text_event_is_supported is None:
-                                error_code = _stream_structural_error_code(logical_line)
-                                if error_code is not None:
-                                    chunk_outputs.append(
-                                        await canonical_provider_error(error_code)
-                                    )
-                                    stop_stream = True
-                                    break
-                                continue
-                            outputs, should_stop = await process_line(logical_line, sse_framed=sse_framed)
-                            chunk_outputs.extend(outputs)
-                            # Provider-use accounting belongs to the first
-                            # validated semantic frame, not clean stream
-                            # completion.  Keep the callback ahead of a later
-                            # frame-level failure while rejecting lines that
-                            # failed validation or output transformation.
-                            if first_output_pending and not self.error_occurred:
-                                await notify_first_output()
-                            if should_stop:
-                                if self.upstream_done_received and not self.error_occurred:
-                                    continue
-                                stop_stream = True
-                                break
-                        if self.error_occurred:
+                            chunk = json.dumps(chunk, default=str)
+                        outputs, should_stop = await process_line(chunk, sse_framed=sse_framed)
+                        # Charge the first validated output before a later frame can fail.
+                        if first_output_pending and not self.error_occurred:
+                            await notify_first_output()
+                        if self.error_occurred or self._moderation_failed:
                             await close_upstream()
-                        for out in chunk_outputs:
+                        for out in outputs:
                             yield out
-                        if stop_stream:
-                            if self.upstream_done_received and not self.error_occurred:
-                                continue
+                        if should_stop and (self.error_occurred or not self.upstream_done_received):
                             break
                     except _STREAMING_NONCRITICAL_EXCEPTIONS as e:
                         normalized_error = normalize_provider_stream_error(e)
@@ -2494,6 +2524,9 @@ class StreamingResponseHandler:
                         deferred_success_error = sse_data(err_payload)
 
                 if not self.is_cancelled and not self.error_occurred and self.text_transform:
+                    if deferred_success_error is None:
+                        for tail in self._alternative_tails():
+                            yield tail
                     flush_fn = getattr(self.text_transform, "flush", None)
                     if callable(flush_fn):
                         try:
