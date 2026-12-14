@@ -574,3 +574,21 @@ async def test_inspect_provider_configuration_rejects_missing_byok_org_client_se
                 "client_secret_ref": "byok-org:123:idp:corp-oidc",
             }
         )
+
+
+async def test_usage_stamp_failure_does_not_log_database_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    repository = _FakeOrgSecretRepo(object(), {"provider": "idp:corp-oidc", "encrypted_blob": "blob-123"})
+    monkeypatch.setattr(repository, "touch_last_used", AsyncMock(side_effect=RuntimeError("params: blob-123")))
+    monkeypatch.setattr(oidc_module, "get_db_pool", AsyncMock(return_value=object()))
+    monkeypatch.setattr(oidc_module, "AuthnzOrgProviderSecretsRepo", lambda pool: repository)
+    monkeypatch.setattr(oidc_module, "loads_envelope", lambda value: {"blob": value})
+    monkeypatch.setattr(oidc_module, "decrypt_byok_payload", lambda envelope: {"api_key": "resolved"})
+    logs = Mock()
+    monkeypatch.setattr(oidc_module, "logger", logs)
+
+    result = await oidc_module._resolve_byok_secret_ref("byok-org:123:idp:corp-oidc")
+    assert result == "resolved"  # nosec B101
+    logs.debug.assert_called_once()
+    assert "blob-123" not in str(logs.debug.call_args)  # nosec B101

@@ -151,16 +151,15 @@ async def _resolve_byok_secret_ref_with_options(
     pool = await get_db_pool()
 
     if scope_type == "user":
-        repo = AuthnzUserProviderSecretsRepo(pool)
-        await repo.ensure_tables()
-        secret_row = await repo.fetch_secret_for_user(scope_id, provider)
+        user_repo = AuthnzUserProviderSecretsRepo(pool)
+        await user_repo.ensure_tables()
+        secret_row = await user_repo.fetch_secret_for_user(scope_id, provider)
     else:
-        repo = AuthnzOrgProviderSecretsRepo(pool)
-        await repo.ensure_tables()
-        secret_row = await repo.fetch_secret(scope_type, scope_id, provider)
+        org_repo = AuthnzOrgProviderSecretsRepo(pool)
+        await org_repo.ensure_tables()
+        secret_row = await org_repo.fetch_secret(scope_type, scope_id, provider)
 
-    encrypted_blob = _coerce_nonempty_string(secret_row.get("encrypted_blob")) if isinstance(secret_row, dict) else None
-    if not encrypted_blob:
+    if not isinstance(secret_row, dict) or not (encrypted_blob := _coerce_nonempty_string(secret_row.get("encrypted_blob"))):
         raise ValueError("OIDC client_secret_ref BYOK secret is not available")
 
     try:
@@ -176,13 +175,13 @@ async def _resolve_byok_secret_ref_with_options(
         used_at = datetime.now(timezone.utc)
         try:
             if scope_type == "user":
-                await repo.touch_last_used(scope_id, str(secret_row["provider"]), used_at, encrypted_blob)
+                await user_repo.touch_last_used(scope_id, str(secret_row["provider"]), used_at, encrypted_blob)
             else:
-                await repo.touch_last_used(
+                await org_repo.touch_last_used(
                     scope_type, scope_id, str(secret_row["provider"]), used_at, encrypted_blob
                 )
         except Exception as exc:
-            logger.debug("OIDC BYOK secret touch_last_used failed for {}:{}:{}: {}", scope_type, scope_id, provider, exc)
+            logger.debug("OIDC BYOK secret touch_last_used failed: {}", type(exc).__name__)
     return client_secret
 
 

@@ -170,8 +170,7 @@ class LocalEncryptedSecretBackend(SecretBackend):
             raise ValueError("Managed secret ref is not available")
 
         secret_row, repo = await self._fetch_underlying_secret_row(ref)
-        encrypted_blob = str(secret_row.get("encrypted_blob") or "") if isinstance(secret_row, dict) else ""
-        if not encrypted_blob:
+        if not isinstance(secret_row, dict) or not (encrypted_blob := str(secret_row.get("encrypted_blob") or "")):
             raise ValueError("Managed secret payload is not available")
 
         payload = decrypt_byok_payload(loads_envelope(encrypted_blob))
