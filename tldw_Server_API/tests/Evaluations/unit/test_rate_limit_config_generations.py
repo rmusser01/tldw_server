@@ -92,6 +92,7 @@ def test_pending_renewal_and_abandonment(repo, monkeypatch):
     abandoned = repo.reserve("8")
     now = db.time()
     monkeypatch.setattr(db, "time", lambda: now + 11)
+    assert repo.apply("8", abandoned, PAID) is None
     assert repo.ensure("8", FREE).applied_generation == abandoned + 1
     assert repo.apply("8", abandoned, PAID) is None
 

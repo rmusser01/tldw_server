@@ -192,7 +192,6 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-164](164-studio-presentation-history.md) | Accepted | Sync workspace presentation history and restore earlier versions on the same card. |
 | [ADR-165](165-studio-artifact-history.md) | Accepted | Retain and restore saved Studio outputs and original files in the same workspace. |
 | [ADR-166](166-studio-text-history.md) | Accepted | Include saved Studio mind maps, timelines and data tables in version history. |
-| [ADR-304](304-evaluations-config-generation-and-worker-ownership.md) | Proposed | Fence evaluations configuration writes and bound child ownership. |
 | [ADR-305](305-recurring-cron-admission.md) | Proposed | Record each recurring UTC occurrence atomically with its core Scheduler task and recover interrupted dispatch from the stored cursor. |
 | [ADR-306](306-ingestion-source-schedule-occurrences.md) | Proposed | Reserve recurring ingestion source slots in the catalog and bound Jobs dispatch and receipt recovery across replicas. |
 | [ADR-307](307-watchlists-creation-boundaries.md) | Proposed | Scope Watchlists drafts to the current owner and retain original item provenance in private combined reports. |
@@ -206,6 +205,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-316](316-managed-library-originals.md) | Proposed | Native Library original exchange. |
 | [ADR-317](317-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
+| [ADR-321](321-evaluations-config-generation-and-worker-ownership.md) | Proposed | Fence evaluations configuration writes and bound child ownership. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

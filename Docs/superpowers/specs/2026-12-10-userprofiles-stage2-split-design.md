@@ -27,7 +27,7 @@ for task boundaries and qualification scope, not as proof against current dev.
 
 ## PR 1: Evaluations Configuration Writes
 
-Tracking: TASK-16345. [PR 1 implementation plan](../plans/2026-12-10-evaluations-config-fencing-pr1.md).
+Tracking: TASK-16432. [PR 1 implementation plan](../plans/2026-12-10-evaluations-config-fencing-pr1.md).
 
 Port the generation-fenced configuration writer against dev's current database
 owner and limiter, using Task 12 and `60fc34981e` as references. Route active
