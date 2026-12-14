@@ -905,7 +905,9 @@ class CharactersRAGDB:
     """
     if TYPE_CHECKING:
 
-        def add_character_card(self, card_data: dict[str, Any]) -> int | None: ...
+        def add_character_card(
+            self, card_data: dict[str, Any], *, validate_character_count: Callable[[int], object] | None = None
+        ) -> int | None: ...
 
         def get_character_card_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None: ...
 

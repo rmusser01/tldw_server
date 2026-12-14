@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -100,7 +101,9 @@ class CharacterStore:
     # Character card creation
     # ------------------------------------------------------------------
 
-    def add_character_card(self, card_data: dict[str, Any]) -> int | None:
+    def add_character_card(
+        self, card_data: dict[str, Any], *, validate_character_count: Callable[[int], object] | None = None
+    ) -> int | None:
         """
         Adds a new character card to the database.
 
@@ -122,6 +125,7 @@ class CharacterStore:
                        'system_prompt', 'alternate_greetings' (list/set/JSON str),
                        'tags' (list/set/JSON str), 'creator', 'character_version',
                        'extensions' (dict/JSON str).
+            validate_character_count: Raise to deny insertion at the current active count.
 
         Returns:
             The integer ID of the newly created character card.
@@ -188,6 +192,24 @@ class CharacterStore:
         )
         try:
             with self._db.transaction() as conn:
+                if validate_character_count is not None:
+                    # SQLite already holds BEGIN IMMEDIATE. Serialize PostgreSQL
+                    # admissions even when the owner has no rows to lock yet.
+                    if self._db.backend_type == BackendType.POSTGRESQL:
+                        conn.execute(
+                            "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                            (f"character-admission:{self._db.client_id}",),
+                        ).fetchone()
+                        row = conn.execute(
+                            "SELECT COUNT(*) AS active_count FROM character_cards WHERE deleted = FALSE AND client_id = ?",
+                            (self._db.client_id,),
+                        ).fetchone()
+                    else:
+                        row = conn.execute(
+                            "SELECT COUNT(*) AS active_count FROM character_cards WHERE deleted = 0"
+                        ).fetchone()
+                    validate_character_count(row["active_count"])
+
                 cursor = conn.cursor()
                 if self._db.backend_type == BackendType.POSTGRESQL:
                     query = base_query + " RETURNING id"

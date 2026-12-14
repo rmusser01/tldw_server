@@ -9,8 +9,10 @@ import base64
 import binascii
 import io
 import json
+from collections.abc import Callable
 from typing import Any, Optional, Union
 
+from fastapi import HTTPException
 from loguru import logger
 from PIL import Image
 
@@ -195,7 +197,12 @@ def _invalidate_default_character_cache(db: CharactersRAGDB) -> None:
         logger.debug("Default character cache invalidation skipped: {}", exc)
 
 
-def create_new_character_from_data(db: CharactersRAGDB, character_payload: dict[str, Any]) -> Optional[int]:
+def create_new_character_from_data(
+    db: CharactersRAGDB,
+    character_payload: dict[str, Any],
+    *,
+    validate_character_count: Callable[[int], object] | None = None,
+) -> Optional[int]:
     """Create a new character in the database from a dictionary payload."""
 
     try:
@@ -209,11 +216,13 @@ def create_new_character_from_data(db: CharactersRAGDB, character_payload: dict[
             )
 
         db_ready_data = _prepare_character_data_for_db_storage(character_payload, is_update=False)
-        char_id = db.add_character_card(db_ready_data)
+        char_id = db.add_character_card(db_ready_data, validate_character_count=validate_character_count)
         if char_id:
             logger.info("Character '{}' created with ID: {}", db_ready_data["name"], char_id)
             _invalidate_default_character_cache(db)
         return char_id
+    except HTTPException:
+        raise
     except (InputError, ConflictError) as exc:
         logger.error("Error creating new character: {}", exc)
         raise
