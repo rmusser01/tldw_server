@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -9,7 +10,6 @@ from jose.utils import base64url_encode
 
 from tldw_Server_API.app.core.AuthNZ.federation import oidc_service as oidc_module
 from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
-
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -45,8 +45,10 @@ class _FakeOrgSecretRepo:
         assert provider == "idp:corp-oidc"
         return dict(self._row)
 
-    async def touch_last_used(self, scope_type: str, scope_id: int, provider: str, used_at, expected_blob: str) -> None:  # noqa: ANN001
-        assert used_at is not None
+    async def touch_last_used(
+        self, scope_type: str, scope_id: int, provider: str, used_at: datetime, expected_blob: str
+    ) -> None:
+        assert used_at.utcoffset() is not None
         assert expected_blob == "blob-123"
         self._touched.append((scope_type, scope_id, provider))
 
