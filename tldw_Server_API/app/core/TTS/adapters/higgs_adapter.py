@@ -222,7 +222,7 @@ class HiggsAdapter(TTSAdapter):
             logger.info(f"{self.provider_name}: Initializing HiggsAudioServeEngine...")
             # Note: HiggsAudioServeEngine expects (model_name_or_path, audio_tokenizer_name_or_path, tokenizer_name_or_path=None, device=...)
             # Use explicit keyword names from the official API to avoid signature mismatch
-            self.serve_engine = HiggsAudioServeEngine(
+            engine = HiggsAudioServeEngine(
                 model_name_or_path=self.model_path,
                 audio_tokenizer_name_or_path=self.tokenizer_path,
                 device=self.device
@@ -235,16 +235,16 @@ class HiggsAdapter(TTSAdapter):
                     from boson_multimodal.audio_processing.higgs_audio_tokenizer import (
                         load_higgs_audio_tokenizer as _load_higgs_tokenizer,
                     )
-                    self.serve_engine.audio_tokenizer = _load_higgs_tokenizer(
+                    engine.audio_tokenizer = _load_higgs_tokenizer(
                         self.tokenizer_path, device="cpu"
                     )
                     # Refresh dependent fields
-                    self.serve_engine.audio_tokenizer_tps = self.serve_engine.audio_tokenizer.tps
-                    self.serve_engine.samples_per_token = int(
-                        self.serve_engine.audio_tokenizer.sampling_rate // self.serve_engine.audio_tokenizer_tps
+                    engine.audio_tokenizer_tps = engine.audio_tokenizer.tps
+                    engine.samples_per_token = int(
+                        engine.audio_tokenizer.sampling_rate // engine.audio_tokenizer_tps
                     )
-                    self.serve_engine.hamming_window_len = (
-                        2 * self.serve_engine.audio_num_codebooks * self.serve_engine.samples_per_token
+                    engine.hamming_window_len = (
+                        2 * engine.audio_num_codebooks * engine.samples_per_token
                     )
                     logger.info(
                         f"{self.provider_name}: Audio tokenizer moved to CPU for MPS stability"
@@ -255,7 +255,7 @@ class HiggsAdapter(TTSAdapter):
                     )
 
             # Register model with resource manager
-            engine = self.serve_engine
+            self.serve_engine = engine
             if engine:
                 await self._register_managed_model(
                     resource_manager,

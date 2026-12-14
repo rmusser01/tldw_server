@@ -410,9 +410,10 @@ class DiaAdapter(TTSAdapter):
                 "top_p": extras.get("top_p", 0.95),
                 "pad_token_id": processor.tokenizer.eos_token_id,
             }
-            if extras.get("min_new_tokens") is not None:
+            min_tokens = extras.get("min_new_tokens")
+            if min_tokens is not None:
                 with contextlib.suppress(Exception):
-                    gen_kwargs["min_new_tokens"] = int(extras.get("min_new_tokens"))
+                    gen_kwargs["min_new_tokens"] = int(min_tokens)
 
             # Add seed for consistent voice if specified
             if request.seed:
