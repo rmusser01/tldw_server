@@ -356,6 +356,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_principal_identity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py \
@@ -428,6 +429,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_principal_identity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py \

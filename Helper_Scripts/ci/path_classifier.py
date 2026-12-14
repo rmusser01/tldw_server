@@ -185,6 +185,7 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_doc_researcher_api",
     "test_rag_document_view_audit",
     "test_rag_integration",
+    "test_rag_principal_identity",
     "test_rag_request_contract_parity",
     "test_rag_retrieval_owner",
     "test_rag_source_health_endpoint",
