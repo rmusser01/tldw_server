@@ -8,7 +8,8 @@ import asyncio
 import hashlib
 import json
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any, Optional
 from urllib.parse import urljoin
 
 from loguru import logger
@@ -41,6 +42,8 @@ from .schemas import (
 )
 from .session import VoiceSessionManager, get_voice_session_manager
 from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
+
+_ActionHandler = Callable[[VoiceIntent, VoiceSessionContext], Awaitable[ActionResult]]
 
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _EXTERNAL_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
@@ -155,7 +158,7 @@ class VoiceCommandRouter:
         self.workflow_handler = workflow_handler or get_voice_workflow_handler()
 
         # Custom action handlers
-        self._custom_handlers: dict[str, Callable] = {}
+        self._custom_handlers: dict[str, _ActionHandler] = {}
         self._register_builtin_handlers()
 
     def _register_builtin_handlers(self) -> None:
@@ -172,7 +175,7 @@ class VoiceCommandRouter:
     def register_custom_handler(
         self,
         action_name: str,
-        handler: Callable,
+        handler: _ActionHandler,
     ) -> None:
         """
         Register a custom action handler.
