@@ -29,9 +29,19 @@
 
 ### Task 1: Move and verify the predicate as one reviewable change
 
+**Roles:** The controller verifies dependencies and the baseline, creates the
+implementation record, and supplies its ID and baseline SHA. One implementer
+owns the test-first move, regeneration, checks, self-review and scoped commit.
+A fresh reviewer checks the committed result against the spec (including
+the original function and protected paths), then checks code quality, test
+coverage and inventory changes separately. Return defects to the implementer
+and recheck fixes. The controller verifies the final diff and checks, requests
+an independent whole-branch review, then records the outcome and closes the task.
+
 **Files:** From the repository root activate the project venv (`source .venv/bin/activate`, or the shared project venv in a worktree). Define the paths below in one shell. Modify only `A` and `F` in production, create test `T`, regenerate `J` and `M`, and update the implementation task. `I` and the existing tests are read-only.
 
 ```bash
+python -c 'from importlib.metadata import version; import fsrs; assert version("fsrs") == "6.3.3"'
 BASE=$(git rev-parse HEAD)
 W=tldw_Server_API/app/core/Web_Scraping
 A=$W/Article_Extractor_Lib.py
@@ -49,6 +59,11 @@ regress() {
 ```
 
 **Interfaces:** Consume `ContentTypeFilter`, `FilterChain` and `URLPatternFilter` from `Web_Scraping.filters`. Produce one synchronous `should_scrape_url(url: str) -> bool` at both module paths, distinct from the Phase 7A default.
+
+Stop on a missing or mismatched `fsrs` (already pinned in `pyproject.toml`).
+Use a provisioned venv or prepend the existing verified dependency directory
+to `PYTHONPATH` and repeat the check. Pass the same setup to every test and
+fresh interpreter; do not change project dependencies or skip collection.
 
 #### Stage 1: Characterize the original (Not Started)
 
@@ -78,6 +93,8 @@ EXCLUSIONS = (
     [
         ("/article/x", True), ("/post/y", True), ("/BLOG/story.html", True),
         ("/blog", False), ("/blogs/story", False), ("/blog/", True),
+        ("/article", False), ("/post", False), ("/weblog/story", False),
+        ("/myarticle/title", False), ("/posters/item", False), ("/docs/x", False),
         ("/news/story", False), ("/news/story?next=/post/item", True),
         ("/news/story#/article/item", True), ("/blog/story?next=login", False),
         ("https://LOGIN.example.org/post/x", False), ("/post/x#checkout", False),
@@ -96,7 +113,7 @@ def test_non_string_failure() -> None:
         legacy.should_scrape_url(1)
 ```
 
-- [ ] Run `python -m pytest -q "$T"`. Expect 38 passes before production edits. Investigate mismatches; never derive expectations from the moved predicate.
+- [ ] Run `python -m pytest -q "$T"`. Expect 44 passes before production edits. Investigate mismatches; never derive expectations from the moved predicate.
 
 #### Stage 2: Prove ownership, then move (Not Started)
 
@@ -125,7 +142,7 @@ def test_owner_and_legacy_exports() -> None:
 - [ ] Move the original definition verbatim into `$F` immediately after `is_content_page`. In `$A` remove the old definition and use explicit same-name exports:
   `ContentTypeFilter as ContentTypeFilter`, `FilterChain as FilterChain`, `URLPatternFilter as URLPatternFilter`, `should_scrape_url as should_scrape_url`. Keep `is_content_page` and its bindings unchanged. No wrapper, reverse import, lint suppression or new `__all__`.
 - [ ] Use separate imports from `tldw_Server_API.app.core.Web_Scraping.filters` for the four aliases and the existing unaliased `is_content_page`. Run `python -m ruff check --select I001,F401 "$A"`. Expect no findings: grouping all five triggers I001; dropping aliases triggers F401.
-- [ ] Run `python -m pytest -q "$T"`. Expect 39 passes. Identity ensures the characterization matrix exercises the canonical implementation. Inspect `git diff -- "$A" "$F"` for only the move and exports.
+- [ ] Run `python -m pytest -q "$T"`. Expect 45 passes. Identity ensures the characterization matrix exercises the canonical implementation. Inspect `git diff -- "$A" "$F"` for only the move and exports.
 - [ ] Run both commands in separate fresh interpreters. Each must exit zero.
 
 ```bash
@@ -139,7 +156,7 @@ python -c 'from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_L
 - [ ] Run `python Helper_Scripts/web_scraping_refactor_inventory.py --root . --json "$J" --markdown "$M"`. Inspect `git diff -- "$J" "$M"`. Expect one new legacy import from `$T` in both outputs. Verify any shifted lines against source. Reject unrelated changes; the scanner does not track `filters.py`.
 - [ ] Run `regress "$T"`. Require all tests green, including regenerated inventory equality, Phase 7A's bound default and consumers, and preflight routing and result projection.
 - [ ] Run `python -m bandit "$A" "$F" "$T"`. Require no new production findings. Inspect test assertions (B101) separately; no suppressions. Address any other new findings before proceeding.
-- [ ] Record checks and review outcomes in `$RECORD` via backlog-py. Stage and review the paths and production diff against `$BASE`. Only the two production files, new test, two generated inventories and implementation record may change. Stop on any other path, including analyzer files.
+- [ ] Record checks and self-review in `$RECORD` via backlog-py. Stage and review the paths and production diff against `$BASE`. Only the two production files, new test, two generated inventories and implementation record may change. Stop on any other path, including analyzer files.
 
 ```bash
 git add -- "$A" "$F" "$T" "$J" "$M" "$RECORD"
@@ -149,7 +166,7 @@ git diff --cached --name-status "$BASE"
 git diff --cached "$BASE" -- tldw_Server_API/app
 ```
 
-- [ ] Commit only after all checks and review pass:
+- [ ] Commit after all checks and self-review pass, then hand off for independent review:
 
 ```bash
 git commit -m "Move should_scrape_url beside its filters without breaking legacy imports ($TASK)" -- "$A" "$F" "$T" "$J" "$M" "$RECORD"
