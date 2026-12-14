@@ -29,19 +29,21 @@ Plan: Docs/superpowers/plans/2026-12-13-jobs-test-portability.md. On dev 3121c08
 2026-12-13: redWorkers.log showed three divergent worker IDs (PostgreSQL idempotency key, SQLite payload and idempotency key). Named those parameters explicitly without removing the real randomized corruption or narrowing the matrix. All 26 persisted mismatch cases now verify the full returned job is unchanged after rejection. The two-worker Pacific run passed all 265 cases. The two workflow timestamps now use the existing parity helper. Local Superpowers review found no critical/important issues. Reproduced its daylight-saving concern using a PostgreSQL timestamp at the second 01:30 on 2026-11-01 in America/Los_Angeles and a controlled database clock: adding 60 seconds yielded 08:31 UTC instead of 09:31. Normalizing now before arithmetic fixed both +/- 60 second checks. Rechecking both session settings after this adjustment.
 Pre-publication recheck found #5060 claimed TASK-16424 while the portability tests ran. Moved this same Jobs task to TASK-16430 before publication.
 Verification in /private/tmp/jobs-portability.TUIRL7Pq: utc.xml (serial UTC) and finalPacific.xml (two workers, America/Los_Angeles) each passed 265/265: 130 workflow, 66 PostgreSQL disposition and 69 SQLite disposition cases. Identical exact node ID sets, 26 mismatch tests, no skips. The DST arithmetic adjustment came after the first two runs started; reran all 14 affected schedule and lifecycle cases serially in UTC (utcClock.xml) and the full parallel Pacific selection (finalPacific.xml). Ruff, Black on workflow and changed lines, compile, whitespace, canonical task and ID checks passed. Both prepared-disposition modules already fail whole-file Black on the unmodified base. Test Bandit with B101 excluded matched both pre-existing findings, no new findings or errors (base.json/final.json). No new dependency, skip, forced runtime timezone or production change.
+Stage 3 complete. Draft https://github.com/rmusser01/tldw_server/pull/5064 submitted for review against dev. Temporary plan retired per AGENTS.md, retained at https://github.com/rmusser01/tldw_server/blob/7f3531f0c491e59b5d5f75ca26b8a425cf7d1f40/Docs/superpowers/plans/2026-12-13-jobs-test-portability.md. Hosted checks and merge review separate. No product documentation or ADR changes needed.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Restored portability of three Jobs test modules across UTC and Pacific sessions and across pytest workers. All 265 cases matched and passed, including 26 persisted mismatch cases. Local review finding on the repeated hour was verified and addressed. Draft #5064; no production or routing changes.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
