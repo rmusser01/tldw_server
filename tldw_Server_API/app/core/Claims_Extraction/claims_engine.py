@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.Claims_Extraction.output_parser import (
     parse_claims_llm_output,
     resolve_claims_response_format,
 )
+from tldw_Server_API.app.core.Claims_Extraction.prompt_validation import render_claims_prompt
 from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_alignment_config as resolve_runtime_alignment_config,
 )
@@ -920,14 +921,7 @@ class LLMBasedClaimExtractor:
             "Each proposition should stand alone without the surrounding context, be specific and checkable. "
             "Return JSON: {{\"claims\":[{{\"text\": str}}]}}. Do not include explanations.\n\nANSWER:\n{answer}"
         )
-        # Safely format template that may contain JSON braces
-        try:
-            prompt = base.format(max_claims=max_claims, answer=answer)
-        except _CLAIMS_ENGINE_NONCRITICAL_EXCEPTIONS:
-            # Escape all braces then restore placeholders
-            _tmpl = base.replace('{', '{{').replace('}', '}}')
-            _tmpl = _tmpl.replace('{{max_claims}}', '{max_claims}').replace('{{answer}}', '{answer}')
-            prompt = _tmpl.format(max_claims=max_claims, answer=answer)
+        prompt = render_claims_prompt(base, answer=answer, max_claims=max_claims)
 
         provider, model_override, temperature = _resolve_claims_llm_config()
         parse_mode = _resolve_claims_json_parse_mode()
