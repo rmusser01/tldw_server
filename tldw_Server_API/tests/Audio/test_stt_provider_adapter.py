@@ -2764,3 +2764,24 @@ def test_audio_cpp_planned_execution_rejects_extra_runtime_settings_before_io(
             base_dir=tmp_path,
             execution_plan=bad_plan,
         )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("adapter_name", "provider", "model"),
+    [
+        ("ParakeetAdapter", "speech_to_text_parakeet", "parakeet-standard"),
+        ("Qwen2AudioAdapter", "speech_to_text_qwen2audio", "qwen2audio"),
+    ],
+)
+def test_unplanned_batch_rejects_non_segment_result(monkeypatch, tmp_path, adapter_name, provider, model):
+    """An unexpected provider outcome must not be reported as a successful empty transcript."""
+    spa = _import_module()
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
+
+    audio_file = tmp_path / "sample.wav"
+    audio_file.write_bytes(b"audio")
+    monkeypatch.setattr(atlib, provider, lambda **kwargs: {"segments": []})
+
+    with pytest.raises(spa.STTTranscriptionError, match="segment list"):
+        getattr(spa, adapter_name)().transcribe_batch(str(audio_file), model=model, language="en")

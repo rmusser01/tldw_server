@@ -1262,6 +1262,8 @@ class ParakeetAdapter(SttProviderAdapter):
             allow_variant_fallback=False,
         )
         _raise_if_cancelled(cancel_check)
+        if not isinstance(segments_list, list):
+            raise STTTranscriptionError("Parakeet did not return a segment list")
         text = " ".join(
             _segment_text_value(seg)
             for seg in segments_list
@@ -1609,6 +1611,8 @@ class Qwen2AudioAdapter(SttProviderAdapter):
             base_dir=base_dir,
         )
         _raise_if_cancelled(cancel_check)
+        if not isinstance(segments_list, list):
+            raise STTTranscriptionError("Qwen2Audio did not return a segment list")
         text = " ".join(
             _segment_text_value(seg)
             for seg in segments_list
