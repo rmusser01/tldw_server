@@ -138,6 +138,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
 | [ADR-121](121-keyword-publication-native-owner-dispatch.md) | Accepted | Keep native keyword publication and checkout teardown under one transaction admission, with only the transaction manager authorized to settle it. |
+| [ADR-122](122-workspace-tag-capture.md) | Proposed | Isolate server-origin native Workspace auto-tag batches from personal Sync. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

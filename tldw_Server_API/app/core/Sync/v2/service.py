@@ -3634,6 +3634,7 @@ class SyncV2Service:
         requested_domains = set(domains or ())
         requested_metadata = dict(metadata or {})
         reserved_metadata = {
+            "workspace_tag_capture_v1",
             "notes_organization_v1",
             "notes_link_v1",
             "notes_provenance_v1",
@@ -4654,6 +4655,8 @@ class SyncV2Service:
                 ],
             )
 
+        if "workspace_tag_capture_v1" in dataset.metadata:
+            raise SyncStoreError("workspace_tag_capture_server_only")
         verified_exchange = (
             self.require_active_exchange(
                 dataset=dataset,
@@ -7916,6 +7919,8 @@ class SyncV2Service:
                 raise SyncStoreError("Sync dataset was not found or is not accessible")
             return dataset
         if dataset.scope_type == "workspace":
+            if "workspace_tag_capture_v1" in dataset.metadata and dataset.owner_user_id != user_id:
+                raise SyncStoreError("Sync dataset was not found or is not accessible")
             self._require_workspace_sync_access(
                 user_id=user_id,
                 workspace_id=dataset.workspace_id,

@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     replace_keywords,
 )
+from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import capture_workspace_tags
 from tldw_Server_API.app.core.testing import is_test_mode
 
 AUTO_TAG_MIN_NEW_MESSAGES = 3
@@ -213,7 +214,7 @@ def _available_workspace(db: CharactersRAGDB, parent: dict | None) -> bool:
 
 def _publish_local_tags(
     db: CharactersRAGDB, conversation: dict, update: dict, keywords: list[str] | None,
-    checkout: object,
+    checkout: object, projected: set[str] | None = None,
 ) -> AutoTagResult:
     """Revalidate the snapshot under parent-first locks and publish one local unit."""
     cid = conversation["id"]
@@ -245,9 +246,14 @@ def _publish_local_tags(
                 or current.get("topic_label_source") != conversation.get("topic_label_source")
             ):
                 return skipped("stale_conversation")
+            if projected is not None:
+                rows = db.get_keywords_for_conversation(cid)
+                if {row["sync_id"] for row in rows} != projected:
+                    return skipped("stale_projection")
+                keywords = [row["keyword"] for row in rows]
             if not db.update_conversation(cid, update, current["version"]):
                 raise CharactersRAGDBError("Topic update failed")
-            if keywords is not None:
+            if keywords is not None and projected is None:
                 keywords = _replace_local_workspace_keywords(db, conn, cid, keywords)
     except KeywordPublicationBusyError:
         return skipped("publication_busy")
@@ -315,9 +321,12 @@ def auto_tag_conversation(
     if not topic_label and keywords:
         topic_label = keywords[0].replace("-", " ").title()
     update.update(topic_label=topic_label, topic_label_source="auto")
-    keyword_coordinator = active_coordinator(db, user_id=owner_user_id)
+    keyword_coordinator = None if workspace else active_coordinator(db, user_id=owner_user_id)
     if keyword_coordinator is None:
-        result = _publish_local_tags(db, conversation, update, keywords, checkout)
+        if db.get_connection().in_transaction or db._connection_state().conn is not checkout:
+            return AutoTagResult(conversation_id, False, "borrowed_transaction", None, [])
+        projected = capture_workspace_tags(db, str(owner_user_id), conversation, keywords) if workspace else None
+        result = _publish_local_tags(db, conversation, update, keywords, checkout, projected)
         if result.updated and trigger_clustering:
             try:
                 schedule_conversation_clustering(db)

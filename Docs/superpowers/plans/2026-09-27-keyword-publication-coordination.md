@@ -824,8 +824,8 @@ Sync semantics are correct, without hiding behind a helper-only repair.
 **Success Criteria:** Ledger entries are covered by behavior/race tests; local
 identity/mirror and canonical projection contracts pass on real backends.
 **Tests:** Keyword, flashcard, lifecycle, Notes Graph, import, MCP, and Sync groups.
-**Status:** In Progress (2026-12-13). Tasks 3, 4 and 6 complete locally;
-Task 5 still needs supported Workspace-scoped Sync capture.
+**Status:** Complete locally (2026-12-14). Tasks 3-6 include the Task 5
+Workspace capture follow-up. Provisioning remains internal.
 
 ### Task 3: Keyword Graph, Desired Sets, And Flashcard Mirrors
 
@@ -1049,8 +1049,8 @@ task open and do not merge, deploy, or activate this partial stack.
 
 ### Task 5: Direct Sync Projection And Semantic Conflict Mapping
 
-**Status:** Direct projection verified locally; the Workspace-scoped acceptance
-case remains open.
+**Status:** Direct projection and Workspace-scoped auto-tag capture verified locally
+on SQLite and native PostgreSQL (2026-12-14).
 
 **Files:** Modify `chacha/organization_sync_store.py`,
 `core/Sync/v2/materializers/notes_organization.py` and, for admitted Sync
@@ -1118,17 +1118,20 @@ def test_accepted_merged_keyword_reference_conflicts_without_retargeting(
 ```
 - [x] Run the materializer contract and save RED status evidence before changing
   the projection or exception mapping. Include actual PG guard contention.
-- [ ] Verify successful ready-workspace canonical capture. On the current dev
-  checkpoint the coordinator selects the personal dataset, but Workspace chats
-  are intentionally created directly and the keyword-link adapter requires a
-  chat parent in the same dataset. The real worker can capture links for global
-  chats; with a Workspace chat it rejects the link plan without appending
-  personal Sync envelopes. This rejection does not undo the worker's earlier
-  local topic/watermark update. Workspace dataset enrollment also rejects
-  requests for Notes organization domains today. A supported Workspace-scoped
-  capture authority is needed for the successful case. Do not enroll
-  Workspace chats in personal Sync or relax the dependency check to make it
-  pass. Local-only workspace publication and eligibility remain Tasks 7-8.
+- [x] Verify successful ready-Workspace capture (2026-12-14). ADR required:
+  yes, [proposed ADR-122](../../ADR/122-workspace-tag-capture.md) restricts
+  the new profile to one authenticated owner and Workspace. The native chat
+  witness, missing keyword parents and link changes use ADR-034 batches.
+  Preserve the complete personal domain group and same-dataset dependencies.
+  No public enrollment or route changes.
+- [x] On SQLite and native PostgreSQL, reproduce missing capture, then verify
+  parent-first append, exact retry, removal/restore, adoption of a local link,
+  unavailable access, rejected append, failure/resume and replaced-chat
+  refusal. A failed projection retains the accepted group but not a new
+  watermark. See [rollout guidance](../../Development/workspace-content-writer-fencing-2026-09-25.md).
+  Red selections: t5-red, t5-batchred, t5-racred, t5-adoptred and t5-planred.
+  Final selections: t5-final (Sync surfaces, materializers and batch) and
+  t5-local (local tagging and operation lifecycle subset).
 - [x] Replace direct projection's outer product transaction with admission before
   identity/subject reads and `before` callbacks. Preserve existing durable Sync
   authority and payload validation; lifecycle delegates must join admitted entry.
@@ -1782,8 +1785,8 @@ Sync-aware callers release product admission before durable envelope capture.
 **Success Criteria:** The preserved local matrix is fully green with valid race
 barriers; active-Sync/global behavior remains covered and accurately scoped.
 **Tests:** Workspace tagging, operation lifecycle, independent-process races.
-**Status:** Complete locally (2026-12-14). Tasks 7 and 8 verified. Task 5's
-Workspace-scoped Sync capture gap and the Task 9 publish gate remain open.
+**Status:** Complete locally (2026-12-14). Tasks 7 and 8 verified. The
+Task 9 publish gate remains separate.
 
 ### Task 7: Separate Preflight, Compute, And Local Publication
 
@@ -2032,8 +2035,8 @@ mirror semantics, and Sync/history composition. Follow-up reviews cleared
 the fixes including ordinary PostgreSQL dispatch, owner revalidation,
 direct SQLite contention and global watermark rollback. See Task 9 in
 the ledger for ownership. No routing/configuration change; draft #3020
-remains on its earlier branch. Do not infer successful Workspace-scoped
-Sync capture from the rejection tests (Task 5), or enable routes.
+remains on its earlier branch. This count predates the Task 5 Workspace
+capture follow-up above. Do not enable routes on this evidence.
 
 Quality comparison on 123 Python paths versus tracked base files: Ruff
 72 vs 78; Bandit excluding test assertions 44 vs 44, no new findings by

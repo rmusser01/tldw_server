@@ -1284,6 +1284,30 @@ class NotesOrganizationSyncStore:
                     raise ConflictError("Folder source membership changed during apply")
             return True
 
+    def require_workspace_tag_subject(
+        self, conn: Any, conversation_id: str, witness: Mapping[str, object],
+    ) -> None:
+        """Check the native identity under parent-first locks, including on group replay."""
+        wid = witness.get("workspace_id")
+        if not isinstance(wid, str) or not wid:
+            raise InputError("Missing Workspace tag parent")
+        parent = self._db.workspace_store.get_workspace(wid, conn=conn, for_update=True)
+        if not parent or parent["native_chat_admission_closed"] or (
+            self._db.backend_type == BackendType.POSTGRESQL and parent["client_id"] != self._db.owner_user_id
+        ):
+            raise InputError("Workspace tag parent unavailable")
+        query = """
+            SELECT source_incarnation_id, history_version, version FROM conversations
+            WHERE id = ? AND scope_type = 'workspace' AND workspace_id = ? AND deleted = FALSE
+        """
+        params = (conversation_id, wid)
+        if self._db.backend_type == BackendType.POSTGRESQL:
+            query += " AND client_id = ? FOR UPDATE"
+            params += (self._db.owner_user_id,)
+        row = conn.execute(query, params).fetchone()
+        if not row or any(row[k] != witness.get(k) for k in ("source_incarnation_id", "history_version", "version")):
+            raise InputError("Workspace tag subject changed")
+
     def apply_relationship(
         self,
         *,
@@ -1303,7 +1327,6 @@ class NotesOrganizationSyncStore:
             domain != "notes.keyword_link" or operation != "upsert"
         ):
             raise InputError("Guarded organization relationship must be a keyword-link upsert")
-        del routing_metadata
         normalized = self._validated_payload(domain, operation, object_id, payload)
         require_active = operation == "upsert"
         with self._db._keyword_publication() as conn:
@@ -1313,6 +1336,10 @@ class NotesOrganizationSyncStore:
             if domain == "notes.keyword_link":
                 subject_type = str(normalized["subject_type"])
                 subject_id = str(normalized["subject_id"])
+                if routing_metadata.get("source") == "workspace-auto-tag":
+                    if subject_type != "conversation":
+                        raise InputError("Workspace tagging requires a conversation")
+                    self.require_workspace_tag_subject(conn, subject_id, routing_metadata)
                 subject_table = "notes" if subject_type == "note" else "conversations"
                 subject_query = (
                     f"SELECT id, deleted FROM {subject_table} "  # nosec B608

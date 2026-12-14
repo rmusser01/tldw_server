@@ -59,13 +59,23 @@ belongs to the local clip write; optional attachments and folders do not.
 
 Active Sync owns canonical capture before product projection. Never rewrite
 an accepted Sync reference to a local survivor. A local redirect conflicting
-with canonical identity must surface as a semantic conflict. A Workspace
-conversation is not a personal-dataset chat parent. Successful Workspace
-organization capture remains unverified and unsupported by current enrollment;
-the link plan is rejected without personal envelopes and an earlier topic
-update can remain. Do not bypass that check, route through personal Sync,
-or enable routes on this evidence. External SQL and old writers do not
-participate automatically.
+with canonical identity must surface as a semantic conflict.
+
+A native Workspace chat cannot be a personal-dataset parent. The
+[proposed server-only profile](../ADR/122-workspace-tag-capture.md) is opt-in:
+trusted server code calls `enroll_workspace_tags(service, user_id=..., workspace_id=...)`
+for an authorized owner. It does not change the default profile. Without that
+enrollment, active personal Sync cannot tag a Workspace chat and the worker
+does not advance the watermark. Without either authority the existing local
+path applies. Manual watermark-only updates do not require enrollment.
+
+On rejection before durable append, check Workspace access and enrollment.
+After acceptance, inspect group apply status: previously applied steps stand.
+Retry the unchanged input to resume the group. Do not copy the parent into a
+personal dataset, replay a stale group against a replacement chat or treat
+a missing watermark as proof that no links were written. Stop for reconciliation
+if the original chat or history has changed. No routes are enabled by this
+checkpoint. External SQL and old writers do not participate automatically.
 
 ## Coordinated deployment and rollback
 

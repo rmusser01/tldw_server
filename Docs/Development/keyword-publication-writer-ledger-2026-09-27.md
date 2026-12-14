@@ -79,15 +79,14 @@ Existing tests (inventory only unless listed in Task 1 report):
 - Ordinary borrowed Note projection connections fail before product work and
   retain the caller's pending writes. The same rule does not authorize or
   migrate local Notes Tasks, WebClipper, or graph-suggestion outer transactions.
-- The current ready Notes organization coordinator selects the default personal
-  Sync dataset. Its keyword-link adapter requires the chat parent in that same
-  dataset. The real background worker captures global chat links; a directly
-  created Workspace chat has no personal parent and its link batch is rejected
-  before append; the existing worker has already updated local topic metadata
-  by that point. Public Workspace dataset enrollment does not enroll Notes
-  organization domains. No personal enrollment, dependency relaxation, or
-  route activation is part of this checkpoint. A successful Workspace-scoped
-  capture remains unverified and needs a supported scope contract.
+- Global auto-tagging still uses the personal Notes organization coordinator.
+  Workspace capture uses an explicitly provisioned owner/Workspace dataset
+  ([proposed ADR-122](../ADR/122-workspace-tag-capture.md)). A durable group
+  records the native conversation witness, missing keyword parents and link
+  changes in dependency order. Chat projection only verifies the locked native
+  parent; each link rechecks the incarnation and versions before mutation.
+  The worker compares actual and desired identities before advancing the
+  watermark. No client enrollment, personal fallback or route activation.
 - Typed merge conflict classification requires a persisted product redirect.
   The current canonical merge planner submits a plain source tombstone with a
   trusted relationship-set precondition. Local integer receipt IDs do not
@@ -337,7 +336,7 @@ Media/Prompt stores and Sync_Client example exclusions below. Local conversation
 enrichment remains the explicit Task 7 boundary. WebClipper keyword and folder
 updates remain separate postcommit effects, outside note/outbox settlement.
 The exit scan found no unclassified Task 6 writer or new unadmitted fallback.
-Task 5's Workspace-scoped Sync capture gap remains open.
+Task 5's subsequent Workspace capture follow-up is recorded above.
 
 ## Task 7 Local Workspace Tagging
 
@@ -356,10 +355,9 @@ before computing link differences. Manual watermark-only publication never
 replaces links. A confirmed commit with checkout discard is not a rollback;
 only durable automatic updates trigger optional clustering.
 
-Active Sync still uses the coordinator, never a local fallback for keyword
-capture. The personal dataset's refusal of Workspace links is not proof of
-successful Workspace-scoped capture. Aggregate clustering and cross-process
-contention are not certified by this caller migration.
+Active Sync never falls back to a local tag write for a rejected plan.
+See Task 5 for the separate capture profile. Aggregate clustering and
+cross-process contention are not certified by this caller migration.
 
 ## Task 9 Review Corrections
 

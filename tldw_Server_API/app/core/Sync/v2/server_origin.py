@@ -830,14 +830,18 @@ def stable_server_origin_envelope_id(
     return f"server-origin-{digest[:32]}"
 
 
-def get_active_server_origin_sync_service_for_user(user_id: str) -> SyncV2Service | None:
-    """Return the active personal service, preserving lookup failures."""
+def get_active_server_origin_sync_service_for_user(
+    user_id: str, *, workspace_tag_dataset_id: str | None = None,
+) -> SyncV2Service | None:
+    """Look up personal Sync or an explicitly requested Workspace capture profile."""
 
     from .factory import sync_v2_service_for_user, sync_v2_storage_exists_for_user
 
     if not sync_v2_storage_exists_for_user(user_id):
         return None
     service = sync_v2_service_for_user(user_id)
+    if workspace_tag_dataset_id is not None and service.store.get_dataset(workspace_tag_dataset_id) is not None:
+        return service
     for dataset in service.store.list_datasets_for_user(user_id):
         if (
             dataset.scope_type == "personal"

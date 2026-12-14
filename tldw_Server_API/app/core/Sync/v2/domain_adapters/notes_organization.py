@@ -18,6 +18,7 @@ from ..models import (
     SyncDataset,
     SyncDomain,
     SyncEnvelopeCreate,
+    workspace_tags_ready,
 )
 from ..notes_organization import (
     NotesOrganizationValidationError,
@@ -196,6 +197,8 @@ class NotesOrganizationDomainAdapter:
 
 
 def _readiness_error(dataset: SyncDataset, *, bootstrap_authorized: bool) -> str | None:
+    if workspace_tags_ready(dataset):
+        return None
     if set(NOTES_ORGANIZATION_DOMAINS).difference(dataset.domains):
         return "The complete Notes organization domain group is not enrolled"
     metadata = dataset.metadata.get("notes_organization_v1")

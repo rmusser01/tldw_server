@@ -7,6 +7,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     KeywordPublicationBusyError,
@@ -14,7 +15,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 
 from ..errors import SyncMaterializationContractError
-from ..models import SyncDomain, SyncEnvelope, SyncEnvelopeCreate, SyncObjectState
+from ..models import SyncDomain, SyncEnvelope, SyncEnvelopeCreate, SyncObjectState, workspace_tags_ready
 from ..store import SyncV2Store
 from .base import MaterializationResult, require_outside_product_publication
 from .guarded_product_mutation import GuardedProductMutation
@@ -114,7 +115,18 @@ class ChatConversationMaterializer:
         object_hash = envelope.payload_hash or ""
         try:
             try:
-                if envelope.operation == "upsert":
+                if envelope.device_id == "server-origin" and envelope.routing_metadata.get("source") == "workspace-auto-tag":
+                    # A dependency witness, never authority to reconstruct a native chat.
+                    dataset = store.get_dataset(envelope.dataset_id)
+                    if (dataset is None or not workspace_tags_ready(dataset)
+                            or dataset.owner_user_id != self.note_db.owner_user_id
+                            or envelope.operation != "upsert" or envelope.payload.get("workspace_id") != dataset.workspace_id):
+                        raise ValueError("Workspace tag parent changed")
+                    with self.note_db._keyword_publication() as conn:
+                        NotesOrganizationSyncStore(self.note_db).require_workspace_tag_subject(
+                            conn, object_id, envelope.payload,
+                        )
+                elif envelope.operation == "upsert":
                     # The payload is the whole chat. One that names no assistant is a plain
                     # chat and is stored as one: an invented persona would not exist, and
                     # every persona check on the chat would then answer ``persona_not_found``.
