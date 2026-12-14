@@ -10786,20 +10786,21 @@ class CharactersRAGDB:
         imported = {"sessions": 0, "templates": 0, "themes": 0}
 
         with self.transaction() as conn:
-            # --- replace mode: soft-delete all existing items ---
+            # Sync logs the delete even when the same import then restores
+            # the record. Give each transition its own revision.
             if mode == "replace":
                 conn.execute(
-                    "UPDATE writing_sessions SET deleted = 1, last_modified = ?, client_id = ? "
+                    "UPDATE writing_sessions SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                     "WHERE deleted = 0",
                     (now, self.client_id),
                 )
                 conn.execute(
-                    "UPDATE writing_templates SET deleted = 1, last_modified = ?, client_id = ? "
+                    "UPDATE writing_templates SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                     "WHERE deleted = 0",
                     (now, self.client_id),
                 )
                 conn.execute(
-                    "UPDATE writing_themes SET deleted = 1, last_modified = ?, client_id = ? "
+                    "UPDATE writing_themes SET deleted = 1, version = version + 1, last_modified = ?, client_id = ? "
                     "WHERE deleted = 0",
                     (now, self.client_id),
                 )
