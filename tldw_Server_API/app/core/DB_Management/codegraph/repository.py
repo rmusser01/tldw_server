@@ -417,8 +417,8 @@ class CodeGraphRepository:
             ).fetchone()
         return _node_from_row(row) if row else None
 
-    def find_module_node(self, qualified_name: str) -> CodeGraphNode | None:
-        """Resolve an indexed module node by exact qualified name."""
+    def find_module_node(self, qualified_name: str, *, language: str | None = None) -> CodeGraphNode | None:
+        """Resolve an indexed module node by exact qualified name and optional language."""
         text = qualified_name.strip()
         if not text:
             return None
@@ -428,10 +428,11 @@ class CodeGraphRepository:
                 SELECT *
                 FROM nodes
                 WHERE kind = 'module' AND qualified_name = ?
+                  AND (? IS NULL OR language = ?)
                 ORDER BY file_path, COALESCE(start_line, 0)
                 LIMIT 1
                 """,
-                (text,),
+                (text, language, language),
             ).fetchone()
         return _node_from_row(row) if row else None
 
