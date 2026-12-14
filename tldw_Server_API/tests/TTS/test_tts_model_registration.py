@@ -225,6 +225,7 @@ async def test_chatterbox_eviction_preserves_other_families_and_reloads_only_vic
 async def test_qwen_reloaded_pipeline_with_same_name_keeps_new_generation(manager, monkeypatch):
     from tldw_Server_API.app.core.TTS import tts_resource_manager
     from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
+    from tldw_Server_API.app.core.TTS.utils import tts_generation_lock
 
     adapter = Qwen3TTSAdapter({"device": "cpu"})
     calls = []
@@ -232,12 +233,19 @@ async def test_qwen_reloaded_pipeline_with_same_name_keeps_new_generation(manage
     models = iter([first, second])
     adapter._pipeline_builders = [("test", lambda _: next(models))]
     monkeypatch.setattr(tts_resource_manager, "get_resource_manager", AsyncMock(return_value=manager))
-    await adapter._get_pipeline("variant")
-    adapter._pipelines.clear()
-    await adapter._get_pipeline("variant")
-    assert calls == ["first"]
-    assert await adapter._get_pipeline("variant") is second
-    await manager.shutdown()
+    assert await adapter._get_pipeline("variant") is first
+
+    async with asyncio.timeout(5):
+        async with tts_generation_lock(first):
+            adapter._pipelines.clear()
+            assert await adapter._get_pipeline("variant") is second
+            assert not calls
+            assert id(first) in adapter._retiring
+        await adapter._retiring[id(first)]
+        assert calls == ["first"]
+        assert await adapter._get_pipeline("variant") is second
+        await manager.shutdown()
+        await adapter._cleanup_resources()
     assert calls == ["first", "second"]
 
 

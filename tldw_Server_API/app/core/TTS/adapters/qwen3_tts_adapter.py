@@ -697,9 +697,11 @@ class Qwen3TTSAdapter(TTSAdapter):
 
     def _drop_pipeline(self, load_id: str, pipeline: Any) -> None:
         """Detach matching aliases immediately; a queued call must not use a retired pipeline."""
-        if self._pipelines.get(load_id) is not pipeline:
+        # Replacement can already have reused load_id. Retire the registered
+        # identity once; the alias scan below leaves its replacement untouched.
+        owners = self._owners.get(id(pipeline))
+        if owners is None or owners.retiring:
             return
-        owners = self._owners[id(pipeline)]
         owners.retiring = True
         adapters = list(owners.adapters)
         detached = []
