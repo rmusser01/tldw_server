@@ -9093,15 +9093,15 @@ class CharactersRAGDB:
                 if hard_delete:
                     if self.backend_type == BackendType.POSTGRESQL:
                         rc = conn.execute(
-                            "DELETE FROM quiz_questions WHERE id = ? "
+                            "DELETE FROM quiz_questions WHERE id = ? AND quiz_id = ? "
                             "AND EXISTS (SELECT 1 FROM quizzes AS q "
                             "WHERE q.id = quiz_questions.quiz_id AND q.client_id = ?)",
-                            (question_id, self.client_id),
+                            (question_id, parent_quiz_id, self.client_id),
                         ).rowcount
                     else:
                         rc = conn.execute(
-                            "DELETE FROM quiz_questions WHERE id = ?",
-                            (question_id,),
+                            "DELETE FROM quiz_questions WHERE id = ? AND quiz_id = ?",
+                            (question_id, parent_quiz_id),
                         ).rowcount
                     if rc:
                         self._recount_quiz_questions(conn, parent_quiz_id)
@@ -9113,16 +9113,16 @@ class CharactersRAGDB:
                 if self.backend_type == BackendType.POSTGRESQL:
                     rc = conn.execute(
                         "UPDATE quiz_questions SET deleted = TRUE, last_modified = ?, version = ? "
-                        "WHERE id = ? AND deleted = FALSE "
+                        "WHERE id = ? AND quiz_id = ? AND deleted = FALSE "
                         "AND EXISTS (SELECT 1 FROM quizzes AS q "
                         "WHERE q.id = quiz_questions.quiz_id AND q.client_id = ?)",
-                        (now, cur_ver + 1, question_id, self.client_id),
+                        (now, cur_ver + 1, question_id, parent_quiz_id, self.client_id),
                     ).rowcount
                 else:
                     rc = conn.execute(
                         "UPDATE quiz_questions SET deleted = 1, last_modified = ?, version = ?, "
-                        "client_id = ? WHERE id = ? AND deleted = 0",
-                        (now, cur_ver + 1, self.client_id, question_id),
+                        "client_id = ? WHERE id = ? AND quiz_id = ? AND deleted = 0",
+                        (now, cur_ver + 1, self.client_id, question_id, parent_quiz_id),
                     ).rowcount
                 if rc:
                     self._recount_quiz_questions(conn, parent_quiz_id)
