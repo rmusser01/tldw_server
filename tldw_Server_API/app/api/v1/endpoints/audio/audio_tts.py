@@ -1249,8 +1249,7 @@ async def create_speech(
     finally:
         await _close_speech_iterator(speech_iter)
 
-    # Drop any internal boundary markers if present
-    audio_bytes = bytes(all_audio_bytes).replace(b"--final_boundary_for_non_streamed--", b"")
+    audio_bytes = bytes(all_audio_bytes)
 
     if not audio_bytes:
         logger.error("Non-streaming generation resulted in empty audio data.")
