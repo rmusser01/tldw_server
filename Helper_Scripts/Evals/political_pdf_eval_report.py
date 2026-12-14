@@ -336,7 +336,7 @@ def summary_verification_metrics(analysis: Any, *, expected_identity: tuple | No
         "all_claims_evaluated": bool(sections) and attempt_status == "available" and all(row["all_claims_evaluated"] for row in rows),
         "human_review": "pending", "reports": rows}
 
-def _retry_snapshot(path: Path) -> tuple[Any, tuple, dict]:
+def _retry_snapshot(path: Path, *, prior_sections_only: bool = False) -> tuple[Any, tuple, dict]:
     """Read a terminal workspace job, including the runner's saved response envelope."""
     from tldw_Server_API.app.core.Sync_Contracts.citation_support_types import validate_claim_verification
 
@@ -347,15 +347,33 @@ def _retry_snapshot(path: Path) -> tuple[Any, tuple, dict]:
         analysis = artifact["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
         identity = (artifact["id"], analysis["fingerprint"])
         metrics = summary_verification_metrics(analysis, job=job)
-        if (not all(identity) or not analysis["sections"] or artifact["status"] not in {"complete", "completed"}
-                or metrics["overview_attempt_status"] != "available"
-                or metrics["valid_reports"] != metrics["expected_reports"]):
+        if not all(identity) or not analysis["sections"]:
+            raise ValueError("Missing artifact, fingerprint or sections")
+        if prior_sections_only:
+            if (job["status"] != "completed" or artifact["status"] != "failed" or job["job_id"] is None
+                    or artifact["producer_metadata"]["job_id"] != job["job_id"]):
+                raise ValueError("Expected a terminal job owning the failed artifact")
+        elif (artifact["status"] not in {"complete", "completed"} or metrics["overview_attempt_status"] != "available"
+              or metrics["valid_reports"] != metrics["expected_reports"]):
             raise ValueError("Retry comparison requires complete jobs with intact claim receipts")
-        reports = {"overview": analysis["synthesis_verification"]}
-        for i, section in enumerate(analysis["sections"], 1):
-            reports[f"chapter-{i}"] = section["claim_verification"]
-            for j, batch in enumerate(section["batches"], 1):
-                reports[f"chapter-{i}/portion-{j}"] = batch["claim_verification"]
+        reports = {}
+        for row in metrics["reports"]:
+            if row["kind"] == "overview":
+                if not prior_sections_only:
+                    reports["overview"] = analysis["synthesis_verification"]
+                continue
+            target = f"chapter-{row['section']}"
+            unit = analysis["sections"][row["section"] - 1]
+            if row["kind"] == "batches":
+                target += f"/portion-{row['batch']}"
+                unit = unit["batches"][row["batch"] - 1]
+            if prior_sections_only and unit["status"] == "failed" and not unit.get("claim_verification"):
+                continue
+            if unit["status"] != "completed" or not row["integrity_valid"]:
+                raise ValueError(f"Missing or invalid receipt in {target}")
+            reports[target] = unit["claim_verification"]
+        if not reports:
+            raise ValueError("No prior checks to compare")
         for report in reports.values():
             validate_claim_verification(report)
             if not report.get("evidence_sha256") or not report["context"].get("support_protocol"):
@@ -365,11 +383,13 @@ def _retry_snapshot(path: Path) -> tuple[Any, tuple, dict]:
         raise ValueError("Invalid workspace job snapshot") from exc
 
 
-def retry_metrics(before: Path, after: Path) -> dict:
+def retry_metrics(before: Path, after: Path, *, prior_sections_only: bool = False) -> dict:
     """Score stability separately from semantic support, without making provider calls."""
-    first_job, identity, first = _retry_snapshot(before)
+    first_job, identity, first = _retry_snapshot(before, prior_sections_only=prior_sections_only)
     next_job, new_identity, latest = _retry_snapshot(after)
-    if first_job == next_job or identity != new_identity or first.keys() != latest.keys():
+    excluded = sorted(latest.keys() - first.keys())
+    if (first_job == next_job or identity != new_identity or first.keys() - latest.keys()
+            or (excluded and not prior_sections_only)):
         raise ValueError("Expected different jobs for the same artifact and report set")
     terminal = eligible = resolved = flips = 0
     changed = []
@@ -392,7 +412,9 @@ def retry_metrics(before: Path, after: Path) -> dict:
                 if old != new:
                     changed.append(f"{target}/{old['id']}")
                     flips += old["status"] != new["status"]
-    return {"terminal": terminal, "terminal_changed": len(changed), "status_changes": flips,
+    return {"scope": "prior_sections_only" if prior_sections_only else "all",
+            "excluded_reports": excluded, "reports_compared": len(first),
+            "terminal": terminal, "terminal_changed": len(changed), "status_changes": flips,
             "changed_findings": changed, "eligible": eligible, "resolved": resolved,
             "remaining": eligible - resolved, "passed": not changed and resolved == eligible}
 

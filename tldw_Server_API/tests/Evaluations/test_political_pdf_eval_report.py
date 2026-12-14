@@ -585,7 +585,10 @@ def test_summary_verification_counts_all_batches_chapters_and_overview(status):
     assert metrics["human_review"] == "pending"
 
 
-@pytest.mark.parametrize("case", ["stable", "flip", "reason", "pending", "same job", "changed source", "missing"])
+@pytest.mark.parametrize("case", [
+    "stable", "flip", "reason", "pending", "same job", "changed source", "missing",
+    "recovery", "recovery flip", "recovery missing", "recovery stale", "recovery strict", "recovery failed",
+])
 def test_retry_comparison_preserves_negative_and_positive_decisions(tmp_path, capsys, case):
     """The offline gate must not count an overwritten rejection as a repair."""
     from Helper_Scripts.Evals.run_political_pdf_eval import main
@@ -622,9 +625,39 @@ def test_retry_comparison_preserves_negative_and_positive_decisions(tmp_path, ca
             "version_metadata": {"workspaceClient": {"data": {"sectionAnalysis": analysis}}}}}
 
     before, after = tmp_path / "before.json", tmp_path / "after.json"
-    _json(before, job(1))
-    _json(after, {"body": job(2)})
-    code = main(["compare-retry", "--before", str(before), "--after", str(after)])
+    initial, final = job(1), job(2)
+    args = ["compare-retry", "--before", str(before), "--after", str(after)]
+    if case.startswith("recovery"):
+        if case != "recovery strict":
+            args.append("--prior-sections-only")
+        artifact = initial["artifact"]
+        artifact["status"] = "failed"
+        analysis = artifact["version_metadata"]["workspaceClient"]["data"]["sectionAnalysis"]
+        section = analysis["sections"][0]
+        section["status"] = "failed"
+        section.pop("claim_verification")
+        analysis.pop("synthesis_verification")
+        batch = section["batches"][0]
+        if case == "recovery flip":
+            batch["claim_verification"]["findings"][0]["reason"] = "old decision"
+        elif case == "recovery missing":
+            batch.pop("claim_verification")
+        elif case == "recovery stale":
+            artifact["producer_metadata"]["job_id"] = 999
+        elif case == "recovery failed":
+            final["artifact"]["status"] = "failed"
+    _json(before, initial)
+    _json(after, {"body": final})
+    code = main(args)
+    if case.startswith("recovery"):
+        if case in {"recovery", "recovery flip"}:
+            assert code == int(case == "recovery flip")
+            result = json.loads(capsys.readouterr().out)
+            assert result["scope"] == "prior_sections_only"
+            assert result["terminal"] == 1 and result["excluded_reports"] == ["chapter-1", "overview"]
+        else:
+            assert code == 2
+        return
     if case in {"same job", "changed source", "missing"}:
         assert code == 2
         return
