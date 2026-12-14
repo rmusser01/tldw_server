@@ -18,6 +18,8 @@ export interface TutorialStep {
   target: string
   /** Use a precise control for questions when the tour has a broader anchor. */
   pointTarget?: string
+  /** Location-neutral help for questions when walkthrough directions differ. */
+  pointHelp?: { key: string; fallback: string }
   /** i18n key for the step title */
   titleKey: string
   /** Fallback title if i18n key not found */

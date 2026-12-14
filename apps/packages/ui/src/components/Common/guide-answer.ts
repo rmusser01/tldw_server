@@ -52,7 +52,9 @@ export async function askGuide({
   const choices = targets.map(({ step }, index) => ({
     id: "t" + (index + 1),
     title: translate(step.titleKey, step.titleFallback),
-    help: translate(step.contentKey, step.contentFallback)
+    help: step.pointHelp
+      ? translate(step.pointHelp.key, step.pointHelp.fallback)
+      : translate(step.contentKey, step.contentFallback)
   }))
   const requestScope = await resolveServicePromptScope({ signal })
   const provider = await resolveApiProviderForModel({ modelId: model })

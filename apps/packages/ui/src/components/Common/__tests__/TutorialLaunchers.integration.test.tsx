@@ -674,7 +674,7 @@ it.each(["new-chat-button", "chat-sidebar-new-chat"])(
   "points Start Fresh at the visible %s instead of the draft",
   async (testId) => {
     const { askGuide } = await import("../guide-answer")
-    vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(
+    const request = vi.spyOn(tldwClient, "createChatCompletion").mockResolvedValue(
       answer("Start Fresh", "Choose New chat.")
     )
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
@@ -700,6 +700,9 @@ it.each(["new-chat-button", "chat-sidebar-new-chat"])(
       question: "Where can I start a new chat?",
       signal: new AbortController().signal
     })
+    const instructions = request.mock.calls[0][0].messages[0].content
+    expect(instructions).toMatch(/Start Fresh: .*new chat/i)
+    expect(instructions).not.toMatch(/Start Fresh: .*?(sidebar|shortcut)/i)
     expect(point?.element).toBe(screen.getByTestId(testId))
     act(() => useTutorialStore.getState().startTutorial(tutorialId!, undefined, point))
     expect(await screen.findByText("Choose New chat.")).toBeVisible()

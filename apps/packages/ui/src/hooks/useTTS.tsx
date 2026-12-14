@@ -9,7 +9,12 @@ import {
 } from "@/services/tts"
 import { splitMessageContent } from "@/utils/tts"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
-import { registerInterruptibleBrowserSpeech } from "@/services/browser-speech"
+import {
+  beginBrowserSpeechRequest,
+  hasBrowserSpeechOwner,
+  interruptBrowserSpeech,
+  registerInterruptibleBrowserSpeech
+} from "@/services/browser-speech"
 import { useAntdNotification } from "./useAntdNotification"
 import { useTranslation } from "react-i18next"
 import { isChromiumTarget } from "@/config/platform"
@@ -33,10 +38,6 @@ export interface VoiceOptions {
   isRevisionCurrent?: () => boolean
 }
 
-// An explicit foreground request can retire the previous hook's utterance.
-// Idle hooks and stale cleanup must never clear the shared native queue.
-let browserSpeechOwner: (() => void) | null = null
-
 export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   const [isSpeaking, setIsSpeaking] = useState(false)
   // Refs (stable across renders) let cancel()/unmount always free the in-flight
@@ -59,6 +60,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
     isRevisionCurrent
   }: VoiceOptions) => {
     cancel()
+    const isLatestRequest = preserveBrowserSpeech ? null : beginBrowserSpeechRequest()
     const generation = speechGenerationRef.current
     const isCurrent = () =>
       generation === speechGenerationRef.current &&
@@ -228,37 +230,34 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
         if (!isCurrent()) return
         const extensionTts = isChromiumTarget && browser.runtime?.id ? browser.tts : null
         const synthesis = typeof window === "undefined" ? null : window.speechSynthesis
-        if (preserveBrowserSpeech) {
-          if (browserSpeechOwner) return
+        if (!isLatestRequest) {
+          if (hasBrowserSpeechOwner()) return
           const busy = extensionTts
             ? await extensionTts.isSpeaking()
             : synthesis?.speaking || synthesis?.pending
-          if (busy || browserSpeechOwner || !isCurrent()) return
+          if (busy || hasBrowserSpeechOwner() || !isCurrent()) return
         } else {
-          browserSpeechOwner?.()
+          if (!isLatestRequest()) return
+          interruptBrowserSpeech(extensionTts ? null : synthesis)
         }
         const owner = () => cancel()
         await new Promise<void>((resolve, reject) => {
           let done = false
           let cleanup = () => {}
-          const release = preserveBrowserSpeech
-            ? registerInterruptibleBrowserSpeech(owner)
-            : undefined
+          const release = registerInterruptibleBrowserSpeech(owner)
           const finish = (error?: Error) => {
             if (done) return
             done = true
             if (settlePlaybackRef.current === settle)
               settlePlaybackRef.current = null
             cleanup()
-            release?.()
-            if (browserSpeechOwner === owner) browserSpeechOwner = null
+            release()
             if (browserSpeech.current === owner) browserSpeech.current = null
             if (error) reject(error)
             else resolve()
           }
           const settle = () => finish()
           settlePlaybackRef.current = settle
-          browserSpeechOwner = owner
           browserSpeech.current = owner
           // The web shim has a no-op tts object; use native speech outside an extension.
           if (extensionTts) {
@@ -536,8 +535,7 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   }
 
   const cancel = useCallback(() => {
-    const ownsBrowserSpeech =
-      browserSpeech.current !== null && browserSpeech.current === browserSpeechOwner
+    const ownsBrowserSpeech = browserSpeech.current !== null
     speechGenerationRef.current++
 
     // Settle the in-flight playAudio() promise so speak()'s loop unwinds and its
@@ -567,7 +565,6 @@ export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
     }
 
     if (ownsBrowserSpeech) {
-      browserSpeechOwner = null
       if (isChromiumTarget && browser.runtime?.id && browser.tts) {
         browser.tts.stop()
       } else if (typeof window !== "undefined" && window.speechSynthesis) {

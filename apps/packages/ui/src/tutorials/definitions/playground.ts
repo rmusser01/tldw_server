@@ -64,6 +64,7 @@ const playgroundBasics: TutorialDefinition = {
       target: '[data-testid="chat-input"]',
       pointTarget:
         '[data-testid="new-chat-button"], [data-testid="chat-sidebar-new-chat"]',
+      pointHelp: { key: "common:shortcuts.newChat", fallback: "Start new chat" },
       titleKey: "tutorials:playground.basics.newChatTitle",
       titleFallback: "Start Fresh",
       contentKey: "tutorials:playground.basics.newChatContentV2",

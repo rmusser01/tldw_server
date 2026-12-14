@@ -552,4 +552,85 @@ describe("useTTS cancel-during-playback", () => {
     await speaking
     expect(queue).toEqual([])
   })
+
+  it("keeps the newer foreground request playing if the first one resolves late", async () => {
+    mocks.runtime.id = "extension-id"
+    const slow = deferred<string>()
+    vi.mocked(getVoice).mockReturnValueOnce(slow.promise)
+    const context = (utterance: string) => ({
+      provider: "browser" as const,
+      utterance,
+      normalizeText: (text: string) => text,
+      playbackSpeed: 1,
+      supported: true
+    })
+    vi.mocked(resolveTtsProviderContext)
+      .mockResolvedValueOnce(context("First"))
+      .mockResolvedValueOnce(context("Second"))
+    const first = renderHook(() => useTTS())
+    const second = renderHook(() => useTTS())
+    let older!: Promise<void>
+    let newer!: Promise<void>
+    act(() => {
+      older = first.result.current.speak({ utterance: "First" })
+    })
+    await waitFor(() => expect(getVoice).toHaveBeenCalledOnce())
+    act(() => {
+      newer = second.result.current.speak({ utterance: "Second" })
+    })
+    await waitFor(() => expect(mocks.browserSpeak).toHaveBeenCalledOnce())
+    act(() => mocks.browserSpeak.mock.calls[0][1].onEvent({ type: "start" }))
+    expect(second.result.current.isSpeaking).toBe(true)
+    await act(async () => {
+      slow.resolve("first")
+      await slow.promise
+    })
+    expect(mocks.browserSpeak.mock.calls.map(([text]) => text)).toEqual(["Second"])
+    expect(second.result.current.isSpeaking).toBe(true)
+    expect(mocks.browserStop).not.toHaveBeenCalled()
+    first.unmount()
+    second.unmount()
+    await Promise.all([older, newer])
+  })
+
+  it.each(["before", "after"] as const)(
+    "hands off when Read Along starts %s a message request",
+    async (order) => {
+      const queue: string[] = []
+      vi.stubGlobal("SpeechSynthesisUtterance", class {
+        constructor(readonly text: string) {}
+      })
+      vi.stubGlobal("speechSynthesis", {
+        get speaking() { return queue.length > 0 },
+        get pending() { return queue.length > 1 },
+        speak: (u: SpeechSynthesisUtterance) => queue.push(u.text),
+        cancel: () => queue.splice(0),
+        getVoices: () => []
+      })
+      vi.mocked(resolveTtsProviderContext).mockResolvedValueOnce({
+        provider: "browser",
+        utterance: "Message",
+        normalizeText: (text: string) => text,
+        playbackSpeed: 1,
+        supported: true
+      })
+      const message = renderHook(() => useTTS())
+      const read = () => speakBrowserUtterance(
+        window.speechSynthesis,
+        new SpeechSynthesisUtterance("Read along")
+      )
+      if (order === "before") read()
+      let speech!: Promise<void>
+      act(() => {
+        speech = message.result.current.speak({ utterance: "Message" })
+      })
+      await waitFor(() => expect(queue).toContain("Message"))
+      if (order === "after") act(read)
+      const active = queue.slice()
+      message.unmount()
+      await speech
+      expect(active).toEqual([order === "before" ? "Message" : "Read along"])
+      expect(queue).toEqual(order === "before" ? [] : ["Read along"])
+    }
+  )
 })

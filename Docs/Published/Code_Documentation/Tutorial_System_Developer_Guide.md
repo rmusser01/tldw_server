@@ -41,8 +41,10 @@ It uses `useTTS` with clip saving disabled for the displayed step. A step
 stays silent while other browser speech is playing. Leaving the step cancels
 the guide's playback. Stopping, hiding the tab or changing accounts turns
 narration off even while the runner waits for the next target. Only the
-hook that owns browser speech can cancel it during cleanup. A foreground
-speech request can interrupt guide narration.
+active speaker can cancel its browser speech during cleanup. Message
+playback and Read Along reserve their request order before loading settings.
+A late voice lookup cannot interrupt a newer request. Starting foreground
+speech stops the previous owner, including guide narration.
 
 ## Contextual questions
 
@@ -52,6 +54,8 @@ resolver as the runner. If a tour uses a fallback anchor, set the step's
 `pointTarget` to the specific control a contextual answer should identify.
 For example, Start Fresh can point to either New chat button. If neither
 is available, the guide omits that choice even when the composer is visible.
+Use `pointHelp` for translated instructions that apply to every matching
+control when a walkthrough describes one particular layout.
 Only request-local IDs, translated titles and help
 text accompany the question. The question uses a fixed text prefix so Chat
 treats slash-leading input as a question. The guide supplies no tools and
