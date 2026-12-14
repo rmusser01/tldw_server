@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Coroutine
 from contextlib import ExitStack
-from typing import Any, Protocol, TypedDict
+from typing import Any, Protocol, TypedDict, TypeVar
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
@@ -41,6 +42,24 @@ def completed_result(
     }
 
 
+_T = TypeVar("_T")
+
+
+async def _finish_lease_io(operation: Coroutine[Any, Any, _T]) -> _T:
+    """Defer repeated cancellation until the lease thread has finished."""
+    worker = asyncio.create_task(operation)
+    cancelled = None
+    while not worker.done():
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    result = worker.result()
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
 async def claim_run(
     repo: ClaimRepository,
     run_id: str,
@@ -60,13 +79,8 @@ async def claim_run(
         if lease:
             jobs = manager or JobManager()
             guard = jobs.lock_live_lease(int(job["id"]), lease)
-            entering = asyncio.create_task(asyncio.to_thread(stack.enter_context, guard))
-            try:
-                owned = await asyncio.shield(entering)
-            except asyncio.CancelledError:
-                # The thread may still acquire the lock. Let it register cleanup first.
-                await entering
-                raise
+            # Entry must register its cleanup before the finally block can run.
+            owned = await _finish_lease_io(asyncio.to_thread(stack.enter_context, guard))
             if not owned:
                 raise RuntimeError("run_lease_lost")
         elif manager is not None:
@@ -76,4 +90,4 @@ async def claim_run(
             raise RuntimeError("run_not_claimed")
         return owner
     finally:
-        await asyncio.to_thread(stack.close)
+        await _finish_lease_io(asyncio.to_thread(stack.close))

@@ -35,3 +35,59 @@ async def test_run_attempt_ownership_sqlite(sqlite_pool, kind, tmp_path, monkeyp
 
 async def test_ensure_upgrades_existing_runs_sqlite(sqlite_pool) -> None:
     await check_upgrade(sqlite_pool)
+
+
+@pytest.mark.parametrize("during", ["entry", "exit"])
+async def test_repeated_cancellation_waits_for_lease_cleanup(during: str) -> None:
+    """A cancelled claim must release even a lease acquired after a second cancel."""
+    import asyncio
+    import threading
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.services.admin_run_attempt import claim_run
+
+    loop = asyncio.get_running_loop()
+    blocked = asyncio.Event()
+    release = threading.Event()
+    exited = threading.Event()
+
+    def pause() -> None:
+        loop.call_soon_threadsafe(blocked.set)
+        if not release.wait(timeout=10):
+            raise TimeoutError("Lease gate did not open")
+
+    @contextmanager
+    def acquire() -> Iterator[bool]:
+        if during == "entry":
+            pause()
+        try:
+            yield True
+        finally:
+            if during == "exit":
+                pause()
+            exited.set()
+
+    manager = Mock()
+    manager.lock_live_lease.return_value = acquire()
+    repo = AsyncMock()
+    claim = asyncio.create_task(claim_run(repo, "run", {"id": 7, "lease_id": "lease"}, manager))
+    try:
+        await asyncio.wait_for(blocked.wait(), timeout=5)
+        claim.cancel()
+        await asyncio.sleep(0)
+        claim.cancel()
+        # Keep lease I/O blocked until the event loop has processed both cancels.
+        finished, _ = await asyncio.wait({claim}, timeout=0.25)
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(claim, timeout=5)
+    assert not finished, "Claim returned while a thread was still handling its lease"
+    assert exited.is_set()
+    if during == "entry":
+        repo.mark_running.assert_not_awaited()
+    else:
+        repo.mark_running.assert_awaited_once()
