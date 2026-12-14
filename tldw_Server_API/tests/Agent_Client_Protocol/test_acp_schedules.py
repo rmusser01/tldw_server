@@ -608,6 +608,8 @@ async def test_run_acp_schedule_submits_acp_run():
     captured: dict[str, Any] = {}
 
     class _StubScheduler:
+        worker_pool = None
+
         async def submit(self, *args: Any, **kwargs: Any) -> str:
             captured["handler"] = kwargs.get("handler")
             captured["payload"] = kwargs.get("payload")
@@ -710,6 +712,8 @@ async def test_run_acp_schedule_records_error_on_submit_failure(monkeypatch):
             history_updates.append(kwargs)
 
     class FailingScheduler:
+        worker_pool = None
+
         async def submit(self, **_kwargs):
             raise RuntimeError("scheduler submit failed")
 
