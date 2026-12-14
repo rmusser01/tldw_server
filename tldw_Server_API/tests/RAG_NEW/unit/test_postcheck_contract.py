@@ -233,3 +233,33 @@ async def test_direct_claim_lookup_stays_within_base_documents(monkeypatch):
         query="question", answer="answer", base_documents=[base], media_db_path="media.db"
     )
     assert seen == [base]
+
+
+async def test_citation_refresh_does_not_repeat_filtering_or_chain_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refreshing a repaired answer must retain its already verified documents."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.post_retrieval import build_citations_and_chains
+    from tldw_Server_API.app.core.RAG.rag_service.pipeline.run_config import RagRunConfig
+
+    config = RagRunConfig.from_kwargs(
+        query="question", enable_citations=True, enable_evidence_chains=True, enable_knowledge_strips=True
+    )
+    document = Document(id="new", content="repaired", metadata={})
+    result = SimpleNamespace(documents=[document], errors=[], metadata={}, timings={})
+    state = SimpleNamespace(query="question", result=result, top_k=1)
+    citations = SimpleNamespace(academic_citations=["refreshed"], chunk_citations=[], inline_markers={}, citation_map={})
+    generator = SimpleNamespace(
+        generate_citations=AsyncMock(return_value=citations), generate_citations_with_chains=AsyncMock()
+    )
+    monkeypatch.setattr(up, "CitationGenerator", lambda: generator)
+    monkeypatch.setattr(up, "process_knowledge_strips", AsyncMock())
+    monkeypatch.setattr(up, "EvidenceChainBuilder", Mock())
+
+    await build_citations_and_chains(config, state, citations_only=True)
+
+    assert result.metadata["academic_citations"] == ["refreshed"]
+    generator.generate_citations_with_chains.assert_not_awaited()
+    up.process_knowledge_strips.assert_not_awaited()
+    up.EvidenceChainBuilder.assert_not_called()
