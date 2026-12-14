@@ -126,6 +126,7 @@ from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     DeepResearchSelectBundleFieldsConfig,
     DeepResearchWaitConfig,
 )
+from tldw_Server_API.app.core.Workflows.bundled_templates import list_template_metadata
 from tldw_Server_API.app.core.Workflows.capabilities import get_step_capability
 from tldw_Server_API.app.core.Workflows.investigation import build_run_investigation
 from tldw_Server_API.app.core.Workflows.investigation import list_run_steps as build_run_steps
@@ -3886,59 +3887,19 @@ async def list_workflow_templates(q: Optional[str] = Query(None, description="Se
     to retrieve the JSON content.
     """
     try:
-        # Locate Samples/Workflows by walking upwards for robustness
-        here = Path(__file__).resolve()
-        tpl_dir = None
-        p = here
-        for _ in range(0, 9):
-            candidate = p.parent / "Samples" / "Workflows"
-            if candidate.exists():
-                tpl_dir = candidate
-                break
-            p = p.parent
-        if tpl_dir is None:
-            return []
-        items: list[dict[str, str]] = []
-        if tpl_dir.exists():
-            for p in tpl_dir.glob("*.workflow.json"):
-                try:
-                    # Derive template name without the trailing ".workflow.json"
-                    fname = p.name
-                    if fname.endswith(".workflow.json"):
-                        name = fname[: -len(".workflow.json")]
-                    else:
-                        # Fallback: stem (may include an extra suffix on some platforms)
-                        name = p.stem
-                    # Load title from the template JSON's "name" field for a human-friendly label
-                    title: str = name
-                    try:
-                        import json as _json
-                        raw = p.read_text(encoding="utf-8")
-                        data = _json.loads(raw)
-                        tpl_title = str(data.get("name") or "").strip()
-                        tags = data.get("tags") or []
-                        if tpl_title:
-                            title = tpl_title
-                        # Normalize tags to list[str]
-                        if not isinstance(tags, list):
-                            tags = []
-                    except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-                        # Ignore parse errors; fall back to filename-derived name
-                        tags = []
-                    item = {"name": name, "filename": p.name, "title": title, "tags": tags}
-                    items.append(item)
-                except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-                    continue
-        # Optional search and tag filtering
-        def _match(s: str, query: str) -> bool:
-            try:
-                return query.lower() in s.lower()
-            except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-                return False
+        items = await asyncio.to_thread(list_template_metadata)
         if q:
-            items = [it for it in items if _match(it.get("name", ""), q) or _match(it.get("title", ""), q) or any(_match(t, q) for t in (it.get("tags") or []))]
+            needle = q.lower()
+            items = [
+                item
+                for item in items
+                if any(
+                    isinstance(value, str) and needle in value.lower()
+                    for value in (item["name"], item["title"], *item["tags"])
+                )
+            ]
         if tag:
-            items = [it for it in items if str(tag) in (it.get("tags") or [])]
+            items = [item for item in items if tag in item["tags"]]
         return items
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.warning(f"Failed to list workflow templates: {e}")
@@ -3962,35 +3923,8 @@ async def list_workflow_templates(q: Optional[str] = Query(None, description="Se
 async def list_workflow_template_tags() -> list[str]:
     """Return the unique set of tags from all bundled templates."""
     try:
-        # Robust search for Samples/Workflows
-        here = Path(__file__).resolve()
-        tpl_dir = None
-        p = here
-        for _ in range(0, 9):
-            candidate = p.parent / "Samples" / "Workflows"
-            if candidate.exists():
-                tpl_dir = candidate
-                break
-            p = p.parent
-        if tpl_dir is None or not tpl_dir.exists():
-            return []
-        tags_set: set[str] = set()
-        for f in tpl_dir.glob("*.workflow.json"):
-            try:
-                import json as _json
-                data = _json.loads(f.read_text(encoding="utf-8"))
-                tags = data.get("tags") or []
-                if isinstance(tags, list):
-                    for t in tags:
-                        try:
-                            s = str(t).strip()
-                            if s:
-                                tags_set.add(s)
-                        except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-                            continue
-            except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
-                continue
-        return sorted(tags_set)
+        items = await asyncio.to_thread(list_template_metadata)
+        return sorted({text for item in items for tag in item["tags"] if (text := str(tag).strip())})
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.warning(f"Failed to list template tags: {e}")
         return []
