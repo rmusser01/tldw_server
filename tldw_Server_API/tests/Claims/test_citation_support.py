@@ -1220,3 +1220,27 @@ async def test_governing_qualifiers_survive_an_overconfident_judge(claim, expect
         provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
     )
     assert report["findings"][0]["status"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim,passage,expected", [
+    ("No institution should require a worker to sign the agreement.",
+     "No institution may require a worker to sign the agreement.", "supported"),
+    ("The agency proposes requiring a new affiliation form for employees.",
+     "The agency shall require a new affiliation form for employees. "
+     "No office may require employees to submit a second affiliation form.", "supported"),
+    ("The chapter recommends that Congress enact legislation to protect life.",
+     "Where legally permissible, HUD should implement reforms.<sup>38</sup> "
+     "Separately, Congress should enact legislation that protects life.", "supported"),
+    ("The chapter proposes FCC requirements for platforms' terms of service and appeals.",
+     "The FCC could require these platforms to provide more specific terms of service. "
+     "Platforms should be required to offer transparent appeals.", "unsupported"),
+    ("The chapter describes possible FCC requirements for platforms' terms of service.",
+     "The FCC could require these platforms to provide more specific terms of service.", "supported"),
+])
+async def test_qualifications_are_local_to_the_governed_action(claim, passage, expected):
+    report = await verify_cited_text(
+        f"{claim} [P1]", {"P1": {"text": passage}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected

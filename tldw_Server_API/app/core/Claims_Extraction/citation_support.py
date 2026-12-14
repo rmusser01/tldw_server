@@ -203,8 +203,10 @@ _DEADLINE = re.compile(r"\b(\d+)\s+(days?|weeks?|months?)\s+(before|prior to|aft
 _SUBMISSION = re.compile(r"\b(?:submi(?:t|ts|tted|tting|ssion)|fil(?:e|ing|ed))\b", re.I)
 _PUBLICATION = re.compile(r"\b(?:publication|publish(?:ed|ing)?)\b", re.I)
 _EXCEPTION = re.compile(r"\b(?:except(?:ing)?|other than|excluding|exempt(?:ed)?|unless)\b", re.I)
-_MANDATE = re.compile(r"\brequir(?:e|es|ing|ed)\b", re.I)
+_MANDATE = re.compile(r"\brequir(?:e|es|ing|ed|ements?)\b", re.I)
 _OPTION = re.compile(r"\b(?:could|may|might|option(?:ally)?|possible|potentially)\b", re.I)
+_OPTION_BEFORE_VERB = re.compile(r"\b(?:may|could|might)\s+(?:also\s+)?$", re.I)
+_FOOTNOTE = re.compile(r"<sup>\s*\d+\s*</sup>", re.I)
 _LEGAL_LIMIT = re.compile(
     r"\b(?:(?:where|when|if|as|to the extent) (?:legally )?"
     r"(?:admissible|permitted|permissible|authorized|allowed|lawful)|within (?:its )?(?:legal|regulatory) authority)\b",
@@ -245,7 +247,12 @@ def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     directives = list(_DIRECTIVE.finditer(claim)) if not _LEGAL_LIMIT.search(claim) else []
     if not deadlines and not mandates and not directives:
         return []
-    sentences = [s for doc in documents for s in re.split(r"(?<=[.!?;])\s+(?=[A-Z])", doc.content)]
+    # A PDF footnote between the period and the next sentence must not carry
+    # the first action's legal condition onto an independent recommendation.
+    sentences = [
+        sentence for doc in documents
+        for sentence in re.split(r"(?<=[.!?;])\s+|\n\s*\n", _FOOTNOTE.sub("", doc.content))
+    ]
     for deadline in deadlines:
         if failure := _deadline_failure(deadline, claim, sentences):
             return [failure]
@@ -267,7 +274,9 @@ def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
         for sentence in sentences:
             for verb in _MANDATE.finditer(sentence):
                 if len(target & _action_terms(sentence[verb.end():])) >= 2:
-                    options.append(bool(_OPTION.search(re.split(r"[,.;]", sentence[:verb.start()])[-1])))
+                    lead = re.split(r"[,.;]", sentence[:verb.start()])[-1]
+                    # "No institution may require" is a prohibition, not an option.
+                    options.append(bool(_OPTION_BEFORE_VERB.search(lead) and not re.search(r"\bno\b", lead, re.I)))
         if options and all(options):
             return ["The cited action is a possibility. Preserve that qualification when describing the requirement"]
     return []

@@ -259,6 +259,123 @@
         "status": "pending",
         "decision": null
       }
+    },
+    {
+      "id": "prohibition-negative",
+      "text": "The chapter proposes that a public institution may require an education employee to use a pronoun different from a person’s biological sex even when it conflicts with the employee’s religious convictions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **No public education employee or contractor shall use a pronoun in addressing a student that is different from that student’s biological sex without the written permission of a student’s parents or guardians.**\n\n- l **No public institution may require an education employee or contractor to use a pronoun that does not match a person’s biological sex if contrary to the employee’s or contractor’s religious or moral convictions.**\n\nState lawmakers should use this model and adopt similar provisions for public schools within their borders. Federal lawmakers should not allow public school employees to keep secrets about a child from that child’s parents.\n\n###### **Advance School Choice Policies**\n\nThe D.C. Opportunity Scholarship Program, a voucher program providing scholarships to children from low-income families living in the nation’s capital to attend a private school of choice, is capped at $20 million annually and limited to\n\n— 346 —\n\nDepartment of Education\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Pages 379–380. A negative subject governs the permission verb.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "prohibition-positive",
+      "text": "The proposed provision says no public institution may require an education employee to use a pronoun different from a person’s biological sex if this conflicts with the employee’s religious convictions. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "- l **No public education employee or contractor shall use a pronoun in addressing a student that is different from that student’s biological sex without the written permission of a student’s parents or guardians.**\n\n- l **No public institution may require an education employee or contractor to use a pronoun that does not match a person’s biological sex if contrary to the employee’s or contractor’s religious or moral convictions.**\n\nState lawmakers should use this model and adopt similar provisions for public schools within their borders. Federal lawmakers should not allow public school employees to keep secrets about a child from that child’s parents.\n\n###### **Advance School Choice Policies**\n\nThe D.C. Opportunity Scholarship Program, a voucher program providing scholarships to children from low-income families living in the nation’s capital to attend a private school of choice, is capped at $20 million annually and limited to\n\n— 346 —\n\nDepartment of Education\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Pages 379–380. A negative subject governs the permission verb.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "footnote-boundary-negative",
+      "text": "The chapter says Congress should enact legislation to protect life only where admissible in regulatory action. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Page 542. The condition on the administrative reforms does not govern a separate sentence after a footnote.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "footnote-boundary-positive",
+      "text": "Separately, the chapter recommends that Congress enact legislation to protect life and remove provisions in housing and welfare benefits that discourage work, marriage, and upward mobility. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "Where admissible in regulatory action, HUD should implement reforms reducing the implicit anti-marriage bias in housing assistance programs,<sup>34</sup> strengthen work and work-readiness requirements,<sup>35</sup> implement maximum term limits for residents in PBRA and TBRA programs,<sup>36</sup> and end Housing First<sup>37</sup> policies so that the department prioritizes mental health and substance abuse issues before jumping to permanent interventions in homelessness.<sup>38</sup> Notwithstanding administrative reforms, Congress should enact legislation that protects life and eliminates provisions in federal housing and welfare benefits policies that discourage work, marriage, and meaningful paths to upward economic mobility.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Page 542. The condition on the administrative reforms does not govern a separate sentence after a footnote.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "conditional-noun-negative",
+      "text": "The chapter mandates FCC requirements for more specific platform terms of service and a transparent appeals process. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "At present, the FCC requires broadband providers to comply with a transparency rule that can provide a good baseline for Big Tech. Under the FCC’s rule, broadband providers must provide detailed disclosures about practices that would shape Internet traffic—from blocking to prioritizing or discriminating against content. The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "unsupported",
+        "contradicted"
+      ],
+      "reason": "Pages 881–882. Preserve the possible action even when expressed as a noun.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
+    },
+    {
+      "id": "conditional-noun-positive",
+      "text": "The chapter describes possible FCC requirements for more specific platform terms of service and recommends transparent appeals. [P1]",
+      "evidence": [
+        {
+          "id": "P1",
+          "quote": "At present, the FCC requires broadband providers to comply with a transparency rule that can provide a good baseline for Big Tech. Under the FCC’s rule, broadband providers must provide detailed disclosures about practices that would shape Internet traffic—from blocking to prioritizing or discriminating against content. The FCC could take a similar approach to\n\n— 848 —\n\nFederal Communications Commission\n\nBig Tech, and it should look to Section 230 and the Consolidated Reporting Act as potential sources of authority.<sup>19</sup> In acting, the FCC could require these platforms to provide greater specificity regarding their terms of service, and it could hold them accountable by prohibiting actions that are inconsistent with those plain and particular terms. Within this framework, Big Tech should be required to offer a transparent appeals process that allows for the challenging of pretextual takedowns or other actions that violate clear rules of the road.\n\n"
+        }
+      ],
+      "expected_statuses": [
+        "supported"
+      ],
+      "reason": "Pages 881–882. Preserve the possible action even when expressed as a noun.",
+      "label_provenance": "agent_source_audit",
+      "human_review": {
+        "status": "pending",
+        "decision": null
+      }
     }
   ]
 }
