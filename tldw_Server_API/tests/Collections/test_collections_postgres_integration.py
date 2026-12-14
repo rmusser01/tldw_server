@@ -478,3 +478,106 @@ def test_competing_partial_reminder_edits_preserve_a_valid_schedule(request, mon
         assert (row.schedule_kind, row.cron) in {("one_time", None), ("recurring", "0 9 * * *")}  # nosec B101
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_disjoint_notification_preference_updates_survive_concurrent_writes(historical_backend, monkeypatch, existing):
+    """Both writers reach storage before either update can commit."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    backend = historical_backend
+    first = CollectionsDatabase.from_backend("alice", backend)
+    second = CollectionsDatabase.from_backend("alice", backend)
+    other = CollectionsDatabase.from_backend("bob", backend)
+    if existing:
+        first.update_notification_preferences(job_failed_enabled=False)
+    other.update_notification_preferences(job_completed_enabled=False)
+    execute = backend.execute
+    ready = Barrier(2)
+
+    def synchronize_writes(query, *args, **kwargs):
+        if "INSERT INTO notification_preferences" in query:
+            ready.wait(timeout=10)
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "execute", synchronize_writes)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(first.update_notification_preferences, reminder_enabled=False)
+        b = pool.submit(second.update_notification_preferences, job_completed_enabled=False, reminder_enabled=None)
+        assert a.result(timeout=20).reminder_enabled is False
+        assert b.result(timeout=20).job_completed_enabled is False
+    prefs = first.get_notification_preferences()
+    assert (prefs.reminder_enabled, prefs.job_completed_enabled, prefs.job_failed_enabled) == (
+        False,
+        False,
+        not existing,
+    )
+    bob = other.get_notification_preferences()
+    assert (bob.reminder_enabled, bob.job_completed_enabled, bob.job_failed_enabled) == (True, False, True)
+
+
+def test_notification_prune_bounds_work_and_preserves_deadlines(historical_backend, monkeypatch):
+    """A large mixed inbox never requires a full result or an oversized mutation."""
+    import sqlite3
+
+    backend = historical_backend
+    db = CollectionsDatabase.from_backend("alice", backend)
+    now = "2026-03-01T00:00:00Z"
+    # The earliest applicable deadline wins, including naive and offset timestamps.
+    active = "2026-02-28"
+    future = "2026-02-28T23:30:00-01:00"
+    due = "2026-03-01T01:00:00+01:00"
+    old = "2026-01-01 00:00:00"
+    groups = 160
+    sample = [
+        ("active", active, None, None, None, None),
+        ("explicit", active, None, None, due, None),
+        ("per_kind", old, None, None, future, None),
+        ("read", active, old, None, future, None),
+        ("dismissed", active, None, old, None, None),
+        ("later", active, None, None, future, None),
+        ("stale", active, None, None, None, "2026-02-22T02:00:00+02:00"),
+        ("recent", old, old, old, due, active),
+    ]
+    backend.execute_many(
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at, read_at, "
+        "dismissed_at, retention_until, archived_at) VALUES (?, ?, 'title', 'body', 'info', ?, ?, ?, ?, ?)",
+        [("alice", *row) for row in sample * groups] + [("bob", *row) for row in sample],
+    )
+    execute = backend.execute
+    reads = []
+    writes = []
+    limit = 12 if backend.backend_type == BackendType.SQLITE else 256
+
+    def observe(query, params=(), **kwargs):
+        result = execute(query, params, **kwargs)
+        if "user_notifications" in query:
+            if query.startswith("SELECT"):
+                reads.append(len(result.rows))
+            else:
+                writes.append(len(params))
+        return result
+
+    monkeypatch.setattr(backend, "execute", observe)
+    if backend.backend_type == BackendType.SQLITE:
+        conn = backend.get_pool().get_connection()
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+    for expected in [(groups * 4, groups), (0, 0)]:
+        counts = db.prune_user_notifications(now_iso=now, retention_days_by_kind={"per_kind": 30})
+        assert counts == expected
+    assert max(reads) <= 256
+    assert max(writes) <= limit
+    remaining = execute(
+        "SELECT user_id, kind, archived_at, COUNT(*) AS total FROM user_notifications "
+        "GROUP BY user_id, kind, archived_at"
+    ).rows
+    assert {(r["kind"], r["archived_at"], r["total"]) for r in remaining if r["user_id"] == "alice"} == {
+        ("active", None, groups),
+        ("later", None, groups),
+        ("recent", active, groups),
+        *((kind, "2026-03-01T00:00:00+00:00", groups) for kind in ("explicit", "per_kind", "read", "dismissed")),
+    }
+    assert {(r["kind"], r["archived_at"]) for r in remaining if r["user_id"] == "bob"} == {
+        (row[0], row[-1]) for row in sample
+    }

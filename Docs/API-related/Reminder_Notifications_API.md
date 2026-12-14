@@ -182,6 +182,9 @@ Patch body fields:
 - `job_completed_enabled`
 - `job_failed_enabled`
 
+Each flag defaults to enabled. Omitted fields and `null` leave the stored value unchanged.
+Concurrent requests can update different flags independently, including on the first write.
+
 ## Realtime Stream (SSE)
 
 Endpoint:
@@ -251,6 +254,12 @@ data: {"reason":"cursor_too_old","min_event_id":700,"latest_event_id":1205}
 - `NOTIFICATIONS_STREAM_SEND_TIMEOUT_SEC` (default: `1.0`, minimum `0.05`)
 
 ### Retention Prune
+
+A sweep considers notifications up to the user's latest ID at the start of the run. The earliest
+applicable deadline wins, including explicit expiry, per-kind retention and grace after reading
+or dismissal. Each page commits its archives and deletions together. If a later page fails, the
+next run rechecks the inbox and retains the progress from committed pages. Newly archived
+notifications are eligible for deletion on a later pass once their archive grace has elapsed.
 
 - `NOTIFICATIONS_PRUNE_ENABLED` (default: disabled)
 - `NOTIFICATIONS_PRUNE_INTERVAL_SEC` (default: `3600`, minimum `60`)
