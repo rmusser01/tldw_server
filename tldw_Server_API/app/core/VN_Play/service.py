@@ -2190,44 +2190,13 @@ class VNPlayService:
         session = self.get_session(session_id)
         if session.mode != MODE_SCRIPTED_STORY:
             raise VNPlayConflictError("scripted_story_required")
-        generations = self.repo.list_generations(session_id, owner_user_id=self.owner_user_id)
-        generation_by_id = {int(generation["id"]): generation for generation in generations}
-        revisions: list[dict[str, Any]] = []
-        for generation in generations:
-            revisions.extend(
-                self.repo.list_generation_revisions(
-                    session_id=session_id,
-                    owner_user_id=self.owner_user_id,
-                    generation_id=int(generation["id"]),
-                )
+        total = self.repo.count_generation_revisions(session_id=session_id, owner_user_id=self.owner_user_id)
+        rows = []
+        if offset < total:
+            rows = self.repo.list_generation_history(
+                session_id=session_id, owner_user_id=self.owner_user_id, limit=limit, offset=offset
             )
-        revisions.sort(key=lambda revision: int(revision["id"]), reverse=True)
-        total = len(revisions)
-        paged = revisions[offset : offset + limit]
-        items = [
-            self._public_generation_revision_item(
-                revision,
-                generation=generation_by_id[int(revision["generation_id"])],
-            )
-            for revision in paged
-        ]
-        next_offset = offset + limit if offset + limit < total else None
-        return {
-            "items": items,
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "has_more": next_offset is not None,
-            "next_offset": next_offset,
-            "pagination": {
-                "mode": "offset",
-                "total": total,
-                "limit": limit,
-                "offset": offset,
-                "has_more": next_offset is not None,
-                "next_offset": next_offset,
-            },
-        }
+        return self._generation_revision_page(rows, total=total, limit=limit, offset=offset)
 
     def list_script_generation_revisions(
         self,
@@ -2244,18 +2213,41 @@ class VNPlayService:
         generation = self.repo.get_generation(generation_id, owner_user_id=self.owner_user_id)
         if generation is None or int(generation["session_id"]) != session_id:
             raise VNPlayNotFoundError("generation_not_found")
-        all_revisions = self.repo.list_generation_revisions(
-            session_id=session_id,
-            owner_user_id=self.owner_user_id,
-            generation_id=generation_id,
+        total = self.repo.count_generation_revisions(
+            session_id=session_id, owner_user_id=self.owner_user_id, generation_id=generation_id
         )
-        total = len(all_revisions)
-        paged = all_revisions[offset : offset + limit]
+        revisions = []
+        if offset < total:
+            revisions = self.repo.list_generation_revisions(
+                session_id=session_id,
+                owner_user_id=self.owner_user_id,
+                generation_id=generation_id,
+                limit=limit,
+                offset=offset,
+            )
+        return self._generation_revision_page(
+            [(revision, generation) for revision in revisions], total=total, limit=limit, offset=offset
+        )
+
+    def _generation_revision_page(
+        self,
+        rows: Sequence[tuple[Mapping[str, Any], Mapping[str, Any]]],
+        *,
+        total: int,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        snapshots = {}
+        if rows:
+            snapshots = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshots(
+                {int(generation["generation_profile_snapshot_id"]) for _, generation in rows},
+                owner_user_id=self.owner_user_id,
+            )
         next_offset = offset + limit if offset + limit < total else None
         return {
             "items": [
-                self._public_generation_revision_item(revision, generation=generation)
-                for revision in paged
+                self._public_generation_revision_item(revision, generation=generation, snapshots=snapshots)
+                for revision, generation in rows
             ],
             "total": total,
             "limit": limit,
@@ -2386,6 +2378,7 @@ class VNPlayService:
         revision: Mapping[str, Any],
         *,
         generation: Mapping[str, Any],
+        snapshots: Mapping[int, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         return {
             "id": int(revision["id"]),
@@ -2400,16 +2393,20 @@ class VNPlayService:
             "rejected_visuals": _list_of_dicts(revision.get("rejected_visuals")),
             "public_error_code": revision.get("public_error_code"),
             "source": str(revision.get("source") or "model"),
-            "profile": self._generation_profile_summary(generation),
+            "profile": self._generation_profile_summary(generation, snapshots),
             "created_at": revision.get("created_at"),
         }
 
-    def _generation_profile_summary(self, generation: Mapping[str, Any]) -> dict[str, Any]:
+    def _generation_profile_summary(
+        self, generation: Mapping[str, Any], snapshots: Mapping[int, Mapping[str, Any]] | None = None
+    ) -> dict[str, Any]:
         snapshot_id = int(generation["generation_profile_snapshot_id"])
-        snapshot = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshot(
-            snapshot_id,
-            owner_user_id=self.owner_user_id,
-        )
+        if snapshots is None:
+            snapshot = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshot(
+                snapshot_id, owner_user_id=self.owner_user_id
+            )
+        else:
+            snapshot = snapshots.get(snapshot_id)
         definition = _mapping_or_empty(snapshot.get("definition") if snapshot else {})
         return {
             "profile_key": str(generation["generation_profile_key"]),

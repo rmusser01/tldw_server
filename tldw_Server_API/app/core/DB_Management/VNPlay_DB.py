@@ -307,6 +307,8 @@ CREATE INDEX IF NOT EXISTS idx_vn_play_generation_actions_request
     ON vn_play_generation_actions(owner_user_id, session_id, generation_request_id);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_history
     ON vn_play_generation_revisions(owner_user_id, session_id, generation_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_session_history
+    ON vn_play_generation_revisions(owner_user_id, session_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_request
     ON vn_play_generation_revisions(generation_request_id);
 CREATE INDEX IF NOT EXISTS idx_vn_play_scene_state_owner_user_id
@@ -1001,32 +1003,22 @@ class VNPlayRepository:
         if not normalized_branch_ids:
             return []
 
-        events: list[dict[str, Any]] = []
-        for branch_node_id in normalized_branch_ids:
-            cursor = self.db.execute_query(
-                """
-                SELECT *
-                FROM vn_play_events
-                WHERE session_id = ?
-                  AND branch_node_id = ?
-                  AND (? IS NULL OR sequence_number > ?)
-                ORDER BY sequence_number ASC
-                LIMIT COALESCE(?, -1)
-                """,
-                (
-                    session_id,
-                    branch_node_id,
-                    after_sequence,
-                    after_sequence,
-                    limit,
-                ),
-            )
-            events.extend(_decode_event(row) for row in cursor.fetchall())
-
-        events.sort(key=lambda event: int(event["sequence_number"]))
-        if limit is None:
-            return events
-        return events[: max(0, limit)]
+        if limit is not None and limit <= 0:
+            return []
+        # Bind the entire tree once, including trees beyond SQLite's variable limit.
+        cursor = self.db.execute_query(
+            """
+            SELECT *
+            FROM vn_play_events
+            WHERE session_id = ?
+              AND branch_node_id IN (SELECT value FROM json_each(?))
+              AND (? IS NULL OR sequence_number > ?)
+            ORDER BY sequence_number ASC
+            LIMIT COALESCE(?, -1)
+            """,
+            (session_id, _json_dump(normalized_branch_ids), after_sequence, after_sequence, limit),
+        )
+        return [_decode_event(row) for row in cursor.fetchall()]
 
     def create_turn_request(
         self,
@@ -2610,6 +2602,60 @@ class VNPlayRepository:
                 ),
             )
         return self.get_generation_revision(revision_id, owner_user_id=owner_user_id)
+
+    def count_generation_revisions(
+        self, *, session_id: int, owner_user_id: int, generation_id: int | None = None
+    ) -> int:
+        """Count the revisions visible in one generation or the session history."""
+        self._ensure_schema_initialized()
+        if generation_id is not None:
+            cursor = self.db.execute_query(
+                """
+                SELECT COUNT(*) FROM vn_play_generation_revisions
+                WHERE owner_user_id = ? AND session_id = ? AND generation_id = ?
+                """,
+                (owner_user_id, session_id, generation_id),
+            )
+        else:
+            cursor = self.db.execute_query(
+                """
+                SELECT COUNT(*) FROM vn_play_generation_revisions r
+                JOIN vn_play_generations g ON g.id = r.generation_id
+                  AND g.owner_user_id = r.owner_user_id AND g.session_id = r.session_id
+                WHERE r.owner_user_id = ? AND r.session_id = ?
+                """,
+                (owner_user_id, session_id),
+            )
+        return int(cursor.fetchone()[0])
+
+    def list_generation_history(
+        self, *, session_id: int, owner_user_id: int, limit: int, offset: int
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Pair each revision in a session page with its current generation metadata."""
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT r.*, g.active_revision_id, g.generation_profile_key AS profile_key,
+                   g.generation_profile_snapshot_id AS profile_snapshot_id
+            FROM vn_play_generation_revisions r
+            JOIN vn_play_generations g ON g.id = r.generation_id
+              AND g.owner_user_id = r.owner_user_id AND g.session_id = r.session_id
+            WHERE r.owner_user_id = ? AND r.session_id = ?
+            ORDER BY r.id DESC LIMIT ? OFFSET ?
+            """,
+            (owner_user_id, session_id, limit, offset),
+        )
+        return [
+            (
+                _decode_generation_revision(row),
+                {
+                    "active_revision_id": row["active_revision_id"],
+                    "generation_profile_key": row["profile_key"],
+                    "generation_profile_snapshot_id": row["profile_snapshot_id"],
+                },
+            )
+            for row in cursor.fetchall()
+        ]
 
     def list_generation_revisions(
         self,
