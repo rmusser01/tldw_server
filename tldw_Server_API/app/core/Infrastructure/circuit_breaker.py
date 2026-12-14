@@ -29,6 +29,8 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 from functools import wraps
@@ -340,6 +342,7 @@ class CircuitBreaker:
         self._last_failure_time: float | None = None
         # Process-local slots. Shared registries use the lease table for admission and status.
         self._half_open_calls: int = 0
+        self._probe_generation = 0
         self._last_trip_failure_count: int = 0
 
         # Rolling window (only used when window_size > 0)
@@ -799,8 +802,8 @@ class CircuitBreaker:
         """Return *True* if a call would be allowed right now.
 
         Does **not** consume a half-open slot; use :meth:`call` /
-        :meth:`call_async` for gated execution, or pair ``can_attempt``
-        with ``record_success`` / ``record_failure`` manually.
+        :meth:`call_async` for gated execution, or :meth:`reserve` when
+        recording outcomes manually.
         """
         with self._lock:
             self._sync_from_store_locked()
@@ -827,6 +830,32 @@ class CircuitBreaker:
             self._sync_from_store_locked()
             self._on_failure(error)
 
+    @contextmanager
+    def reserve(self) -> Iterator[tuple[bool, str | None]]:
+        """Admit one call and release its probe even on cancellation.
+
+        For manually accounted streams keep this scope open through iteration.
+        The lease id lets the execution helpers settle distributed probes.
+        """
+        with self._lock:
+            self._sync_from_store_locked()
+            self._maybe_transition_to_half_open()
+            self._guard_or_raise()
+            acquired_slot, lease_id = self._acquire_half_open_slot()
+            generation = self._probe_generation
+            if self._state == CircuitState.HALF_OPEN and not acquired_slot:
+                self._raise_half_open_probe_limit_locked()
+
+        try:
+            yield acquired_slot, lease_id
+        finally:
+            if acquired_slot:
+                with self._lock:
+                    # Opening or closing cleared local slots. A late owner must
+                    # never decrement a later recovery round's counter.
+                    if lease_id is not None or generation == self._probe_generation:
+                        self._release_half_open_slot_locked(lease_id)
+
     # -- sync execution -----------------------------------------------------
 
     def call(self, func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -836,31 +865,20 @@ class CircuitBreaker:
         (or HALF_OPEN with no probe slots left).  On failure, the original
         exception is re-raised after being recorded.
         """
-        with self._lock:
-            self._sync_from_store_locked()
-            self._maybe_transition_to_half_open()
-            self._guard_or_raise()
-            acquired_slot, lease_id = self._acquire_half_open_slot()
-            if self._state == CircuitState.HALF_OPEN and not acquired_slot:
-                self._raise_half_open_probe_limit_locked()
-
-        try:
-            result = func(*args, **kwargs)
-        except BaseException as exc:
-            if isinstance(exc, self.config.expected_exception) and not isinstance(
-                exc, self.config.ignored_exceptions
-            ):
+        with self.reserve() as (_, lease_id):
+            try:
+                result = func(*args, **kwargs)
+            except BaseException as exc:
+                if isinstance(exc, self.config.expected_exception) and not isinstance(
+                    exc, self.config.ignored_exceptions
+                ):
+                    with self._lock:
+                        self._on_failure(exc, lease_id=lease_id)
+                raise
+            else:
                 with self._lock:
-                    self._on_failure(exc, lease_id=lease_id)
-            raise
-        else:
-            with self._lock:
-                self._on_success(lease_id=lease_id)
-            return result
-        finally:
-            if acquired_slot:
-                with self._lock:
-                    self._release_half_open_slot_locked(lease_id)
+                    self._on_success(lease_id=lease_id)
+                return result
 
     # -- async execution ----------------------------------------------------
 
@@ -871,43 +889,31 @@ class CircuitBreaker:
         If ``config.call_timeout`` is set, wraps the call in
         ``asyncio.wait_for()``.
         """
-        # Use threading lock for state checks (fast, no I/O).
-        with self._lock:
-            self._sync_from_store_locked()
-            self._maybe_transition_to_half_open()
-            self._guard_or_raise()
-            acquired_slot, lease_id = self._acquire_half_open_slot()
-            if self._state == CircuitState.HALF_OPEN and not acquired_slot:
-                self._raise_half_open_probe_limit_locked()
-
-        try:
-            if self.config.call_timeout is not None:
-                result = await asyncio.wait_for(
-                    func(*args, **kwargs),
-                    timeout=self.config.call_timeout,
-                )
+        with self.reserve() as (_, lease_id):
+            try:
+                if self.config.call_timeout is not None:
+                    result = await asyncio.wait_for(
+                        func(*args, **kwargs),
+                        timeout=self.config.call_timeout,
+                    )
+                else:
+                    result = await func(*args, **kwargs)
+            except asyncio.TimeoutError:
+                with self._lock:
+                    self._on_failure(None, lease_id=lease_id)
+                    self._emit_timeout()
+                raise
+            except BaseException as exc:
+                if isinstance(exc, self.config.expected_exception) and not isinstance(
+                    exc, self.config.ignored_exceptions
+                ):
+                    with self._lock:
+                        self._on_failure(exc, lease_id=lease_id)
+                raise
             else:
-                result = await func(*args, **kwargs)
-        except asyncio.TimeoutError:
-            with self._lock:
-                self._on_failure(None, lease_id=lease_id)
-                self._emit_timeout()
-            raise
-        except BaseException as exc:
-            if isinstance(exc, self.config.expected_exception) and not isinstance(
-                exc, self.config.ignored_exceptions
-            ):
                 with self._lock:
-                    self._on_failure(exc, lease_id=lease_id)
-            raise
-        else:
-            with self._lock:
-                self._on_success(lease_id=lease_id)
-            return result
-        finally:
-            if acquired_slot:
-                with self._lock:
-                    self._release_half_open_slot_locked(lease_id)
+                    self._on_success(lease_id=lease_id)
+                return result
 
     # -- admin / introspection ----------------------------------------------
 
@@ -1320,6 +1326,7 @@ class CircuitBreaker:
             self._half_open_calls = 0
             self._last_failure_time = time.time()
         elif new_state == CircuitState.HALF_OPEN:
+            self._probe_generation += 1
             self._success_count = 0
             self._failure_count = 0
             self._half_open_calls = 0

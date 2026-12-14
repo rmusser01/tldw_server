@@ -7,11 +7,15 @@ import contextlib
 import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
 from loguru import logger
+
+from tldw_Server_API.app.core.exceptions import SanitizedProviderStreamError
+from tldw_Server_API.app.core.Infrastructure.circuit_breaker import CircuitBreakerOpenError
 
 #######################################################################################################################
 #
@@ -115,6 +119,37 @@ class CircuitBreaker:
 
     def can_attempt_call(self) -> bool:
         return self._cb.can_attempt()
+
+    def reserve(self) -> contextlib.AbstractContextManager[tuple[bool, str | None]]:
+        """Hold capacity while the caller owns an upstream request."""
+        return self._cb.reserve()
+
+
+class ProviderBusyError(SanitizedProviderStreamError):
+    """Local rejection before dispatch, eligible for safe fallback."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            code="provider_unavailable",
+            message="The selected provider is unavailable.",
+            status_code=503,
+            replay_certified=True,
+        )
+
+
+@contextlib.contextmanager
+def reserve_provider_call(manager: Any, provider: str) -> Iterator[contextlib.ExitStack | None]:
+    """Hold a registered provider's slot or transfer it to a stream via pop_all()."""
+    breaker = getattr(manager, "circuit_breakers", {}).get(provider)
+    if not isinstance(breaker, CircuitBreaker):
+        yield None
+        return
+    with contextlib.ExitStack() as reservation:
+        try:
+            acquired, _ = reservation.enter_context(breaker.reserve())
+        except CircuitBreakerOpenError:
+            raise ProviderBusyError() from None
+        yield reservation if acquired else None
 
 
 class ProviderManager:
@@ -303,7 +338,7 @@ class ProviderManager:
                     candidates.append((provider, health.status, avg_response_time))
 
         # Sort by status (HEALTHY first) and then by response time
-        candidates.sort(key=lambda x: (x[1].value, x[2]))
+        candidates.sort(key=lambda x: (x[1] is not ProviderStatus.HEALTHY, x[2]))
 
         if candidates:
             selected = candidates[0][0]

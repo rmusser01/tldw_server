@@ -602,9 +602,8 @@ async def test_concurrent_policy_denials_do_not_poison_allowed_fallback_breaker(
             "gpt-4o",
         )
 
-    denial_tasks = [
-        asyncio.create_task(invoke_denied(index)) for index in range(denial_count)
-    ]
+    # Admit the overlapping call before the five failures open its primary.
+    denial_tasks = []
     allowed_task = asyncio.create_task(
         execute_non_stream_call(
             **{
@@ -620,10 +619,11 @@ async def test_concurrent_policy_denials_do_not_poison_allowed_fallback_breaker(
         )
     )
     try:
+        await _wait_for_thread_event(allowed_primary_started)
+        denial_tasks = [asyncio.create_task(invoke_denied(index)) for index in range(denial_count)]
         await asyncio.gather(
             *(asyncio.wait_for(event.wait(), timeout=1.0) for event in denial_started)
         )
-        await _wait_for_thread_event(allowed_primary_started)
         release_denials.set()
         denial_wires = await asyncio.gather(*denial_tasks)
         allowed_result = await allowed_task
@@ -805,20 +805,6 @@ async def test_real_queue_concurrent_policy_codes_and_breaker_health_are_isolate
         return refresh_provider
 
     try:
-        for index, code in enumerate(policy_codes):
-            request_id = f"real-queue-policy-{index}-{code}"
-            responses[request_id] = await execute_streaming_call(
-                **_common_call_kwargs(
-                    client_id=request_id,
-                    metrics=_Metrics(),
-                    provider_manager=provider_manager,
-                    refresh_provider_params=refresh_for(index, code),
-                    streaming=True,
-                ),
-                queue_request_id=request_id,
-                provider_factory_timeout=3.0,
-            )
-
         def gated_allowed_primary() -> None:
             allowed_primary_started.set()
             if not allowed_primary_release.wait(timeout=3.0):
@@ -852,10 +838,25 @@ async def test_real_queue_concurrent_policy_codes_and_breaker_health_are_isolate
                 }
             )
         )
+        # Admit the overlapping call before the five failures open its primary.
+        await _wait_for_thread_event(allowed_primary_started, timeout=2.0)
+        for index, code in enumerate(policy_codes):
+            request_id = f"real-queue-policy-{index}-{code}"
+            responses[request_id] = await execute_streaming_call(
+                **_common_call_kwargs(
+                    client_id=request_id,
+                    metrics=_Metrics(),
+                    provider_manager=provider_manager,
+                    refresh_provider_params=refresh_for(index, code),
+                    streaming=True,
+                ),
+                queue_request_id=request_id,
+                provider_factory_timeout=3.0,
+            )
+
         await asyncio.gather(
             *(asyncio.wait_for(event.wait(), timeout=2.0) for event in denial_started)
         )
-        await _wait_for_thread_event(allowed_primary_started, timeout=2.0)
         release_denials.set()
         future_outcomes = await asyncio.gather(
             *(

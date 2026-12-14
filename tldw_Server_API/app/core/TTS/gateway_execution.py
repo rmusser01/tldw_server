@@ -7,7 +7,7 @@ import inspect
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -82,6 +82,7 @@ class _PreparedAttempt:
     request: TTSRequest
     adapter: Any = field(repr=False)
     breaker: Any = field(repr=False)
+    reservation: ExitStack | None = field(repr=False)
     capabilities: GatewayCapabilities
     conversion_needed: bool
 
@@ -259,7 +260,6 @@ class GatewaySpeechExecutor:
             )
 
         breaker = await self._circuit_manager.get_breaker(route.backend_id)
-        await breaker.guard()
         attempt = GatewayAttempt(
             backend_id=route.backend_id,
             model=model,
@@ -275,12 +275,20 @@ class GatewaySpeechExecutor:
             capabilities,
             primary=primary,
         )
+        reservation = await breaker.guard()
         try:
             adapter = await self._registry.create_adapter_with_overrides(
                 route.backend_id,
                 self._adapter_config(attempt, capabilities, primary=primary),
             )
-        except asyncio.CancelledError:
+            if adapter is None:
+                raise TTSProviderUnavailableError(
+                    "The TTS gateway adapter is unavailable",
+                    provider=route.backend_id,
+                )
+        except BaseException:
+            if reservation is not None:
+                reservation.close()
             await self._release_circuit(
                 breaker,
                 completed=False,
@@ -288,30 +296,12 @@ class GatewaySpeechExecutor:
                 failure_category=None,
             )
             raise
-        except Exception:  # noqa: BLE001 - every adapter construction failure must release.
-            await self._release_circuit(
-                breaker,
-                completed=False,
-                failure=None,
-                failure_category=None,
-            )
-            raise
-        if adapter is None:
-            await self._release_circuit(
-                breaker,
-                completed=False,
-                failure=None,
-                failure_category=None,
-            )
-            raise TTSProviderUnavailableError(
-                "The TTS gateway adapter is unavailable",
-                provider=route.backend_id,
-            )
         return _PreparedAttempt(
             attempt=attempt,
             request=attempt_request,
             adapter=adapter,
             breaker=breaker,
+            reservation=reservation,
             capabilities=capabilities,
             conversion_needed=conversion_needed,
         )
@@ -506,14 +496,18 @@ class GatewaySpeechExecutor:
                     else:
                         terminal = exc
             finally:
-                await self._close(response_stream)
-                await self._close(prepared.adapter)
-                await self._release_circuit(
-                    prepared.breaker,
-                    completed=completed,
-                    failure=failure,
-                    failure_category=failure_category,
-                )
+                try:
+                    await self._close(response_stream)
+                    await self._close(prepared.adapter)
+                    await self._release_circuit(
+                        prepared.breaker,
+                        completed=completed,
+                        failure=failure,
+                        failure_category=failure_category,
+                    )
+                finally:
+                    if prepared.reservation is not None:
+                        prepared.reservation.close()
                 latency = max(0.0, self._clock() - started_at)
                 await self._emit(
                     "gateway_tts_result",

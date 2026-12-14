@@ -586,8 +586,6 @@ async def _build_context_and_messages_compat(
     return await _chat_service.build_context_and_messages(**call_kwargs)
 
 
-
-
 _trusted_credential_runtime_scope = derive_trusted_credential_scope
 
 
@@ -660,7 +658,10 @@ async def _select_auto_chat_llm_router_choice(
                 await _record_router_use_once(handle)
 
         try:
-            with llm_call_context(records_itself=True):
+            with (
+                llm_call_context(records_itself=True),
+                _provider_manager.reserve_provider_call(provider_manager, router_model.provider),
+            ):
                 response = await await_owned_worker(
                     _gateway.perform_chat_api_call_async(
                         api_endpoint=router_model.provider,
@@ -707,7 +708,7 @@ async def _select_auto_chat_llm_router_choice(
                 success=False,
                 error_type=type(bounded_error).__name__,
             )
-            if provider_manager:
+            if provider_manager and not isinstance(router_error, _provider_manager.ProviderBusyError):
                 provider_manager.record_failure(
                     router_model.provider,
                     bounded_error,
@@ -1569,10 +1570,6 @@ def _calculate_recency(dt_value: datetime | None, half_life_days: float) -> floa
     return math.exp(-age_days / half_life_days)
 
 
-
-
-
-
 def _conversation_assistant_identity_fields(
     conversation: dict[str, Any], *, db: CharactersRAGDB, user_id: str,
     workspace_visibility_cache: dict[str, bool] | None = None,
@@ -1634,8 +1631,6 @@ def _conversation_search_metric_labels(
         "deleted_scope": _conversation_search_deleted_scope(include_deleted, deleted_only),
         "outcome": outcome,
     }
-
-
 
 
 def _verify_message_ownership(

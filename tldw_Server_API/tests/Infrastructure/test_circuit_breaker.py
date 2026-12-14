@@ -1757,3 +1757,18 @@ class TestRepr:
         r = repr(cb)
         assert "repr-test" in r
         assert "CLOSED" in r
+
+
+def test_recovery_previous_probe_cannot_release_a_new_recovery_slot():
+    from contextlib import ExitStack
+
+    breaker = CircuitBreaker("recovery")
+    breaker.force_half_open()
+    with ExitStack() as old:
+        old.enter_context(breaker.reserve())
+        breaker.record_failure()
+        breaker.force_half_open()
+        with breaker.reserve():
+            old.close()
+            assert not breaker.can_attempt()
+    assert breaker.half_open_calls == 0
