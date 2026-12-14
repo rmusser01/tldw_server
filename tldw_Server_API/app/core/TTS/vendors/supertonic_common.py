@@ -69,7 +69,7 @@ def assemble_audio(
     silence_duration: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Join once while preserving the engine's duration estimates and silence rounding."""
-    parts = []
+    parts: list[np.ndarray] = []
     silence = None
     for wave, duration in segments:
         if not parts:
