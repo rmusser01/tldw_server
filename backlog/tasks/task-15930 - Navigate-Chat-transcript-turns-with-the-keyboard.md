@@ -32,6 +32,7 @@ Verified on remote dev at 13f7874214 with the frozen frontend lockfile. The 91 f
 Renumbered the Chat transcript navigation task when combining the unpublished changes because dev already uses TASK-15903.
 Combined PR review added single-message article focus in both mounted and virtualized paths. A connected regression confirms that Alt+Up preserves the focused reply’s role, position and recorded model. Compare keeps grouped keyboard focus.
 Combined review PR: https://github.com/rmusser01/tldw_server/pull/3994
+2026-12-13 #3994 review against #4332 at 19b61073ec. The side-panel keyboard handler now supports Alt+Up and Alt+Down, but Page Help hid that shortcut. The side-panel case failed first while the full-app case passed. Listed the existing shortcut once in the shared Chat group. Verified 332 tests in 14 shared UI suites, 37 tests under WebUI and frontend TypeScript. ESLint found no errors across 32 files and no additional warnings on the two edited files. No Python changes for Bandit. No new ADR needed after checking Docs/ADR/README.md. Help describes existing behavior and leaves routing, handlers and focus management unchanged. Tests used a simulated DOM. No new native extension run.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
