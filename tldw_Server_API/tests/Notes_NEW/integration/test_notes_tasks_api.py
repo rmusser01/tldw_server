@@ -8,13 +8,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    InputError,
+)
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
@@ -1121,3 +1126,48 @@ def test_activity_original_ownership_isolates_another_owners_event(
         ) is None  # nosec B101: pytest behavioral assertion.
     finally:
         foreign_db.close_connection()
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "detail"),
+    [
+        (CharactersRAGDBError("private-storage-sentinel"), 500, "Task operation failed"),
+        (InputError("Invalid task text"), 400, "Invalid task text"),
+        (ConflictError("Task version mismatch"), 409, "Task version mismatch"),
+        (RuntimeError("private-runtime-sentinel"), 500, "Task operation failed"),
+        (HTTPException(status_code=404, detail="Explicit absence"), 404, "Explicit absence"),
+    ],
+)
+def test_task_route_error_contract(
+    notes_tasks_api_client, monkeypatch: pytest.MonkeyPatch, error: Exception, status: int, detail: str
+) -> None:
+    client, db = notes_tasks_api_client
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(db, "list_tasks", fail)
+    response = client.get("/api/v1/notes/tasks")
+    assert response.status_code == status  # nosec B101
+    assert response.json() == {"detail": detail}  # nosec B101
+    assert "sentinel" not in response.text  # nosec B101
+
+
+def test_task_route_error_for_detail_lookup(notes_tasks_api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, db = notes_tasks_api_client
+
+    def fail(**kwargs):
+        raise CharactersRAGDBError("private-detail-sentinel")
+
+    monkeypatch.setattr(db, "get_task", fail)
+    response = client.get("/api/v1/notes/tasks/absent")
+    assert response.status_code == 500  # nosec B101
+    assert response.json() == {"detail": "Task operation failed"}  # nosec B101
+
+
+@pytest.mark.parametrize(("path", "detail"), [("tasks/absent", "Task not found"), ("absent/tasks", "Note not found")])
+def test_explicit_task_not_found(notes_tasks_api_client, path: str, detail: str) -> None:
+    client, _ = notes_tasks_api_client
+    response = client.get("/api/v1/notes/" + path)
+    assert response.status_code == 404  # nosec B101
+    assert response.json() == {"detail": detail}  # nosec B101

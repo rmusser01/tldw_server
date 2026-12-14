@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
@@ -44,6 +44,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_tasks_schemas import (
     TaskStatusValue,
     TaskUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
     NOTES_SYNC_EXCEPTIONS,
     notes_sync_http_error,
@@ -51,7 +52,6 @@ from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
-    ConflictError,
     InputError,
 )
 from tldw_Server_API.app.core.Notes_Tasks import NotesTaskService, ReconciliationResult, TaskActor
@@ -100,17 +100,13 @@ async def _check_rate_limit(rate_limiter: RateLimiter, current_user: User, actio
         )
 
 
-def _handle_task_error(exc: Exception) -> None:
+def _handle_task_error(exc: Exception) -> NoReturn:
     if isinstance(exc, HTTPException):
         raise exc
     if isinstance(exc, NOTES_SYNC_EXCEPTIONS):
         raise notes_sync_http_error(exc) from exc
-    if isinstance(exc, InputError):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    if isinstance(exc, ConflictError):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    if isinstance(exc, CharactersRAGDBError):
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    if isinstance(exc, (InputError, CharactersRAGDBError)):
+        raise map_db_error_to_http(exc, default_detail="Task operation failed", log_context="Note task") from exc
     raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Task operation failed") from exc
 
 
@@ -510,17 +506,18 @@ async def get_task(
     _: None = Depends(rbac_rate_limit("notes.read")),
 ) -> TaskResponse:
     await _check_rate_limit(rate_limiter, current_user, "notes.read")
-    scope = resolve_task_compatibility_scope(
-        db, authenticated_owner_user_id=str(current_user.id)
-    )
-    task = db.get_task(
-        owner_user_id=scope.owner_user_id,
-        dataset_id=scope.dataset_id,
-        task_id=task_id,
-    )
-    if task is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
-    return _task_response(db, task, scope=scope)
+    try:
+        scope = resolve_task_compatibility_scope(db, authenticated_owner_user_id=str(current_user.id))
+        task = db.get_task(
+            owner_user_id=scope.owner_user_id,
+            dataset_id=scope.dataset_id,
+            task_id=task_id,
+        )
+        if task is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+        return _task_response(db, task, scope=scope)
+    except Exception as exc:
+        _handle_task_error(exc)
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskResponse, tags=["notes"])
