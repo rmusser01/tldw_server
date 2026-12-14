@@ -252,6 +252,19 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/chat/completions \
 - Optional failover: when enabled via server config, the Chat module may fallback to a healthy provider on upstream errors (disabled by default for stability).
   - Config key: `[Chat-Module] enable_provider_fallback = True` (default: `False`)
 
+### Sticky automatic routing
+
+With `"model": "auto"`, routing normally runs on every turn. To reuse a choice, set
+`"routing": {"mode": "sticky_session"}` and supply a `conversation_id` for chat
+completions. Character chat uses the chat ID from the `complete-v2` path.
+
+Each turn still checks the current provider boundary, available models and required
+capabilities. When the saved provider and model remain eligible and the routing
+constraints match, the server skips the separate router call and its usage record.
+The requested completion still runs and is accounted for normally. A new scope,
+an expired or evicted decision, or an ineligible choice triggers fresh selection.
+The cache is local to the server process. Reading a decision does not extend its lifetime.
+
 ## Streaming Behavior
 - Media type: `text/event-stream`.
 - Heartbeats: Sent periodically (default 30s) to keep connections alive.

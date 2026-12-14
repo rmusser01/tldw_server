@@ -177,3 +177,68 @@ _TURN_CASES = {
 def test_extract_latest_user_turn_text(case):
     messages, expected = _TURN_CASES[case]
     assert auto_select.extract_latest_user_turn_text(messages) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["chat", "character_chat"])
+async def test_sticky_reuse_requires_current_default_provider_and_eligible_model(surface):
+    from tldw_Server_API.app.core.LLM_Calls.routing import InMemoryRoutingDecisionStore
+
+    calls = []
+    store = InMemoryRoutingDecisionStore()
+
+    async def choose(*, candidates, **kwargs):
+        choice = candidates[-1]
+        calls.append((choice.provider, choice.model))
+        return {"provider": choice.provider, "model": choice.model}, {}
+
+    async def select(provider, names):
+        listing = _listing()
+        listing["providers"].append({"name": "other", "models_info": [{"name": name} for name in names]})
+        return await _call(
+            surface=surface,
+            routing_override=RoutingOverride(mode="sticky_session"),
+            sticky_store=store,
+            scope="conv",
+            select_choice=choose,
+            server_default_provider=provider,
+            provider_listing=listing,
+        )
+
+    first, _ = await select("openai", [])
+    changed, _ = await select("other", ["m-a", "m-b"])
+    reused, debug = await select("other", ["m-b", "m-c"])
+    removed, _ = await select("other", ["m-a", "m-c"])
+    assert (first.provider, first.model) == ("openai", "m-b")
+    assert (changed.provider, changed.model) == ("other", "m-b")
+    assert (reused.model, reused.decision_source) == ("m-b", "sticky_reuse")
+    assert debug["llm_router"] == {"skipped": "sticky_reuse"}
+    assert (removed.provider, removed.model) == ("other", "m-c")
+    assert calls == [("openai", "m-b"), ("other", "m-b"), ("other", "m-c")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_mode", ["error", "fallback_then_error"])
+async def test_removed_sticky_choice_respects_router_failure_policy(failure_mode):
+    from tldw_Server_API.app.core.LLM_Calls.routing import InMemoryRoutingDecisionStore
+
+    store = InMemoryRoutingDecisionStore()
+
+    async def stale_choice(**kwargs):
+        return {"provider": "openai", "model": "m-b"}, {}
+
+    options = {
+        "routing_override": RoutingOverride(mode="sticky_session", failure_mode=failure_mode),
+        "sticky_store": store,
+        "scope": "thread",
+        "select_choice": stale_choice,
+    }
+    first, _ = await _call(**options)
+    assert first.model == "m-b"
+    listing = _listing()
+    listing["providers"][0]["models_info"] = [{"name": "m-a"}, {"name": "m-c"}]
+    decision, _ = await _call(provider_listing=listing, **options)
+    if failure_mode == "error":
+        assert decision is None
+    else:
+        assert (decision.model, decision.decision_source) == ("m-a", "rules_router")
