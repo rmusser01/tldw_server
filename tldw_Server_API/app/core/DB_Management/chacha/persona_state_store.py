@@ -46,6 +46,7 @@ _EXEMPLAR_INSERT = (
 )
 
 _UNSET = object()
+_VISUAL_ASSET_PAGE_SIZE = 500
 _SEALED_VISUAL_PACK_STATUSES = frozenset({"active", "archived"})
 _CURRENT_PERSONA_POLICY = """
     SELECT p.created_at AS profile_created_at, p.version AS profile_version,
@@ -2772,7 +2773,7 @@ class PersonaStateStore:
         pack = self._persona_visual_pack_row_to_dict(cursor.fetchone())
         if not pack:
             return None
-        assets = self.list_persona_visual_assets(
+        assets = self.read_persona_visual_assets(
             pack_id=str(pack["id"]),
             persona_id=persona_id,
             user_id=user_id,
@@ -3837,6 +3838,28 @@ class PersonaStateStore:
         )
         return int(cursor.fetchone()["assets_count"])
 
+    def read_persona_visual_assets(
+        self, *, pack_id: str, persona_id: str, user_id: str, asset_ids: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Read all live pack assets or only requested IDs, preserving inventory order."""
+        scope = {"pack_id": pack_id, "persona_id": persona_id, "user_id": user_id}
+        assets: list[dict[str, Any]] = []
+        if asset_ids is None:
+            while True:
+                page = self.list_persona_visual_assets(**scope, offset=len(assets))
+                assets.extend(page)
+                if len(page) < _VISUAL_ASSET_PAGE_SIZE:
+                    return assets
+
+        # Keep each IN clause below SQLite's legacy bind limit, including scope parameters.
+        ids = sorted(asset_ids)
+        for start in range(0, len(ids), _VISUAL_ASSET_PAGE_SIZE):
+            batch = ids[start : start + _VISUAL_ASSET_PAGE_SIZE]
+            assets.extend(self.list_persona_visual_assets(**scope, asset_ids=batch))
+        if len(ids) > _VISUAL_ASSET_PAGE_SIZE:
+            assets.sort(key=lambda asset: (asset["created_at"], asset["id"]))
+        return assets
+
     def list_persona_visual_assets(
         self,
         *,
@@ -3844,9 +3867,13 @@ class PersonaStateStore:
         persona_id: str,
         user_id: str,
         include_deleted: bool = False,
-        limit: int = 500,
+        limit: int = _VISUAL_ASSET_PAGE_SIZE,
         offset: int = 0,
+        asset_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """Return one page of the owned pack, optionally restricted to a batch of IDs."""
+        if asset_ids is not None and not asset_ids:
+            return []
         deleted_false = False if self.backend_type == BackendType.POSTGRESQL else 0
         query = """
             SELECT a.*
@@ -3860,9 +3887,11 @@ class PersonaStateStore:
                AND a.user_id = ?
                AND (? OR a.deleted = ?)
                AND p.deleted = ?
-             ORDER BY a.created_at ASC, a.id ASC
-             LIMIT ? OFFSET ?
         """
+        if asset_ids:
+            placeholders = ", ".join("?" for _ in asset_ids)
+            query += f" AND a.id IN ({placeholders})"
+        query += " ORDER BY a.created_at ASC, a.id ASC LIMIT ? OFFSET ?"
         cursor = self.execute_query(
             query,
             (
@@ -3872,9 +3901,11 @@ class PersonaStateStore:
                 bool(include_deleted),
                 deleted_false,
                 deleted_false,
+                *(asset_ids or ()),
                 max(1, int(limit)),
                 max(0, int(offset)),
             ),
+            read_only=True,
         )
         return [
             item

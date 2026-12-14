@@ -649,6 +649,68 @@ def test_complete_pack_fingerprint_covers_payload_assets_and_provenance_but_not_
     assert all(build_persona_visual_pack_fingerprint(changed_pack, changed_assets) != baseline for changed_pack, changed_assets in mutations)
 
 
+@pytest.fixture
+def large_pack(db_instance: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Store 501 real PNGs and reference the last asset in database order."""
+    persona_id, pack, _ = _create_pack_with_asset(
+        db_instance, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch
+    )
+    scope = {"persona_id": persona_id, "pack_id": pack["id"], "user_id": "user-1"}
+    service = PersonaVisualService(db_instance)
+    png = _png_bytes()
+    with db_instance.transaction():
+        for index in range(500):
+            service.create_asset_from_upload(
+                **scope, content=png, mime_type="image/png", original_filename=f"extra-{index}.png"
+            )
+    (last,) = db_instance.list_persona_visual_assets(**scope, offset=500)
+    return db_instance.update_persona_visual_pack_manifest(**scope, manifest=_valid_manifest(last["id"]))
+
+
+def test_export_beyond_first_asset_page(
+    db_instance: CharactersRAGDB, large_pack: dict[str, Any], tmp_path: Path
+) -> None:
+    """Public paging stays bounded while backup includes the full ordered inventory."""
+    scope = {"persona_id": large_pack["persona_id"], "pack_id": large_pack["id"]}
+    first = db_instance.list_persona_visual_assets(**scope, user_id="user-1")
+    assert len(first) == 500  # nosec B101
+    last_id = large_pack["manifest"]["animations"]["idle"]["frames"][0]["asset_id"]
+    result = PersonaVisualPackExporter(db=db_instance, user_id="user-1", staging_root=tmp_path).export_pack(
+        **scope, options=PersonaVisualPackExportOptions()
+    )
+    with zipfile.ZipFile(result.archive_path) as archive:
+        counts = json.loads(archive.read(MANIFEST_PATH))["counts"]
+        assert counts == {"assets": 501, "assets_with_bytes": 501, "missing_assets": 0}  # nosec B101
+        assets = json.loads(archive.read("metadata/assets.json"))["assets"]
+        assert [item["source_asset_id"] for item in assets] == [row["id"] for row in first] + [last_id]  # nosec B101
+        assert archive.read(assets[-1]["asset_path"]) == _png_bytes()  # nosec B101
+
+
+@pytest.mark.parametrize("operation", ["duplicate", "fork"])
+def test_copy_beyond_first_asset_page(db_instance: CharactersRAGDB, large_pack: dict[str, Any], operation: str) -> None:
+    """Both copy operations retain unreferenced artwork and remap the last frame."""
+    service = PersonaVisualService(db_instance)
+    if operation == "duplicate":
+        target = db_instance.create_persona_profile({"user_id": "user-1", "name": "Target"})
+        copied = service.duplicate_pack_to_persona(
+            source_persona_id=large_pack["persona_id"],
+            target_persona_id=target,
+            user_id="user-1",
+            pack_id=large_pack["id"],
+        )
+    else:
+        copied = service.fork_pack_revision(
+            pack_id=large_pack["id"],
+            user_id="user-1",
+            expected_version=large_pack["version"],
+            manifest=large_pack["manifest"],
+            companion_behavior=large_pack["companion_behavior"],
+        )
+    assert len(copied["assets"]) == len(copied["assets_by_id"]) == 501  # nosec B101
+    frame_id = copied["manifest"]["animations"]["idle"]["frames"][0]["asset_id"]
+    assert frame_id in copied["assets_by_id"]  # nosec B101
+
+
 def test_export_pack_writes_manifest_metadata_checksums_and_asset_bytes(
     db_instance: CharactersRAGDB,
     tmp_path: Path,
