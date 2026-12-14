@@ -12,6 +12,7 @@ an operation, the worker's own thread-local checkout still goes back.
 from __future__ import annotations
 
 import threading
+from contextlib import nullcontext
 
 import pytest
 
@@ -98,3 +99,36 @@ async def test_off_loop_build_returns_its_own_checkout_outside_an_operation(pg_d
     await endpoint._generate_graph_off_loop(service, NoteGraphRequest(center_note_id=focus), pg_db)
 
     assert builds and builds[0] in releases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_request", [False, True])
+async def test_hub_read_uses_worker_and_respects_operation_checkout(pg_db, monkeypatch, in_request: bool) -> None:
+    """A full-library hub scan must not block the loop or retire the caller's connection."""
+    loop_thread = threading.get_ident()
+    scans: list[int] = []
+    releases: list[int] = []
+    read = NoteGraphService.most_linked_note_id
+    close = pg_db.close_connection
+
+    def record_scan(service: NoteGraphService) -> str | None:
+        scans.append(threading.get_ident())
+        return read(service)
+
+    def record_release() -> None:
+        releases.append(threading.get_ident())
+        close()
+
+    monkeypatch.setattr(NoteGraphService, "most_linked_note_id", record_scan)
+    monkeypatch.setattr(pg_db, "close_connection", record_release)
+    user = endpoint.User(id=1, username="tester", is_active=True)
+    note_id = pg_db.add_note("Unlinked", "body")
+    with chacha_operation(independent=True) if in_request else nullcontext():
+        result = await endpoint.get_graph_hub_note(dataset_id=None, current_user=user, db=pg_db)
+        assert result == {"note_id": None}
+        assert len(scans) == 1 and scans[0] != loop_thread
+        if in_request:
+            assert scans[0] not in releases
+            assert pg_db.get_note_by_id(note_id)["title"] == "Unlinked"
+        else:
+            assert scans[0] in releases
