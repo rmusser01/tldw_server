@@ -69,6 +69,7 @@ class PipelineState:
 
     claims_payload: list[dict[str, Any]] | None
     factuality_payload: dict[str, Any] | None
+    retrieval_search_mode: Literal["fts", "vector", "hybrid"]
 
     __slots__: tuple[str, ...] = (
         "rcfg",
