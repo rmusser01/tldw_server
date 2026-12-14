@@ -348,19 +348,29 @@ async def run_llm_with_tools_adapter(config: dict[str, Any], context: dict[str, 
                 return {"__status__": "cancelled"}
             choices = response.get("choices") if isinstance(response, dict) else None
             message = choices[0].get("message") if choices else None
-            calls = message.get("tool_calls") if isinstance(message, dict) else None
-            if not calls or final or not options.auto_execute or choice == "none":
+            if (
+                not isinstance(message, dict)
+                or not message.get("tool_calls")
+                or final
+                or not options.auto_execute
+                or choice == "none"
+            ):
                 text = extract_openai_content(response) or ""
                 break
 
             messages.append({**message, "role": "assistant"})
-            for call in calls:
+            for call in message["tool_calls"]:
                 if callable(cancelled) and cancelled():
                     return {"__status__": "cancelled"}
                 function = call.get("function") or {}
                 name, call_id = function.get("name"), call.get("id")
                 try:
-                    if not call_id or name not in declared or call.get("type", "function") != "function":
+                    if (
+                        not call_id
+                        or not isinstance(name, str)
+                        or name not in declared
+                        or call.get("type", "function") != "function"
+                    ):
                         raise AdapterError("undeclared_tool")
                     arguments = json.loads(function.get("arguments", "{}"))
                     if not isinstance(arguments, dict):
