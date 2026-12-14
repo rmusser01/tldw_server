@@ -17,7 +17,7 @@ def chat_messages(
     history: list[dict[str, Any]], message: str, *, persona_id: str | None, exchanges: int
 ) -> list[dict[str, str]]:
     """Include only complete, successful chat pairs in this persona, then the current message once."""
-    messages = []
+    messages: list[dict[str, str]] = []
     for user, assistant in zip(history, history[1:]):
         if user.get("role") != "user" or assistant.get("role") != "assistant":
             continue
