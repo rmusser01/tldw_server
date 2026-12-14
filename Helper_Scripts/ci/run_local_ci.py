@@ -72,6 +72,7 @@ GUARD_SCRIPTS = (
     "Helper_Scripts/checks/guard_no_nonempty_legacy_complete.py",
 )
 SYNTAX_GUARD = "Helper_Scripts/checks/check_python_syntax.py"
+SUPPRESSION_TODO_GUARD = "Helper_Scripts/checks/guard_python_suppressions_and_todos.py"
 CI_PYTEST_ENV_DEFAULTS = {
     "PYTHONPATH": ".",
     "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
@@ -334,7 +335,32 @@ def phase_guards(ctx: Context, full: bool = False) -> PhaseResult:
     if (ctx.repo_root / SYNTAX_GUARD).exists():
         rc = _run(_py(SYNTAX_GUARD, *syntax_targets), ctx.repo_root)
         ok = ok and rc == 0
+    if (ctx.repo_root / SUPPRESSION_TODO_GUARD).exists():
+        guard_cmd = _py(SUPPRESSION_TODO_GUARD)
+        if ctx.base:
+            guard_cmd += ["--base", ctx.base]
+        rc = _run(guard_cmd, ctx.repo_root)
+        ok = ok and rc == 0
     return PhaseResult("repo guards", ok, time.time() - start)
+
+
+def phase_bandit(ctx: Context) -> PhaseResult:
+    """Run blocking Bandit security scan on changed non-test Python files (TASK-16446)."""
+    start = time.time()
+    targets = [
+        f
+        for f in ctx.changed_py
+        if not _is_test_file(f)
+        and (ctx.repo_root / f).is_file()
+        and (f.startswith("tldw_Server_API/app/") or f.startswith("Helper_Scripts/"))
+    ]
+    if not targets:
+        return PhaseResult("bandit (changed)", True, time.time() - start, skipped=True, note="no changed non-test .py files")
+    rc_ver, _ = _capture(_py("-m", "bandit", "--version"), ctx.repo_root)
+    if rc_ver != 0:
+        return PhaseResult("bandit (changed)", True, time.time() - start, skipped=True, note="bandit not installed (pip install bandit)")
+    rc = _run(_py("-m", "bandit", "-q", *targets), ctx.repo_root)
+    return PhaseResult("bandit (changed)", rc == 0, time.time() - start)
 
 
 def _pytest_base_cmd(jobs: str) -> list[str]:
@@ -467,6 +493,8 @@ def main(argv: list[str]) -> int:
     elif args.mypy:
         results.append(phase_mypy(ctx))
     results.append(phase_guards(ctx, full=full))
+    if not lane:
+        results.append(phase_bandit(ctx))
     if not lane and not args.no_pytest and not args.no_static_lint:
         results.append(phase_static_lint_suite(ctx))
 
