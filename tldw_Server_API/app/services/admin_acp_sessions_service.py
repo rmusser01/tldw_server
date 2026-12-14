@@ -603,6 +603,21 @@ class ACPSessionStore:
         messages = self._db_messages_to_record_messages(db_messages)
         return self._dict_to_record(d, messages)
 
+    async def get_run_sessions(self, session_ids: list[str], user_id: int) -> dict[str, SessionRecord]:
+        """Load owned run sessions and their ordered messages off the event loop."""
+
+        def load() -> dict[str, SessionRecord]:
+            rows = self._db.get_owned_sessions(session_ids, user_id)
+            messages = self._db.get_messages_for_sessions([row["session_id"] for row in rows])
+            return {
+                row["session_id"]: self._dict_to_record(
+                    row, self._db_messages_to_record_messages(messages.get(row["session_id"], []))
+                )
+                for row in rows
+            }
+
+        return await asyncio.to_thread(load)
+
     async def get_fork_lineage(self, session_id: str, *, max_depth: int = 50) -> list[str]:
         """Walk the forked_from chain and return ancestor session IDs (oldest first)."""
         return self._db.get_fork_lineage(session_id, max_depth=max_depth)

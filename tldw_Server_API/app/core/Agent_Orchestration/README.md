@@ -13,6 +13,13 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 - Related persistence: `tldw_Server_API/app/core/DB_Management/Orchestration_DB.py`.
 - Related tests: `tldw_Server_API/tests/Agent_Orchestration/`.
 
+## Project and run counts
+
+Project lists aggregate task statuses after workspace filtering. Empty projects keep zero totals.
+Run history counts distinct retained audit events for each owned ACP session, including pending writes.
+Both full and redacted histories use the same count, even when the events span several detail pages.
+If SQLite is unavailable, the count covers only retained events still in memory.
+
 ## Responsibilities
 
 - Model the task lifecycle: `todo`, `inprogress`, `review`, `triage`, and `complete`.
