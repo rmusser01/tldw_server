@@ -324,12 +324,30 @@ def test_model_download_message_keeps_resolved_pair(context: SimpleNamespace, mo
     }
 
 
+def test_remote_audio_requires_numeric_owner_before_download(context, monkeypatch):
+    """A non-numeric owner cannot be treated as an anonymous download."""
+    from unittest.mock import Mock
+
+    context.owner = "tenant-name"
+    download = Mock(return_value=None)
+    monkeypatch.setattr(audio, "download_audio_file", download)
+    response = context.client.post(
+        "/api/v1/media/process-audios",
+        data={"urls": "https://example.org/remote.wav", "perform_analysis": "false", "perform_chunking": "false"},
+    )
+    download.assert_not_called()
+    # The media database dependency rejects this identity before the route runs.
+    assert response.status_code == 500
+    assert "User identification failed" in response.text
+
+
+@pytest.mark.parametrize("owner", [2, "2"])
 @pytest.mark.parametrize("allowed", [False, True])
-def test_remote_audio_checks_owner_quota_before_transcription(context, monkeypatch, allowed):
+def test_remote_audio_checks_owner_quota_before_transcription(context, monkeypatch, allowed, owner):
     """Check staged payload size once and keep the existing per-input response."""
     from tldw_Server_API.app.services import storage_quota_service
 
-    context.owner = 2
+    context.owner = owner
     checks = []
     conversions = []
     url = "https://example.org/remote.wav"
