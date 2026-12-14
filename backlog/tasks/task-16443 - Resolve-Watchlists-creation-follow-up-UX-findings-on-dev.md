@@ -1,5 +1,5 @@
 ---
-id: TASK-16441
+id: TASK-16443
 title: Resolve Watchlists creation follow-up UX findings on dev
 status: Done
 ---
@@ -27,6 +27,7 @@ All 12 mocked Chromium workflows passed with an isolated server URL. All 16 dire
 All 27 edited shared UI TypeScript files passed targeted compiler diagnostics. The broader typecheck reported 51 diagnostics in untouched files, including missing PostCSS and Tailwind types. ESLint had zero errors and 96 warnings on unchanged lines. Bandit found no applicable Python code. Prettier checked the new component. git diff --check passed.
 Final verification passed all 488 Vitest cases in 26 suites, including focused coverage for tutorial suppression, report intent, alert drafts, empty inbox filters, run status reconciliation, keyboard focus, and locale contracts. A test that timed out under contention now scopes its assertions to the report action and checks its accessible name.
 PR #5116 follow-up verification of the Watchlists UX audit (TASK-16049). Three older exact response tests rejected the three-run schedule preview from 4dfe9b1436. Assert all three timestamps alongside both existing fields, including the two offsets in the repeated hour, and restore the test clock afterward. No production change or new ADR. All 24 Watchlists preview, UX and task checks passed. Four scale cases and 163 tests across ten edited UI suites passed independently. Ruff passed and Bandit matched the baseline.
+PR #5116. The earlier CI draft #5114 also allocated TASK-16441. Use TASK-16443 for the Watchlists work. Historical descriptions and commit subjects retain the former number.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
