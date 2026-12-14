@@ -53,7 +53,6 @@ async def test_real_auth_bundle_restores_identity_into_separate_restricted_datab
     source_dsn, target_dsn = dsn_for(source), dsn_for(target)
     monkeypatch.setenv("DATABASE_URL", source_dsn)
     reset_settings()
-    bundles._rate_limit_windows.clear()
     try:
         username = "c09_restore_identity_" + uuid.uuid4().hex[:8]
         password_service = PasswordService()
@@ -98,5 +97,4 @@ async def test_real_auth_bundle_restores_identity_into_separate_restricted_datab
         assert source_matches  # nosec B101 - Verify unchanged source without printing private hashes.
         assert password_service.verify_password(password, restored["password_hash"])[0]  # nosec B101 - Restored credential must be usable by the real verifier.
     finally:
-        bundles._rate_limit_windows.clear()
         reset_settings()

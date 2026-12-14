@@ -47,10 +47,10 @@ async def _reset_state():
 
     reset_settings()
 
-    # Reset module-level rate limit state so tests are isolated
-    from tldw_Server_API.app.services import admin_bundle_service
 
-    admin_bundle_service._rate_limit_windows.clear()
+@pytest.fixture(autouse=True)
+def _isolated_bundle_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path / "backups"))
 
 
 def test_authnz_backup_path_normalizes_windows_sqlite_url(monkeypatch):
@@ -1031,8 +1031,6 @@ def test_import_restore_failure_exposes_error_code_and_rollback_failures(
     from tldw_Server_API.app.services import admin_bundle_service, admin_data_ops_service
     from tldw_Server_API.app.services.admin_bundle_service import import_bundle
 
-    admin_bundle_service._rate_limit_windows.clear()
-
     bundle_buf = _make_bundle_zip(
         datasets=["authnz", "media"],
         manifest_overrides={"user_id": 123},
@@ -1112,25 +1110,17 @@ async def test_concurrency_lock_busy(tmp_path, monkeypatch, fresh_services):
     _setup_env(tmp_path)
     await _reset_state()
 
-    import threading
-
     from tldw_Server_API.app.services import admin_bundle_service
 
-    # Simulate lock being held
-    lock = threading.Lock()
-    lock.acquire()
-    monkeypatch.setattr(admin_bundle_service, "_bundle_lock", lock)
-
     headers = {"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}
-    with TestClient(app, headers=headers) as client:
-        resp = client.post(
-            "/api/v1/admin/backups/bundles",
-            json={"datasets": ["authnz"]},
-        )
-        assert resp.status_code == 409, resp.text
-        assert resp.json()["detail"] == "bundle_operation_in_progress"
-
-    lock.release()
+    with admin_bundle_service._bundle_admission(["authnz"], None, 777, "import"):
+        with TestClient(app, headers=headers) as client:
+            resp = client.post(
+                "/api/v1/admin/backups/bundles",
+                json={"datasets": ["authnz"]},
+            )
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["detail"] == "bundle_operation_in_progress"
 
 
 @pytest.mark.asyncio
@@ -1143,9 +1133,6 @@ async def test_create_bundle_async_rejects_true_overlap(monkeypatch):
 
     from tldw_Server_API.app.core.exceptions import BundleConcurrencyError
     from tldw_Server_API.app.services import admin_bundle_service
-
-    lock = threading.Lock()
-    monkeypatch.setattr(admin_bundle_service, "_bundle_lock", lock)
 
     started = threading.Event()
     unblock = threading.Event()
@@ -1165,7 +1152,7 @@ async def test_create_bundle_async_rejects_true_overlap(monkeypatch):
             notes=None,
         )
 
-    monkeypatch.setattr(admin_bundle_service, "create_bundle", _slow_create_bundle)
+    monkeypatch.setattr(admin_bundle_service, "_publish_bundle", _slow_create_bundle)
 
     first = asyncio.create_task(
         admin_bundle_service.create_bundle_async(
@@ -1195,20 +1182,15 @@ async def test_create_bundle_async_rejects_true_overlap(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_create_bundle_async_releases_lock_after_exception(monkeypatch):
-    """The global lock should be released even when the wrapped operation raises."""
-    import threading
-
+    """The target and quota slot should be released when publication raises."""
     from tldw_Server_API.app.services import admin_bundle_service
-
-    lock = threading.Lock()
-    monkeypatch.setattr(admin_bundle_service, "_bundle_lock", lock)
 
     def _raise_create_bundle(**_kwargs):
         raise RuntimeError("forced failure")
 
     monkeypatch.setattr(
         admin_bundle_service,
-        "create_bundle",
+        "_publish_bundle",
         _raise_create_bundle,
     )
 
@@ -1219,10 +1201,8 @@ async def test_create_bundle_async_releases_lock_after_exception(monkeypatch):
             admin_user_id=999,
         )
 
-    acquired = lock.acquire(blocking=False)
-    assert acquired, "Lock was not released after exception"
-    if acquired:
-        lock.release()
+    with admin_bundle_service._bundle_admission(["authnz"], None, 999, "export"):
+        pass
 
 
 @pytest.mark.asyncio
@@ -1231,18 +1211,12 @@ async def test_rate_limit_exceeded(tmp_path, monkeypatch, fresh_services):
     _setup_env(tmp_path)
     await _reset_state()
 
-    import time
-
     from tldw_Server_API.app.services import admin_bundle_service
 
-    # Fill the rate limit window for all likely user_id values so the test
-    # passes regardless of what user_id the single-user principal resolves to.
-    now = time.monotonic()
-    monkeypatch.setattr(
-        admin_bundle_service,
-        "_rate_limit_windows",
-        {(0, "export"): [now] * 5, (1, "export"): [now] * 5},
-    )
+    for admin in (0, 1):
+        for _ in range(5):
+            with admin_bundle_service._bundle_admission(["authnz"], None, admin, "export"):
+                pass
 
     headers = {"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}
     with TestClient(app, headers=headers) as client:
@@ -1252,6 +1226,7 @@ async def test_rate_limit_exceeded(tmp_path, monkeypatch, fresh_services):
         )
         assert resp.status_code == 429, resp.text
         assert resp.json()["detail"] == "rate_limit_exceeded"
+        assert 0 < int(resp.headers["Retry-After"]) <= 3600
 
 
 # ---------------------------------------------------------------------------
@@ -1675,10 +1650,7 @@ def test_import_rejects_path_traversal(tmp_path):
 def test_export_user_id_required_multi_user(tmp_path, monkeypatch):
     """Export of per-user datasets without user_id should fail when auto-resolve fails."""
     from tldw_Server_API.app.core.exceptions import BundleExportError
-    from tldw_Server_API.app.services import admin_bundle_service
     from tldw_Server_API.app.services.admin_bundle_service import create_bundle
-
-    admin_bundle_service._rate_limit_windows.clear()
 
     # Mock get_single_user_id to simulate multi-user mode (no auto-resolve)
     monkeypatch.setattr(
@@ -1697,10 +1669,7 @@ def test_export_user_id_required_multi_user(tmp_path, monkeypatch):
 def test_import_user_id_required_multi_user(tmp_path, monkeypatch):
     """Import of per-user datasets without user_id should fail when auto-resolve fails."""
     from tldw_Server_API.app.core.exceptions import BundleImportError
-    from tldw_Server_API.app.services import admin_bundle_service
     from tldw_Server_API.app.services.admin_bundle_service import import_bundle
-
-    admin_bundle_service._rate_limit_windows.clear()
 
     # Mock get_single_user_id to simulate multi-user mode (no auto-resolve)
     monkeypatch.setattr(

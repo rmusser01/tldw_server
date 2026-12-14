@@ -52,7 +52,6 @@ def sources(backup_workspace, monkeypatch):
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
     monkeypatch.delenv("CONTENT_DB_MODE", raising=False)
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{root / 'authnz.db'}")
-    monkeypatch.setattr(bundles, "_rate_limit_windows", {})
     monkeypatch.setattr(bundles, "datetime", FixedTime)
     monkeypatch.setattr(DB_Backups, "datetime", FixedTime)
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -99,7 +98,10 @@ def test_overlapping_same_dataset_exports_keep_private_bytes_during_inventory_ro
     monkeypatch.setattr(bundles, "create_backup_snapshot", pause_after_real_backup)
 
     def export(note):
-        return bundles.create_bundle(datasets=["media"], user_id=17, notes=note, max_backups=1)
+        # Exercise publication independently of admission, which now rejects this overlap.
+        return bundles._publish_bundle(
+            effective_datasets=["media"], user_id=17, notes=note, max_backups=1, retention_hours=None
+        )
 
     with ThreadPoolExecutor(max_workers=1) as workers:
         pending = workers.submit(export, "first")
