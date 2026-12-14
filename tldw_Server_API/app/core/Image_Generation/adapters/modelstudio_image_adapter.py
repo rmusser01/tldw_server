@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
-from tldw_Server_API.app.core.http_client import fetch_json
+from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest, ImageGenResult
 from tldw_Server_API.app.core.Image_Generation.adapters.image_format_utils import (
     decode_base64_image,
@@ -30,6 +30,10 @@ from tldw_Server_API.app.core.Image_Generation.config import (
 from tldw_Server_API.app.core.Image_Generation.exceptions import ImageBackendUnavailableError, ImageGenerationError
 from tldw_Server_API.app.core.Image_Generation.request_validation import effective_inline_max_bytes
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
+
+
+class _SyncModeUnsupported(ImageGenerationError):
+    """The provider explicitly rejected the request before generation."""
 
 
 class ModelStudioImageAdapter:
@@ -63,17 +67,9 @@ class ModelStudioImageAdapter:
 
         try:
             content, content_type = self._generate_sync(request)
-        except ImageGenerationError as sync_exc:
-            logger.info("Model Studio auto mode sync path failed; falling back to async")
-            try:
-                content, content_type = self._generate_async(request)
-            except ImageGenerationError as async_exc:
-                logger.warning(
-                    "Model Studio auto mode failed on both paths: sync_error={} async_error={}",
-                    sync_exc,
-                    async_exc,
-                )
-                raise ImageGenerationError("Model Studio generation failed in auto mode") from async_exc
+        except _SyncModeUnsupported:
+            logger.info("Model Studio rejected synchronous generation, submitting asynchronously")
+            content, content_type = self._generate_async(request)
         return self._finalize_result(content, content_type, output_format)
 
     def _finalize_result(self, content: bytes, content_type: str, output_format: str) -> ImageGenResult:
@@ -95,16 +91,42 @@ class ModelStudioImageAdapter:
         payload = self._build_sync_payload(request)
 
         try:
-            data = fetch_json(
+            # fetch_json discards status, which distinguishes a mode rejection
+            # from an ambiguous failure that may already have incurred a charge.
+            response = http_client.fetch(
                 method="POST",
                 url=url,
                 headers=self._headers(api_key),
                 json=payload,
                 timeout=self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
+                retry=http_client.RetryPolicy(attempts=1),
+                allow_redirects=False,
             )
+            try:
+                status = response.status_code
+                if "application/json" not in response.headers.get("content-type", "").lower():
+                    raise ImageGenerationError("Model Studio sync response was not JSON")
+                data = response.json()
+            finally:
+                response.close()
+        except ImageGenerationError:
+            raise
         except Exception as exc:
-            logger.warning("Model Studio sync request failed: {}", exc)
             raise ImageGenerationError("Model Studio sync request failed") from exc
+
+        # DashScope also uses AccessDenied for unrelated permission errors.
+        if (
+            status == 403
+            and isinstance(data, dict)
+            and data.get("code") in ("AccessDenied", "access_denied")
+            and str(data.get("message")).strip().lower().removesuffix(".")
+            == "current user api does not support synchronous calls"
+            and not data.get("output")
+            and not data.get("task_id")
+        ):
+            raise _SyncModeUnsupported("Model Studio does not support synchronous calls")
+        if not 200 <= status < 300:
+            raise ImageGenerationError(f"Model Studio sync request failed (HTTP {status})")
         return self._extract_image_content(data)
 
     def _generate_async(self, request: ImageGenRequest) -> tuple[bytes, str]:
@@ -114,10 +136,12 @@ class ModelStudioImageAdapter:
         payload = self._build_async_payload(request)
 
         try:
-            submit_data = fetch_json(
+            submit_data = http_client.fetch_json(
                 method="POST",
                 url=submit_url,
-                headers=self._headers(api_key),
+                headers={**self._headers(api_key), "X-DashScope-Async": "enable"},
+                retry=http_client.RetryPolicy(attempts=1),
+                allow_redirects=False,
                 json=payload,
                 timeout=self._config.modelstudio_image_timeout_seconds or DEFAULT_MODELSTUDIO_IMAGE_TIMEOUT_SECONDS,
             )
@@ -139,7 +163,7 @@ class ModelStudioImageAdapter:
 
         while time.monotonic() < deadline:
             try:
-                poll_data = fetch_json(
+                poll_data = http_client.fetch_json(
                     method="GET",
                     url=poll_url,
                     headers=self._headers(api_key),
