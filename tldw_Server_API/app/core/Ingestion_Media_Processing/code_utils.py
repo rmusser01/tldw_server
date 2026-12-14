@@ -164,13 +164,15 @@ def _structure_metadata(chunk: Any, language: str, index: int, total: int) -> di
 
 def _chunk_code_structure(text: str, size: int, overlap: int, language: str) -> list[dict[str, Any]]:
     """Use the public structural chunker, retaining its source ranges and block metadata."""
-    from tldw_Server_API.app.core.Chunking.chunker import Chunker, ChunkerConfig
+    from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker
 
     _validate_window(size, overlap)
     # Structural cores pack disjoint source spans up to size, then prefix
     # overlap. Reject an impossible minimum before invoking the parser.
     _check_output_limit((len(text) + size - 1) // size, len(text.encode("utf-8")))
-    chunker = Chunker(config=ChunkerConfig(default_method="code", default_max_size=size, default_overlap=overlap))
+    config = ChunkerConfig(default_method=ChunkingMethod.CODE, default_max_size=size, default_overlap=overlap)
+    chunker = Chunker(config=config)
     results = chunker.chunk_text_with_metadata(text, method="code", max_size=size, overlap=overlap, language=language)
     total = len(results)
     _check_output_limit(total, sum(len(chunk.text.encode("utf-8")) for chunk in results))
