@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import AliasChoices, BaseModel, Field
 
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import (
     canonical_provider_name,
@@ -324,6 +326,47 @@ def reconcile_optimization_model_config_aliases(
     return normalized[0]
 
 
+class BootstrapConfig(BaseModel):
+    """Validated demonstration options shared by API admission and durable workers."""
+
+    num_samples: int = Field(
+        default=50, ge=10, le=1000, validation_alias=AliasChoices("num_samples", "bootstrap_samples")
+    )
+    selection_method: Literal["best", "diverse", "random"] = Field(
+        default="diverse", validation_alias=AliasChoices("selection_method", "selection_strategy")
+    )
+    quality_threshold: float = Field(
+        default=0.7, ge=0, le=1, description="Minimum grade. Held-out runs require a fully passing answer."
+    )
+    max_examples_per_prompt: int = Field(
+        default=5, ge=1, le=20, validation_alias=AliasChoices("max_examples_per_prompt", "num_examples")
+    )
+
+
+def bootstrap_options(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Prefer explicit nested settings, then flat options, then legacy strategy parameters."""
+    nested = config.get("bootstrap_config")
+    if nested is not None and not isinstance(nested, Mapping):
+        raise ValueError("bootstrap_config must be an object")
+    fields = {
+        "num_samples": ("num_samples", "bootstrap_samples"),
+        "selection_method": ("selection_method", "selection_strategy"),
+        "quality_threshold": ("quality_threshold",),
+        "max_examples_per_prompt": ("max_examples_per_prompt", "num_examples"),
+    }
+    options = {}
+    for source in (config.get("strategy_params"), config, nested):
+        if isinstance(source, Mapping):
+            for field, aliases in fields.items():
+                for alias in aliases:
+                    if alias in source:
+                        options[field] = source[alias]
+                        break
+    if nested is None and not options:
+        return {}
+    return BootstrapConfig.model_validate(options).model_dump()
+
+
 def normalize_durable_optimization_config(
     value: Any,
     *,
@@ -356,6 +399,10 @@ def normalize_durable_optimization_config(
                 f"max_iterations must be between 1 and {MAX_OPTIMIZATION_ITERATIONS}"
             )
 
+    if str(cleaned.get("optimizer_type") or cleaned.get("strategy") or "").strip().lower() == "bootstrap":
+        options = bootstrap_options(cleaned)
+        if options:
+            cleaned["bootstrap_config"] = options
     _validate_serialized_size(cleaned, label="Optimization configuration")
     return cleaned
 
@@ -380,6 +427,8 @@ def runtime_model_config(
 
 __all__ = [
     "ACCEPTED_OPTIMIZATION_STRATEGIES",
+    "BootstrapConfig",
+    "bootstrap_options",
     "LEGACY_OPTIMIZATION_STRATEGIES",
     "MAX_DURABLE_OPTIMIZATION_CONFIG_BYTES",
     "MAX_OPTIMIZATION_ITERATIONS",
