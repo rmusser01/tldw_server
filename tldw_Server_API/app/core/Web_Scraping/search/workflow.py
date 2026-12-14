@@ -945,7 +945,7 @@ async def _generate_report(
         stop = threading.Event()
         timeout = _get_llm_timeouts()["llm"]
         deadline = time.monotonic() + timeout
-        worker = asyncio.create_task(
+        worker: asyncio.Task[FinalAnswerDict] = asyncio.create_task(
             bounded_daemon.await_bounded_daemon_with_timeout(
                 lambda: _aggregate_results(relevant_results, question, api_endpoint, stop, deadline),
                 pool=bounded_daemon.SYNC_ADAPTER_CALL_POOL,
