@@ -10,7 +10,7 @@ import stat
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -66,33 +66,8 @@ class SessionActiveRunsConflict(Exception):
         self.active_runs = max(0, int(active_runs))
 
 
-def _fingerprint_body(body: dict[str, Any]) -> str:
-    try:
-        canon = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-        # Fallback: string-ify unsafely
-        canon = str(body)
-    import hashlib
-
-    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
-
-
-@dataclass
-class _IdemRecord:
-    key: str
-    endpoint: str
-    user_key: str
-    fingerprint: str
-    object_id: str
-    response_body: dict[str, Any]
-    created_at: float
-
-
 class SandboxOrchestrator:
-    """In-memory orchestrator with idempotency and a simple run queue.
-
-    Not production-grade; intended to be replaced by a pluggable backend.
-    """
+    """Coordinate Sandbox operations with the configured store as the source of truth."""
 
     def __init__(self, policy: SandboxPolicy | None = None) -> None:
         cfg = SandboxPolicyConfig.from_settings()
@@ -101,27 +76,10 @@ class SandboxOrchestrator:
         self._sessions: dict[str, Session] = {}
         # Store backend for runs/idempotency/usage and durable run queue
         self._store = get_store()
-        # In-memory run queue caches (L1 over durable store queue).
-        # These provide fast access for non-critical operations like wait
-        # time estimation and fallback counting when the store is unavailable.
+        # Local timing metadata is advisory. Only the store can admit work.
         self._queue: list[tuple[str, float]] = []
         self._enqueue_index: dict[str, float] = {}
         self._queue_meta: dict[str, dict[str, str | None]] = {}
-        try:
-            self._idem_ttl_sec = int(getattr(app_settings, "SANDBOX_IDEMPOTENCY_TTL_SEC", 600))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            self._idem_ttl_sec = 600
-        # Queue policy
-        try:
-            import os as _os
-            self._queue_max = int(_os.getenv("SANDBOX_QUEUE_MAX_LENGTH") or getattr(app_settings, "SANDBOX_QUEUE_MAX_LENGTH", 100))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            self._queue_max = 100
-        try:
-            import os as _os
-            self._queue_ttl = int(_os.getenv("SANDBOX_QUEUE_TTL_SEC") or getattr(app_settings, "SANDBOX_QUEUE_TTL_SEC", 120))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            self._queue_ttl = 120
         self._artifact_gc_lock = threading.RLock()
         self._artifact_gc_last_run_monotonic = 0.0
         self._session_roots: dict[str, str] = {}
@@ -146,44 +104,11 @@ class SandboxOrchestrator:
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
             return int(default)
 
-    def _count_queued_runs(
-        self,
-        *,
-        user_id: str | None = None,
-        persona_id: str | None = None,
-        workspace_id: str | None = None,
-        workspace_group_id: str | None = None,
-    ) -> int:
+    @contextlib.contextmanager
+    def _admission_errors(self) -> Iterator[None]:
+        """Keep the public conflict payload independent of the backing store."""
         try:
-            return int(self._store.count_runs(
-                user_id=user_id,
-                persona_id=persona_id,
-                workspace_id=workspace_id,
-                workspace_group_id=workspace_group_id,
-                phase=RunPhase.queued.value,
-            ))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            with self._lock:
-                if user_id is None and persona_id is None and workspace_id is None and workspace_group_id is None:
-                    return len(self._queue)
-                count = 0
-                for meta in self._queue_meta.values():
-                    if user_id is not None and meta.get("user_id") != user_id:
-                        continue
-                    if persona_id is not None and meta.get("persona_id") != persona_id:
-                        continue
-                    if workspace_id is not None and meta.get("workspace_id") != workspace_id:
-                        continue
-                    if workspace_group_id is not None and meta.get("workspace_group_id") != workspace_group_id:
-                        continue
-                    count += 1
-                return count
-
-
-
-    def _check_idem(self, endpoint: str, user_id: Any, idem_key: str | None, body: dict[str, Any]) -> dict[str, Any] | None:
-        try:
-            return self._store.check_idempotency(endpoint, user_id, idem_key, body)
+            yield
         except StoreIdemConflict as e:
             # Convert store-level epoch seconds into ISO 8601 for API surfaces
             iso_ct: str | None = None
@@ -194,9 +119,6 @@ class SandboxOrchestrator:
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                 iso_ct = None
             raise IdempotencyConflict(e.original_id, key=getattr(e, "key", None), prior_created_at=iso_ct) from e
-
-    def _store_idem(self, endpoint: str, user_id: Any, idem_key: str | None, body: dict[str, Any], object_id: str, response: dict[str, Any]) -> None:
-        self._store.store_idempotency(endpoint, user_id, idem_key, body, object_id, response)
 
     def _session_from_record(self, record: dict[str, Any]) -> Session | None:
         if not isinstance(record, dict):
@@ -318,123 +240,7 @@ class SandboxOrchestrator:
     # Sessions
     # -----------------
     def create_session(self, user_id: Any, spec: SessionSpec, spec_version: str, idem_key: str | None, body: dict[str, Any]) -> Session:
-        # Check idempotency storage first
-        stored = self._check_idem("sessions", user_id, idem_key, body)
-        if stored is not None:
-            sid = stored.get("id")
-            if sid:
-                existing = self.get_session(str(sid))
-                if existing is not None:
-                    owner = self.get_session_owner(str(sid)) or self._user_key(user_id)
-                    with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                        self._ensure_workspace(owner, str(sid))
-                    return existing
-            # Fallback reconstruction from idempotency payload.
-            runtime = spec.runtime or self.policy.cfg.default_runtime
-            runtime_raw = stored.get("runtime")
-            if runtime_raw:
-                try:
-                    runtime = RuntimeType(str(runtime_raw))
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    runtime = spec.runtime or self.policy.cfg.default_runtime
-            expires_at = None
-            expires_raw = stored.get("expires_at")
-            if expires_raw:
-                try:
-                    expires_at = datetime.fromisoformat(str(expires_raw))
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    expires_at = None
-            sid_str = str(stored.get("id", "") or "")
-            sess = Session(
-                id=sid_str,
-                runtime=runtime,
-                base_image=(stored.get("base_image") if stored.get("base_image") is not None else spec.base_image),
-                expires_at=expires_at,
-                cpu_limit=(
-                    float(stored.get("cpu_limit"))
-                    if stored.get("cpu_limit") is not None
-                    else spec.cpu_limit
-                ),
-                memory_mb=(
-                    int(stored.get("memory_mb"))
-                    if stored.get("memory_mb") is not None
-                    else spec.memory_mb
-                ),
-                timeout_sec=(
-                    int(stored.get("timeout_sec"))
-                    if stored.get("timeout_sec") is not None
-                    else spec.timeout_sec
-                ),
-                network_policy=(
-                    str(stored.get("network_policy"))
-                    if stored.get("network_policy") is not None
-                    else spec.network_policy
-                ),
-                env=(
-                    {str(k): str(v) for k, v in (stored.get("env") or {}).items()}
-                    if isinstance(stored.get("env"), dict)
-                    else dict(spec.env or {})
-                ),
-                labels=(
-                    {str(k): str(v) for k, v in (stored.get("labels") or {}).items()}
-                    if isinstance(stored.get("labels"), dict)
-                    else dict(spec.labels or {})
-                ),
-                trust_level=(
-                    TrustLevel(str(stored.get("trust_level")))
-                    if stored.get("trust_level") is not None
-                    else spec.trust_level
-                ),
-                persona_id=(
-                    str(stored.get("persona_id"))
-                    if stored.get("persona_id") is not None
-                    else spec.persona_id
-                ),
-                workspace_id=(
-                    str(stored.get("workspace_id"))
-                    if stored.get("workspace_id") is not None
-                    else spec.workspace_id
-                ),
-                workspace_group_id=(
-                    str(stored.get("workspace_group_id"))
-                    if stored.get("workspace_group_id") is not None
-                    else spec.workspace_group_id
-                ),
-                scope_snapshot_id=(
-                    str(stored.get("scope_snapshot_id"))
-                    if stored.get("scope_snapshot_id") is not None
-                    else spec.scope_snapshot_id
-                ),
-            )
-            owner = self.get_session_owner(sid_str) or self._user_key(user_id)
-            ws_path = None
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                ws_path = self._ensure_workspace(owner, sid_str)
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                self._store.put_session(
-                    owner,
-                    session_id=sid_str,
-                    runtime=sess.runtime.value if sess.runtime else None,
-                    base_image=sess.base_image,
-                    cpu_limit=sess.cpu_limit,
-                    memory_mb=sess.memory_mb,
-                    timeout_sec=sess.timeout_sec,
-                    network_policy=sess.network_policy,
-                    env=sess.env,
-                    labels=sess.labels,
-                    trust_level=(sess.trust_level.value if sess.trust_level else None),
-                    expires_at_iso=(sess.expires_at.isoformat() if sess.expires_at else None),
-                    workspace_path=ws_path,
-                    persona_id=sess.persona_id,
-                    workspace_id=sess.workspace_id,
-                    workspace_group_id=sess.workspace_group_id,
-                    scope_snapshot_id=sess.scope_snapshot_id,
-                )
-            with self._lock:
-                self._sessions[sid_str] = sess
-            return sess
-
-        # Create a new session (workspace optional in scaffold)
+        """Publish a workspace and cache only the committed session."""
         sid = str(uuid.uuid4())
         expires_at: datetime | None = None
         try:
@@ -463,30 +269,7 @@ class SandboxOrchestrator:
         owner = self._user_key(user_id)
         ws_path = None
         with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            ws_path = self._ensure_workspace(owner, sid)
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            self._store.put_session(
-                owner,
-                session_id=sid,
-                runtime=sess.runtime.value if sess.runtime else None,
-                base_image=sess.base_image,
-                cpu_limit=sess.cpu_limit,
-                memory_mb=sess.memory_mb,
-                timeout_sec=sess.timeout_sec,
-                network_policy=sess.network_policy,
-                env=sess.env,
-                labels=sess.labels,
-                trust_level=(sess.trust_level.value if sess.trust_level else None),
-                expires_at_iso=(sess.expires_at.isoformat() if sess.expires_at else None),
-                workspace_path=ws_path,
-                persona_id=sess.persona_id,
-                workspace_id=sess.workspace_id,
-                workspace_group_id=sess.workspace_group_id,
-                scope_snapshot_id=sess.scope_snapshot_id,
-            )
-        with self._lock:
-            self._sessions[sid] = sess
-        # Store idempotent response body
+            ws_path = str(self._workspace_path(owner, sid))
         resp = {
             "id": sid,
             "runtime": sess.runtime.value,
@@ -504,142 +287,56 @@ class SandboxOrchestrator:
             "workspace_group_id": sess.workspace_group_id,
             "scope_snapshot_id": sess.scope_snapshot_id,
         }
-        self._store_idem("sessions", user_id, idem_key, body, sid, resp)
+        with self._admission_errors():
+            replay_id = self._store.admit_session(owner, idem_key, body, resp, ws_path)
+        if replay_id is not None:
+            existing = self._session_from_record(self._store.get_session(replay_id) or {})
+            if existing is None:
+                raise RuntimeError("sandbox session missing for idempotent replay")
+            sess = existing
+        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+            self._ensure_workspace(owner, sess.id)
+        with self._lock:
+            self._sessions[sess.id] = sess
         return sess
 
     # -----------------
     # Runs
     # -----------------
-    def enqueue_run(self, user_id: Any, spec: RunSpec, spec_version: str, idem_key: str | None, body: dict[str, Any]) -> RunStatus:
-        # Check idempotency
-        stored = self._check_idem("runs", user_id, idem_key, body)
-        if stored is not None:
-            rid = stored.get("id", "")
-            # Return stored status if available
-            try:
-                st = self._store.get_run(rid)
-                if st:
-                    return st
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                pass
-            # Otherwise synthesize minimal queued status
-            stored_policy_hash = stored.get("policy_hash")
-            policy_hash = (
-                stored_policy_hash.strip()
-                if isinstance(stored_policy_hash, str) and stored_policy_hash.strip()
-                else None
-            )
-            if policy_hash is None:
-                try:
-                    policy_hash = compute_policy_hash(self.policy.cfg)
-                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                    policy_hash = None
-            return RunStatus(
-                id=rid,
-                phase=RunPhase.queued,
-                spec_version=spec_version,
-                runtime=spec.runtime,
-                base_image=spec.base_image,
-                session_id=spec.session_id,
-                persona_id=spec.persona_id,
-                workspace_id=spec.workspace_id,
-                workspace_group_id=spec.workspace_group_id,
-                scope_snapshot_id=spec.scope_snapshot_id,
-                policy_hash=policy_hash,
-            )
-
-        # Enforce queue capacity: prune TTL then check max length
-        self._prune_queue_ttl()
+    def enqueue_run(
+        self,
+        user_id: Any,
+        spec: RunSpec,
+        spec_version: str,
+        idem_key: str | None,
+        body: dict[str, Any],
+        *,
+        on_replay: Callable[[], None] | None = None,
+    ) -> RunStatus:
+        """Admit a queued run once and notify the service when it is a replay."""
         owner_key = self._user_key(user_id)
-        persona_key = str(spec.persona_id).strip() if spec.persona_id else None
-        workspace_key = str(spec.workspace_id).strip() if spec.workspace_id else None
-        workspace_group_key = str(spec.workspace_group_id).strip() if spec.workspace_group_id else None
-        with self._lock:
-            # Read effective queue capacity at call time to honor per-test env overrides
-            effective_queue_max = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_LENGTH",
-                "SANDBOX_QUEUE_MAX_LENGTH",
-                100,
-            )
-            retry_after = max(
-                1,
-                self._effective_int_limit(
-                    "SANDBOX_QUEUE_TTL_SEC",
-                    "SANDBOX_QUEUE_TTL_SEC",
-                    120,
-                ),
-            )
-            # If max length is <= 0, treat as no capacity (force backpressure)
-            queued_global = self._count_queued_runs()
-            if effective_queue_max <= 0 or queued_global >= effective_queue_max:
-                raise QueueFull(
-                    retry_after=retry_after,
-                    reason="queue_capacity_exceeded",
-                    quota_scope="global",
-                    limit=effective_queue_max,
-                )
+        ttl = max(1, self._effective_int_limit("SANDBOX_QUEUE_TTL_SEC", "SANDBOX_QUEUE_TTL_SEC", 120))
+        global_limit = self._effective_int_limit("SANDBOX_QUEUE_MAX_LENGTH", "SANDBOX_QUEUE_MAX_LENGTH", 100)
+        scopes = {
+            "user_id": owner_key,
+            "persona_id": coerce_optional_nonempty_string(spec.persona_id),
+            "workspace_id": coerce_optional_nonempty_string(spec.workspace_id),
+            "workspace_group_id": coerce_optional_nonempty_string(spec.workspace_group_id),
+        }
+        limits = {}
+        for scope, value in scopes.items():
+            if scope == "user_id" or value:
+                setting = "SANDBOX_QUEUE_MAX_PER_" + scope.removesuffix("_id").upper()
+                limits[scope] = self._effective_int_limit(setting, setting, 0)
 
-            per_user_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_USER",
-                "SANDBOX_QUEUE_MAX_PER_USER",
-                0,
-            )
-            if per_user_limit > 0:
-                queued_for_user = self._count_queued_runs(user_id=owner_key)
-                if queued_for_user >= per_user_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="user_queue_quota_exceeded",
-                        quota_scope="user_id",
-                        limit=per_user_limit,
-                    )
+        def check_capacity(counts: dict[str, int]) -> None:
+            if counts["total"] >= global_limit:
+                raise QueueFull(ttl, "queue_capacity_exceeded", "global", global_limit)
+            for scope, limit in limits.items():
+                if limit > 0 and counts[scope] >= limit:
+                    reason = scope.removesuffix("_id") + "_queue_quota_exceeded"
+                    raise QueueFull(ttl, reason, scope, limit)
 
-            per_persona_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_PERSONA",
-                "SANDBOX_QUEUE_MAX_PER_PERSONA",
-                0,
-            )
-            if per_persona_limit > 0 and persona_key:
-                queued_for_persona = self._count_queued_runs(persona_id=persona_key)
-                if queued_for_persona >= per_persona_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="persona_queue_quota_exceeded",
-                        quota_scope="persona_id",
-                        limit=per_persona_limit,
-                    )
-
-            per_workspace_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE",
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE",
-                0,
-            )
-            if per_workspace_limit > 0 and workspace_key:
-                queued_for_workspace = self._count_queued_runs(workspace_id=workspace_key)
-                if queued_for_workspace >= per_workspace_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="workspace_queue_quota_exceeded",
-                        quota_scope="workspace_id",
-                        limit=per_workspace_limit,
-                    )
-
-            per_workspace_group_limit = self._effective_int_limit(
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE_GROUP",
-                "SANDBOX_QUEUE_MAX_PER_WORKSPACE_GROUP",
-                0,
-            )
-            if per_workspace_group_limit > 0 and workspace_group_key:
-                queued_for_workspace_group = self._count_queued_runs(workspace_group_id=workspace_group_key)
-                if queued_for_workspace_group >= per_workspace_group_limit:
-                    raise QueueFull(
-                        retry_after=retry_after,
-                        reason="workspace_group_queue_quota_exceeded",
-                        quota_scope="workspace_group_id",
-                        limit=per_workspace_group_limit,
-                    )
-
-        # Create new run in queued state
         rid = str(uuid.uuid4())
         try:
             policy_hash = compute_policy_hash(self.policy.cfg)
@@ -652,114 +349,52 @@ class SandboxOrchestrator:
             runtime=spec.runtime,
             base_image=spec.base_image,
             session_id=spec.session_id,
-            persona_id=spec.persona_id,
-            workspace_id=spec.workspace_id,
-            workspace_group_id=spec.workspace_group_id,
+            persona_id=scopes["persona_id"],
+            workspace_id=scopes["workspace_id"],
+            workspace_group_id=scopes["workspace_group_id"],
             scope_snapshot_id=spec.scope_snapshot_id,
             policy_hash=policy_hash,
         )
-        # Optional: estimated start time based on queue length and a per-run estimate
-        try:
-            from datetime import datetime, timedelta
-            per_run = int(getattr(app_settings, "SANDBOX_QUEUE_ESTIMATED_WAIT_PER_RUN_SEC", 5))
-            with self._lock:
-                q_len = len(self._queue)
-            status.estimated_start_time = datetime.utcnow() + timedelta(seconds=max(0, q_len) * max(0, per_run))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            pass
+        with self._admission_errors():
+            result = self._store.admit_run(owner_key, idem_key, body, status, ttl, check_capacity)
+        if result.replay_id is not None:
+            existing = self._store.get_run(result.replay_id)
+            if existing is None:
+                raise RuntimeError("sandbox run missing for idempotent replay")
+            if on_replay is not None:
+                on_replay()
+            return existing
 
-        # Enqueue and persist
+        ts = result.enqueued_at
+        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+            per_run = int(getattr(app_settings, "SANDBOX_QUEUE_ESTIMATED_WAIT_PER_RUN_SEC", 5))
+            status.estimated_start_time = datetime.utcnow() + timedelta(seconds=result.ahead * max(0, per_run))
         with self._lock:
-            ts = time.time()
+            # Another node may already have pruned these cache entries durably.
+            stale = {run_id for run_id, queued_at in self._queue if queued_at < ts - ttl}
+            stale.update(run_id for run_id, _ in result.expired)
+            if stale:
+                self._queue = [entry for entry in self._queue if entry[0] not in stale]
+                for run_id in stale:
+                    self._enqueue_index.pop(run_id, None)
+                    self._queue_meta.pop(run_id, None)
             self._queue.append((rid, ts))
             self._enqueue_index[rid] = ts
-            self._queue_meta[rid] = {
-                "user_id": owner_key,
-                "persona_id": persona_key,
-                "workspace_id": workspace_key,
-                "workspace_group_id": workspace_group_key,
-            }
-        try:
-            self._store.put_run(user_id, status)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"store.put_run failed: {e}")
-        # Persist to durable queue for cross-restart recovery
-        try:
-            self._store.enqueue_run(rid, owner_key, priority=0)
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"store.enqueue_run failed: {e}")
-        self._store_idem("runs", user_id, idem_key, body, rid, {
-            "id": rid,
-            "phase": status.phase.value,
-            "spec_version": spec_version,
-            "runtime": spec.runtime.value if spec.runtime else None,
-            "base_image": spec.base_image,
-            "session_id": spec.session_id,
-            "persona_id": spec.persona_id,
-            "workspace_id": spec.workspace_id,
-            "workspace_group_id": spec.workspace_group_id,
-            "scope_snapshot_id": spec.scope_snapshot_id,
-            "policy_hash": status.policy_hash,
-            "exit_code": status.exit_code,
-        })
-        return status
+            self._queue_meta[rid] = scopes
 
-    def _prune_queue_ttl(self) -> None:
-        """Drop queued runs older than TTL and mark them expired."""
-        try:
-            ttl = max(1, int(self._queue_ttl))
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            ttl = 120
-        now = time.time()
-        expired: list[str] = []
-        with self._lock:
-            kept: list[tuple[str, float]] = []
-            for rid, ts in self._queue:
-                if now - ts > ttl:
-                    expired.append(rid)
-                else:
-                    kept.append((rid, ts))
-            self._queue = kept
-            for rid in expired:
-                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                    self._enqueue_index.pop(rid, None)
-                    self._queue_meta.pop(rid, None)
-        if not expired:
-            return
-        # Remove expired entries from durable queue
-        for rid in expired:
+        for expired_id, runtime in result.expired:
             with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-                self._store.remove_from_queue(rid)
-        from datetime import datetime
-        for rid in expired:
-            try:
-                st = self._store.get_run(rid)
-                if st and st.phase == RunPhase.queued:
-                    st.phase = RunPhase.failed
-                    st.message = "queue_ttl_expired"
-                    st.finished_at = datetime.utcnow()
-                    self._store.update_run(st)
-                    # Metrics: TTL expiry, include runtime label if available
-                    try:
-                        from tldw_Server_API.app.core.Metrics import increment_counter as _inc
-                        rt_label = None
-                        try:
-                            rt_label = st.runtime.value if getattr(st, "runtime", None) else None
-                        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                            rt_label = None
-                        labels = {"component": "sandbox", "reason": "queue_ttl_expired"}
-                        if rt_label:
-                            labels["runtime"] = rt_label
-                        _inc("sandbox_queue_ttl_expired_total", labels=labels)
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    try:
-                        from .streams import get_hub
-                        get_hub().publish_event(rid, "end", {"exit_code": None, "reason": "queue_ttl_expired"})
-                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                        pass
-            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-                continue
+                from tldw_Server_API.app.core.Metrics import increment_counter
+
+                labels = {"component": "sandbox", "reason": "queue_ttl_expired"}
+                if runtime:
+                    labels["runtime"] = runtime
+                increment_counter("sandbox_queue_ttl_expired_total", labels=labels)
+            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                from .streams import get_hub
+
+                get_hub().publish_event(expired_id, "end", {"exit_code": None, "reason": "queue_ttl_expired"})
+        return status
 
     def get_enqueue_time(self, run_id: str) -> float | None:
         with self._lock:
@@ -775,11 +410,21 @@ class SandboxOrchestrator:
             logger.debug(f"store.get_run failed: {e}")
             return None
 
-    def update_run(self, run_id: str, status: RunStatus) -> None:
+    def update_run(self, run_id: str, status: RunStatus, *, confirmed_stop: bool = False) -> bool:
         try:
-            self._store.update_run(status)
+            if self._store.update_run(status, confirmed_stop=confirmed_stop) is False:
+                return False
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"store.update_run failed: {e}")
+            return False
+        self._cleanup_queue(run_id, status)
+        return True
+
+    def request_run_cancellation(self, run_id: str) -> bool:
+        """Signal a live run on its owning host."""
+        return self._store.request_run_cancellation(run_id)
+
+    def _cleanup_queue(self, run_id: str, status: RunStatus) -> None:
         # Cleanup enqueue index and durable queue when leaving queued phase
         try:
             if status.phase != RunPhase.queued:
@@ -806,7 +451,7 @@ class SandboxOrchestrator:
             return False
         status = self._store.get_run(run_id)
         if status is not None:
-            self.update_run(run_id, status)
+            self._cleanup_queue(run_id, status)
         return True
 
     def renew_run_claim(self, run_id: str, *, worker_id: str, lease_seconds: int = 30) -> bool:
