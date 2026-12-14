@@ -519,12 +519,43 @@ def test_graph_limits_return_partial_truncated_graph_with_diagnostics() -> None:
     assert {label["label"] for label in edge_limited["outline"]["labels"] if label["reachable"]} == {
         "start",
         "a",
+        "b",
     }
-    assert "b" in {
-        diagnostic["details"]["label"]
-        for diagnostic in edge_limited["diagnostics"]["warnings"]
-        if diagnostic["code"] == "graph_label_unreachable"
+    assert "graph_label_unreachable" not in _diagnostic_codes(edge_limited, "warnings")
+
+
+@pytest.mark.parametrize(
+    ("limits", "op_count"),
+    [({"max_ops": 3}, 3), ({"max_edges": 1}, 4), ({"max_labels": 3}, 3)],
+)
+def test_graph_reachability_includes_jumps_outside_the_projection(limits: dict[str, int], op_count: int) -> None:
+    program = {
+        "schema_version": PROGRAM_SCHEMA_VERSION,
+        "entry_label": "start",
+        "labels": {
+            "start": [{"op": "jump", "target": "middle"}],
+            "ending": [{"op": "end"}],
+            "orphan": [{"op": "end"}],
+            "middle": [{"op": "jump", "target": "ending"}],
+        },
     }
+
+    result = build_script_authoring_graph(program, limits=limits)
+
+    assert result["truncated"] is True
+    nodes = result["graph"]["nodes"]
+    assert len([node for node in nodes if node["type"] == "operation"]) == op_count
+    assert len(result["graph"]["edges"]) == 1
+    expected = {"start": True, "ending": True, "orphan": False}
+    if "max_labels" not in limits:
+        expected["middle"] = True
+    assert {node["label"]: node["reachable"] for node in nodes if node["type"] == "label"} == expected
+    assert {item["label"]: item["reachable"] for item in result["outline"]["labels"]} == expected
+    assert [
+        warning["details"]["label"]
+        for warning in result["diagnostics"]["warnings"]
+        if warning["code"] == "graph_label_unreachable"
+    ] == ["orphan"]
 
 
 def test_label_limit_truncation_does_not_emit_edges_to_omitted_label_nodes() -> None:

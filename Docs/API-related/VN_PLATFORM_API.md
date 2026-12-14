@@ -91,6 +91,10 @@ Custom frontends can build guided script editors from the backend-owned authorin
 
 The scripts list returns metadata. Fetch `GET /api/v1/vn/vn-scripts/scripts/{script_id}/draft` for the stored program, revision, and saved diagnostics. The stored graph uses the script and draft read at the start of the request. Its `base_revision`, content hash, outline, and audio diagnostics stay consistent if an edit is saved while the request resolves audio.
 
+Graph label nodes and the outline report static reachability across the full script, even when output limits omit a label, operation, or edge. Edge counts describe the displayed graph.
+
+Playtest `visited_labels` lists the distinct labels the interpreter entered across explored paths. A skipped jump, an unexplored choice, or a jump target still pending at the step limit does not count as a visit. Playtests stop at pending generation without calling a model.
+
 `GET /vn-authoring-catalog` returns preview-safe metadata:
 
 ```json
