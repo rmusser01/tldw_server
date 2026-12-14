@@ -13,11 +13,20 @@
 ## Global Constraints
 
 - Planning baseline: `origin/dev` at `7df9a0e8c2` on 2026-12-14. Line numbers below refer to this tree, not pending PRs. Do not implement against an unreviewed PR head.
-- ADR check: ADR required: no. [ADR-011](../../ADR/011-audio-api-semantics.md) continues to govern Audio API behavior. These fixes extend existing in-process cancellation and load ownership, not routing, auth, fallback, formats, persistence, worker deployment or the public API.
+- ADR check: ADR required: yes for shared ownership in TASK-13906/13908. ADR path: [ADR-319 (Proposed)](../../ADR/319-local-tts-engine-retirement.md). Eviction and destructive cleanup now have distinct lifetimes across adapters. [ADR-011](../../ADR/011-audio-api-semantics.md) remains unchanged. TASK-13905 alone requires no ADR.
 - No live provider calls, downloads, real weights or accelerator requirements. Preserve existing offline checks, error types and sanitization. Never log request contents, references or credentials.
 - Never use a process-wide synthesis lock. Distinct engines must still progress concurrently. Existing asyncio locks coordinate one event loop, not multiple processes. A timeout or cancellation cannot stop an already-running native call.
 - Each new native site gets both plain task cancellation and AnyIO cancel-scope coverage. Start the second caller before cancelling the first. Verify queued state, not just absence of a second start after a sleep. Release gates in finally and bound all waits.
 - No changes to TASK-13907, gateway metadata, WebUI, realtime VibeVoice or the resource-manager eviction policy. No cross-process download lock or new executor service.
+
+## Lifecycle and lock order
+
+Deliver three review units: Stage 1, Stages 2–3, Stages 4–5. Do not wait on #5326 for independent work.
+
+1. Build privately → publish if still current → acquire by actual identity → drain → retire → close once. Retirement may start while busy: detach matching aliases immediately, reject new users and recheck queued callers after acquisition. Re-resolve outside the lock or return the existing unavailable error. Never replay emitted audio.
+2. Only the loop mutates slots. Validate the slot identity or generation token after each registration await. Cancelled workers cannot publish; consume late errors and dispose abandoned owned resources. Never destroy borrowed objects.
+3. Initialization guard (if needed) → adapter state → one leaf lock (destination, model load **or** generation). Release one leaf before taking another. Resolve/load before generation. Never call ensure_initialized while holding state, recursively acquire state on reload, or take state from a leaf. Keep the Kokoro thread guard independent of asyncio.
+4. Release leaf locks before registry calls. Manager callbacks detach synchronously and schedule tracked retirement without waiting on state or generation. Drain retirement tasks outside registry locks. No worker acquires loop locks. Test reentrant eviction during registration and cancellation during close with bounded gates.
 
 ---
 
@@ -64,12 +73,13 @@ Baseline: 77 passed, 5 warnings on Python 3.12.13. This establishes existing cov
 
 ## Stage 1: Bound the Kokoro probe (TASK-13905)
 
-**Status:** Not Started\
+**Status:** In Progress\
 **Goal:** Return CPU at the configured bound even when a worker is still inside torch.\
 **Files:** Modify `$A/kokoro_adapter.py` (194–249) and `$S/adapters/test_kokoro_adapter_mock.py`.\
 **Interface:** Keep `KokoroAdapter(config)` synchronous. Extract the nested probe as module-private `_probe_devices() -> tuple[bool, bool]`, retaining its test-mode checks.\
 **Success criteria:** CPU bypasses the probe; normal CUDA/MPS preference and fallback remain unchanged; a late success cannot overwrite CPU.
 
+- [ ] Accept finite positive timeouts within threading.TIMEOUT_MAX; invalid, nonpositive, nonfinite or overflowing values use 2 seconds. Explicit config takes precedence over environment. Test invalid settings without waiting for the default. A hung thread can still delay interpreter shutdown; the timeout bounds the probe wait only.
 - [ ] **Red:** Add this constructor regression. Initially patch the module's three test guards to return false and stub `safe_import_torch` with a fake CUDA object whose `is_available` calls the gated probe below. After extraction, patch the probe directly as shown so the permanent test never relies on detecting pytest.
 
 ```python
@@ -182,6 +192,7 @@ async with hold_tts_engine(tts_generation_lock(engine), close=chunks.close) as r
 **Success criteria:** Both cancel modes cover MLX, pipeline dispatch and a pending pull. Buffered and streamed calls cannot bypass each other, including aliases.
 
 - [ ] Recheck #5326 first. If open, separate MLX coverage from stream work and defer the contested block. If merged, extend its per-stream owner rather than nesting another lock. If closed without landing, replace `_iterate_sync_generator` and its detached producer with one demand-driven pull per consumer request as below. Retain outer explicit async-generator closure for raw PCM and transcode writers.
+- [ ] Replace destructive _drop_pipeline and direct shutdown cleanup with identity-based retirement. Share one retirement record across aliases; retain it through queued acquisitions and closer completion. Under the generation lock run the first supported native teardown off-loop exactly once. Test eviction while pulling, while waiting and after disconnect, duplicate callbacks and replacement under the same key. Assert no early close, stale dispatch or double close.
 - [ ] **Red:** In `$Q` use `fake_qwen_module`, return the same fake backend for both requests, and gate its custom-voice dispatch or first iterator pull. In `$C` use `_qwen3_mlx_runtime` with a preloaded model and gate `_run_generation` (not the loader). For example, given the active runtime and gate:
 
 ```python
@@ -189,6 +200,8 @@ def blocked_generation(model, **kwargs):
     gate.enter("mlx-generation")
     return np.zeros(128, dtype=np.int16), 24000
 
+runtime._model = object()
+runtime._model_id = runtime._resolve_backend_model_id(resolved_model)
 monkeypatch.setattr(runtime, "_run_generation", blocked_generation)
 async def call():
     return await runtime.generate(request, resolved_model, mode)
@@ -218,7 +231,13 @@ if inspect.isasyncgenfunction(fn):
     return fn(**kwargs)
 if inspect.iscoroutinefunction(fn):
     return await fn(**kwargs)
-value = await run(fn, **kwargs)
+# For stream factories, capture_result writes the invocation-local stream_obj
+# inside the worker before returning. Buffered dispatch can use run(fn, **kwargs).
+def dispatch():
+    result = fn(**kwargs)
+    capture_result(result)
+    return result
+value = await run(dispatch)
 return await value if inspect.isawaitable(value) else value
 ```
 
@@ -226,6 +245,10 @@ return await value if inspect.isawaitable(value) else value
 
 ```python
 iterator = stream_obj = owned_path = None
+def capture_result(result):
+    nonlocal stream_obj
+    stream_obj = result
+
 def finish():
     try:
         source = iterator if iterator is not None else stream_obj
@@ -252,6 +275,7 @@ async with hold_tts_engine(tts_generation_lock(owner), close=finish) as run:
 ```
 
 - [ ] In the async branch explicitly await `aclose()` when supported under an AnyIO shield before unlocking; verify repeated cancellation does not leak the stream. For chunked text take ownership at the leaf dispatch, not again around `_generate_pcm`. Check early close, late worker errors, stalled consumer, no prefetch, cancelled waiter cleanup, and a successful retry with both cancellation modes.
+- [ ] Pass capture_result explicitly to _invoke_backend for streams. Gate a factory returning after disconnect: prove zero pulls, one close before unlink and unlock, and no leaked coroutine. If it returns an async-only resource, transfer to a retained loop cleanup task that awaits aclose before releasing ownership (extend the helper with an async closer and both cancellation-mode tests); never await async cleanup in a worker or rely on shielding the disconnected caller alone.
 - [ ] Run `python -m pytest -q "$Q" "$C" "$S/adapters/test_index_tts_adapter.py"`. Expect green including #5326 regressions if landed. Apply commit gate; `git commit -m "fix(tts): serialize Qwen3 calls by live backend (TASK-13906)"`.
 
 ## Stage 4: Offload Dia and Higgs initialization (TASK-13908, part 1)
@@ -298,7 +322,11 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, model_key)) as
 - [ ] For Chatterbox use the existing family/device registration identity. Recheck the cache inside the lock. Move imports, _load_chatterbox_runtime and watermark configuration into the worker. Example for a selected cache slot:
 
 ```python
-key = f"{family}:{self.device}"
+tags = {ChatterboxModelFamily.MULTILINGUAL: "multi",
+        ChatterboxModelFamily.STANDARD: "en", ChatterboxModelFamily.TURBO: "turbo"}
+tag = "vc" if voice_conversion else tags[family]
+slot = f"model_{tag}"
+key = f"{tag}:{self.device}"  # pass unchanged to registration; assert all four keys
 async with hold_tts_engine(tts_model_load_lock(self.provider_key, key)) as run:
     model = getattr(self, slot)
     if model is None:
@@ -306,20 +334,21 @@ async with hold_tts_engine(tts_model_load_lock(self.provider_key, key)) as run:
         setattr(self, slot, model)
 ```
 
-- [ ] Preserve registration once per new resource, on the loop. For VibeVoice capture repo, revision, local_dir, cache_dir and download policy before dispatch. Serialize snapshot writes by canonical destination, recheck files after acquiring it, and return the resolved path. Keep _check_model_files path updates on the loop. Release the download lock before acquiring the variant/path load lock:
+- [ ] Preserve sample rate, conditional cleanup and one registration per new Chatterbox resource. Assert registration and lock keys agree for each family.
+- [ ] VibeVoice: separate an explicit local path from managed snapshots. Validate local files offline; never overwrite an operator directory. For managed downloads use a dedicated subdirectory under the canonical model root keyed by a SHA-256 digest of the JSON tuple (repo, revision, variant). Require an atomically published matching completion record and required files; do not silently adopt ambiguous legacy files. Support legacy installs via explicit local path. Test mismatched revision, variant, partial download, offline mode and equivalent path aliases. Do not mutate model_path on a cache check.
+- [ ] Capture immutable load options from the requested variant. Under the destination lock revalidate, enforce download policy, then snapshot and validate before marking complete. Load only the resolved validated directory. Never allow a failed snapshot to fall through to remote from_pretrained.
 
 ```python
-download_key = f"download:{Path(self.model_dir).resolve()}"
-async with hold_tts_engine(tts_model_load_lock(self.provider_key, download_key)) as run:
-    if not self._check_model_files():
-        self.model_path = await run(snapshot_download, **download_options)
-load_key = f"{self.variant}:{self.model_path}"
+async with hold_tts_engine(tts_model_load_lock(self.provider_key, f"download:{destination}")) as run:
+    path = await run(resolve_snapshot, snapshot_options)
+load_key = f"{variant}:{Path(path).resolve()}"
 async with hold_tts_engine(tts_model_load_lock(self.provider_key, load_key)) as run:
-    runtime = await run(_build_vibevoice, load_options)
-    self._publish_runtime(runtime)
+    runtime = await run(_build_vibevoice, make_load_options(variant, path))
+    self._publish_runtime(runtime)  # commit variant, configuration and resources together
 ```
 
-- [ ] Apply the download block only when permitted and needed. Derive load_options from the resolved path. Include processor, quantization, fallback classes, device placement, eval, DDPM configuration and optional warmup in the local runtime before publishing. Preserve best-effort warmup behavior. Do not reacquire _model_state_lock from initialize: generation and switch_variant can already hold it. Verify cancellation during reload cannot overwrite a later variant. Check #4981 reference decoding separately.
+- [ ] Reload under existing state ownership. If memory requires releasing the old model first, invalidate readiness before cleanup; on failure or cancellation leave an explicit empty retryable state. Both _ensure_model_variant and generation must require model AND processor, not variant equality alone. Test cancellation after detach, during load and during registration; retry the same variant and then another, and release the old worker last where keys differ. Verify no stale registration, publication or deadlock.
+- [ ] Apply the download block only when permitted and needed. Derive load_options from the resolved path. Include processor, quantization, fallback classes, device placement, eval, DDPM configuration and optional warmup in the local runtime before publishing. Preserve best-effort warmup behavior. Do not reacquire _model_state_lock from initialize: generation and _ensure_model_variant can already hold it. Verify cancellation during reload cannot overwrite a later variant. Check #4981 reference decoding separately.
 - [ ] Run `python -m pytest -q "$C" "$S/adapters/test_chatterbox_adapter_mock.py" "$S/adapters/test_vibevoice_adapter_mock.py" "$S/test_vibevoice_adapter_unit.py" "$S/test_vibevoice_generation_controls.py"`. Apply commit gate; `git commit -m "fix(tts): protect Chatterbox and VibeVoice cold starts (TASK-13908)"`.
 
 ## Commit gate for implementation

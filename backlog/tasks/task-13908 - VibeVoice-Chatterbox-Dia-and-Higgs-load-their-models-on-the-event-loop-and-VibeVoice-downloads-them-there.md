@@ -24,6 +24,7 @@ Four local adapters load model weights synchronously on the event loop, so each 
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 2026-12-14 PR reconciliation: #4923 changes registration, #4991 changes Dia model selection and #4981 touches reference decoding. None covers cross-instance cold starts. Recheck those patches before Stages 4–5. Plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md. ADR check: ADR required: no. ADR path: Docs/ADR/011-audio-api-semantics.md. Existing Audio API and in-process ownership contracts stay unchanged. Planning only; offline baseline: 77 passed. Bandit not applicable to documentation.
+Revised design supersedes initial assessment. ADR check: ADR required: yes. ADR path: Docs/ADR/319-local-tts-engine-retirement.md (Proposed). Shared engine retirement and ordered lifecycle ownership outlive request cancellation. See revised plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
