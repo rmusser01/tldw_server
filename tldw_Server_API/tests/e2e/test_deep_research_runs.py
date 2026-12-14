@@ -903,10 +903,8 @@ def test_deep_research_run_controls_support_pause_resume_cancel_and_progress_pol
         assert poll_resp.json()["progress_message"] == "planning research"
         assert pause_resp.status_code == 200
         assert pause_resp.json()["control_state"] == "paused"
-        assert (paused_approve_resp.status_code, paused_approve_resp.json()["detail"]) == (
-            409,
-            "checkpoint_approval_not_allowed",
-        )
+        assert paused_approve_resp.status_code == 409
+        assert paused_approve_resp.json()["detail"] == "checkpoint_approval_not_allowed"
         assert resume_resp.status_code == 200
         assert resume_resp.json()["status"] == "waiting_human"
         assert resume_resp.json()["control_state"] == "running"
