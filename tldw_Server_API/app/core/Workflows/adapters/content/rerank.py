@@ -11,10 +11,11 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import RerankConfig
+from tldw_Server_API.app.core.Workflows.failures import TerminalAdapterFailure
 
 _RERANK_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -105,6 +106,21 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
     top_k = int(config.get("top_k") or 10)
     top_k = max(1, min(top_k, 100))
 
+    # Check the same supported strategy names before both simulation and provider work.
+    if strategy not in {
+        "flashrank",
+        "cross_encoder",
+        "llm_scoring",
+        "diversity",
+        "multi_criteria",
+        "hybrid",
+        "llama_cpp",
+        "two_tier",
+    }:
+        return TerminalAdapterFailure(
+            "validation_error:invalid_strategy", error=f"invalid_strategy:{strategy}", documents=[], count=0
+        )
+
     # Test mode simulation
     if is_test_mode():
         # Simulate reranking by adding scores
@@ -135,22 +151,7 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
         )
         from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
-        # Map strategy string to enum
-        strategy_enum_map = {
-            "flashrank": RerankingStrategy.FLASHRANK,
-            "cross_encoder": RerankingStrategy.CROSS_ENCODER,
-            "llm_scoring": RerankingStrategy.LLM_SCORING,
-            "diversity": RerankingStrategy.DIVERSITY,
-            "multi_criteria": RerankingStrategy.MULTI_CRITERIA,
-            "hybrid": RerankingStrategy.HYBRID,
-            "llama_cpp": RerankingStrategy.LLAMA_CPP,
-            "two_tier": RerankingStrategy.TWO_TIER,
-        }
-
-        if strategy not in strategy_enum_map:
-            return {"error": f"invalid_strategy:{strategy}", "documents": [], "count": 0}
-
-        strategy_enum = strategy_enum_map[strategy]
+        strategy_enum = RerankingStrategy(strategy)
 
         # Build config
         rerank_config = RerankingConfig(
@@ -205,4 +206,4 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
 
     except _RERANK_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("Rerank adapter error (error_type={})", type(exc).__name__)
-        return {"error": "rerank_error"}
+        return TerminalAdapterFailure("rerank_error", error="rerank_error")

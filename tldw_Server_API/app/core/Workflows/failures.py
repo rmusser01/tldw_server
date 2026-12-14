@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import asdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from typing import Any
 
 from tldw_Server_API.app.core.Workflows.capabilities import StepCapability, get_step_capability
 
@@ -61,6 +61,24 @@ def is_retriable_reason(reason_code: str | None) -> bool:
     if not normalized:
         return True
     return normalized not in _NON_RETRIABLE_REASONS
+
+
+class TerminalAdapterFailure(dict[str, Any]):
+    """A failed attempt with a safe engine reason and the original direct-call result.
+
+    An ordinary dictionary can include warnings or even an advisory error. Only
+    this explicit outcome authorizes the engine to discard the result and fail
+    the attempt. Keep provider text and config values out of the reason code.
+    """
+
+    def __init__(self, reason_code: str, **output: Any) -> None:
+        super().__init__(output)
+        self.reason_code = reason_code
+
+    @property
+    def retryable(self) -> bool:
+        """Use the engine policy when an adapter invokes this step as a child."""
+        return is_retriable_reason(self.reason_code)
 
 
 def build_failure_envelope(

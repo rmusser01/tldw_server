@@ -21,6 +21,12 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
   - RBAC checks on run listing and control; optional virtual keys for scheduled runs; audit events on key lifecycle operations.
   - Webhook DLQ replay and artifact GC both append workflow evidence events (`webhook_delivery` and `artifact_gc`).
 
+### Slide generation and reranking failures
+
+A provider failure in `slides_generate` or `rerank`, or a slide response without a usable array of slide objects, consumes the step's configured retries. An unsupported rerank strategy fails immediately with `validation_error:invalid_strategy`. When attempts are exhausted, the engine follows `on_failure` if configured or fails the run. These rules apply to new and resumed runs.
+
+Adapters can return `TerminalAdapterFailure` with a fixed reason code to signal a failed attempt while preserving their direct-call result shape. Only the reason code reaches the workflow error record. Ordinary results can still contain advisory fields, including degraded reranking metadata.
+
 ### Media workflow inputs
 
 `GET /api/v1/workflows/step-types` publishes the worker schemas for the following media steps.
