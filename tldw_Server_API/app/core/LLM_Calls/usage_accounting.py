@@ -34,7 +34,7 @@ from tldw_Server_API.app.core.Usage.llm_call_context import (
     in_accounted_call,
 )
 from tldw_Server_API.app.core.Usage.llm_quota_gate import check_user_async, check_user_sync, user_to_check
-from tldw_Server_API.app.core.Usage.llm_usage_normalizer import usage_with_service_tier
+from tldw_Server_API.app.core.Usage.llm_usage_normalizer import has_disjoint_cache_tokens, usage_with_service_tier
 from tldw_Server_API.app.core.Utils.tokenizer import estimate_segment_tokens
 
 _ACCOUNTED_METHODS = ("chat", "achat", "stream", "astream")
@@ -113,7 +113,7 @@ def _usage_tokens(usage: dict[str, Any]) -> tuple[int, int]:
         return 0
 
     prompt_tokens = _first("prompt_tokens", "input_tokens")
-    if usage.get("prompt_tokens") is None:
+    if has_disjoint_cache_tokens(usage):
         # Anthropic-shaped block: input_tokens is only the uncached remainder (Anthropic, llama.cpp /v1/messages).
         prompt_tokens += _first("cache_creation_input_tokens") + _first("cache_read_input_tokens")
     return prompt_tokens, _first("completion_tokens", "output_tokens")
