@@ -8,6 +8,7 @@ Notebook-style knowledge management for creating, searching, tagging, and organi
   - Create, get, list, patch/update, and soft-delete notes (optimistic locking via `version`).
   - Export selected or filtered notes as JSON or CSV.
 - Search & keywords
+  - Filtered conversation keyword links follow the supplied ID order, including repeats. Within each conversation, active keywords are sorted by name, ignoring case, with the keyword ID breaking ties. Pagination and totals include every requested occurrence.
   - FTS5-based search with pagination; optional inline keyword expansion per note.
   - Keywords CRUD (create, get by id/text, list, search, soft-delete) and link/unlink notes ↔ keywords.
 - Per-user scoping
