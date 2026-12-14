@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
 from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
     sqlite_email_fts_current,
 )
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
 pytestmark = pytest.mark.integration
 
@@ -158,9 +159,12 @@ def test_email_search_endpoint_returns_paginated_payload(email_search_client):
 
 
 @pytest.fixture
-def native_mailbox(tmp_path, monkeypatch):
+def native_mailbox(tmp_path, monkeypatch, request):
     monkeypatch.setenv("TEST_MODE", "true")
-    db = MediaDatabase(str(tmp_path / "mail.db"), client_id="42")
+    backend = None
+    if getattr(request, "param", "sqlite") == "postgres":
+        backend = request.getfixturevalue("pg_restricted_backend")
+    db = MediaDatabase(str(tmp_path / "mail.db"), client_id="42", backend=backend)
     app = FastAPI()
     app.include_router(email_endpoint.router, prefix=f"{API_V1_PREFIX}/email")
     app.dependency_overrides[get_media_db_for_user] = lambda: db
@@ -200,6 +204,45 @@ def _search_page(client, term, *, offset=0):
     assert response.status_code == 200, response.text  # nosec B101
     body = response.json()
     return body["pagination"]["total"], [row["email_message_id"] for row in body["items"]]
+
+
+@pytest.mark.parametrize(
+    "native_mailbox",
+    ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)],
+    indirect=True,
+)
+@pytest.mark.parametrize("action", ["trash", "soft_delete"])
+def test_email_search_and_detail_follow_media_visibility(native_mailbox, action: str) -> None:
+    """Both public reads require visible media, even for an already known message ID."""
+    db, client = native_mailbox
+    with scoped_context(user_id=42):
+        media_id, message_id = _mail_graph(db, "one", "cedar", ["evergreen"])
+        path = f"/api/v1/email/messages/{message_id}"
+        assert _search_page(client, "cedarsubject") == (1, [message_id])
+        original = client.get(path)
+        assert original.status_code == 200, original.text
+        assert original.json()["body_text"] == "cedarbody"
+
+        if action == "trash":
+            assert db.mark_as_trash(media_id)
+        else:
+            assert db.soft_delete_media(media_id)
+
+        assert _search_page(client, "cedarsubject") == (0, [])
+        assert client.get(path).status_code == 404
+        # PostgreSQL permits the admin scope to read soft-deleted Media.
+        with scoped_context(user_id=42, is_admin=True):
+            detail = db.get_email_message_detail(email_message_id=message_id, include_deleted=True)
+            assert detail is not None and detail["body_text"] == "cedarbody"
+            rows, total = db.search_email_messages(query="cedarsubject", include_deleted=True)
+            assert total == 1 and rows[0]["email_message_id"] == message_id
+            other = db.get_email_message_detail(email_message_id=message_id, tenant_id="user:43", include_deleted=True)
+            assert other is None
+
+        if action == "trash":
+            assert db.restore_from_trash(media_id)
+            assert _search_page(client, "cedarsubject") == (1, [message_id])
+            assert client.get(path).json() == original.json()
 
 
 def _postings(conn, term):

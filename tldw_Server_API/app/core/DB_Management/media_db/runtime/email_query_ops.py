@@ -198,6 +198,18 @@ def _email_like_clause(self, column_sql: str) -> str:
     )
 
 
+def _email_visibility_clause(backend_type: BackendType, *, include_deleted: bool) -> str:
+    """Scope email reads to one tenant and, by default, active Media rows."""
+    tenant = "em.tenant_id = ?"
+    if include_deleted:
+        return tenant
+    false_sql = "FALSE" if backend_type == BackendType.POSTGRESQL else "0"
+    return (
+        f"{tenant} AND COALESCE(m.deleted, {false_sql}) = {false_sql} "
+        f"AND COALESCE(m.is_trash, {false_sql}) = {false_sql}"
+    )
+
+
 def search_email_messages(
     self,
     *,
@@ -247,22 +259,7 @@ def search_email_messages(
             position = (date, message_id)
         parsed_groups = _parse_email_operator_query(self, query, as_of=as_of)
 
-        where_clauses = ["em.tenant_id = ?"]
-        if not include_deleted:
-            if self.backend_type == BackendType.POSTGRESQL:
-                where_clauses.extend(
-                    [
-                        "COALESCE(m.deleted, FALSE) = FALSE",
-                        "COALESCE(m.is_trash, FALSE) = FALSE",
-                    ]
-                )
-            else:
-                where_clauses.extend(
-                    [
-                        "COALESCE(m.deleted, 0) = 0",
-                        "COALESCE(m.is_trash, 0) = 0",
-                    ]
-                )
+        where_clauses = [_email_visibility_clause(self.backend_type, include_deleted=include_deleted)]
         where_params: list[Any] = [resolved_tenant]
 
         group_sql_clauses: list[str] = []
@@ -589,7 +586,7 @@ def get_email_message_detail(
 
     resolved_tenant = self._resolve_email_tenant_id(tenant_id)
 
-    deleted_clause = "" if include_deleted else "AND m.deleted = 0 "
+    visibility = _email_visibility_clause(self.backend_type, include_deleted=include_deleted)
     with self.read_transaction() as conn:
         message_row = self._fetchone_with_connection(
             conn,
@@ -619,9 +616,7 @@ def get_email_message_detail(
                 "FROM email_messages em "
                 "JOIN Media m ON m.id = em.media_id "
                 "JOIN email_sources es ON es.id = em.source_id "
-                "WHERE em.id = ? AND em.tenant_id = ? "
-                + deleted_clause +
-                "LIMIT 1"
+                f"WHERE em.id = ? AND {visibility} LIMIT 1"
             ),
             (message_id_int, resolved_tenant),
         )
