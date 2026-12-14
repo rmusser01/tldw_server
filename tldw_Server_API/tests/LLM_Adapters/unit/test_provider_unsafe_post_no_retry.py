@@ -114,7 +114,10 @@ def test_provider_post_is_not_replayed_after_ambiguous_dispatch(
     operation = adapter_type().stream if streaming else adapter_type().chat
 
     with pytest.raises(expected_error) as exc_info:
-        operation(request)
+        result = operation(request)
+        if streaming:
+            # A lazy stream dispatches the POST at the first read.
+            next(iter(result))
 
     rendered_error = f"{exc_info.value!s}\n{exc_info.value!r}"
     client = clients[0]
