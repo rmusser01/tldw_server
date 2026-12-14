@@ -16,6 +16,8 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from tldw_Server_API.app.core.http_client import create_client as _wf_create_client
 from tldw_Server_API.app.core.Security.egress import is_url_allowed, is_url_allowed_for_tenant
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
@@ -117,10 +119,11 @@ async def run_notify_adapter(config: dict[str, Any], context: dict[str, Any]) ->
         return {"dispatched": False, "error": _adapter_error_message("Notification dispatch", e)}
 
 
-def _read_webhook_body(response: Any, max_bytes: int | None) -> bytes | None:
+def _read_webhook_body(response: httpx.Response, max_bytes: int | None) -> bytes | None:
     """Return accepted bytes or stop at the first indication of an oversized response."""
     if max_bytes is None:
-        return response.read()
+        content: bytes = response.read()
+        return content
     declared = response.headers.get("content-length")
     if declared:
         try:
