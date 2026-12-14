@@ -1203,6 +1203,7 @@ async def export_subtitles(
 
     content = None
     if persist:
+        cached_row: CollectionsDatabase.OutputArtifactRow | None
         try:
             cached_row = collections_db.get_output_artifact_by_title(
                 cache_title,
