@@ -263,7 +263,7 @@ def _validate_total_message_length(
         status_code=status.HTTP_400_BAD_REQUEST,
         detail=(
             "Structured prompt exceeds maximum total length of "
-            f"{PromptExecutor.MAX_TOTAL_PROMPT_LENGTH} and would be truncated during execution"
+            f"{PromptExecutor.MAX_TOTAL_PROMPT_LENGTH} characters"
         ),
     )
 
@@ -858,31 +858,32 @@ async def execute_prompt_simple(
         import inspect as _inspect
 
         result = await maybe if _inspect.isawaitable(maybe) else maybe
-        if (isinstance(result, dict) and result.get("success") is False
-                and result.get("error_code") == "missing_required_variable"):
-            raise_detached_error(
-                HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "error_code": "missing_required_variable",
-                        "message": "Required prompt inputs are missing.",
-                    },
-                )
-            )
         if not isinstance(result, dict) or result.get("success") is False:
+            code = result.get("error_code") if isinstance(result, dict) else None
+            if code in ("missing_required_variable", "prompt_length_limit"):
+                message = (
+                    "Required prompt inputs are missing."
+                    if code == "missing_required_variable"
+                    else "Prompt exceeds the maximum total length."
+                )
+                raise_detached_error(
+                    HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST, detail={"error_code": code, "message": message}
+                    )
+                )
             raise_detached_error(
                 HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Upstream provider request failed.",
                 )
             )
+        output = result.get("output")
+        if output is None:
+            output = result.get("raw_output")
+        if output is None:
+            output = result.get("parsed_output")
         return {
-            "output": (
-                result.get("output")
-                or result.get("raw_output")
-                or result.get("parsed_output")
-                or ""
-            ),
+            "output": "" if output is None else output,
             "tokens_used": result.get("tokens_used", 0),
             "execution_time": result.get("execution_time_ms", 0) / 1000.0,
         }
@@ -1172,9 +1173,12 @@ async def update_prompt(
         if updates.modules_config is not None:
             modules_payload = [model_dump_compat(mod) for mod in updates.modules_config]
 
+        # The version store inherits omitted extras and clears explicit empty lists.
         extras = {
-            "few_shot_examples": few_shot_payload or [],
-            "modules_config": modules_payload or [],
+            "few_shot_examples": few_shot_payload
+            if few_shot_payload is not None
+            else current_prompt.get("few_shot_examples"),
+            "modules_config": modules_payload if modules_payload is not None else current_prompt.get("modules_config"),
         }
         if normalized_prompt_fields["prompt_format"] == "structured":
             definition = parse_stored_prompt_definition(

@@ -1,26 +1,39 @@
 import re
+from collections.abc import Mapping
 
 from .models import PromptBlock, PromptDefinition, PromptVariableDefinition
 
-_LEGACY_TEMPLATE_PATTERN = re.compile(
-    r"{{\s*([a-zA-Z0-9_]+)\s*}}|\{([a-zA-Z0-9_]+)\}|\$([a-zA-Z0-9_]+)|<([a-zA-Z0-9_]+)>"
+LEGACY_TEMPLATE_PATTERN = re.compile(
+    r"{{\s*([a-zA-Z0-9_]+)\s*}}|\{([a-zA-Z0-9_]+)\}|\$([a-zA-Z0-9_]+)\b|<([a-zA-Z0-9_]+)>"
 )
 
 
 def extract_legacy_prompt_variables(*templates: str | None) -> list[str]:
-    variables: list[str] = []
+    variables: dict[str, None] = {}
     for template in templates:
-        for match in _LEGACY_TEMPLATE_PATTERN.finditer(template or ""):
-            variable_name = _match_variable_name(match)
-            if variable_name not in variables:
-                variables.append(variable_name)
-    return variables
+        for match in LEGACY_TEMPLATE_PATTERN.finditer(template or ""):
+            variables[_match_variable_name(match)] = None
+    return list(variables)
+
+
+def render_legacy_prompt_template(template: str, values: Mapping[str, str], *, preserve_xml_tags: bool = False) -> str:
+    """Replace original placeholders once, preserving unknown names and literal input values."""
+    # The generator ships XML tags such as <task>{task}</task>. Only the
+    # inner placeholder is a variable in a paired element.
+    tags = set(re.findall(r"</([a-zA-Z0-9_]+)>", template)) if preserve_xml_tags else set()
+
+    def replace(match: re.Match[str]) -> str:
+        if match.group(4) in tags:
+            return match.group()
+        return values.get(_match_variable_name(match), match.group())
+
+    return LEGACY_TEMPLATE_PATTERN.sub(replace, template)
 
 
 def normalize_legacy_prompt_template(template: str | None) -> str:
     if not template:
         return ""
-    return _LEGACY_TEMPLATE_PATTERN.sub(
+    return LEGACY_TEMPLATE_PATTERN.sub(
         lambda match: "{{" + _match_variable_name(match) + "}}",
         template,
     )
