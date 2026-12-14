@@ -1336,6 +1336,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_retrieval_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_flashrank_reranker_init.py
               tldw_Server_API/tests/RAG_NEW/unit/test_functional_pipeline.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_protected_pipeline.py
               tldw_Server_API/tests/RAG_NEW/unit/test_generation*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_hyde*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_kanban_retriever.py
@@ -3190,6 +3191,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_retrieval_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_flashrank_reranker_init.py
               tldw_Server_API/tests/RAG_NEW/unit/test_functional_pipeline.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_protected_pipeline.py
               tldw_Server_API/tests/RAG_NEW/unit/test_generation*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_hyde*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_kanban_retriever.py
@@ -4858,6 +4860,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_retrieval_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_flashrank_reranker_init.py
               tldw_Server_API/tests/RAG_NEW/unit/test_functional_pipeline.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_protected_pipeline.py
               tldw_Server_API/tests/RAG_NEW/unit/test_generation*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_hyde*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_kanban_retriever.py
