@@ -100,7 +100,8 @@ class InMemoryProfileAssignmentStore:
         """Return a caller-owned copy of the current global default."""
         if self._gateway_default is None:
             return None
-        return self._gateway_default.model_copy(deep=True)
+        assignment: ProfileAssignment = self._gateway_default.model_copy(deep=True)
+        return assignment
 
     async def get_assignment(self, assignment_id: str) -> ProfileAssignment | None:
         """Return a copy of a stored assignment by id, or None when absent."""
