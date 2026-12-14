@@ -49,6 +49,7 @@ async def test_continue_export_produces_linked_chatbook(service):
         assert "manifest.json" in zf.namelist()
         manifest_data = json.loads(zf.read("manifest.json"))
         assert manifest_data["export_id"] == "original-123_cont_1"
+        assert manifest_data["statistics"]["total_size_bytes"] == Path(path).stat().st_size
         metadata = manifest_data.get("metadata", {})
         assert metadata.get("continues_export_id") == "original-123"
 
