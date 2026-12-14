@@ -81,6 +81,7 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     TURN_STATUS_PARSE_FAILED,
     TURN_STATUS_POLICY_REFUSED,
     TURN_STATUS_PENDING,
+    VN_PLAY_BRANCH_NAV_MAX_REPLAY_EVENTS,
 )
 from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayConflictError,
@@ -904,7 +905,9 @@ class VNPlayService:
             session_id,
             owner_user_id=self.owner_user_id,
         )
-        events = self.repo.list_events(session_id)
+        tagged_ranges, legacy_prefix, capped = self.repo.branch_navigation_events(
+            session_id, replay_limit=VN_PLAY_BRANCH_NAV_MAX_REPLAY_EVENTS
+        )
         scene_state = self.repo.get_scene_state(
             session_id,
             owner_user_id=self.owner_user_id,
@@ -912,7 +915,9 @@ class VNPlayService:
         return build_branch_navigation(
             session=_session_payload(session),
             branches=branches,
-            events=events,
+            events=legacy_prefix,
+            tagged_ranges=tagged_ranges,
+            replay_capped=capped,
             scene_state=scene_state,
         )
 
