@@ -355,7 +355,8 @@ async def run_arxiv_download_adapter(config: dict[str, Any], context: dict[str, 
     def lookup_pdf(_stopped: threading.Event) -> str:
         import arxiv
 
-        return next(arxiv.Search(id_list=[arxiv_id]).results()).pdf_url
+        location: str = next(arxiv.Search(id_list=[arxiv_id]).results()).pdf_url
+        return location
 
     try:
         if arxiv_id:

@@ -25,7 +25,7 @@ class UnsupportedFilter(ValueError):
 
 def validate(model: type[_Options], config: dict[str, Any]) -> _Options:
     """Validate search options while leaving step timeouts to workflow execution."""
-    options = model.model_validate({k: v for k, v in config.items() if k != "timeout_seconds"})
+    options: _Options = model.model_validate({k: v for k, v in config.items() if k != "timeout_seconds"})
     allowed = {"database"} if model is PatentSearchConfig else set()
     if set(options.model_extra or {}) - allowed:
         raise UnsupportedFilter("Unknown search filter")
@@ -136,7 +136,7 @@ def patent_predicate(options: PatentSearchConfig) -> Callable[[dict[str, Any]], 
     """Use the publication authority and year. The returned records lack reliable CPC data."""
     if options.classification is not None or getattr(options, "database", "google_patents") != "google_patents":
         raise UnsupportedFilter("Unsupported patent search option")
-    prefix = {"USPTO": "US", "EPO": "EP", "WIPO": "WO"}.get(options.patent_office)
+    prefix = {"USPTO": "US", "EPO": "EP", "WIPO": "WO"}.get(options.patent_office or "all")
     years = _years(options.date_range) if options.date_range is not None else None
 
     def matches(patent: dict[str, Any]) -> bool:
