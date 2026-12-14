@@ -698,6 +698,7 @@ _BUILTIN_STYLE_DEFINITIONS: tuple[BuiltinVisualStyleDefinition, ...] = tuple(
 )
 
 _BUILTIN_STYLE_DEFINITIONS_BY_ID = {definition.style_id: definition for definition in _BUILTIN_STYLE_DEFINITIONS}
+BUILTIN_VISUAL_STYLE_IDS = tuple(_BUILTIN_STYLE_DEFINITIONS_BY_ID)
 
 
 def _clone_definition(definition: BuiltinVisualStyleDefinition) -> BuiltinVisualStyleDefinition:

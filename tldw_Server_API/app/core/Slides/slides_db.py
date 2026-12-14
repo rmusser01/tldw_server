@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     configure_sqlite_connection,
 )
@@ -1203,6 +1205,16 @@ class SlidesDatabase:
         normalized_payload = self._normalize_visual_style_payload(style_payload)
         if not expected_updated_at:
             raise InputError("expected_updated_at is required")
+        # These UTC ISO tokens sort chronologically, including legacy whole seconds.
+        # Advance from the reader's revision across tied or backwards clock ticks.
+        updated_at = self._utcnow_iso()
+        if updated_at <= expected_updated_at:
+            try:
+                previous = datetime.fromisoformat(expected_updated_at)
+                updated_at = (previous + timedelta(microseconds=1)).isoformat()
+            except (ValueError, OverflowError):
+                # Keep the exact SQL comparison for opaque legacy or stale tokens.
+                logger.debug("Using current time for a nonstandard visual style revision")
         with self.transaction() as conn:
             cur = conn.execute(
                 """
@@ -1210,7 +1222,7 @@ class SlidesDatabase:
                 SET name = ?, style_payload = ?, updated_at = ?
                 WHERE id = ? AND updated_at = ?
                 """,
-                (name, normalized_payload, self._utcnow_iso(), style_id, expected_updated_at),
+                (name, normalized_payload, updated_at, style_id, expected_updated_at),
             )
             if cur.rowcount == 0:
                 current_row = conn.execute(

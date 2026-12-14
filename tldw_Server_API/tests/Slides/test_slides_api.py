@@ -2918,3 +2918,44 @@ def test_slides_policy_refusal_is_typed_and_does_not_persist(
     assert response.json()["detail"] == expected_detail  # nosec B101 # Pytest checks sanitized API refusal.
     assert slides_client.get("/api/v1/slides/presentations").json()["total"] == 0  # nosec B101 # Failed policy admission cannot publish a deck.
     llm.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("start", "limit", "expected"),
+    [("builtin", 1, ["builtin"]), ("mixed", 2, ["builtin", "user"]), ("user", 1, ["user"])],
+)
+def test_style_page_resolves_only_visible_definitions_and_counts_once(
+    slides_client, monkeypatch, start, limit, expected
+):
+    from tldw_Server_API.app.core.Slides import visual_style_catalog as catalog
+
+    created = slides_client.post("/api/v1/slides/styles", json={"name": "My style"})
+    assert created.status_code == 201, created.text
+    total = len(list_builtin_visual_styles())
+    offset = {"builtin": 0, "mixed": total - 1, "user": total}[start]
+    clones = []
+    counts = []
+    clone = catalog._clone_definition
+    connect = SlidesDatabase.get_connection
+
+    def record_clone(definition):
+        clones.append(definition.style_id)
+        return clone(definition)
+
+    def trace(statement):
+        if "COUNT(*)" in statement.upper() and "FROM VISUAL_STYLES" in statement.upper():
+            counts.append(statement)
+
+    def traced_connection(db):
+        connection = connect(db)
+        connection.set_trace_callback(trace)
+        return connection
+
+    monkeypatch.setattr(catalog, "_clone_definition", record_clone)
+    monkeypatch.setattr(SlidesDatabase, "get_connection", traced_connection)
+    response = slides_client.get("/api/v1/slides/styles", params={"offset": offset, "limit": limit})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert [style["scope"] for style in payload["styles"]] == expected
+    assert payload["total_count"] == payload["pagination"]["total"] == total + 1
+    assert (len(clones), len(counts)) == (expected.count("builtin"), 1)
