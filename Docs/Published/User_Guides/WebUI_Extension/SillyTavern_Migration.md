@@ -6,7 +6,7 @@ Start with one scene you know well. Keep your original SillyTavern exports. You 
 | --- | --- | --- |
 | A character and greetings | V2 or V3 character card, PNG or JSON | **Characters**, or the empty character picker in **Chat** |
 | Lore that should activate during a scene | World Info JSON or card JSON with an embedded book | **World Books → Tools → Import JSON** |
-| Player names and descriptions | SillyTavern persona backup JSON | **Role-play setup → You play → Manage player** |
+| Player names and descriptions | SillyTavern persona backup JSON | **Character & scene → You play → Manage player** |
 | An existing one-to-one conversation | The chat’s JSONL export | **Characters → Bring a SillyTavern chat** |
 
 ## Bring the character
@@ -15,11 +15,11 @@ In an empty chat, open **Explore chat modes → Character chat / role-play**. If
 
 1. Choose the original card. For JSON, expand **Greetings and prompt fields** to check the opening, alternate greetings and instructions. The preview identifies embedded World Info. For PNG, the server reads the metadata when you save. Export the saved card as V3 JSON if you want to inspect it or import its embedded book.
 2. Select **Save card to library** in the empty picker. Focus returns to the saved character. Choose that character when you want to use it. Saving the card leaves your draft in place and sends no message.
-3. In **Role-play setup**, **AI plays** identifies the character or AI persona. **Scene role** describes your part in a scene draft for compatible prompt overlays.
+3. In **Character & scene**, **AI plays** identifies the character or AI persona. **Scene role** describes your part in a scene draft for compatible prompt overlays.
 
 ## Choose who you play
 
-Select a tracked character in a personal chat. If you selected the character inside the setup drawer, apply it first. Open **Role-play setup → You play → Manage player**. This works before the first send and in a saved character chat.
+Select a tracked character in a personal chat. If you selected the character inside the setup drawer, apply it first. Open **Character & scene → You play → Manage player**. This works before the first send and in a saved character chat.
 
 1. Select **New player**, or choose a SillyTavern persona backup under **Import SillyTavern personas**. Review the names and descriptions before importing. A single JSON profile with `name` and `description` also works. Backups are limited to 2 MiB. Add separate avatar files with **Edit**. Portraits can be PNG, JPEG or WebP up to 512 KiB and 4096 pixels per side.
 2. Choose a profile. **Pin to this chat** changes the next turn. **Use for new chats with …** sets a character default. **Use as my default** applies to your other characters. A chat choice takes priority over the character default, which takes priority over your account default. Player changes save separately from the scene’s **Apply** button.
@@ -36,7 +36,7 @@ Use **Test Keywords** to check a phrase that should trigger a rule and a similar
 
 ## Resume a conversation
 
-1. Configure a chat model and import or create the character first. In **Characters**, choose **Bring a SillyTavern chat**. **Bring a saved chat** in role-play setup also opens this importer.
+1. Configure a chat model and import or create the character first. In **Characters**, choose **Bring a SillyTavern chat**. **Bring a saved chat** in **Character & scene** also opens this importer.
 2. Choose **Character for this copy**, **Model for future replies** and the JSONL file. Give the copy a recognizable name. The original speaker can have a different name from the card you select. Check that the mapping is intentional.
 3. Check the player name and **Resume after**. Expand **Read transcript** to inspect turns and alternate assistant replies. The visible reply, including edits, is the one used for continuation. The importer lists changes to dates, skipped records and metadata before saving.
 4. Confirm the review, select **Import a new copy**, then **Open imported chat**. Check the last visible turn before sending your next message. If the import is unconfirmed, keep the dialog open and retry with the same settings to reuse the same copy. If you closed it, check chat history before importing again. To remove a copy, choose **Move to trash** in chat history. The original SillyTavern file stays intact.

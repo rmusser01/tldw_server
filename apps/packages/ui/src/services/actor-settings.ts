@@ -296,9 +296,15 @@ export const getActorSceneForChat = async (params: {
     if (!readTarget.isCurrent()) throw new Error("actor_settings_scope_changed")
     return inherited
   } catch (error) {
-    // A retired drawer still rejects its read, but its replacement owns the UI.
-    if (!(error instanceof Error && error.message === "actor_settings_scope_changed"))
-      console.error("Failed to load owned Actor scene", error)
+    if (
+      error instanceof Error &&
+      error.message === "actor_settings_scope_changed" &&
+      params.validate_lease?.() === false
+    ) {
+      // Retired editors must still fail closed, without reporting a storage outage.
+      throw new Error("actor_settings_unavailable", { cause: error })
+    }
+    console.error("Failed to load owned Actor scene", error)
     throw new Error("actor_settings_unavailable")
   }
 }

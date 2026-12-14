@@ -91,7 +91,7 @@ describe("NotesManagerPage task activity notice", () => {
     )
 
     expect(tMock).toHaveBeenCalledWith(
-      "option:notesSearch_taskActivitySummary",
+      "option:notesSearch.taskActivitySummary",
       expect.objectContaining({
         count: 2,
         countLabel: "2 tasks"

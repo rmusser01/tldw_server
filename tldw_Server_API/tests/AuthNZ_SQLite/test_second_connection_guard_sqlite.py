@@ -124,8 +124,8 @@ async def test_a_second_write_transaction_in_the_holding_task_fails_at_once(
     await other.initialize()  # here, not inside the held transaction, where its writes would be recorded
     original_configure = database.configure_sqlite_connection_async
 
-    async def short_busy_timeout(conn):
-        await original_configure(conn, busy_timeout_ms=50)
+    async def short_busy_timeout(conn, **kwargs):
+        await original_configure(conn, **{**kwargs, "busy_timeout_ms": 50})
 
     errors: list[str] = []
     sink = logger.add(lambda message: errors.append(message.record["message"]), level="ERROR")
