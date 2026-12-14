@@ -16,6 +16,7 @@ import type { BuddyInteraction } from "../BuddyInteraction"
 import type { BuddyManagementModal } from "../BuddyManagementModal"
 import { useBuddyManagementStore } from "@/store/buddy-management"
 import { usePersonaBuddyShellStore } from "@/store/persona-buddy-shell"
+import { useGuideSlot } from "../guide-slot"
 const mocks = vi.hoisted(() => ({
   demoEnabled: false,
   verifiedConnection: { phase: "connected", isConnected: true, mode: "normal", offlineBypass: false },
@@ -138,6 +139,23 @@ beforeEach(() => {
     conversations: [{ id: "chat", title: "Research" }]
   })
 })
+it("lends just the artwork to the tour and restores the saved dock", async () => {
+  render(<IndependentBuddySession />)
+  await screen.findByRole("button", { name: "Open Duck — Research" })
+  const slot = document.createElement("span")
+  try {
+    act(() => useGuideSlot.setState({ slot }))
+    expect(slot).toHaveTextContent("Duck artwork")
+    expect(slot.querySelector("button")).toBeNull()
+    expect(screen.getByTestId("independent-buddy")).not.toBeVisible()
+  } finally {
+    act(() => useGuideSlot.setState({ slot: null }))
+  }
+  expect(screen.getByTestId("independent-buddy")).toBeVisible()
+  expect(screen.getByTestId("independent-buddy")).toHaveStyle({ left: "30px", top: "40px" })
+  expect(slot).toBeEmptyDOMElement()
+})
+
 it("loads an attached Buddy directly when it is outside the first page", async () => {
   mocks.listBuddies.mockResolvedValue({ buddies: [] })
   mocks.getBuddy.mockResolvedValue({

@@ -78,6 +78,7 @@ export type RolePlayApplyContext = {
 }
 
 type RolePlaySetupDrawerProps = {
+  trackedSelectionLoading?: boolean
   open: boolean
   beforeState: RolePlayState
   historyId: string | null
@@ -124,31 +125,12 @@ const recomputeActive = (state: Omit<RolePlayState, "active">): RolePlayState =>
 const getDraft = (draft: ActorSettings | null): ActorSettings =>
   draft ?? createDefaultActorSettings()
 
-type OwnIdentityWrite = { attempt: object; characterId: string; view: Record<string, unknown> }
-
-/**
- * True while Apply attempt `own` is writing its staged character and `view` differs from the
- * view that attempt started from only by that character. The chat switch reports where the
- * chat goes only once it has fully succeeded, so until then this is how the sheet tells its own
- * character change from someone else's.
- */
-const onlyOwnCharacterChanged = (
-  own: OwnIdentityWrite | null,
-  activeAttempt: object | null,
-  view: Record<string, unknown>
-) =>
-  own !== null &&
-  activeAttempt === own.attempt &&
-  String(view.characterId ?? "") === own.characterId &&
-  Object.keys(view).every(
-    (key) => key === "characterId" || key === "restoreRevision" || view[key] === own.view[key]
-  )
-
 const isPresetKey = (value: string | null | undefined): value is PresetKey =>
   PRESETS.some((preset) => preset.key === value)
 
 export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   open,
+  trackedSelectionLoading = false,
   beforeState,
   historyId,
   serverChatId,
@@ -225,6 +207,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     destination: NonNullable<typeof applyingDestinationRef.current> | null
   } | null>(null)
   const activeAttemptRef = React.useRef<object | null>(null)
+  const pendingCharacterRef = React.useRef<{
+    attempt: object
+    source: typeof characterId
+    expected: string | null
+  } | null>(null)
   const mountedRef = React.useRef(true)
   const lifetimeRef = React.useRef({ open, revision: 0 })
   if (lifetimeRef.current.open !== open) {
@@ -291,11 +278,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   historySelectionRef.current = historySelection
   const selectionSignal = historySelection?.getSignal()
   const captureSelectionFence = historySelection?.fence
+  // Identity storage can publish before Apply receives its destination.
+  // Keep the source scene only for this attempt's expected character.
+  const pendingCharacter = pendingCharacterRef.current
+  const sceneCharacterId =
+    pendingCharacter &&
+    pendingCharacter.attempt === activeAttemptRef.current &&
+    pendingCharacter.expected === (characterId == null ? null : String(characterId))
+      ? pendingCharacter.source
+      : characterId
   const sceneView = {
     open,
     historyId: sceneHistoryId,
     serverChatId,
-    characterId,
+    characterId: sceneCharacterId,
     draftRevision,
     restoreRevision,
     selectionRevision,
@@ -314,10 +310,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   )
     sceneViewRef.current = sceneView
   const renderedSceneView = sceneViewRef.current
-  // The Apply attempt that is writing its staged character, if any (see onlyOwnCharacterChanged).
-  const ownIdentityRef = React.useRef<OwnIdentityWrite | null>(null)
-  const ownCharacterOnly = () =>
-    onlyOwnCharacterChanged(ownIdentityRef.current, activeAttemptRef.current, sceneViewRef.current)
 
 
   const dismissalSource = dismissalSourceRef.current
@@ -424,8 +416,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     const ownDestination = applyingDestinationRef.current
     // The exact acknowledged destination can precede its parent props publication.
     if (ownDestination?.isCurrent()) return
-    // Its own Apply is writing the staged character: keep that apply's source instead of reloading.
-    if (ownCharacterOnly()) return
 
     acceptedSettingsRef.current = null
     settingsApplicationRef.current = null
@@ -461,8 +451,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           key === "restoreRevision" ||
           sceneViewRef.current[key as keyof typeof sceneView] ===
             sourceView[key as keyof typeof sourceView]
-      ) ||
-      (ownIdentityRef.current?.view === sourceView && ownCharacterOnly())
+      )
     const sourceGuard = captureChatDraftSource(
       () => !cancelled && selectionIsCurrent() && viewIsCurrent(), isSceneHistoryIdCurrent
     )
@@ -532,7 +521,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       try {
         const read = await getActorSceneForChat({
           target,
-          characterId,
+          characterId: sceneCharacterId,
           validate_lease: isCurrent
         })
         if (!isCurrent()) return
@@ -542,6 +531,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         baselineSceneRef.current = JSON.stringify(read.settings)
         setSceneDraft(read.settings)
       } catch (error) {
+        // A retired owner invalidates its pending read when the sheet closes
+        // or the chat changes. Only that cancellation is expected.
+        if (
+          !isCurrent() &&
+          error instanceof Error &&
+          error.cause instanceof Error &&
+          error.cause.message === "actor_settings_scope_changed"
+        ) return
         console.error("Failed to load role-play scene settings", error)
         if (isCurrent()) {
           setSceneLoadError(
@@ -560,10 +557,10 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
 
     void load()
     return () => {
-      if (!applyingDestinationRef.current?.isCurrent() && !ownCharacterOnly()) cancelled = true
+      if (!applyingDestinationRef.current?.isCurrent()) cancelled = true
     }
   }, [
-    characterId,
+    sceneCharacterId,
     sceneHistoryId,
     isSceneHistoryIdCurrent,
     open,
@@ -644,10 +641,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       const attempt = {}
       sceneReviewRef.current = null
       activeAttemptRef.current = attempt
-      ownIdentityRef.current =
-        expectedCharacterId != null && String(renderedSceneView.characterId ?? "") !== String(expectedCharacterId)
-          ? { attempt, characterId: String(expectedCharacterId), view: renderedSceneView }
-          : null
       applyingRef.current = true
       setSaving(true)
       setApplyError(null)
@@ -784,7 +777,15 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                       )
                         return false
                       accepted = true
-                      return Boolean(isCurrent())
+                      if (!isCurrent()) return false
+                      if (expectedCharacterId !== undefined) {
+                        pendingCharacterRef.current = {
+                          attempt,
+                          source: characterId,
+                          expected: expectedCharacterId
+                        }
+                      }
+                      return true
                     }
                   })()
                 }
@@ -872,18 +873,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 ))
         )
       } finally {
-        const own = ownIdentityRef.current
-        if (own?.attempt === attempt) {
-          ownIdentityRef.current = null
-          // A later step stopped after the character changed: read the scene for that character.
-          if (
-            activeAttemptRef.current === attempt &&
-            sceneViewRef.current !== own.view &&
-            mountedRef.current &&
-            lifetimeRef.current.revision === lifetimeRevision
-          )
-            setSceneReadRevision((value) => value + 1)
-        }
+        if (pendingCharacterRef.current?.attempt === attempt) pendingCharacterRef.current = null
         if (activeAttemptRef.current === attempt) {
           activeAttemptRef.current = null
           applyingDestinationRef.current =
@@ -1260,6 +1250,8 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               <AssistantSelect
                 variant="dropdown"
                 selection={selectedIdentity}
+                allowPersonaOverlay
+                trackedSelectionLoading={trackedSelectionLoading}
                 markSelected
                 labelOverride={clearIdentity ? t("playground:composer.noCharacter", "No character") : undefined}
                 onSelectionChange={(selection) => stage(() => {

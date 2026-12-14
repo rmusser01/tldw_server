@@ -1,12 +1,5 @@
 import React from "react"
-import {
-  Button,
-  Checkbox,
-  Dropdown,
-  Popover,
-  Space,
-  Tooltip
-} from "antd"
+import { Button, Popover, Space, Tooltip } from "antd"
 import {
   BookOpen,
   ChevronDown,
@@ -16,6 +9,8 @@ import {
   Settings2
 } from "lucide-react"
 import { Button as TldwButton } from "@/components/Common/Button"
+import { MenuButton } from "@/components/a11y/MenuButton"
+import { menuCheckboxItem } from "@/components/a11y/menu-checkbox-item"
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
 import type { KnowledgeTab } from "@/components/Knowledge"
 
@@ -73,7 +68,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
             <span>
               {t("playground:actions.attachDocument", "Attach document")}
             </span>
-            <span className="text-[10px] text-text-muted">
+            <span className="text-caption text-text-muted">
               {t(
                 "playground:actions.attachDocumentHint",
                 "PDF/DOCX/TXT/CSV/MD"
@@ -280,6 +275,11 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
 
     const activeCharacterSendBlocker =
       characterChatSendBlocker?.active === true
+    const deliveryOptionsLabel = t(
+      "playground:composer.sendOptions",
+      "Open message delivery options"
+    ) as string
+    const deliveryOptionsDisabled = compareNeedsMoreModels || isPreparingDocuments
     const shouldQueuePrimaryAction = isSending && isConnectionReady
     const activeAgentActionLabel = agentRunActive
       ? agentSendMode === "steer"
@@ -412,7 +412,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
               {!compactMobileBlockerAction &&
               !activeCharacterSendBlocker &&
               !shouldQueuePrimaryAction &&
-              sendWhenEnter ? (
+              !isMobileViewport && sendWhenEnter ? (
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   fill="none"
@@ -434,12 +434,12 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
               ) : null}
             </div>
           </Button>
-          <Dropdown
+          <MenuButton
             open={sendMenuOpen}
-            onOpenChange={(open) => onSendMenuChange(open)}
-            disabled={compareNeedsMoreModels || isPreparingDocuments}
-            trigger={["click"]}
+            onOpenChange={onSendMenuChange}
+            disabled={deliveryOptionsDisabled}
             menu={{
+              "aria-label": deliveryOptionsLabel,
               items: [
                 ...(agentRunActive && onAgentSendModeChange
                   ? [
@@ -461,62 +461,42 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
                       { type: "divider" as const },
                     ]
                   : []),
-                {
-                  key: 1,
-                  label: (
-                    <Checkbox
-                      checked={sendWhenEnter}
-                      onChange={(e) =>
-                        onSendWhenEnterChange(e.target.checked)
-                      }
-                    >
-                      {t("sendWhenEnter")}
-                    </Checkbox>
-                  )
-                }
+                menuCheckboxItem(
+                  "send-when-enter",
+                  t("sendWhenEnter"),
+                  sendWhenEnter,
+                  onSendWhenEnterChange
+                )
               ]
             }}
           >
-            <Button
-              size={controlSize}
-              disabled={compareNeedsMoreModels || isPreparingDocuments}
-              aria-haspopup="menu"
-              aria-expanded={sendMenuOpen}
-              className={
-                isMobileViewport
-                  ? "min-h-[44px] min-w-[44px]"
-                  : undefined
-              }
-              aria-label={
-                t(
-                  "playground:composer.sendOptions",
-                  "Open message delivery options"
-                ) as string
-              }
-              title={
-                t(
-                  "playground:composer.sendOptions",
-                  "Open message delivery options"
-                ) as string
-              }
-              icon={
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  strokeWidth={1.5}
-                  stroke="currentColor"
-                  className="w-4 h-4"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="m19.5 8.25-7.5 7.5-7.5-7.5"
-                  />
-                </svg>
-              }
-            />
-          </Dropdown>
+            {(triggerProps) => (
+              <Button
+                {...triggerProps}
+                size={controlSize}
+                disabled={deliveryOptionsDisabled}
+                className={isMobileViewport ? "min-h-[44px] min-w-[44px]" : undefined}
+                aria-label={deliveryOptionsLabel}
+                title={deliveryOptionsLabel}
+                icon={
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    strokeWidth={1.5}
+                    stroke="currentColor"
+                    className="w-4 h-4"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="m19.5 8.25-7.5 7.5-7.5-7.5"
+                    />
+                  </svg>
+                }
+              />
+            )}
+          </MenuButton>
         </Space.Compact>
         {isSending ? (
           <Tooltip title={t("tooltip.stopStreaming") as string}>

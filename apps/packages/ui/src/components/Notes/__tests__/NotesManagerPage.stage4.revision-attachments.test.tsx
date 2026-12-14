@@ -80,7 +80,14 @@ vi.mock('react-router-dom', () => ({
 }))
 
 vi.mock('@/services/background-proxy', () => ({
-  bgRequest: mockBgRequest
+  // The extension hands requests to its background worker as messages, which
+  // cannot carry FormData: the server gets no file. Fail the same way here.
+  bgRequest: async (request: any, ...rest: unknown[]) => {
+    if (request?.body instanceof FormData) throw new Error('FormData cannot reach the background worker')
+    return mockBgRequest(request, ...rest)
+  },
+  // Uploads reach the same fake server; `upload` keeps the file for assertions.
+  bgUpload: async (init: any) => mockBgRequest({ path: init.path, method: init.method ?? 'POST', upload: init })
 }))
 
 vi.mock('@/hooks/useServerOnline', () => ({
@@ -303,7 +310,10 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
       return path === '/api/v1/notes/22/attachments' && method === 'POST'
     })
     expect(uploadCalls.length).toBeGreaterThan(0)
-    expect(uploadCalls[0][0]?.body).toBeInstanceOf(FormData)
+    const upload = uploadCalls[0][0]?.upload
+    expect(upload?.fileFieldName).toBe('file')
+    expect(upload?.file?.name).toBe('diagram.png')
+    expect(new TextDecoder().decode(upload?.file?.data)).toBe('image-bytes')
   })
 
   it('saves inserted image attachment markdown with the backend version header', async () => {

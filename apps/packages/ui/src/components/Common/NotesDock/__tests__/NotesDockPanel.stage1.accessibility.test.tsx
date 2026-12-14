@@ -142,6 +142,61 @@ describe("NotesDockPanel stage 1 accessibility", () => {
     })
   })
 
+  it("names the title and tags fields the way /notes does (R2-XS-02)", () => {
+    render(<NotesDockPanel />)
+
+    expect(screen.getByRole("textbox", { name: "Note title" })).toHaveAttribute("placeholder", "Title")
+    expect(screen.getByRole("textbox", { name: "Tags" })).toHaveAttribute("placeholder", "Tags, separated by commas")
+  })
+
+  it("starts a note when you type into an empty dock, keeping the same field (R2-XS-02)", () => {
+    useNotesDockStore.setState({ notes: [], activeNoteId: null })
+    render(<NotesDockPanel />)
+
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    fireEvent.change(body, { target: { value: "Quick thought" } })
+
+    const { notes } = useNotesDockStore.getState()
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toEqual(expect.objectContaining({ content: "Quick thought", isDirty: true }))
+    expect(screen.getByRole("textbox", { name: "Note content" })).toBe(body)
+  })
+
+  it("suggests notes for a [[ link in the dock and inserts the pick, as /notes does (R2-XS-02)", async () => {
+    mockBgRequest.mockImplementation(async ({ path }) =>
+      String(path).includes("title_only=true")
+        ? { items: [{ id: 77, title: "Launch plan", version: 1 }] }
+        : { items: [], pagination: { total_items: 0, total_pages: 1 } }
+    )
+    render(<NotesDockPanel />)
+    const body = screen.getByRole("textbox", { name: "Note content" })
+    body.focus()
+    fireEvent.change(body, { target: { value: "See [[Lau" } })
+
+    expect(await screen.findByRole("option", { name: /Launch plan/ })).toBeInTheDocument()
+    expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: expect.stringContaining("title_only=true"),
+      headers: expect.objectContaining({ "X-TLDW-Expected-User-ID": "1" })
+    }))
+    fireEvent.keyDown(body, { key: "Enter" })
+
+    await waitFor(() => expect(body).toHaveValue("See [[Launch plan]]"))
+    expect(screen.queryByRole("option", { name: /Launch plan/ })).not.toBeInTheDocument()
+  })
+
+  it("asks about unsaved dock notes before opening the Notes page (R2-XS-01)", async () => {
+    render(<NotesDockPanel />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in Notes" }))
+
+    expect(await screen.findByRole("dialog", { name: "Unsaved notes" })).toBeInTheDocument()
+    expect(mockNavigate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }))
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledTimes(1))
+    expect(String(mockNavigate.mock.calls[0][0])).toMatch(/^\/notes/)
+  })
+
   it("names an archive row with readable preview text and opens the full note", async () => {
     const note = {
       id: 42,

@@ -281,6 +281,10 @@ export interface UseMediaSearchDeps {
   }
 }
 
+// ponytail: fixed window for the type/Search/Enter burst; tie it to the
+// debounce delay if that ever becomes configurable.
+const SEARCH_BURST_MS = 2000
+
 export function useMediaSearch(deps: UseMediaSearchDeps) {
   const { t, message, collectionId = null, initialState } = deps
   const lifetimeKey = useId()
@@ -410,6 +414,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     const searchMedia = async () => {
       const rows: MediaResultItem[] = []
       let total = 0
+      let failed = false
       if (kinds.media && !mediaApiUnavailable) {
         try {
           // Snapshot for O(1) membership checks in the row loops below; state
@@ -667,11 +672,12 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
             } else {
               console.error('Media search error:', err)
             }
+            failed = true
             message.error(t('review:mediaPage.searchError', { defaultValue: 'Failed to search media' }))
           }
         }
       }
-      return { rows, total }
+      return { rows, total, failed }
     }
 
     const searchNotes = async () => {
@@ -741,7 +747,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     return {
       results: [...media.rows, ...notes.rows],
       mediaTotal: media.total,
-      notesTotal: notes.total
+      notesTotal: notes.total,
+      mediaFailed: media.failed
     }
   }, [
     searchMode,
@@ -773,8 +780,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     t
   ])
 
-  const { data: queryResults, refetch, isLoading, isFetching } = useQuery({
-    queryKey: [
+  const searchQueryKey = [
       'media-search',
       lifetimeKey,
       query,
@@ -800,7 +806,9 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
       collectionId,
       page,
       pageSize
-    ],
+    ]
+  const { data: queryResults, refetch, isLoading, isFetching, isError } = useQuery({
+    queryKey: searchQueryKey,
     queryFn: runSearch,
     enabled: false
   })
@@ -811,6 +819,37 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     // Navigation and undo consume the refreshed row list.
     return { ...refreshed, data: refreshed.data?.results }
   }, [lifetime, queryClient, refetch])
+  // Search, Enter and the debounced criteria effect skip a request identical to
+  // the last one they sent, made in this request lifetime, unless it failed: it
+  // would return the same rows (2026-12-11 review F13). Search and Enter skip it
+  // only within SEARCH_BURST_MS, so pressing Search later still refreshes.
+  // A retired lifetime (account change, StrictMode remount) aborted that
+  // request, so it re-runs. Explicit refreshes (ingest done, delete, undo) call
+  // safeRefetch directly.
+  const searchRequestKey = JSON.stringify(searchQueryKey)
+  const searchRequestKeyRef = useRef(searchRequestKey)
+  searchRequestKeyRef.current = searchRequestKey
+  const lastSearchRequestRef = useRef<{ key: string | null; failed: boolean; lifetime: AbortController | null; at: number }>({
+    key: null,
+    failed: false,
+    lifetime: null,
+    at: 0
+  })
+  // Transport failures resolve to a page with mediaFailed instead of rejecting.
+  lastSearchRequestRef.current.failed = !isFetching && (isError || Boolean(queryResults?.mediaFailed))
+  const claimSearchRequest = useCallback((explicit = false): boolean => {
+    const last = lastSearchRequestRef.current
+    const current = lifetime.current
+    if (
+      last.key === searchRequestKeyRef.current &&
+      !last.failed &&
+      last.lifetime === current &&
+      !current.signal.aborted &&
+      !(explicit && Date.now() - last.at > SEARCH_BURST_MS)
+    ) return false
+    lastSearchRequestRef.current = { key: searchRequestKeyRef.current, failed: false, lifetime: current, at: Date.now() }
+    return true
+  }, [lifetime])
   const isCurrent = useCallback(() => !lifetime.current.signal.aborted, [lifetime])
   const refreshRef = useRef(safeRefetch)
   refreshRef.current = safeRefetch
@@ -828,6 +867,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   const mediaTotal = mediaApiUnavailable ? 0 : currentPage?.mediaTotal ?? 0
   const notesTotal = currentPage?.notesTotal ?? 0
   const combinedTotal = mediaTotal + notesTotal
+  const searchFailed = Boolean(currentPage?.mediaFailed)
 
   const normalizedMetadataFilters = useMemo(
     () => normalizeMetadataSearchFilters(metadataFilters),
@@ -964,7 +1004,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
       hasRunInitialSearch.current = true
       previousSearchCriteriaKeyRef.current = searchCriteriaKey
       previousPageSizeRef.current = pageSize
-      refetch()
+      if (claimSearchRequest()) refetch()
       return
     }
 
@@ -975,16 +1015,17 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
         setPage(1)
         return
       }
-      refetch()
+      if (claimSearchRequest()) refetch()
       return
     }
 
-    refetch()
+    if (claimSearchRequest()) refetch()
   }, [
     searchCriteriaKey,
     page,
     pageSize,
-    refetch
+    refetch,
+    claimSearchRequest
   ])
 
 
@@ -1179,8 +1220,8 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
   const handleSearch = useCallback(() => {
     if (lifetime.current.signal.aborted) return
     setPage(1)
-    safeRefetch()
-  }, [safeRefetch, lifetime])
+    if (claimSearchRequest(true)) void safeRefetch()
+  }, [safeRefetch, lifetime, claimSearchRequest])
 
   return {
     // State
@@ -1221,6 +1262,7 @@ export function useMediaSearch(deps: UseMediaSearchDeps) {
     totalPages,
     // Query results
     results,
+    searchFailed,
     refetch: safeRefetch,
     isCurrent,
     isLoading,

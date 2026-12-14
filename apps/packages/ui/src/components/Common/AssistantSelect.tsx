@@ -41,6 +41,7 @@ type Props = {
   initialTab?: AssistantSelectTab
   selection?: AssistantSelection | null
   onSelectionChange?: (selection: AssistantSelection) => void | Promise<void>
+  allowPersonaOverlay?: boolean
   trackedSelectionLoading?: boolean
   onTrackedSelection?: (
     selection: AssistantSelection,
@@ -153,6 +154,7 @@ export const AssistantSelect: React.FC<Props> = ({
   selection,
   onSelectionChange,
   onTrackedSelection,
+  allowPersonaOverlay = false,
   trackedSelectionLoading = false,
   onSelectionComplete,
   noneOption,
@@ -237,8 +239,8 @@ export const AssistantSelect: React.FC<Props> = ({
   const [activeTab, setActiveTab] = React.useState<"character" | "persona">(
     initialTab ?? selectedAssistant?.kind ?? "character"
   )
-  const waitingForTrackedModels = Boolean(trackedSelectionLoading && onTrackedSelection &&
-    !onSelectionChange && requestedSelectionMode === "tracked" &&
+  const waitingForTrackedModels = Boolean(trackedSelectionLoading &&
+    (onTrackedSelection || onSelectionChange) && requestedSelectionMode === "tracked" &&
     !(activeTab === "persona" && trackedPersonaUnavailable))
   React.useEffect(() => {
     if (initialTab) setActiveTab(initialTab)
@@ -307,7 +309,9 @@ export const AssistantSelect: React.FC<Props> = ({
       if (returnLifetimeRef.current !== lifetime) return
       returnFrameRef.current = null
       if (!ownedFocus()) return
-      if (selector) focusFirstVisibleElement(selector)
+      // The dialog owns focus until it closes, even for a rail-initiated pick.
+      if (triggerButtonRef.current?.closest('[role="dialog"]')) triggerButtonRef.current.focus()
+      else if (selector) focusFirstVisibleElement(selector)
       else if (variant === "dropdown") triggerButtonRef.current?.focus()
     })
   }, [variant, retireReturnFocus])
@@ -903,7 +907,7 @@ export const AssistantSelect: React.FC<Props> = ({
           <p id={personaGuidanceId} role="status">
             {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
           </p>
-          {!onSelectionChange && effectiveAssistantState.mode !== "tracked_character" && effectiveAssistantState.mode !== "tracked_persona" && (
+          {(!onSelectionChange || allowPersonaOverlay) && effectiveAssistantState.mode !== "tracked_character" && effectiveAssistantState.mode !== "tracked_persona" && (
             <button type="button" disabled={selectionPending} className="mt-2 min-h-[44px] rounded-md border border-border px-3 text-text hover:bg-surface2"
               onClick={() => {
                 invalidateSelectionLifetime()
@@ -957,7 +961,7 @@ export const AssistantSelect: React.FC<Props> = ({
                 className={`flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition ${
                   isActive
                     ? "border-primary bg-primary/10 text-text"
-                    : "border-border bg-background text-text hover:bg-surface2"
+                    : "border-border bg-bg text-text hover:bg-surface2"
                 }`}
                 onPointerDown={(event) => {
                   event.stopPropagation()
@@ -1080,7 +1084,13 @@ export const AssistantSelect: React.FC<Props> = ({
                   ? "bg-surface2 font-medium text-text"
                   : "text-text-subtle hover:text-text"
               }`}
-              onClick={() => setActiveTab(tab.key)}>
+              onClick={() => {
+                if (allowPersonaOverlay && tab.key === "character") {
+                  pendingSelectionModeIntentRef.current = null
+                  publishSelectionModeIntent(selectionModePreference)
+                }
+                setActiveTab(tab.key)
+              }}>
               {tab.label}
             </button>
           )
@@ -1157,6 +1167,7 @@ export const AssistantSelect: React.FC<Props> = ({
       open={open}
       onOpenChange={handleOpenChange}
       menu={{ items: [] }}
+      getPopupContainer={(trigger) => trigger.closest<HTMLElement>(".ant-modal-container") ?? trigger.ownerDocument.body}
       popupRender={() => content}
       classNames={{
         root: "assistant-select-dropdown bg-surface text-text shadow-lg"

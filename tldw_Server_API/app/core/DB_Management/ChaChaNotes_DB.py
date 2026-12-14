@@ -101,7 +101,6 @@ from tldw_Server_API.app.core.DB_Management.backends.query_utils import (  # noq
     prepare_backend_many_statement,
     transform_sqlite_query_for_postgres,
 )
-from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # noqa: E402
     ChaChaOperation,
@@ -144,6 +143,7 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
 from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
     legacy_source_diagnostic as moodboard_studio_legacy_source_diagnostic,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
 #
 ########################################################################################################################
@@ -927,6 +927,7 @@ class CharactersRAGDB:
             object_revision: int,
             object_hash: str,
             root_id: str | None = None,
+            created_at: str | None = None,
             assistant_kind: str | None = None,
             assistant_id: str | None = None,
             character_id: int | str | None = None,
@@ -1300,6 +1301,7 @@ class CharactersRAGDB:
             sync_client_id: str,
             object_revision: int,
             object_hash: str,
+            first_create_receipt: str | None = None,
             expected_product_version: int | None = None,
             projection_timestamp: str | None = None,
             create_envelope_id: str | None = None,
@@ -1307,8 +1309,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 92  # Server-side pins on notes and conversations (NL-10)
-    _POSTGRES_SCHEMA_VERSION = 98
+    _CURRENT_SCHEMA_VERSION = 102  # Preserve installed Sync outboxes across both published histories
+    _POSTGRES_SCHEMA_VERSION = 108
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -1649,6 +1651,7 @@ class CharactersRAGDB:
             SharedWorkspaceChatStore,
         )
         from tldw_Server_API.app.core.DB_Management.chacha.study_assistant_store import StudyAssistantStore
+        from tldw_Server_API.app.core.DB_Management.chacha.sync_outbox_store import SyncOutboxStore
         from tldw_Server_API.app.core.DB_Management.chacha.task_store import TaskStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_store import WorkspaceChatStartupStore
         from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
@@ -1683,6 +1686,7 @@ class CharactersRAGDB:
         self.quiz_store = QuizStore(self)
         self.study_assistant_store = StudyAssistantStore(self)
         self.note_clipper_store = NoteClipperStore(self)
+        self.sync_outbox = SyncOutboxStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
             self.is_memory_db = False
@@ -3112,12 +3116,21 @@ class CharactersRAGDB:
     def _initialize_schema(self):
         from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
         from tldw_Server_API.app.core.DB_Management.chacha.document_generator_schema import ensure_document_schema
+        from tldw_Server_API.app.core.DB_Management.chacha.manuscript_version_schema import (
+            ensure_manuscript_version_schema,
+        )
 
         if self.backend_type == BackendType.SQLITE:
-            if self.is_memory_db:
+            backend = self.backend
+            storage_file = backend.database_file_path if isinstance(backend, SQLiteBackend) else None
+            if storage_file is None and self.is_memory_db:
                 self._initialize_schema_sqlite()
             else:
-                with self._sqlite_schema_init_lock_for_path(self.db_path_str):
+                with self._sqlite_schema_init_lock_for_path(str(storage_file) if storage_file else self.db_path_str):
+                    if self._CURRENT_SCHEMA_VERSION >= 93 and storage_file is not None and storage_file.is_file():
+                        from .chacha.migrations.sync_history import preflight_sqlite_file
+
+                        preflight_sqlite_file(self.ctx, storage_file, self._CURRENT_SCHEMA_VERSION)
                     self._initialize_schema_sqlite()
             feedback_schema.ensure_sqlite(self)
         elif self.backend_type == BackendType.POSTGRESQL:
@@ -3128,6 +3141,7 @@ class CharactersRAGDB:
                 f"Schema initialization not implemented for backend {self.backend_type}"
             )
         ensure_document_schema(self)
+        ensure_manuscript_version_schema(self)
 
     @classmethod
     def _sqlite_schema_init_lock_for_path(cls, db_path_str: str) -> threading.RLock:
@@ -3210,6 +3224,61 @@ class CharactersRAGDB:
         conn = self.get_connection()
         target_version = self._CURRENT_SCHEMA_VERSION
         current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+        if target_version >= 93 and current_db_version < 87:
+            from .chacha.migrations.sync_history import verify_sqlite_predecessor
+
+            verify_sqlite_predecessor(conn, current_db_version)
+        if target_version >= 93 and current_db_version >= 87:
+            from .chacha.migrations.sync_history import incoming_sqlite_history, upgrade_sqlite
+
+            if current_db_version > target_version:
+                raise SchemaError(f"ChaCha database version {current_db_version} is newer than supported ({target_version}).")
+            if current_db_version == target_version:
+                incoming_sqlite_history(conn, current_db_version)
+                if current_db_version >= 94:
+                    from .chacha.owned_workspace_schema import verify_sqlite
+
+                    verify_sqlite(conn)
+                if current_db_version >= 95:
+                    from .chacha.research_source_schema import verify_sqlite as verify_research_sources
+
+                    verify_research_sources(conn)
+                if current_db_version >= 96:
+                    from .chacha.research_quick_note_schema import verify_sqlite as verify_quick_notes
+
+                    verify_quick_notes(conn)
+                if current_db_version >= 97:
+                    from .chacha.research_chat_schema import verify_sqlite as verify_research_chat
+
+                    verify_research_chat(conn)
+                if current_db_version >= 98:
+                    from .chacha.research_chat_details_schema import verify_sqlite as verify_research_chat_details
+
+                    verify_research_chat_details(conn)
+                if current_db_version >= 99:
+                    from .chacha.research_studio_schema import verify_sqlite as verify_research_studio
+
+                    verify_research_studio(conn, files=current_db_version >= 100, history=current_db_version >= 101)
+            else:
+                # Take the writer lock and re-read the version. The SQLite
+                # v88 table-copy procedure requires FK actions off before BEGIN.
+                conn.execute("PRAGMA foreign_keys = OFF")
+                try:
+                    with TransactionContextManager(self):
+                        current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                        if current_db_version <= 93:
+                            upgrade_sqlite(self.ctx, conn, current_db_version)
+                            current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
+                        if current_db_version > target_version:
+                            raise SchemaError("SQLite schema advanced beyond the supported version.")
+                        initial_version = current_db_version
+                        while current_db_version < target_version:
+                            current_db_version = self._run_sqlite_linear_migration_step(
+                                conn, from_version=current_db_version, target_version=target_version,
+                                initial_version=initial_version,
+                            )
+                finally:
+                    conn.execute("PRAGMA foreign_keys = ON")
         if target_version > 67 and current_db_version == target_version:
             with TransactionContextManager(self):
                 missing_core_tables = sqlite_schema._missing_current_schema_core_tables_sqlite(self.ctx, conn)

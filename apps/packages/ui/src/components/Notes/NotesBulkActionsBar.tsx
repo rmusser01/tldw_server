@@ -1,6 +1,7 @@
 import React from 'react'
 import { Button, Spin, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
+import { useAnnounce } from '@/components/a11y/LiveAnnouncer'
 import type { NotesBulkAction, NotesBulkFailures, NotesBulkProgress } from './hooks/useNotesBulkRun'
 import type { NotesBulkSelectionControls } from './hooks/useNotesMatchingSelection'
 
@@ -57,12 +58,40 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   onRestore
 }) => {
   const { t } = useTranslation(['option'])
+  const announce = useAnnounce()
   const progress = run?.progress ?? null
   const failures = run?.failures && actionMode(run.failures.action) === listMode ? run.failures : null
   const running = progress != null
   // Actions wait while "Select all matching" is still reading the matches.
   const actionsLocked = running || Boolean(selection?.selectingAllMatching)
   const hasSelection = selectedCount > 0
+  const countText = fill(
+    t('option:notesSearch.bulkSelectedCount', { defaultValue: '{{count}} selected', count: selectedCount }),
+    { count: selectedCount }
+  )
+  const matching = hasSelection ? selection?.matching : null
+  const matchingText = matching
+    ? fill(
+        matching.total > matching.count
+          ? t('option:notesSearch.bulkFirstMatchingSelected', {
+              defaultValue: 'The first {{count}} of {{total}} matching notes are selected.',
+              ...matching
+            })
+          : t('option:notesSearch.bulkAllMatchingSelected', {
+              defaultValue: 'All {{count}} matching notes are selected.',
+              ...matching
+            }),
+        matching
+      )
+    : null
+  const selectionText = matchingText ?? countText
+  const previousSelectionText = React.useRef(selectionText)
+  React.useEffect(() => {
+    if (previousSelectionText.current === selectionText) return
+    previousSelectionText.current = selectionText
+    announce(selectionText)
+  }, [announce, selectionText])
+
   if (!hasSelection && !running && !failures) return null
 
   const progressText = (value: NotesBulkProgress) => {
@@ -88,22 +117,10 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   const buttonClass = isMobileViewport ? 'min-h-[44px]' : undefined
   const renderMatchingSelection = () => {
     if (!selection) return null
-    const { matching } = selection
-    if (matching) {
-      const values = { count: matching.count, total: matching.total }
-      const text =
-        matching.total > matching.count
-          ? t('option:notesSearch.bulkFirstMatchingSelected', {
-              defaultValue: 'The first {{count}} of {{total}} matching notes are selected.',
-              ...values
-            })
-          : t('option:notesSearch.bulkAllMatchingSelected', {
-              defaultValue: 'All {{count}} matching notes are selected.',
-              ...values
-            })
+    if (matchingText !== null) {
       return (
         <div className="mt-1 text-xs text-text-muted" data-testid="notes-bulk-matching-status">
-          {fill(text, values)}
+          {matchingText}
         </div>
       )
     }
@@ -135,8 +152,6 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
   }
 
   return (
-    // Only the status text is a live region: the count, progress and failures
-    // are announced, the buttons around them are not.
     <div
       className="flex-shrink-0 border-t border-border bg-surface2 px-4 py-2"
       data-testid="notes-bulk-actions-bar"
@@ -145,17 +160,9 @@ export const NotesBulkActionsBar: React.FC<NotesBulkActionsBarProps> = ({
         <div className="flex items-center justify-between gap-2">
           <Typography.Text
             className="text-xs font-medium text-text"
-            role="status"
-            aria-live="polite"
             data-testid="notes-bulk-selected-count"
           >
-            {fill(
-              t('option:notesSearch.bulkSelectedCount', {
-                defaultValue: '{{count}} selected',
-                count: selectedCount
-              }),
-              { count: selectedCount }
-            )}
+            {countText}
           </Typography.Text>
           <Button
             size="small"

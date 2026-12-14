@@ -172,6 +172,7 @@ def test_collect_startup_worker_specs_accepts_real_provider_graph() -> None:
         "storage_cleanup_service",
         "study_pack_jobs_task",
         "study_suggestions_jobs_task",
+        "sync_outbox_drain_task",
         "tts_history_cleanup_task",
         "tts_jobs_task",
         "usage_aggregator",

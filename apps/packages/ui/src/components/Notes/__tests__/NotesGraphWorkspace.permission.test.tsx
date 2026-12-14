@@ -169,6 +169,7 @@ describe("Notes Graph permission boundary", () => {
         ],
         null,
         null,
+        null,
         null
       ] as const
       await expect(

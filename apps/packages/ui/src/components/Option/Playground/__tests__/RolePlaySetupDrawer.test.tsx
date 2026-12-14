@@ -828,6 +828,27 @@ describe("RolePlaySetupDrawer", () => {
     )
   })
 
+  it("retires an obsolete scene read without reporting a failure for the next chat", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const changed = new Error("actor_settings_unavailable", {
+      cause: new Error("actor_settings_scope_changed")
+    })
+    let rejectRead!: (reason: Error) => void
+    actorSettingsMocks.getActorSceneForChat.mockImplementationOnce(
+      () => new Promise<never>((_, reject) => { rejectRead = reject })
+    )
+    try {
+      const view = renderDrawer()
+      await waitFor(() => expect(rejectRead).toBeDefined())
+      view.unmount()
+      await act(async () => { rejectRead(changed) })
+      expect(consoleError).not.toHaveBeenCalledWith("Failed to load role-play scene settings", changed)
+      expect(actorSettingsMocks.saveActorSettingsForChat).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
   it("surfaces scene load failures without applying stale scene state", async () => {
     const consoleError = vi
       .spyOn(console, "error")

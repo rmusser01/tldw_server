@@ -611,53 +611,6 @@ class GuardianDB:
                     CREATE INDEX IF NOT EXISTS idx_grd_status
                         ON guardian_relationship_drafts(status);
 
-                    CREATE TABLE IF NOT EXISTS guardian_guardrail_plan_drafts (
-                        id TEXT PRIMARY KEY,
-                        household_draft_id TEXT NOT NULL,
-                        dependent_member_draft_id TEXT NOT NULL,
-                        dependent_user_id TEXT,
-                        relationship_draft_id TEXT NOT NULL,
-                        template_id TEXT NOT NULL,
-                        overrides TEXT NOT NULL DEFAULT '{}',
-                        status TEXT NOT NULL DEFAULT 'queued',
-                        materialized_policy_id TEXT,
-                        failure_reason TEXT,
-                        metadata TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (dependent_member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (relationship_draft_id) REFERENCES guardian_relationship_drafts(id) ON DELETE CASCADE
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_ggpd_household
-                        ON guardian_guardrail_plan_drafts(household_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_ggpd_status
-                        ON guardian_guardrail_plan_drafts(status);
-                    CREATE INDEX IF NOT EXISTS idx_ggpd_relationship
-                        ON guardian_guardrail_plan_drafts(relationship_draft_id);
-
-                    CREATE TABLE IF NOT EXISTS guardian_activation_runs (
-                        id TEXT PRIMARY KEY,
-                        household_draft_id TEXT NOT NULL,
-                        relationship_id TEXT,
-                        dependent_user_id TEXT,
-                        plan_draft_id TEXT,
-                        status TEXT NOT NULL,
-                        detail TEXT NOT NULL DEFAULT '',
-                        metadata TEXT,
-                        created_at TEXT NOT NULL,
-                        FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                        FOREIGN KEY (relationship_id) REFERENCES guardian_relationships(id),
-                        FOREIGN KEY (plan_draft_id) REFERENCES guardian_guardrail_plan_drafts(id)
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_gar_household
-                        ON guardian_activation_runs(household_draft_id);
-                    CREATE INDEX IF NOT EXISTS idx_gar_relationship
-                        ON guardian_activation_runs(relationship_id);
-                    CREATE INDEX IF NOT EXISTS idx_gar_plan
-                        ON guardian_activation_runs(plan_draft_id);
                 """)
             finally:
                 conn.close()
@@ -725,8 +678,12 @@ class GuardianDB:
                     CREATE INDEX IF NOT EXISTS idx_ghmi_status
                         ON guardian_household_member_invites(status);
                 """)
-                self._migrate_guardrail_plan_drafts_table(conn)
                 self._ensure_optional_indexes(conn)
+                # This final step owns the connection until close. Keep valid child
+                # references on the permanent table name while swapping the parent.
+                conn.execute("PRAGMA foreign_keys = OFF")
+                conn.execute("PRAGMA legacy_alter_table = ON")
+                self._migrate_guardrail_plan_drafts_table(conn)
             finally:
                 conn.close()
 
@@ -740,7 +697,6 @@ class GuardianDB:
             ("idx_sp_governance", "supervised_policies", "governance_policy_id"),
             ("idx_smr_policy", "self_monitoring_rules", "governance_policy_id"),
             ("idx_ghmd_account_mode", "guardian_household_member_drafts", "account_mode"),
-            ("idx_ggpd_member", "guardian_guardrail_plan_drafts", "dependent_member_draft_id"),
         ]
         for idx_name, table, column in optional_indexes:
             if self._table_has_column(conn, table, column):
@@ -749,108 +705,120 @@ class GuardianDB:
                 )
 
     def _migrate_guardrail_plan_drafts_table(self, conn: sqlite3.Connection) -> None:
-        columns = {
-            row["name"]: row
-            for row in conn.execute(
-                "PRAGMA table_info(guardian_guardrail_plan_drafts)"
-            ).fetchall()
-        }
-        if not columns:
-            return
+        """Upgrade the plan schema atomically and validate copied history before commit."""
+        with conn:
+            while True:
+                plan_columns = {
+                    row["name"]: row for row in conn.execute("PRAGMA table_info(guardian_guardrail_plan_drafts)")
+                }
+                rebuild_plan = bool(plan_columns) and (
+                    "dependent_member_draft_id" not in plan_columns or plan_columns["dependent_user_id"]["notnull"]
+                )
+                legacy_columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(guardian_guardrail_plan_drafts_legacy)")
+                }
+                run_fks = conn.execute("PRAGMA foreign_key_list(guardian_activation_runs)").fetchall()
+                stale_run_fk = any(row["table"] == "guardian_guardrail_plan_drafts_legacy" for row in run_fks)
+                current = plan_columns and run_fks and not (rebuild_plan or legacy_columns or stale_run_fk)
+                if current or conn.in_transaction:
+                    break
+                # Only upgrades reserve the writer. Re-read the schema after
+                # acquiring it in case a concurrent initializer already finished.
+                conn.execute("BEGIN IMMEDIATE")
 
-        dependent_user_column = columns.get("dependent_user_id")
-        dependent_user_not_null = bool(_safe_get(dependent_user_column, "notnull", 0))
-        needs_rebuild = (
-            "dependent_member_draft_id" not in columns
-            or dependent_user_not_null
-        )
-        if not needs_rebuild:
-            conn.execute(
-                """CREATE INDEX IF NOT EXISTS idx_ggpd_member
-                   ON guardian_guardrail_plan_drafts(dependent_member_draft_id)"""
-            )
-            return
+            if stale_run_fk:
+                conn.execute("ALTER TABLE guardian_activation_runs RENAME TO guardian_activation_runs_legacy")
 
-        conn.execute(
-            "ALTER TABLE guardian_guardrail_plan_drafts RENAME TO guardian_guardrail_plan_drafts_legacy"
-        )
-        conn.executescript("""
-            CREATE TABLE guardian_guardrail_plan_drafts (
-                id TEXT PRIMARY KEY,
-                household_draft_id TEXT NOT NULL,
-                dependent_member_draft_id TEXT NOT NULL,
-                dependent_user_id TEXT,
-                relationship_draft_id TEXT NOT NULL,
-                template_id TEXT NOT NULL,
-                overrides TEXT NOT NULL DEFAULT '{}',
-                status TEXT NOT NULL DEFAULT 'queued',
-                materialized_policy_id TEXT,
-                failure_reason TEXT,
-                metadata TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (dependent_member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
-                FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
-                FOREIGN KEY (relationship_draft_id) REFERENCES guardian_relationship_drafts(id) ON DELETE CASCADE
-            );
+            if rebuild_plan:
+                conn.execute(
+                    "ALTER TABLE guardian_guardrail_plan_drafts RENAME TO guardian_guardrail_plan_drafts_legacy"
+                )
+                legacy_columns = set(plan_columns)
 
-            CREATE INDEX IF NOT EXISTS idx_ggpd_household
-                ON guardian_guardrail_plan_drafts(household_draft_id);
-            CREATE INDEX IF NOT EXISTS idx_ggpd_member
-                ON guardian_guardrail_plan_drafts(dependent_member_draft_id);
-            CREATE INDEX IF NOT EXISTS idx_ggpd_status
-                ON guardian_guardrail_plan_drafts(status);
-            CREATE INDEX IF NOT EXISTS idx_ggpd_relationship
-                ON guardian_guardrail_plan_drafts(relationship_draft_id);
-        """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS guardian_guardrail_plan_drafts (
+                    id TEXT PRIMARY KEY,
+                    household_draft_id TEXT NOT NULL,
+                    dependent_member_draft_id TEXT NOT NULL,
+                    dependent_user_id TEXT,
+                    relationship_draft_id TEXT NOT NULL,
+                    template_id TEXT NOT NULL,
+                    overrides TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    materialized_policy_id TEXT,
+                    failure_reason TEXT,
+                    metadata TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (dependent_member_draft_id) REFERENCES guardian_household_member_drafts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (relationship_draft_id) REFERENCES guardian_relationship_drafts(id) ON DELETE CASCADE
+                )
+            """)
+            if legacy_columns:
+                # An interrupted older upgrade can leave both tables. Keep any
+                # subsequently edited current rows and recover missing plans.
+                if "dependent_member_draft_id" not in legacy_columns:
+                    conn.execute(
+                        "ALTER TABLE guardian_guardrail_plan_drafts_legacy ADD COLUMN dependent_member_draft_id TEXT"
+                    )
+                conn.execute("""
+                    INSERT INTO guardian_guardrail_plan_drafts
+                        (id, household_draft_id, dependent_member_draft_id, dependent_user_id,
+                         relationship_draft_id, template_id, overrides, status, materialized_policy_id,
+                         failure_reason, metadata, created_at, updated_at)
+                    SELECT p.id, p.household_draft_id, COALESCE(p.dependent_member_draft_id, r.dependent_member_draft_id),
+                           p.dependent_user_id, p.relationship_draft_id, p.template_id, p.overrides, p.status,
+                           p.materialized_policy_id, p.failure_reason, p.metadata, p.created_at, p.updated_at
+                      FROM guardian_guardrail_plan_drafts_legacy p
+                      LEFT JOIN guardian_relationship_drafts r ON r.id = p.relationship_draft_id
+                     WHERE NOT EXISTS (SELECT 1 FROM guardian_guardrail_plan_drafts current WHERE current.id = p.id)
+                """)
+                conn.execute("DROP TABLE guardian_guardrail_plan_drafts_legacy")
 
-        legacy_has_member_column = "dependent_member_draft_id" in columns
-        if legacy_has_member_column:
-            conn.execute(
-                """INSERT INTO guardian_guardrail_plan_drafts
-                (id, household_draft_id, dependent_member_draft_id, dependent_user_id,
-                 relationship_draft_id, template_id, overrides, status, materialized_policy_id,
-                 failure_reason, metadata, created_at, updated_at)
-                SELECT p.id,
-                       p.household_draft_id,
-                       COALESCE(p.dependent_member_draft_id, r.dependent_member_draft_id),
-                       p.dependent_user_id,
-                       p.relationship_draft_id,
-                       p.template_id,
-                       p.overrides,
-                       p.status,
-                       p.materialized_policy_id,
-                       p.failure_reason,
-                       p.metadata,
-                       p.created_at,
-                       p.updated_at
-                  FROM guardian_guardrail_plan_drafts_legacy p
-                  LEFT JOIN guardian_relationship_drafts r ON p.relationship_draft_id = r.id"""
-            )
-        else:
-            conn.execute(
-                """INSERT INTO guardian_guardrail_plan_drafts
-                (id, household_draft_id, dependent_member_draft_id, dependent_user_id,
-                 relationship_draft_id, template_id, overrides, status, materialized_policy_id,
-                 failure_reason, metadata, created_at, updated_at)
-                SELECT p.id,
-                       p.household_draft_id,
-                       r.dependent_member_draft_id,
-                       p.dependent_user_id,
-                       p.relationship_draft_id,
-                       p.template_id,
-                       p.overrides,
-                       p.status,
-                       p.materialized_policy_id,
-                       p.failure_reason,
-                       p.metadata,
-                       p.created_at,
-                       p.updated_at
-                  FROM guardian_guardrail_plan_drafts_legacy p
-                  LEFT JOIN guardian_relationship_drafts r ON p.relationship_draft_id = r.id"""
-            )
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS guardian_activation_runs (
+                    id TEXT PRIMARY KEY,
+                    household_draft_id TEXT NOT NULL,
+                    relationship_id TEXT,
+                    dependent_user_id TEXT,
+                    plan_draft_id TEXT,
+                    status TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    metadata TEXT,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (household_draft_id) REFERENCES guardian_household_drafts(id) ON DELETE CASCADE,
+                    FOREIGN KEY (relationship_id) REFERENCES guardian_relationships(id),
+                    FOREIGN KEY (plan_draft_id) REFERENCES guardian_guardrail_plan_drafts(id)
+                )
+            """)
+            if stale_run_fk:
+                conn.execute("""
+                    INSERT INTO guardian_activation_runs
+                        (id, household_draft_id, relationship_id, dependent_user_id,
+                         plan_draft_id, status, detail, metadata, created_at)
+                    SELECT id, household_draft_id, relationship_id, dependent_user_id,
+                           plan_draft_id, status, detail, metadata, created_at
+                      FROM guardian_activation_runs_legacy
+                """)
+                conn.execute("DROP TABLE guardian_activation_runs_legacy")
 
-        conn.execute("DROP TABLE guardian_guardrail_plan_drafts_legacy")
+            if legacy_columns or stale_run_fk:
+                if (conn.execute("PRAGMA foreign_key_check(guardian_guardrail_plan_drafts)").fetchone()
+                        or conn.execute("PRAGMA foreign_key_check(guardian_activation_runs)").fetchone()):
+                    raise sqlite3.IntegrityError("Guardian plan upgrade found invalid plan or activation references")
+
+            # Index names are available after the old tables are gone.
+            for index, table, column in (
+                ("idx_ggpd_household", "guardian_guardrail_plan_drafts", "household_draft_id"),
+                ("idx_ggpd_member", "guardian_guardrail_plan_drafts", "dependent_member_draft_id"),
+                ("idx_ggpd_status", "guardian_guardrail_plan_drafts", "status"),
+                ("idx_ggpd_relationship", "guardian_guardrail_plan_drafts", "relationship_draft_id"),
+                ("idx_gar_household", "guardian_activation_runs", "household_draft_id"),
+                ("idx_gar_relationship", "guardian_activation_runs", "relationship_id"),
+                ("idx_gar_plan", "guardian_activation_runs", "plan_draft_id"),
+            ):
+                conn.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {table}({column})")
 
     # ── Guardian Relationships ─────────────────────────────────
 

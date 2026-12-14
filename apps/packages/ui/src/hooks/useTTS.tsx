@@ -5,12 +5,14 @@ import {
   getElevenLabsVoiceId,
   getOpenAITTSModel,
   getOpenAITTSVoice,
-  getTldwTTSModel,
-  getTldwTTSVoice,
   getVoice
 } from "@/services/tts"
 import { splitMessageContent } from "@/utils/tts"
 import { resolveTtsProviderContext } from "@/services/tts-provider"
+import {
+  interruptBrowserSpeech,
+  registerInterruptibleBrowserSpeech
+} from "@/services/browser-speech"
 import { useAntdNotification } from "./useAntdNotification"
 import { useTranslation } from "react-i18next"
 import { isChromiumTarget } from "@/config/platform"
@@ -34,7 +36,9 @@ export interface VoiceOptions {
   isRevisionCurrent?: () => boolean
 }
 
-export const useTTS = () => {
+let browserSpeechOwner: symbol | null = null
+
+export const useTTS = ({ preserveBrowserSpeech = false } = {}) => {
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [audioElement, setAudioElement] = useState<HTMLAudioElement | null>(
     null
@@ -48,6 +52,7 @@ export const useTTS = () => {
   // Every async provider result and playback callback belongs to one speech call.
   // Cancelling or starting another call permanently retires that authority.
   const speechGenerationRef = useRef(0)
+  const browserSpeech = useRef<symbol | null>(null)
   const notification = useAntdNotification()
   const { t } = useTranslation("playground")
 
@@ -150,11 +155,6 @@ export const useTTS = () => {
 
       const resolveProviderMeta = async (providerName: string) => {
         switch (providerName) {
-          case "tldw":
-            return {
-              model: await getTldwTTSModel(),
-              voice: await getTldwTTSVoice()
-            }
           case "openai":
             return {
               model: await getOpenAITTSModel(),
@@ -217,7 +217,9 @@ export const useTTS = () => {
       let clipMimeType: string | undefined
       const requestedBackend = context.cacheSettings?.backend || undefined
       const providerMeta = shouldSaveClip
-        ? await resolveProviderMeta(provider)
+        ? provider === "tldw"
+          ? { model: context.cacheSettings?.model, voice: context.cacheSettings?.voice }
+          : await resolveProviderMeta(provider)
         : {}
       if (!isCurrent()) return
 
@@ -228,23 +230,43 @@ export const useTTS = () => {
       if (provider === "browser") {
         const voice = await getVoice()
         if (!isCurrent()) return
+        const extensionTts = isChromiumTarget && browser.runtime?.id ? browser.tts : null
+        const synthesis = typeof window === "undefined" ? null : window.speechSynthesis
+        if (preserveBrowserSpeech) {
+          if (browserSpeechOwner) return
+          const busy = extensionTts
+            ? await extensionTts.isSpeaking()
+            : synthesis?.speaking || synthesis?.pending
+          if (busy || browserSpeechOwner || !isCurrent()) return
+        } else {
+          interruptBrowserSpeech()
+        }
+        const owner = Symbol()
         await new Promise<void>((resolve, reject) => {
           let done = false
           let cleanup = () => {}
+          const release = preserveBrowserSpeech
+            ? registerInterruptibleBrowserSpeech(cancel)
+            : undefined
           const finish = (error?: Error) => {
             if (done) return
             done = true
             if (settlePlaybackRef.current === settle)
               settlePlaybackRef.current = null
             cleanup()
+            release?.()
+            if (browserSpeechOwner === owner) browserSpeechOwner = null
+            if (browserSpeech.current === owner) browserSpeech.current = null
             if (error) reject(error)
             else resolve()
           }
           const settle = () => finish()
           settlePlaybackRef.current = settle
+          browserSpeechOwner = owner
+          browserSpeech.current = owner
           // The web shim has a no-op tts object; use native speech outside an extension.
-          if (isChromiumTarget && browser.runtime?.id && browser.tts) {
-            browser.tts.speak(processedUtterance, {
+          if (extensionTts) {
+            void Promise.resolve(extensionTts.speak(processedUtterance, {
               voiceName: voice,
               rate: playbackSpeed,
               onEvent(event) {
@@ -261,8 +283,8 @@ export const useTTS = () => {
                   finish()
                 }
               }
-            })
-          } else if (typeof window !== "undefined" && window.speechSynthesis) {
+            })).catch((error: Error) => finish(error))
+          } else if (synthesis) {
             const synthesisUtterance = new SpeechSynthesisUtterance(
               processedUtterance
             )
@@ -282,27 +304,27 @@ export const useTTS = () => {
               synthesisUtterance.onerror = null
               if (
                 voicesChanged &&
-                window.speechSynthesis.onvoiceschanged === voicesChanged
+                synthesis.onvoiceschanged === voicesChanged
               ) {
-                window.speechSynthesis.onvoiceschanged = null
+                synthesis.onvoiceschanged = null
               }
             }
-            const voices = window.speechSynthesis.getVoices()
+            const voices = synthesis.getVoices()
             const selectedVoice = voices.find((v) => v.name === voice)
             if (selectedVoice) {
               synthesisUtterance.voice = selectedVoice
             } else {
               voicesChanged = () => {
                 if (!isCurrent()) return
-                const updatedVoices = window.speechSynthesis.getVoices()
+                const updatedVoices = synthesis.getVoices()
                 const newVoice = updatedVoices.find((v) => v.name === voice)
                 if (newVoice) {
                   synthesisUtterance.voice = newVoice
                 }
               }
-              window.speechSynthesis.onvoiceschanged = voicesChanged
+              synthesis.onvoiceschanged = voicesChanged
             }
-            window.speechSynthesis.speak(synthesisUtterance)
+            synthesis.speak(synthesisUtterance)
           } else finish()
         })
         if (isCurrent()) setIsSpeaking(false)
@@ -521,6 +543,8 @@ export const useTTS = () => {
   }
 
   const cancel = () => {
+    const ownsBrowserSpeech =
+      browserSpeech.current !== null && browserSpeech.current === browserSpeechOwner
     speechGenerationRef.current++
 
     // Settle the in-flight playAudio() promise so speak()'s loop unwinds and its
@@ -552,10 +576,13 @@ export const useTTS = () => {
       return
     }
 
-    if (isChromiumTarget && browser.runtime?.id && browser.tts) {
-      browser.tts.stop()
-    } else if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel()
+    if (!preserveBrowserSpeech || ownsBrowserSpeech) {
+      browserSpeechOwner = null
+      if (isChromiumTarget && browser.runtime?.id && browser.tts) {
+        browser.tts.stop()
+      } else if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.cancel()
+      }
     }
     setIsSpeaking(false)
   }

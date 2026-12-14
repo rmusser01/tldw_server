@@ -1,3 +1,4 @@
+import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
@@ -36,6 +37,7 @@ import type {
   DocumentProcessingTurnMetadata,
   UploadedFile,
 } from "@/db/dexie/types";
+import { resolveAssistantOverlaySnapshot } from "@/utils/assistant-overlay";
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord";
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection";
 import { validateNativeCharacterConfiguration, nativeCharacterPreflightMessage } from "@/hooks/chat/native-character-preflight";
@@ -106,6 +108,7 @@ import { hasAcknowledgedServerChatMirror, serverChatMirrorOwnerKey } from "@/db/
 import { getSelectedAssistantOperationRevision, useSelectedAssistant } from "@/hooks/useSelectedAssistant";
 import { useServerCapabilities } from "@/hooks/useServerCapabilities";
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus";
+import { useLegacyTtsSelection } from "@/hooks/useTtsCatalogScope";
 import { useVoiceChatMessages } from "@/hooks/useVoiceChatMessages";
 import { useVoiceChatSettings } from "@/hooks/useVoiceChatSettings";
 import { useBoundVoiceChatStream } from "@/hooks/useBoundVoiceChatStream";
@@ -211,7 +214,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Checkbox,
-  Dropdown,
   Input,
   InputNumber,
   Modal,
@@ -220,13 +222,7 @@ import {
   Switch,
   Tooltip,
 } from "antd";
-import {
-  ChevronRight,
-  CornerUpLeft,
-  Headphones,
-  ImageIcon,
-  X,
-} from "lucide-react";
+import { CornerUpLeft, Headphones, X } from "lucide-react";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -273,6 +269,7 @@ import {
 } from "./PlaygroundSendControl";
 import { SidepanelImportedContextBanner } from "./SidepanelImportedContextBanner";
 import { PlaygroundToolsPopover } from "./PlaygroundToolsPopover";
+import { PlaygroundImageProviderMenu } from "./PlaygroundImageProviderMenu";
 import { openModelSelector } from "./playground-cockpit-actions";
 import type { RolePlaySetupApplyPayload } from "./RolePlaySetupDrawer";
 import { TokenProgressBar } from "./TokenProgressBar";
@@ -881,10 +878,9 @@ export const PlaygroundForm = ({
     [canonicalConnectionConfig, canonicalConnectionLoading],
   );
   const [ttsProvider] = useStorage("ttsProvider", "browser");
-  const [tldwTtsModel] = useStorage("tldwTtsModel", "kokoro");
-  const [tldwTtsVoice] = useStorage("tldwTtsVoice", "af_heart");
+  const { model: tldwTtsModel, voice: tldwTtsVoice, format: tldwTtsResponseFormat } =
+    useLegacyTtsSelection(ttsProvider === "tldw" || ttsProvider === "browser");
   const [tldwTtsSpeed] = useStorage("tldwTtsSpeed", 1);
-  const [tldwTtsResponseFormat] = useStorage("tldwTtsResponseFormat", "mp3");
   const [openAITTSModel] = useStorage("openAITTSModel", "tts-1");
   const [openAITTSVoice] = useStorage("openAITTSVoice", "alloy");
   const [elevenLabsModel] = useStorage("elevenLabsModel", "");
@@ -1939,6 +1935,17 @@ export const PlaygroundForm = ({
         }
       }
       try {
+        // The persona list can omit the prompt. Resolve it under the original
+        // chat guard before publishing the choice used by the next send.
+        if (
+          options.applyIdentity !== false &&
+          selection?.kind === "persona" &&
+          getAssistantSelectionMode(selection) === "overlay"
+        ) {
+          const overlay = await resolveAssistantOverlaySnapshot(selection)
+          if (!preparationIsCurrent()) return false
+          selection = { ...selection, system_prompt: overlay.system_prompt_snapshot }
+        }
         if (nativeCharacter) {
           if (
             activeChat.isProcessing ||
@@ -2589,6 +2596,9 @@ export const PlaygroundForm = ({
     if (!stickyDockEnabled) {
       return undefined;
     }
+
+    // At high zoom the dock has room for one scrollable line beside Send.
+    if (viewportHeightPx > 0 && viewportHeightPx <= 320) return 40;
 
     return resolveStickyComposerTextareaMaxHeight({
       viewportHeightPx,
@@ -3425,39 +3435,12 @@ export const PlaygroundForm = ({
       compact onClick={openContextWindowModal} costLine={sessionCostLine} />
   ) : null;
   const imageProviderControl = (
-    <Dropdown
-      menu={{
-        items: imageBackendMenuItems,
-        activeKey: imageBackendActiveKey,
-      }}
-      trigger={["hover", "click"]}
-      placement="topRight"
-    >
-      <button
-        type="button"
-        title={t(
-          "playground:imageBackend.tooltip",
-          "Default image provider for /generate-image.",
-        )}
-        aria-label={imageBackendBadgeLabel}
-        className="flex w-full items-center justify-between rounded-md px-2 py-1 text-sm text-text transition hover:bg-surface2"
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <ImageIcon className="h-4 w-4 text-text-subtle" />
-          <span className="truncate">
-            {t("playground:imageBackend.menuLabel", "Default image provider")}
-          </span>
-        </span>
-        <span className="flex min-w-0 items-center gap-1 text-xs text-text-muted">
-          <span className="truncate max-w-[140px]">
-            {imageBackendDefaultTrimmed
-              ? imageBackendLabel
-              : t("playground:imageBackend.none", "None")}
-          </span>
-          <ChevronRight className="h-3.5 w-3.5" />
-        </span>
-      </button>
-    </Dropdown>
+    <PlaygroundImageProviderMenu
+      items={imageBackendMenuItems}
+      currentKey={imageBackendActiveKey}
+      providerLabel={imageBackendLabel}
+      triggerLabel={imageBackendBadgeLabel}
+    />
   );
 
   // Allow other components (e.g., connection card) to request focus
@@ -6469,6 +6452,8 @@ export const PlaygroundForm = ({
                     }}
                     className="flex w-full min-w-0 flex-col items-center"
                   >
+                    {serverChatId && !temporaryChat && historySelection &&
+                      <SavedChatFileComposer key={serverChatId} chatId={serverChatId} controller={historySelection} busy={Boolean(isSending)}/>}
                     <input
                       id="file-upload"
                       name="file-upload"
@@ -6918,10 +6903,11 @@ export const PlaygroundForm = ({
                                     onCompositionEnd={handleCompositionEnd}
                                     onMouseDown={handleTextareaMouseDown}
                                     onMouseUp={handleTextareaMouseUp}
-                                    placeholder={t(
-                                      "playground:composer.calmPlaceholder",
-                                      "Write a message…",
-                                    )}
+                                    placeholder={
+                                      stickyTextareaMaxHeight === 40
+                                        ? t("playground:composer.shortPlaceholder", "Message")
+                                        : t("playground:composer.calmPlaceholder", "Write a message…")
+                                    }
                                     isProMode={isProMode}
                                     isMobile={isMobileViewport}
                                     isConnectionReady={isConnectionReady}
@@ -7670,6 +7656,7 @@ export const PlaygroundForm = ({
           <React.Suspense fallback={null}>
             <LazyRolePlaySetupDrawer
               open={rolePlaySetupOpen}
+              trackedSelectionLoading={composerModelsLoading}
               openPickerRequest={pendingPickerRequestRef.current}
               onPickerRequestHandled={() => { pendingPickerRequestRef.current = null; }}
               returnFocusRef={rolePlaySetupReturnFocusRef}

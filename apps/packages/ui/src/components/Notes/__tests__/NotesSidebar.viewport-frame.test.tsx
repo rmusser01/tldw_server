@@ -77,4 +77,22 @@ describe('NotesSidebar viewport frame (NO-01)', () => {
     })
     expect(screen.queryByTestId('notes-sidebar-controls-more')).toBeNull()
   })
+
+  it('shows the cue below the controls, never over them, and keeps its space at the end (R2-ORG-02)', () => {
+    render(<NotesSidebar {...buildNotesSidebarProps()} />)
+    const controls = screen.getByTestId('notes-sidebar-controls')
+    setScrollGeometry(controls, { scrollHeight: 900, clientHeight: 400, scrollTop: 0 })
+    act(() => {
+      fireEvent.scroll(controls)
+    })
+    expect(controls).not.toContainElement(screen.getByTestId('notes-sidebar-controls-more'))
+
+    // Scrolled to the end: the cue goes, but its strip stays so the list does not jump.
+    setScrollGeometry(controls, { scrollHeight: 900, clientHeight: 400, scrollTop: 500 })
+    act(() => {
+      fireEvent.scroll(controls)
+    })
+    expect(screen.queryByTestId('notes-sidebar-controls-more')).toBeNull()
+    expect(screen.getByTestId('notes-sidebar-controls-more-slot')).toBeInTheDocument()
+  })
 })

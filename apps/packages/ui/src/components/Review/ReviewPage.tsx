@@ -2334,7 +2334,7 @@ export const ReviewPage: React.FC<ReviewPageProps> = ({
                 }}>
                 {t(
                   "review:reviewPage.openInMulti",
-                  "Open in Multi-Item Review"
+                  "Open in Compare"
                 )}
               </Button>
             )}

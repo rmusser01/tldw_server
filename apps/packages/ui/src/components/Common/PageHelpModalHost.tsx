@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next"
 import { useLocation } from "react-router-dom"
 import { CHAT_PATH } from "@/routes/route-paths"
 import { useStartTutorial } from "@/hooks/useStartTutorial"
-import { useHelpModal } from "@/store/tutorials"
+import { useHelpModal, type GuidePoint } from "@/store/tutorials"
 import { shouldOpenShortcutsHelp } from "@/components/Option/Playground/playground-shortcuts"
 import { isEditableTarget } from "@/utils/editable-target"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
@@ -60,10 +60,10 @@ export function PageHelpModalHost({
     }
   }, [openInstance])
   const onStartTutorial = useCallback(
-    (tutorialId: string) => {
+    (tutorialId: string, point?: GuidePoint) => {
       if (!openInstance || liveOpenInstance.current !== openInstance) return false
       handedOffRef.current = true
-      const accepted = startTutorial(tutorialId, openerRef.current)
+      const accepted = startTutorial(tutorialId, openerRef.current, point)
       if (!accepted) handedOffRef.current = false
       return accepted
     },

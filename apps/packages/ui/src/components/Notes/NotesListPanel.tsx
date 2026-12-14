@@ -338,6 +338,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
               <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                 <input
                   type="checkbox"
+                  className="rounded border-border bg-surface text-primary"
                   checked={allOnPageSelected}
                   ref={(element) => {
                     if (element) element.indeterminate = selectedOnPage > 0 && !allOnPageSelected
@@ -594,6 +595,16 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
             ))}
           </div>
         </div>
+      ) : !isOnline && !demoEnabled && typeof navigator !== 'undefined' && navigator.onLine === false ? (
+        // Loading the connection banner's chunk offline would unmount the cached graph.
+        <div role="status" className="space-y-2 px-4 py-3 text-sm text-text">
+          <p>{t('option:notesEmpty.connectTitle', 'Connect to use Notes')}</p>
+          {onRetry && (
+            <button type="button" className="min-h-11 underline" onClick={onRetry}>
+              {t('option:buttonRetry', 'Retry')}
+            </button>
+          )}
+        </div>
       ) : !isOnline ? (
         demoEnabled ? (
           renderEmptyStateSurface('demo')
@@ -670,6 +681,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                     <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                       <input
                         type="checkbox"
+                        className="rounded border-border bg-surface text-primary"
                         checked={isBulkSelected}
                         aria-label={t('option:notesSearch.bulkSelectAria', {
                           defaultValue: 'Select note {{title}} for bulk actions',
@@ -901,6 +913,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   <label className={`${ROW_CONTROL_TARGET_CLASS} cursor-pointer`}>
                     <input
                       type="checkbox"
+                      className="rounded border-border bg-surface text-primary"
                       checked={isBulkSelected}
                       aria-label={t('option:notesSearch.bulkSelectTrashAria', {
                         defaultValue: 'Select note {{title}} to restore',
@@ -939,6 +952,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {onPurgeNote && (
                           <Button
                             size="small"
+                            type="text"
                             danger
                             disabled={restoreDisabled}
                             onClick={() => onPurgeNote(item.id, item.version)}
@@ -981,7 +995,8 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
       {/* Pagination Footer */}
       {hasNotes && (
         <div className="flex-shrink-0 px-4 py-3 border-t border-border bg-surface">
-          <div className="flex items-center justify-between text-xs text-text-muted">
+          {/* Wraps and shows fewer page buttons so the page-size picker stays inside the sidebar (R2-ORG-02). */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
             <div>
               {t('option:notesSearch.showingRange', {
                 defaultValue: 'Showing {{start}}-{{end}} of {{total}}',
@@ -999,6 +1014,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                 onChangePage(p, ps)
               }}
               showSizeChanger
+              showLessItems
               pageSizeOptions={["20", "50", "100"]}
             />
           </div>

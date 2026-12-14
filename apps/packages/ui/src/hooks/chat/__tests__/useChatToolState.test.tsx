@@ -187,4 +187,42 @@ describe("useChatToolState", () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(await db().chatToolStates.toArray()).toEqual([])
   })
+
+  it("keeps the recovered instructions when caching them fails and saves later edits", async () => {
+    await db().chatHistories.put({
+      id: "legacy", title: "Old chat", is_rag: false, createdAt: 1,
+      last_used_prompt: { prompt_content: "Keep me" }
+    } as never)
+    const write = vi.spyOn(db().chatToolStates, "put").mockRejectedValueOnce(new Error("temporary"))
+    try {
+      renderHook(() => useChatToolState())
+      await open("legacy")
+      await waitFor(() => expect(write).toHaveBeenCalled())
+      expect(model().systemPrompt).toBe("Keep me")
+      await typeDraft({ systemPrompt: "Revised" })
+      await waitFor(async () => expect((await getChatToolState("legacy"))?.instructions.systemPrompt).toBe("Revised"))
+    } finally {
+      write.mockRestore()
+    }
+  })
+
+  it("retries a transient history read instead of permanently preferring empty instructions", async () => {
+    const { pageAssistDatabase } = await import("@/db/dexie/chat")
+    await db().chatHistories.put({
+      id: "legacy", title: "Old chat", is_rag: false, createdAt: 1,
+      last_used_prompt: { prompt_content: "Keep these instructions" }
+    } as never)
+    const read = vi.spyOn(pageAssistDatabase, "getHistoryInfo").mockRejectedValueOnce(new Error("temporary"))
+    renderHook(() => useChatToolState())
+    await open("legacy")
+    await waitFor(() => expect(read).toHaveBeenCalledWith("legacy"))
+    await open("other")
+    await loaded("other")
+    expect((await pageAssistDatabase.getHistoryInfo("legacy"))?.last_used_prompt?.prompt_content).toBe("Keep these instructions")
+    await open("legacy")
+    await loaded("legacy")
+    expect((await getChatToolState("legacy"))?.instructions.systemPrompt).toBe("Keep these instructions")
+    expect(model().systemPrompt).toBe("Keep these instructions")
+    read.mockRestore()
+  })
 })

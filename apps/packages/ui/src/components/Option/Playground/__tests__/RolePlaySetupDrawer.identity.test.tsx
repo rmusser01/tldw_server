@@ -370,6 +370,34 @@ describe("conversation setup identity", () => {
     expect(mocks.saveScene).not.toHaveBeenCalled()
   })
 
+  it.each(["char-ada", "char-other"])("checks the character published before the Apply receipt (%s)", async published => {
+    let receipt!: RolePlayApplyContext
+    let resume!: () => void
+    const pending = new Promise<void>(resolve => { resume = resolve })
+    const props = {
+      characterId: "char-mira",
+      captureApplyGuard: () => Object.assign(() => true, { acceptNextAction: () => true }),
+      onApply: async (_payload: RolePlaySetupApplyPayload, context?: RolePlayApplyContext) => {
+        receipt = context!
+        if (!receipt.onActionStarted?.(1)) return false
+        await pending
+        return receipt.isCurrent?.()
+      }
+    }
+    const { rerender, onClose } = renderDrawer(props)
+    const user = await openPicker()
+    await user.click(await screen.findByRole("button", { name: "Ada" }))
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+    expect(receipt.isCurrent?.()).toBe(true)
+    props.characterId = published
+    rerender()
+    const current = receipt.isCurrent?.()
+    await act(async () => { resume() })
+    expect(current).toBe(published === "char-ada")
+    expect(onClose).toHaveBeenCalledTimes(published === "char-ada" ? 1 : 0)
+    expect(mocks.saveScene).toHaveBeenCalledTimes(published === "char-ada" ? 1 : 0)
+  })
+
   it("captures the notified destination after deferred preparation before saving scene", async () => {
     let resume!: () => void
     const ready = new Promise<void>((resolve) => {

@@ -1093,7 +1093,11 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
             structured_json='{"columns": ["Name"], "rows": [["Ada"]]}',
         )
 
-    def lose_race(self, *args, **kwargs):
+    outputs = DatabasePaths.get_user_temp_outputs_dir(export_owner_id)
+    staged_exports = []
+
+    def lose_race(self, file_id, *, export_storage_path, **kwargs):
+        staged_exports.append((file_id, (outputs / export_storage_path).read_text(encoding="utf-8").splitlines()))
         raise FileExportChanged("lost")
 
     monkeypatch.setattr(CollectionsDatabase, "update_file_artifact_export", lose_race)
@@ -1102,6 +1106,7 @@ async def test_export_job_failure_cleans_its_temp_file_under_rls(owner_backgroun
         "payload": {"file_id": row.id, "user_id": str(export_owner_id), "export_format": "csv"},
     }
     result = await _handle_export_job(job)
+    assert staged_exports == [(row.id, ["Name", "Ada"])]  # nosec B101
     assert result["skipped"] is True  # nosec B101
-    assert list(DatabasePaths.get_user_temp_outputs_dir(export_owner_id).glob("file_*")) == []  # nosec B101
+    assert list(outputs.glob("file_*")) == []  # nosec B101
     assert _owner_rows("file_artifact_export_cleanup", export_owner_id, serving) == []  # nosec B101

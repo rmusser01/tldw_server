@@ -931,17 +931,18 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+/* danger-text on a 0.08 / 0.12 tint stays at or above 4.5:1 on every light surface (R2-VIS-01). */
 .ant-btn-default.ant-btn-dangerous {
-  background-color: rgb(var(--color-danger) / 0.12) !important;
+  background-color: rgb(var(--color-danger) / 0.08) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-btn-default.ant-btn-dangerous:hover,
 .ant-btn-default.ant-btn-dangerous:focus {
-  background-color: rgb(var(--color-danger) / 0.18) !important;
+  background-color: rgb(var(--color-danger) / 0.12) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-input-disabled,
@@ -1399,6 +1400,23 @@ body {
   padding-bottom: 0.35rem;
 }
 
+/* Dark primary-strong (#3e6ae0) is tuned for white text on it (4.8:1); used
+   as text on dark surfaces it is only 3.1-3.6:1 (2026-12-11 /media review F11).
+   Text takes the primary-text token instead (4.7:1 on tinted #232c3e, 5.9:1 on
+   #171a1f); backgrounds keep primary-strong. */
+.dark .text-primaryStrong,
+.dark .hover\:text-primaryStrong:hover {
+  color: rgb(var(--color-primary-text));
+}
+
+.dark .text-primaryStrong\/90 {
+  color: rgb(var(--color-primary-text) / 0.9);
+}
+
+.dark .text-primaryStrong\/80 {
+  color: rgb(var(--color-primary-text) / 0.8);
+}
+
 /* PDF Search Highlights */
 .pdf-search-match {
   background-color: rgba(255, 255, 0, 0.4) !important;
@@ -1589,5 +1607,25 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* At high desktop zoom, keep the transcript and Send visible together.
+   Touch screens retain their larger targets. */
+@media (max-height: 320px) and (pointer: fine) {
+  header .chat-header-row {
+    min-height: 44px;
+    padding: 0 2px;
+    gap: 2px;
+  }
+
+  .chat-header-row .chat-header-title {
+    min-width: 72px;
+  }
+
+  .chat-header-row button {
+    min-height: 32px;
+    min-width: 32px;
+    padding-inline: 6px;
   }
 }
