@@ -66,6 +66,8 @@ async def test_mounted_runner_stays_unavailable_without_skill_policy(monkeypatch
     monkeypatch.setenv("MCP_MODULES_CONFIG", str(config))
     monkeypatch.setenv("MCP_ENABLE_MEDIA_MODULE", "false")
     deps = build_default_runtime_dependencies()
+    if source == "yaml":
+        deps.policy_context_provider = Mock(is_policy_context_enabled=Mock(return_value=False))
     deps.module_registry = ModuleRegistry()
     register = AsyncMock(wraps=deps.module_registry.register_module)
     monkeypatch.setattr(deps.module_registry, "register_module", register)

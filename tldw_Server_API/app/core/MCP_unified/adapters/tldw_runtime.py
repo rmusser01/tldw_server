@@ -469,6 +469,13 @@ def create_tldw_circuit_breaker(*, name: str, config: Any) -> CircuitBreaker:
     return CircuitBreaker(name=name, config=_to_tldw_circuit_breaker_config(config))
 
 
+def _current_skill_integrity_resolver() -> Any:
+    """Lifespan can publish the enforcing resolver after MCP starts."""
+    from tldw_Server_API.app.core.Context_Integrity.resolver import get_global_context_integrity_resolver
+
+    return get_global_context_integrity_resolver()
+
+
 def _build_tldw_model_completion_port(
     settings: ModelCompletionPortSettings,
 ) -> ManagedModelCompletionPort:
@@ -512,4 +519,5 @@ def build_default_runtime_dependencies() -> MCPRuntimeDependencies:
         environment_flags_provider=TldwEnvironmentFlagsProvider(),
         websocket_stream_factory=TldwWebSocketStreamFactory(),
         model_completion_port_factory=_build_tldw_model_completion_port,
+        skill_integrity_resolver=_current_skill_integrity_resolver,
     )

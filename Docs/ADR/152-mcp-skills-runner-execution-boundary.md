@@ -13,6 +13,15 @@ The opt-in, effectful `skills.run` tool can invoke one model completion only
 after proving exact current visibility of a single-file, owner-scoped Skill
 snapshot under enforcing Context Integrity and releasing its database checkout.
 
+Before execution or replay, the embedded host must independently authorize
+the effectful tool and the named Skill. Resolve the current MCP Hub assignment
+for the authenticated user and active scopes on every preparation. Require
+an allowed tool pattern and a matching explicit `Skill(name)` decision.
+An `ask` also requires an active Hub approval bound to the assignment, approval
+policy, user context, conversation, active scope, Skill and exact arguments.
+No approval overrides denial. This decision is part of the shared preparation
+path, not the gateway, module, or model adapter.
+
 ## Context
 
 Read-only Skill discovery and authoring support compatibility features that
@@ -37,6 +46,7 @@ implements the boundaries described in proposed
 | Option | Why rejected |
 | --- | --- |
 | Reuse the read-only Skill loader before running a model | Compatibility coercion, discovery caching, and supporting-file reads are not an execution authorization boundary. |
+| Rely on gateway permission rules alone | Direct mounted requests do not traverse the gateway, and unmatched rules are not positive authorization. |
 | Hold the owner checkout while the model runs | Provider delay would extend database ownership past the moment the immutable snapshot is complete. |
 | Wrap the managed completion port in a second provider timer or transport | This splits cancellation and accounting ownership and can discard a receipt the adapter already accepted. |
 

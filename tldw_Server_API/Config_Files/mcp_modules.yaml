@@ -109,7 +109,7 @@ modules:
       list_page_size: 50
       max_rendered_skill_chars: 100000
 
-  # Reserved pending independent Skill permission and approval checks (TASK-2294.3.3).
+  # Opt in only with a qualified provider and explicit MCP Hub Skill permissions.
   - id: skills_runner
     class: tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_runner_module:SkillsRunnerModule
     enabled: false

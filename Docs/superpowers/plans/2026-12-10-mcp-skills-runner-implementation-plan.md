@@ -250,11 +250,13 @@ passed. Bandit reported no findings or scan errors across 11 runtime files.
 **Success Criteria**: One independently authorized effectful tool; standard
 rate-limit, governance, hooks, audit, metrics, and replay ownership intact.
 
-**Tests**: `tldw_Server_API/app/core/MCP_unified/tests/test_skills_runner_integration.py`
-(new); existing `test_skill_mcp_integration.py` under Skills integrations,
-and in-app prepared-policy, rate-limit and idempotency suites.
+**Tests**: `test_skills_runner_integration.py` and `test_skills_runner_admission.py`
+under MCP Unified, `test_skill_mcp_integration.py` under Skills integrations,
+`test_mcp_runner_approval_postgres.py` under AuthNZ integration, and in-app
+prepared-policy, rate-limit and idempotency suites.
 
-**Status**: In Progress, stopped at the direct-transport review gate.
+**Status**: Complete (2026-12-13). Default-off registration and mounted
+enforcement verified locally. No live model calls.
 
 2026-12-13 checkpoint: the gateway's `gateway/profile_runtime.py` evaluates
 permission-rule subjects and approval leases. Mounted HTTP and WebSocket
@@ -268,15 +270,15 @@ does not meet the runner's positive authorization requirement.
   Block registration before settings resolution or provider construction.
   Mounted tests verify read-only discovery, serialized status and exact
   tool-not-found responses for single, batch, WebSocket and `/tools/execute`
-  calls. YAML and environment configuration never reach the factory.
-- [ ] Decide how the host obtains authoritative Skill rules and active leases.
-  Recommended: require a shared decision in tool preparation for all mounted
-  paths, independently of tool authorization, before execution or replay.
-  Require an explicit positive Skill decision, with an active matching lease
-  for `ask`. Missing, unmatched or unavailable policy must not grant execution.
-  Review this design and its ADR implications before removing the guard.
+  calls. Disabled or unqualified entries and environment aliases never
+  reach the factory.
+- [x] 2026-12-13 review decision: the embedded host resolves active-scope
+  MCP Hub policy during each shared preparation, independently checks tool
+  and Skill authorization, and requires an active matching Hub lease for
+  `ask` before execution or replay. Missing, malformed, unmatched or unavailable
+  policy denies execution. Extended proposed ADR-152 with this durable rule.
 
-- [ ] First test actual mounted `tools/list` and `tools/call` transport paths
+- [x] First test actual mounted `tools/list` and `tools/call` transport paths
   with a fake port factory. Assert disabled/invalid config creates no port or
   tool; wrong scope, read-only/write denial, missing Skill authorization or
   approval, governance/hook denial, unavailable rate admission, and stale
@@ -285,7 +287,7 @@ does not meet the runner's positive authorization requirement.
   (`apps/mcp-unified/src/mcp_unified/profiles/subjects.py`) and independent tool
   authorization. If a direct transport cannot enforce these gates, keep the
   runner unavailable there and stop for review before exposing it.
-- [ ] In `tldw_Server_API/app/core/MCP_unified/server.py`, validate runner
+- [x] In `tldw_Server_API/app/core/MCP_unified/server.py`, validate runner
   selectors and limits before calling
   `MCPRuntimeDependencies.model_completion_port_factory`. Inject the qualified
   port via the typed `ModuleConfig.model_completion_port` field added in Stage 3; no
@@ -296,25 +298,33 @@ does not meet the runner's positive authorization requirement.
   a host-bound dependency; `lifespan_startup_sequence.py` can publish it after
   MCP initialization. Test missing-at-startup and enforcing-at-capture
   behavior without reordering startup.
-- [ ] Verify the registered tool sets `write_capable`, `uses_network`, and
+- [x] Verify the registered tool sets `write_capable`, `uses_network`, and
   `rate_limit_fail_closed` true,
   `readOnlyHint` false, and explicit write classification for `skills.run`.
   Require positive finite bounded concurrency and zero retries. Reject unknown,
   secret-bearing or fallback settings, booleans, and invalid bounds. Keep
   idempotency controls in the shared protocol configuration.
-- [ ] Verify denial/success/failure/replay reporting and sanitized logs through
+- [x] Verify denial/success/failure/replay reporting and sanitized logs through
   the normal tool path. Prove same-scope replay with no second dispatch,
   different authenticated active scopes do not share results, same-key
   different arguments conflict, and expected failures are not replayed.
   Existing engine tests continue to cover Redis ambiguity and cache limits;
   assert this runner uses their signed policy, not a separate cache.
-- [ ] Document opt-in, supported mode, config limits, provider cost and data
+- [x] Document opt-in, supported mode, config limits, provider cost and data
   disclosure, shared policy, and successful normalized-output retention in
   `Docs/MCP/Unified/README.md`. Include TTL, Redis/process-local fallback,
   degraded outcomes without redispatch, and sensitivity of output that may
   reproduce input. Do not describe it as durable or exactly once.
-- [ ] Run the mounted and regression suites and review the real authorization
+- [x] Run the mounted and regression suites and review the real authorization
   and composition path before committing.
+
+Verification: 676 mounted, runner, Hub, HTTP and shared regressions, 89
+snapshot tests, 3 gateway Skill cases and 1 isolated PostgreSQL approval
+round trip passed. Independent follow-up confirmed all four findings fixed:
+active-scope assignment resolution, PostgreSQL parameter types, startup
+cleanup and HTTP approval challenges. Ruff lint, compile, configuration and
+link checks passed. No new formatting differences or Bandit findings.
+Hosted PostgreSQL qualification remains pending.
 
 ## Stage 5: Qualify And Review
 **Goal**: Verify the changed security and runtime boundaries on one commit.

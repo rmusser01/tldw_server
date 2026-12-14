@@ -166,6 +166,9 @@ def _is_authnz_access_token(token: str) -> bool:
     return isinstance(payload, dict) and bool(payload.get("sub"))
 
 
+_RUNNER_CLASS = "tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_runner_module:SkillsRunnerModule"
+
+
 def _resolve_env_placeholders(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _resolve_env_placeholders(item) for key, item in value.items()}
@@ -1202,18 +1205,18 @@ class MCPServer:
                     })
                 logger.info("MCP_ENABLE_RPG_MODULE=true; queuing RPGModule for registration")
 
-            # TASK-2294.3.3: the mounted host has no independent Skill(name)
-            # decision and lease evaluator yet. Reserve both YAML and env entries
-            # before resolving settings, importing a module or constructing a port.
+            # Never route runner settings through generic autoload or its diagnostic logs.
+            runner_entries = []
             for index, entry in enumerate(modules_to_load):
                 if not isinstance(entry, dict):
                     continue
-                if entry.get("id") == "skills_runner" or entry.get("class") == (
-                    "tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_runner_module:SkillsRunnerModule"
-                ):
-                    if entry.get("enabled", True) is not False:
-                        logger.warning("MCP skills_runner unavailable: per-Skill authorization is not configured")
+                if entry.get("id") == "skills_runner" or entry.get("class") == _RUNNER_CLASS:
+                    runner_entries.append(entry)
                     modules_to_load[index] = {"id": "skills_runner", "enabled": False}
+            if len(runner_entries) == 1 and runner_entries[0].get("enabled") is True:
+                await self._register_skills_runner(runner_entries[0])
+            elif len(runner_entries) > 1:
+                logger.warning("MCP skills_runner unavailable: conflicting entries")
 
             self._remember_configured_modules_for_status(modules_to_load)
 
@@ -1261,6 +1264,89 @@ class MCPServer:
 
         except _MCP_SERVER_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Default modules registration failed: {self._mask_secrets(str(e))}")
+
+    async def _register_skills_runner(self, entry: dict[str, Any]) -> None:
+        """Construct a managed port only for a qualified, explicit YAML opt-in."""
+        port = None
+        try:
+            from .interfaces.model_completion import ModelCompletionPortSettings
+            from .modules.base import ModuleConfig
+            from .modules.implementations.skills_runner_module import (
+                SkillsRunnerModule,
+                model_port_ready,
+                validate_runner_config,
+            )
+
+            allowed = {
+                "id",
+                "class",
+                "enabled",
+                "name",
+                "description",
+                "department",
+                "version",
+                "max_retries",
+                "max_concurrent",
+                "timeout_seconds",
+                "settings",
+            }
+            factory = self.dependencies.model_completion_port_factory
+            if (
+                entry.get("id") != "skills_runner"
+                or entry.get("class") != _RUNNER_CLASS
+                or not entry.keys() <= allowed
+                or not self._policy_context_enabled()
+                or not callable(factory)
+            ):
+                raise ValueError
+            settings = entry["settings"].copy()
+            for key in ("model", "provider"):
+                placeholder = "${MCP_SKILLS_RUNNER_" + key.upper() + ":-}"
+                if settings[key] == placeholder:
+                    settings[key] = _resolve_env_placeholders(placeholder)
+                elif "${" in settings[key]:
+                    raise ValueError
+            config = ModuleConfig(
+                name="Skills Runner",
+                version="0.1.0",
+                department="agentic_execution",
+                settings=settings,
+                max_retries=entry.get("max_retries", 0),
+                max_concurrent=entry.get("max_concurrent", 2),
+                timeout_seconds=entry.get("timeout_seconds", 75),
+                circuit_breaker_factory=self.dependencies.circuit_breaker_factory,
+                skill_integrity_resolver=self.dependencies.skill_integrity_resolver,
+            )
+            validated = validate_runner_config(config)
+            port = factory(
+                ModelCompletionPortSettings(
+                    provider=validated.provider,
+                    model=validated.model,
+                    run_timeout_seconds=validated.run_timeout_seconds,
+                    cancellation_cleanup_seconds=validated.cancellation_cleanup_seconds,
+                )
+            )
+            if not model_port_ready(port):
+                raise ValueError
+            config.model_completion_port = port
+            await self.module_registry.register_module("skills_runner", SkillsRunnerModule, config)
+            # The registry records initialization failures instead of raising them.
+            port = None
+            module = await self.module_registry.get_module("skills_runner")
+            if module is None or not model_port_ready(config.model_completion_port):
+                await self.module_registry.unregister_module("skills_runner")
+                raise ValueError
+        except Exception:  # noqa: BLE001 - isolate optional registration; never log selectors or factory errors
+            logger.warning("MCP skills_runner unavailable: configuration or qualification failed")
+        finally:
+            if port is not None:
+                try:
+                    try:
+                        await port.shutdown()
+                    finally:
+                        await port.wait_for_shutdown_completion()
+                except Exception:  # noqa: BLE001 - unqualified ports may not implement cleanup
+                    logger.warning("MCP skills_runner port cleanup failed")
 
     def _queue_optional_lsp_module(self, modules_to_load: list[dict[str, Any]]) -> None:
         if not self._env_flag_enabled("MCP_ENABLE_LSP_MODULE"):

@@ -25,7 +25,7 @@ from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExe
 from tldw_Server_API.app.core.Skills import execution_snapshot as snapshots
 from tldw_Server_API.app.core.Skills.skill_parser import SKILL_NAME_PATTERN
 
-from ..base import BaseModule, create_tool_definition
+from ..base import BaseModule, ModuleConfig, create_tool_definition
 from .skills_runner_prompt import SkillPromptTooLarge, render_skill_request
 from .skills_runner_settings import SkillsRunnerSettings
 
@@ -96,7 +96,26 @@ def _identity(context: RequestContext | None) -> tuple[ModelInvocationIdentity, 
     return identity, Path(path)
 
 
-def _ready(port: ManagedModelCompletionPort | None) -> bool:
+def validate_runner_config(config: ModuleConfig) -> SkillsRunnerSettings:
+    """Validate before port construction and again on direct module initialization."""
+    settings = SkillsRunnerSettings.model_validate(config.settings)
+    minimum = (
+        settings.snapshot_timeout_seconds + settings.run_timeout_seconds + settings.cancellation_cleanup_seconds + 1
+    )
+    if (
+        type(config.max_retries) is not int
+        or config.max_retries != 0
+        or type(config.max_concurrent) is not int
+        or not 1 <= config.max_concurrent <= 32
+        or type(config.timeout_seconds) is not int
+        or not minimum <= config.timeout_seconds <= 300
+        or not callable(config.skill_integrity_resolver)
+    ):
+        raise ValueError("Invalid Skills runner configuration")
+    return settings
+
+
+def model_port_ready(port: ManagedModelCompletionPort | None) -> bool:
     """Recheck certification and health, including immediately before dispatch."""
     try:
         return (
@@ -119,33 +138,26 @@ class SkillsRunnerModule(BaseModule):
     _neutral_validation_errors = (PermissionError, ValueError)
 
     async def on_initialize(self) -> None:
-        self._settings = SkillsRunnerSettings.model_validate(self.config.settings)
         config = self.config
-        self._reserve = self._settings.run_timeout_seconds + self._settings.cancellation_cleanup_seconds + 1
-        if (
-            type(config.max_retries) is not int
-            or config.max_retries != 0
-            or type(config.max_concurrent) is not int
-            or config.max_concurrent < 1
-            or type(config.timeout_seconds) is not int
-            or config.timeout_seconds < self._reserve + self._settings.snapshot_timeout_seconds
-            or not callable(config.skill_integrity_resolver)
-            or config.model_completion_port is None
-            or not _ready(config.model_completion_port)
-        ):
-            raise ValueError("Invalid Skills runner configuration")
-        self._port = config.model_completion_port
-        self._admission_reserve = (self._reserve, Reason.SKILLS_UNAVAILABLE)
-        self._capacity = config.max_concurrent
+        # The registry calls shutdown even if readiness changes during initialization.
         self._workers: dict[asyncio.Task[snapshots.SkillRunSnapshot], Event] = {}
         self._closing = False
+        self._port = config.model_completion_port
+        self._settings = validate_runner_config(config)
+        self._reserve = self._settings.run_timeout_seconds + self._settings.cancellation_cleanup_seconds + 1
+        if self._port is None or not model_port_ready(self._port):
+            raise ValueError("Invalid Skills runner configuration")
+        self._admission_reserve = (self._reserve, Reason.SKILLS_UNAVAILABLE)
+        self._capacity = config.max_concurrent
 
     async def check_health(self) -> dict[str, bool]:
-        return {"model": not self._closing and _ready(self._port)}
+        return {"model": not self._closing and model_port_ready(self._port)}
 
     async def on_shutdown(self) -> None:
         """The registry owns this await through deferred server shutdown."""
         self._closing = True
+        if self._port is None:
+            return
         for stop in self._workers.values():
             stop.set()
         try:
@@ -254,7 +266,7 @@ class SkillsRunnerModule(BaseModule):
         deadline = self.execution_deadline()
         if not self._initialized or self._closing or deadline is None:
             raise ExpectedToolFailure(Reason.SKILLS_UNAVAILABLE)
-        if not _ready(self._port):
+        if not model_port_ready(self._port):
             raise ExpectedToolFailure(Reason.SKILL_RUN_PROVIDER_UNAVAILABLE_SHARED)
         cutoff = deadline - self._reserve
         name, raw = arguments["skill_name"], arguments.get("arguments", "")
@@ -265,7 +277,7 @@ class SkillsRunnerModule(BaseModule):
             raise ExpectedToolFailure(Reason.SKILL_RUN_PROMPT_TOO_LARGE) from None
         # Deliver cancellation queued during synchronous rendering before a billable call.
         await asyncio.sleep(0)
-        if not _ready(self._port):
+        if not model_port_ready(self._port):
             raise ExpectedToolFailure(Reason.SKILL_RUN_PROVIDER_UNAVAILABLE_SHARED)
         if self._closing or asyncio.get_running_loop().time() >= cutoff:
             raise ExpectedToolFailure(Reason.SKILLS_UNAVAILABLE)

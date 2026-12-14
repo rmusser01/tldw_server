@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
+from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import VALID_APPROVAL_MODES, McpHubRepo
 
 _SENSITIVE_ARGUMENT_KEYS = {
     "api_key",
@@ -170,6 +170,22 @@ def _scope_fingerprint_payload(
     return payload
 
 
+def _runner_scope_key(
+    policy: dict[str, Any], context: Any, tool_args: Any, scope_payload: dict[str, Any] | None
+) -> str:
+    """Bind a runner lease to this Skill and input without storing the prompt."""
+    scope = context.server_auth_scope
+    payload = {
+        "assignment": policy["selected_assignment_id"],
+        "policy": policy["approval_policy_id"],
+        "identity": scope.canonical_object() if scope else None,
+        "scope": scope_payload,
+        "arguments": tool_args,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "tool:skills.run|args:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def _scope_key_for_tool_call(
     tool_name: str,
     tool_args: Any,
@@ -189,11 +205,7 @@ def _redacted_env_summary(value: Any) -> dict[str, Any]:
     """Return env metadata without exposing values."""
     if not isinstance(value, dict):
         return {"redacted": True}
-    keys = [
-        str(key).strip()
-        for key in value.keys()
-        if str(key).strip()
-    ][: _SUMMARY_MAX_ITEMS]
+    keys = [str(key).strip() for key in value if str(key).strip()][:_SUMMARY_MAX_ITEMS]
     return {"redacted": True, "keys": keys}
 
 
@@ -321,14 +333,28 @@ class McpHubApprovalService:
         approval_policy_id = policy.get("approval_policy_id")
         approval_mode = str(policy.get("approval_mode") or "").strip() or None
         rules: dict[str, Any] = {}
+        runner = tool_name == "skills.run"
+        if runner:
+            needs_policy = (
+                force_approval or approval_policy_id is not None or approval_mode not in (None, "allow_silently")
+            )
+            valid_id = type(approval_policy_id) is int and approval_policy_id > 0
+            if not within_effective_policy or (needs_policy and not valid_id):
+                return {"status": "deny", "reason": "runner_policy_unavailable"}
 
         if approval_policy_id is not None:
             policy_row = await self.repo.get_approval_policy(int(approval_policy_id))
+            if runner and (
+                not policy_row
+                or policy_row.get("is_active") is not True
+                or policy_row.get("mode") not in VALID_APPROVAL_MODES
+            ):
+                return {"status": "deny", "reason": "runner_policy_unavailable"}
             if policy_row and bool(policy_row.get("is_active", True)):
                 approval_mode = str(policy_row.get("mode") or approval_mode or "").strip() or approval_mode
                 rules = dict(policy_row.get("rules") or {})
 
-        if not approval_mode or approval_mode == "allow_silently":
+        if (not approval_mode or approval_mode == "allow_silently") and not (runner and force_approval):
             return {"status": "allow" if within_effective_policy else "deny", "reason": "no_approval_policy"}
 
         metadata = tool_def.get("metadata") if isinstance(tool_def, dict) and isinstance(tool_def.get("metadata"), dict) else {}
@@ -342,7 +368,11 @@ class McpHubApprovalService:
 
         context_key = _context_key_for_request(context)
         conversation_id = _conversation_id_for_request(context)
-        scope_key = _scope_key_for_tool_call(tool_name, tool_args, scope_payload=scope_payload)
+        scope_key = (
+            _runner_scope_key(policy, context, tool_args, scope_payload)
+            if runner
+            else _scope_key_for_tool_call(tool_name, tool_args, scope_payload=scope_payload)
+        )
         existing = await self.repo.find_active_approval_decision(
             approval_policy_id=int(approval_policy_id) if approval_policy_id is not None else None,
             context_key=context_key,
@@ -395,7 +425,7 @@ class McpHubApprovalService:
                 "scope_key": scope_key,
                 "reason": reason,
                 "duration_options": _duration_options(rules),
-                "arguments_summary": _arguments_summary(tool_args),
+                "arguments_summary": {} if runner else _arguments_summary(tool_args),
                 "scope_context": dict(scope_payload or {}) if isinstance(scope_payload, dict) else None,
             },
         }

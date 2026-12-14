@@ -37,6 +37,8 @@ class ModuleRegistry(Protocol):
         config: Any,
     ) -> None: ...
 
+    async def unregister_module(self, module_id: str) -> None: ...
+
     async def get_module(self, module_id: str) -> Any | None: ...
 
     async def get_all_modules(self) -> dict[str, Any]: ...
@@ -396,3 +398,4 @@ class MCPRuntimeDependencies:
     tool_use_recorder: ToolUseRecorder = field(default_factory=NoopToolUseRecorder)
     tool_call_hook_manager: ToolCallHookManager = field(default_factory=NoopToolCallHookManager)
     model_completion_port_factory: ModelCompletionPortFactory | None = None
+    skill_integrity_resolver: Callable[[], Any | None] | None = None

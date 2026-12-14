@@ -72,7 +72,7 @@ def _is_enabled(payload: Any) -> bool:
 def _disabled_next_action(module_name: str, tier: str) -> str:
     """Return user-facing guidance for enabling a disabled high-risk module."""
     if tier == "model_execution":
-        return "Keep skills_runner disabled. Execution is unavailable until per-Skill authorization is supported."
+        return "Execution unavailable. Check runner opt-in, model qualification and per-Skill policy."
     if tier == "local_files":
         risk = "local file or workspace access"
     elif tier == "local_process":

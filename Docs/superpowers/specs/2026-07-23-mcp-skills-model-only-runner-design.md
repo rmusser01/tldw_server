@@ -4,8 +4,8 @@
 
 - Task: `TASK-2294.3`
 - Parent: `TASK-2294`
-- Status: `TASK-2294.3.3` Stage 4 paused for mounted Skill authorization review; runner unavailable, Stage 2 hosted CI pending
-- Last reviewed: 2026-12-10
+- Status: `TASK-2294.3.3` mounted authorization approved; default-off runner, Stage 2 hosted CI pending
+- Last reviewed: 2026-12-13
 - Plan: [Strict snapshot loader and opt-in runner](../plans/2026-12-10-mcp-skills-runner-implementation-plan.md)
 
 ## Context
@@ -415,6 +415,20 @@ The two authorization dimensions have distinct purposes:
 An existing Skill approval lease cannot authorize execution by itself because
 `skills.run` must also be independently allowed. This task does not introduce a
 new permission subject family.
+
+For mounted transports, [proposed ADR-152](../../ADR/152-mcp-skills-runner-execution-boundary.md)
+places both checks in shared tool preparation. Resolve the authenticated
+user and active organization/team against MCP Hub on each call, including
+replay. Require an enabled assignment with an explicit matching allowed tool
+pattern, no tool denial, and a positive matching Skill rule in the effective
+`permission_rules` list. Require explicit `pattern` and `outcome` entries.
+Missing, malformed, unmatched or unavailable policy denies the call. Apply
+deny before ask before allow. For ask, force the existing approval service
+even in silent mode and require an active approval policy. Bind the lease to
+the Hub context and conversation plus a digest of assignment, approval policy,
+authenticated scope, scope constraints and exact tool input. Do not retain
+arguments in the approval preview. A consumed one-time lease cannot authorize
+a later replay.
 
 The standard MCP idempotency key is honored. With a supplied key, a successful
 effectful call may be replayed from the existing owner-scoped cache. This cache
@@ -1124,6 +1138,8 @@ accepted in `settings`. Credential and endpoint configuration remains owned by
 the existing provider and credential systems; the top-level module retry value
 is fixed at zero. The existing MCP protocol configuration, not runner module
 settings, owns the idempotency wait, finalization, result size, and TTL limits.
+Concurrency is an integer in 1..32. The outer timeout is an integer no greater
+than 300 seconds and must cover snapshot, run, cleanup and one second of slack.
 
 ## Testing Strategy
 
