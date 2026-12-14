@@ -7214,7 +7214,9 @@ async def create_output(
                 raise HTTPException(status_code=400, detail="template_format_not_supported")
         elif name_is_safe:
             try:
-                template_record = template_store.load_template(template_name, version=template_version)
+                template_record = template_store.load_template(
+                    template_name, version=template_version, owner_id=_template_owner(current_user)
+                )
             except template_store.TemplateNotFoundError:
                 template_record = None
             except template_store.TemplateVersionNotFoundError:
@@ -8065,11 +8067,19 @@ async def get_output_readiness(
 # --------------------
 # Templates
 # --------------------
+def _template_owner(current_user: User) -> int:
+    """Normalize the authenticated principal for HTTP and scheduled store parity."""
+    owner = resolve_user_id_for_request(current_user, as_int=True, error_status=403)
+    if not isinstance(owner, int) or owner <= 0:
+        raise HTTPException(status_code=403, detail="invalid_template_owner")
+    return owner
+
+
 @router.get("/templates", response_model=WatchlistTemplateListResponse, summary="List available templates")
 async def list_templates(
     current_user: User = Depends(get_request_user),
 ):
-    records = template_store.list_templates()
+    records = template_store.list_templates(owner_id=_template_owner(current_user))
     items = [
         WatchlistTemplateSummary(
             name=rec.name,
@@ -8370,7 +8380,7 @@ async def list_template_versions(
     if not _TEMPLATE_NAME_RE.fullmatch(template_name):
         raise HTTPException(status_code=400, detail="invalid_template_name")
     try:
-        versions = template_store.list_template_versions(template_name)
+        versions = template_store.list_template_versions(template_name, owner_id=_template_owner(current_user))
     except template_store.TemplateNotFoundError:
         raise HTTPException(status_code=404, detail="template_not_found") from None
     return WatchlistTemplateVersionsResponse(
@@ -8396,7 +8406,7 @@ async def get_template(
     if not _TEMPLATE_NAME_RE.fullmatch(template_name):
         raise HTTPException(status_code=400, detail="invalid_template_name")
     try:
-        record = template_store.load_template(template_name, version=version)
+        record = template_store.load_template(template_name, version=version, owner_id=_template_owner(current_user))
     except template_store.TemplateNotFoundError:
         raise HTTPException(status_code=404, detail="template_not_found") from None
     except template_store.TemplateVersionNotFoundError:
@@ -8429,6 +8439,7 @@ async def create_template(
 ):
     try:
         record = template_store.save_template(
+            owner_id=_template_owner(current_user),
             name=payload.name,
             fmt=payload.format,
             content=payload.content,
@@ -8444,6 +8455,8 @@ async def create_template(
             status_code=400,
             detail={"error": "template_validation_error", "message": str(exc)},
         ) from exc
+    except template_store.PublishedTemplateError:
+        raise HTTPException(status_code=403, detail="published_template_read_only") from None
     except template_store.TemplateExistsError:
         raise HTTPException(status_code=409, detail="template_exists") from None
     return WatchlistTemplateDetail(
@@ -8470,7 +8483,9 @@ async def delete_template(
     if not _TEMPLATE_NAME_RE.fullmatch(template_name):
         raise HTTPException(status_code=400, detail="invalid_template_name")
     try:
-        template_store.delete_template(template_name)
+        template_store.delete_template(template_name, owner_id=_template_owner(current_user))
+    except template_store.PublishedTemplateError:
+        raise HTTPException(status_code=403, detail="published_template_read_only") from None
     except template_store.TemplateNotFoundError:
         raise HTTPException(status_code=404, detail="template_not_found") from None
     return {"deleted": True}
