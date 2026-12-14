@@ -5,8 +5,6 @@
 # It also handles the ingestion of the videos into the database.
 # It uses yt-dlp to extract video information and download the videos.
 ####
-import json
-
 ####################
 # Function List
 #
@@ -25,6 +23,7 @@ import json
 ####################
 # Import necessary libraries to run solo for testing
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -45,8 +44,8 @@ import yt_dlp
 from loguru import logger
 
 # Import Local
-from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 
 
 # Lazy import for transcription to avoid heavy dependencies at module import time
@@ -1550,15 +1549,16 @@ def process_single_video(
         processing_result["analysis_details"]["transcription_language"] = transcription_language
         # Add other relevant details like diarize, vad_use if needed
 
-        # Cleanup intermediate audio file created by transcription (if applicable)
+        # Conversion may return the compatible, untrimmed input itself.
         if not keep_intermediate_audio and intermediate_wav_path and os.path.exists(intermediate_wav_path):
-             try:
-                 os.remove(intermediate_wav_path)
-                 logger.debug(f"Removed intermediate transcription audio file: {intermediate_wav_path}")
-             except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
-                 warn_msg = f"Failed to remove intermediate audio file: {intermediate_wav_path} ({e})"
-                 logging.warning(warn_msg)
-                 processing_result["warnings"].append(warn_msg)
+            try:
+                if not os.path.samefile(intermediate_wav_path, local_file_path_for_transcription):
+                    os.remove(intermediate_wav_path)
+                    logger.debug(f"Removed intermediate transcription audio file: {intermediate_wav_path}")
+            except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
+                warn_msg = f"Failed to remove intermediate audio file: {intermediate_wav_path} ({e})"
+                logging.warning(warn_msg)
+                processing_result["warnings"].append(warn_msg)
 
         # 3. Format Transcript (Content)
         # Possibly strip timestamps based on flag
