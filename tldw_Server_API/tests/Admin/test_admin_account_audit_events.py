@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _guard_sql
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionRevocation
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import (
     begin_after_commit_scope,
     finish_after_commit_scope,
@@ -114,19 +115,19 @@ class _FakeSessionManager:
         self.revoked_all_by: int | None = None
         self.revoke_all_reason: str | None = None
 
-    async def revoke_session(
+    async def revoke_session_with_result(
         self,
         *,
         session_id: int,
         expected_user_id: int,
         revoked_by: int | None,
         reason: str | None,
-    ) -> bool:
+    ) -> SessionRevocation:
         self.revoked_session_id = session_id
         self.expected_user_id = expected_user_id
         self.revoked_by = revoked_by
         self.revoke_reason = reason
-        return True
+        return SessionRevocation(session_id, expected_user_id, changed=True)
 
     async def revoke_all_user_sessions(
         self,
