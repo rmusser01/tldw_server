@@ -837,3 +837,30 @@ async def test_vibevoice_relay_cancel_during_drain(vibevoice_service):
     assert sessions[0]._recv_task.done()
     assert peer.session_closes == peer.socket_closes == 1
     assert all(frame["type"] != "done" for frame in ws.sent_json)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_abort_discards_already_buffered_speech(monkeypatch) -> None:
+    """A frame buffered before abort must not reach the next read."""
+    from tldw_Server_API.app.core.TTS import realtime_session
+    from tldw_Server_API.app.core.TTS.adapters import vibevoice_realtime_adapter as adapter
+
+    peer = _VibeVoicePeer([b"sent", b"pending"], trigger="commit")
+    session = adapter._VibeVoiceRealtimeWebSocketSession(
+        ws_url="wss://voice.example.test", ws_headers=None, ws_timeout=1,
+        config=realtime_session.RealtimeSessionConfig(model="fixture", voice="alloy", response_format="pcm"),
+    )
+    monkeypatch.setattr(adapter, "_validate_websocket_egress", lambda _url: SimpleNamespace(resolved_ips=()))
+    monkeypatch.setattr(session, "_create_client", lambda _validation: peer)
+    await session.start()
+    try:
+        await session.commit()
+        stream = session.audio_stream()
+        assert await asyncio.wait_for(anext(stream), timeout=1) == b"sent"
+        async with asyncio.timeout(1):
+            while peer.read < 2:
+                await asyncio.sleep(0)
+    finally:
+        await session.close()
+    assert [frame async for frame in stream] == []
