@@ -78,7 +78,7 @@ class RunStreamHub:
         self._redis_enabled: bool = False
         self._redis_stop = threading.Event()
         self._redis_ready = threading.Event()
-        self._redis_client = None
+        self._redis_client: _redis_lib.Redis | None = None
         self._redis_thread: threading.Thread | None = None
         self._redis_channel: str = str(os.getenv("SANDBOX_WS_REDIS_CHANNEL") or "tldw:sandbox:streams:v1")
         self._instance_id: str = uuid.uuid4().hex
@@ -658,7 +658,10 @@ class RunStreamHub:
 
     def _listen_to_subscription(self) -> None:
         """Only advertise readiness after the server confirms SUBSCRIBE."""
-        pubsub = self._redis_client.pubsub(ignore_subscribe_messages=False)
+        client = self._redis_client
+        if client is None:
+            raise ConnectionError("Sandbox Redis client unavailable")
+        pubsub = client.pubsub(ignore_subscribe_messages=False)
         try:
             pubsub.subscribe(self._redis_channel)
             ack = pubsub.get_message(timeout=1.0)
@@ -681,7 +684,7 @@ class RunStreamHub:
     def _receive_redis_frame(self, msg: dict) -> None:
         """Ignore echoes and malformed messages without restarting the listener."""
         try:
-            payload = json.loads(msg.get("data"))
+            payload = json.loads(msg["data"])
             if payload.get("origin") == self._instance_id:
                 return
             run_id = payload.get("run_id")
@@ -722,7 +725,7 @@ def get_hub() -> RunStreamHub:
 
 async def redis_fanout_health(timings: dict) -> tuple[dict, bool]:
     """Enabled fan-out requires both a confirmed listener and a successful ping."""
-    status = {"enabled": True, "connected": False}
+    status: dict[str, object] = {"enabled": True, "connected": False}
     try:
         hub = get_hub()
         status = hub.get_redis_status()

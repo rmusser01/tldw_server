@@ -384,3 +384,12 @@ async def test_application_shutdown_closes_enabled_listener(synthetic_hub, monke
     assert not hub.get_redis_status()["connected"]
     assert client.subscriptions[0].closed.is_set()
     assert client.closed.is_set()
+
+
+def test_listener_without_a_client_reports_a_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Sandbox.streams import RunStreamHub
+
+    monkeypatch.setenv("SANDBOX_WS_REDIS_FANOUT", "false")
+    hub = RunStreamHub()
+    with pytest.raises(ConnectionError):
+        hub._listen_to_subscription()
