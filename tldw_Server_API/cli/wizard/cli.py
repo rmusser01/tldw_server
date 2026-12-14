@@ -577,7 +577,7 @@ def init(
 
     uses_structured_postgres = bool(setup_profile and profile_utils.profile_uses_structured_postgres(setup_profile))
     existing_env = env_utils.load_env(env_path, raw_values=uses_structured_postgres)
-    updates: dict[str, str | None] = {}
+    updates: dict[str, str] = {}
     if setup_profile:
         requested_admin_username = admin_username or os.getenv("ADMIN_USERNAME")
         try:
@@ -670,7 +670,7 @@ def init(
             json_out=json_out,
         )
     if updates:
-        actions.append({"set_env": env_utils.mask_env_values({k: v for k, v in updates.items() if v is not None})})
+        actions.append({"set_env": env_utils.mask_env_values(updates)})
     if validation_action:
         actions.append(validation_action)
 
@@ -1189,7 +1189,8 @@ def db(
         return
 
     try:
-        user_id = int(existing_env.get("SINGLE_USER_FIXED_ID") or os.getenv("SINGLE_USER_FIXED_ID", "1"))
+        fixed_id = existing_env.get("SINGLE_USER_FIXED_ID") or os.getenv("SINGLE_USER_FIXED_ID", "1")
+        user_id = int(fixed_id)
         base_dir = _user_db_base_dir(root, existing_env)
     except (OSError, RuntimeError, ValueError) as exc:
         _emit(
