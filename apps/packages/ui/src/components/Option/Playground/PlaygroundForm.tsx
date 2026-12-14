@@ -1,5 +1,6 @@
 import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
+import { useCompareFromPicker } from "./hooks/useCompareFromPicker";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -3368,10 +3369,13 @@ export const PlaygroundForm = ({
   );
 
   // Compare starts from the model picker; while it is on, its control sits beside the picker.
-  const [compareAutoOpen, setCompareAutoOpen] = React.useState(false);
-  React.useEffect(() => { if (!compareModeActive) setCompareAutoOpen(false); }, [compareModeActive]);
+  const compareFromPicker = useCompareFromPicker({
+    active: compareModeActive,
+    toggle: toggleCompareMode,
+    announce: () => setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled."))),
+  });
   const compareBlocked = isSavedRoleplayConversation(historySelection);
-  const renderCompareControl = (extra?: { compact?: boolean; autoOpenAddModels?: boolean }) => (
+  const renderCompareControl = (extra?: { compact?: boolean; openAddModelsRequest?: number }) => (
     <CompareToggle
       featureEnabled={compareFeatureEnabled}
       active={compareModeActive}
@@ -3417,14 +3421,10 @@ export const PlaygroundForm = ({
         disabled: compareBlocked && !compareModeActive,
         reason: compareBlocked ? toText(t("playground:composer.tools.savedRoleplayBlocked",
           "A saved role-play chat can't send this. Start a new chat to use it.")) : undefined,
-        onClick: () => {
-          if (!compareModeActive) toggleCompareMode();
-          setCompareAutoOpen(true);
-          setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled.")));
-        },
+        onClick: compareFromPicker.start,
       } : undefined}
     />
-    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, autoOpenAddModels: compareAutoOpen }) : null}
+    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, openAddModelsRequest: compareFromPicker.addModelsRequest }) : null}
     </>
   );
 
