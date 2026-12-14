@@ -1138,6 +1138,11 @@ def _patch_mfa_login(monkeypatch):
     monkeypatch.setattr(auth, "_is_mfa_backend_supported", _fake_mfa_supported)
     monkeypatch.setattr("tldw_Server_API.app.services.auth_service.fetch_active_user_by_id", _fake_fetch_active_user)
     monkeypatch.setattr(auth, "_get_mfa_service", lambda: _StubMFA())
+    # The wrong-code counter reads and writes the database; the stub path has none.
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.AuthNZ.identity_write_limits.seconds_until_allowed", _noop_async
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.identity_write_limits.count", _noop_async)
     monkeypatch.setattr("tldw_Server_API.app.services.auth_service.update_user_last_login", _noop_async)
     monkeypatch.setattr(auth, "_build_scope_claims", _noop_claims)
     monkeypatch.setattr(auth, "get_or_create_audit_service_for_user_id", _fake_audit_service)

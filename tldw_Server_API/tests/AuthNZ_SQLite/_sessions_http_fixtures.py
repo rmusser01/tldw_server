@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import pyotp
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
@@ -30,6 +31,22 @@ def login(client: TestClient, username: str, password: str, *, device: str | Non
     response = client.post("/api/v1/auth/login", data={"username": username, "password": password}, headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def turn_mfa_on(ctx: SessionsCtx, username: str = "alice") -> str:
+    """Turn MFA on for ``username`` over HTTP and return the TOTP secret."""
+    headers = bearer(login(ctx.client, username, ctx.password))
+    setup = ctx.client.post("/api/v1/auth/mfa/setup", headers=headers)
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    verify = ctx.client.post(
+        "/api/v1/auth/mfa/verify",
+        headers=headers,
+        json={"token": pyotp.TOTP(secret).now(), "current_password": ctx.password},
+    )
+    assert verify.status_code == 200, verify.text
+    assert "MFA has been enabled successfully" in verify.text
+    return secret
 
 
 def bearer(tokens: dict) -> dict:

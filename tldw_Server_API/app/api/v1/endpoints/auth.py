@@ -3226,12 +3226,26 @@ async def request_admin_reauth(
     return MessageResponse(message="Admin reauthentication link sent", details=None)
 
 
-async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str) -> bool:
-    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends."""
+async def _mfa_code_valid(mfa_service: Any, user_id: int, code: str, db: Any) -> bool:
+    """Whether ``code`` is the user's current TOTP code, or else an unused backup code, which this spends.
+
+    Behind the per-account wrong-code limit, counted in the database (429 while it holds); a miss is counted on
+    ``db`` (TASK-15901).
+    """
+    wait = await _identity_write_limits.seconds_until_allowed(db, user_id, _identity_write_limits.WRONG_MFA_CODE)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many MFA attempts. Please try again later.",
+            headers={"Retry-After": str(wait)},
+        )
     secret = await mfa_service.get_user_totp_secret(user_id)
     if secret and mfa_service.verify_totp(secret, code):
         return True
-    return bool(await mfa_service.verify_backup_code(user_id, code))
+    if await mfa_service.verify_backup_code(user_id, code):
+        return True
+    await _identity_write_limits.count(db, user_id, _identity_write_limits.WRONG_MFA_CODE)
+    return False
 
 
 async def _magic_link_mfa_step(
@@ -3279,7 +3293,7 @@ async def _magic_link_mfa_step(
                 detail="Too many MFA attempts. Please try again later.",
                 headers={"Retry-After": str(int(retry_after or 1))},
             )
-        if not await _mfa_code_valid(mfa_service, user_id, code):
+        if not await _mfa_code_valid(mfa_service, user_id, code, db):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -3922,7 +3936,7 @@ async def mfa_login(
             )
 
         mfa_service = _get_mfa_service()
-        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token):
+        if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token, db):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
