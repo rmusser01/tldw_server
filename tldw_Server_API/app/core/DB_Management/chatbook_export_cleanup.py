@@ -30,7 +30,7 @@ def expire_export(db: CharactersRAGDB, owner: str, cutoff: str, job_id: str, pat
         commit=True,
         log_params=False,
     )
-    return cursor.rowcount == 1
+    return bool(cursor.rowcount == 1)
 
 
 def has_live_reference(db: CharactersRAGDB, owner: str, path: str) -> bool:

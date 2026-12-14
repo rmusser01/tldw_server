@@ -5490,7 +5490,7 @@ class ChatbookService:
         limit = max(1, batch_size)
         after = ""
         deleted = 0
-        errors = (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError)
+        errors: tuple[type[BaseException], ...] = (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError)
         while True:
             try:
                 rows = self._fetch_results(cleanup.expired_page(self.db, self.user_id, cutoff, after, limit))
@@ -5528,7 +5528,9 @@ class ChatbookService:
         path = Path(output_path)
         try:
             if not path.resolve().is_relative_to(self.export_dir.resolve()) or not stat.S_ISREG(path.lstat().st_mode):
-                raise SecurityError("Refusing to remove an unmanaged export")
+                raise SecurityError(
+                    "Refusing to remove an unmanaged export", violation_type="unmanaged_export_path"
+                )
             path.unlink()
         except FileNotFoundError:
             return 0

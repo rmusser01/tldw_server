@@ -145,3 +145,14 @@ def test_failed_acknowledgement_does_not_count_removed_file_again(exports, monke
     assert exports.get_export_job(job_id).output_path == str(path)
     assert exports.cleanup_expired_exports() == 0
     assert exports.get_export_job(job_id).output_path is None
+
+
+def test_unmanaged_archive_has_a_typed_cleanup_refusal(exports, tmp_path):
+    """A refused cleanup must produce the domain error, without touching the file."""
+    from tldw_Server_API.app.core.Chatbooks.exceptions import SecurityError
+
+    archive = tmp_path / "unmanaged.chatbook"
+    archive.write_bytes(b"keep")
+    with pytest.raises(SecurityError, match="unmanaged export"):
+        exports._unlink_expired_export(str(archive))
+    assert archive.read_bytes() == b"keep"
