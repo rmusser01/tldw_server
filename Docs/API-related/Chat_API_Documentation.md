@@ -379,6 +379,7 @@ Prompt cost guardrails (optional):
 - Disabled by default. Enable with `CHAT_PROMPT_GUARDRAILS_ENABLED=1` or `[Chat-Module] prompt_guardrails_enabled = true`.
 - Warning thresholds add bounded `tldw_prompt_guardrails` metadata to non-streaming chat responses and log equivalent diagnostics for streaming/character-chat paths.
 - Hard caps such as `prompt_guardrails_block_total_estimated_tokens` reject before provider dispatch with `413` and never include raw prompt text in the response.
+- Automatic tool continuation checks the expanded prompt again before the second call. Warnings appear under `tldw_tool_auto_continue.prompt_guardrails`. A block returns `413` and the completed first call still counts toward usage. On success, public `usage` describes the final reply while billing and quotas count both completed calls.
 - The same prompt-size checks apply to local providers such as vLLM and llama.cpp; for local inference these are runtime/cache-efficiency diagnostics rather than third-party billing claims.
 
 Queued execution (optional):
