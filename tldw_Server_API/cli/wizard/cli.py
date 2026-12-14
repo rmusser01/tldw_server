@@ -978,9 +978,13 @@ def providers(
     check_provider: bool = typer.Option(
         False, "--check-provider", help="Attempt provider checks (offline/mock in scaffold)"
     ),
-    write_config: bool = typer.Option(False, "--write-config", help="Write provider keys to config.txt when set"),
+    write_config: bool = typer.Option(
+        False,
+        "--write-config",
+        help="Write provider keys to config.txt when set. Preview option names without printing configuration contents.",
+    ),
 ):
-    """Collect provider keys. Preview option names without printing configuration contents."""
+    """Collect/store provider keys."""
     env_path = Path.cwd() / ".env"
     existing_env = env_utils.load_env(env_path)
     actions: list[dict[str, Any]] = []
