@@ -131,6 +131,10 @@ class DummySessionManager:
         if session_id in self.sessions:
             self.sessions[session_id].pending_intent = intent
 
+    async def cancel_pending(self, session_id: str, user_id: int, db: Any) -> bool:
+        await self.set_pending_intent(session_id, None)
+        return True
+
     async def end_session(self, session_id: str) -> bool:
         """End a session."""
         if session_id in self.sessions:

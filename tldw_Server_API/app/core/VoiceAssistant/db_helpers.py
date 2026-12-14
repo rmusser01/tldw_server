@@ -196,6 +196,8 @@ def delete_voice_command(
 def save_voice_session(
     db,
     session: VoiceSessionContext,
+    *,
+    expected_activity: datetime | None = None,
 ) -> str:
     """
     Save a voice session to the database.
@@ -203,10 +205,23 @@ def save_voice_session(
     Args:
         db: CharactersRAGDB instance
         session: VoiceSessionContext to save
+        expected_activity: Original timestamp for a claimed command
 
     Returns:
         The session ID
     """
+    context = json.dumps(session.metadata)
+    history = json.dumps(session.conversation_history)
+    pending = session.pending_intent.model_dump_json() if session.pending_intent else None
+    result = json.dumps(session.last_action_result) if session.last_action_result else None
+    if expected_activity is not None:
+        db.complete_voice_turn(
+            session.session_id, session.user_id, activity=expected_activity.isoformat(),
+            state=session.state.value, context=context, history=history, pending=pending,
+            result=result, last_activity=session.last_activity.isoformat(),
+        )
+        return session.session_id
+
     with db.transaction():
         db.execute_query(
             """
@@ -227,15 +242,16 @@ def save_voice_session(
                 session.session_id,
                 session.user_id,
                 session.state.value,
-                json.dumps(session.metadata),
-                json.dumps(session.conversation_history),
-                json.dumps(session.pending_intent.model_dump()) if session.pending_intent else None,
-                json.dumps(session.last_action_result) if session.last_action_result else None,
+                context,
+                history,
+                pending,
+                result,
                 session.created_at.isoformat(),
                 session.last_activity.isoformat(),
             ),
         )
 
+    session.awaiting_first_save = False
     logger.debug(f"Saved voice session: {session.session_id}")
     return session.session_id
 
@@ -1006,6 +1022,13 @@ def _row_to_voice_session(row: dict[str, Any]) -> VoiceSessionContext:
     last_activity = row.get("last_activity")
     if isinstance(last_activity, str):
         last_activity = datetime.fromisoformat(last_activity)
+
+    # We write naive UTC. PostgreSQL attaches its connection zone on input,
+    # so keep the original wall time for expiry and conditional writes.
+    if created_at and created_at.tzinfo:
+        created_at = created_at.replace(tzinfo=None)
+    if last_activity and last_activity.tzinfo:
+        last_activity = last_activity.replace(tzinfo=None)
 
     return VoiceSessionContext(
         session_id=row["session_id"],

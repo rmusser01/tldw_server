@@ -2534,6 +2534,35 @@ class CharactersRAGDB:
             commit=True,
         )
 
+    def transition_voice_session(
+        self, session_id: str, user_id: int, *, activity: str, previous: str, target: str
+    ) -> bool:
+        """Claim a specific snapshot for a command or cancel its pending confirmation."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                """UPDATE voice_sessions SET state = ?, pending_intent = NULL
+                   WHERE session_id = ? AND user_id = ? AND last_activity = ? AND state = ?
+                   RETURNING session_id""",
+                (target, session_id, user_id, activity, previous),
+            ).fetchone()
+            return row is not None
+
+    def complete_voice_turn(
+        self, session_id: str, user_id: int, *, activity: str, state: str, context: str,
+        history: str, pending: str | None, result: str | None, last_activity: str,
+    ) -> None:
+        """Finish a claimed turn without recreating a session deleted during the action."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                """UPDATE voice_sessions SET state = ?, context = ?, conversation_history = ?,
+                          pending_intent = ?, last_action_result = ?, last_activity = ?
+                   WHERE session_id = ? AND user_id = ? AND last_activity = ? AND state = 'processing'
+                   RETURNING session_id""",
+                (state, context, history, pending, result, last_activity, session_id, user_id, activity),
+            ).fetchone()
+            if row is None:
+                raise CharactersRAGDBError("Voice session changed during command")
+
     @_owned_database_call
     def execute_many(
         self,

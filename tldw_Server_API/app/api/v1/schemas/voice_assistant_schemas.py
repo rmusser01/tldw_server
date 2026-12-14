@@ -132,8 +132,8 @@ class WSAuthOKMessage(BaseModel):
     """Authentication success response."""
     type: Literal[WSMessageType.AUTH_OK] = WSMessageType.AUTH_OK
     user_id: int = Field(..., description="Authenticated user ID")
-    session_id: str = Field(..., description="Voice session ID")
-    session_persisted: bool | None = Field(default=None, description="False if the new session could not be saved")
+    session_id: str = Field(..., description="Reserved ID for a new voice session")
+    session_persisted: bool | None = Field(default=None, description="False if session storage is unavailable")
 
 
 class WSAuthErrorMessage(BaseModel):
@@ -146,6 +146,7 @@ class WSConfigAckMessage(BaseModel):
     """Configuration acknowledgment."""
     type: Literal[WSMessageType.CONFIG_ACK] = WSMessageType.CONFIG_ACK
     session_id: str = Field(..., description="Session ID")
+    session_persisted: bool | None = Field(default=None, description="False if session storage failed")
     stt_model: str = Field(..., description="Active STT model")
     tts_provider: str = Field(..., description="Active TTS provider")
     tts_model: str = Field(..., description="Active TTS model")
