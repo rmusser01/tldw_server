@@ -2,22 +2,21 @@
 
 from __future__ import annotations
 
-import os
-from typing import Generator, Tuple
-import uuid
+from collections.abc import Generator
+from unittest.mock import AsyncMock
 
 import pytest
+
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 
 # Note: pytest >= 8 forbids defining `pytest_plugins` in non top-level
 # conftest files. The unified Postgres fixtures are loaded globally via
 # `pyproject.toml` under `[tool.pytest.ini_options].plugins`.
-
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Workflows import daily_ledger as _workflows_daily_ledger
 
 
@@ -48,7 +47,7 @@ def auth_headers():
 def workflows_dual_backend_db(
     request: pytest.FixtureRequest,
     tmp_path,
-) -> Generator[Tuple[str, object], None, None]:
+) -> Generator[tuple[str, object], None, None]:
     """Yield workflow database instances for both SQLite and PostgreSQL backends."""
 
     label: str = request.param
@@ -75,3 +74,14 @@ def workflows_dual_backend_db(
             except Exception:
                 _ = None
         # No explicit drop; pg_database_config fixture cleans up the temp DB
+
+
+@pytest.fixture
+def failing_prompt_adapter(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Fail only prompt dispatch while keeping the real scheduler and other adapters."""
+    from tldw_Server_API.app.core.Workflows import engine
+
+    original = engine.get_adapter
+    prompt = AsyncMock(side_effect=engine.AdapterError("prompt unavailable"))
+    monkeypatch.setattr(engine, "get_adapter", lambda kind: prompt if kind == "prompt" else original(kind))
+    return prompt

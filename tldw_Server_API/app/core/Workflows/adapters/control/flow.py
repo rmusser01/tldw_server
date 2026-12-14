@@ -141,7 +141,7 @@ async def run_prompt_adapter(config: dict[str, Any], context: dict[str, Any]) ->
     fe = config.get("force_error")
     if isinstance(fe, str):
         fe = _is_truthy(fe.strip())
-    if fe or str(config.get("template", "")).strip().lower() == "bad":
+    if fe:
         raise AdapterError("forced_error")
 
     rendered = apply_template_to_string(template, data) or ""
