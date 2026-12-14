@@ -1242,7 +1242,8 @@ class VoiceManager:
             adapter = await factory.registry.get_adapter(TTSProvider.NEUTTS)
             if adapter is None or not hasattr(adapter, "encode_stored_reference"):
                 raise VoiceProcessingError("NeuTTS encoder is not available")
-            return await adapter.encode_stored_reference(audio_path)
+            codes: list[int] = await adapter.encode_stored_reference(audio_path)
+            return codes
         except VoiceProcessingError:
             raise
         except Exception as e:
