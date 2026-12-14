@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_url, get_media_repository
 
 
 def _require_change_text(change: dict[str, Any]) -> str:
@@ -58,13 +58,18 @@ def apply_media_change(
             "version_number": update_result.get("document_version_number"),
         }
 
-    # Split ambiguous legacy bindings on write, without touching the original.
+    source_id = change.get("source_id")
+    url = f"ingestion://{relative_path or 'document'}"
+    if source_id is not None:
+        url = f"ingestion-source://{source_id}/{relative_path}"
+        # The worker holds the source guard and has replayed committed receipts.
+        # An occupied URL can outlive a detached binding. The repository would
+        # return the old ID without writing this file, even for a trashed row.
+        if get_media_by_url(media_db, url, include_trash=True) is not None:
+            raise ValueError("The source URL is already bound to a media record.")
+
     create_result = get_media_repository(media_db).add_media_with_keywords(
-        url=(
-            f"ingestion-source://{change['source_id']}/{relative_path}"
-            if change.get("source_id") is not None
-            else f"ingestion://{relative_path or 'document'}"
-        ),
+        url=url,
         title=_title_from_relative_path(relative_path),
         media_type="document",
         content=text,
@@ -73,7 +78,7 @@ def apply_media_change(
         analysis_content=analysis_content,
         safe_metadata=safe_metadata,
         overwrite=False,
-        **({"deduplicate_content": False, "touch_existing": False} if change.get("source_id") is not None else {}),
+        **({"deduplicate_content": False, "touch_existing": False} if source_id is not None else {}),
     )
     media_id = create_result[0] if isinstance(create_result, tuple) else create_result
     if shared and binding and int(media_id) == int(binding["media_id"]):
