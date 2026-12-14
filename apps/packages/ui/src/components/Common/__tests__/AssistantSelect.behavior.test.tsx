@@ -832,6 +832,21 @@ describe("AssistantSelect behavior", () => {
     ).toBeInTheDocument()
   })
 
+  it("distinguishes selected and unselected options with shared theme colors", async () => {
+    const user = userEvent.setup()
+    renderAssistantSelect({
+      labelOverride: "Pick a character",
+      selection: { kind: "character", id: "char-1", name: "Alpha" }
+    })
+
+    await user.click(screen.getByRole("button", { name: "Pick a character" }))
+
+    expect(await screen.findByRole("button", { name: "Alpha" })).toHaveClass("bg-primary/10")
+    expect(screen.getByRole("button", { name: "Beta" })).toHaveClass("bg-bg", "hover:bg-surface2")
+    await user.click(screen.getByRole("tab", { name: "Personas" }))
+    expect(await screen.findByRole("button", { name: "Guide Persona" })).toHaveClass("bg-bg")
+  })
+
   it("does not select a character when its favorite star is clicked", async () => {
     const user = userEvent.setup()
     renderAssistantSelect()

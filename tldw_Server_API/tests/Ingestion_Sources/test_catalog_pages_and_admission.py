@@ -13,7 +13,7 @@ from starlette.datastructures import UploadFile
 from tldw_Server_API.app.api.v1.endpoints import ingestion_sources as api
 from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
-from tldw_Server_API.app.core.Ingestion_Sources import service
+from tldw_Server_API.app.core.Ingestion_Sources import access_policy, service
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.services import ingestion_sources_worker as worker
 
@@ -52,7 +52,8 @@ async def browse(pool, monkeypatch):
                 )
             )
         source_id = sources[0]["id"]
-        for path, present in [("z.txt", False), ("a/b #1.md", True), ("a\u00e9.md", False), ("aa.md", True)]:
+        seeded = {"z.txt": False, "a/b #1.md": True, "a\u00e9.md": False, "aa.md": True}
+        for path, present in seeded.items():
             await service.upsert_source_item(
                 db,
                 source_id=source_id,
@@ -62,6 +63,16 @@ async def browse(pool, monkeypatch):
                 binding={"path": path},
                 present_in_source=present,
             )
+        # Pages follow the backend's own text ordering (SQLite BINARY, PostgreSQL database collation).
+        cursor = await service._service_connection(db).execute(
+            "SELECT normalized_relative_path FROM ingestion_source_items WHERE source_id = ? "
+            "ORDER BY normalized_relative_path",
+            (source_id,),
+        )
+        order = [row["normalized_relative_path"] for row in await cursor.fetchall()]
+    assert sorted(order) == sorted(seeded)
+    if pool.pool is None:  # SQLite BINARY is code point order.
+        assert order == ["a/b #1.md", "aa.md", "aé.md", "z.txt"]
     # A SQL probe, in addition to response assertions, catches slicing after fetchall on either backend.
     fetch_sizes = []
     execute = service._IngestionSourcesConnection.execute
@@ -103,8 +114,7 @@ async def browse(pool, monkeypatch):
                     break
                 assert page["next_cursor"] == seen[-1] and params.get("cursor") != seen[-1]
                 params["cursor"] = page["next_cursor"]
-            expected = [("a/b #1.md", True), ("aa.md", True), ("a\u00e9.md", False), ("z.txt", False)]
-            assert seen == [key for key, active in expected if present is None or present == active]
+            assert seen == [key for key in order if present is None or present == seeded[key]]
         assert (await client.get(items, params={"paged": True})).json()["next_cursor"] is None
         assert len((await client.get(items)).json()) == 4
         degraded = (await client.get(items, params={"limit": 1, "sync_status": "degraded"})).json()
@@ -269,6 +279,10 @@ async def admission(pool, monkeypatch, tmp_path):
         source_dir.mkdir()
         (source_dir / "two.md").write_text("# Two", encoding="utf-8")
         monkeypatch.setenv("INGESTION_SOURCE_ALLOWED_ROOTS", str(source_dir.resolve()))
+        # The Postgres fixture runs multi-user, where local directories need a user-scoped grant.
+        flag_key = access_policy.LOCAL_DIRECTORY_INGESTION_SOURCE_FLAG_KEY
+        grant = {"key": flag_key, "scope": "user", "enabled": True, "user_id": 123}
+        monkeypatch.setattr(access_policy, "list_feature_flags", lambda: [grant])
         local_created = await client.post(
             "/ingestion-sources/",
             json={

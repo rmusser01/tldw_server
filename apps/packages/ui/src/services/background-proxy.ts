@@ -427,6 +427,8 @@ export interface BgRequestInit<
   servicePromptConfig?: ServicePromptTargetConfig
   configSnapshot?: TldwConfig | null
   onDispatch?: () => void
+  /** A local observer for successful responses, never forwarded to the worker. */
+  onResponseHeaders?: (headers: Record<string, string>) => void
 }
 
 const resolveCurrentServicePromptConfig = async (
@@ -836,6 +838,7 @@ export async function bgRequest<
     !init.servicePromptConfig &&
     init.configSnapshot === undefined &&
     !init.onDispatch &&
+    !init.onResponseHeaders &&
     !hasRuntimeMessage
   if (!coalescable) {
     const value = await bgRequestImpl<T, P, M>(init, undefined, undefined, documentSignal)
@@ -1221,11 +1224,15 @@ async function bgRequestImpl<
       createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch, documentSignal)
     )
   }
+  const successfulResult = (resp: RuntimeResponsePayload): T => {
+    if (resp.ok) init.onResponseHeaders?.(resp.headers ?? {})
+    return (returnResponse ? resp : resp.data) as T
+  }
   const resolveArrayBufferResponse = async (
     resp: RuntimeResponsePayload
   ): Promise<T> => {
     if (!resp?.ok || responseType !== "arrayBuffer" || isArrayBufferLike(resp.data)) {
-      return (returnResponse ? resp : resp.data) as T
+      return successfulResult(resp)
     }
 
     const fallback = await requestDirectArrayBufferFallback()
@@ -1241,7 +1248,7 @@ async function bgRequestImpl<
       const error = buildRequestError(msg, fallback.status, fallback.data)
       throw error
     }
-    return (returnResponse ? fallback : fallback.data) as T
+    return successfulResult(fallback)
   }
   const hasRuntimeMessage =
     !directContext &&
@@ -1282,7 +1289,7 @@ async function bgRequestImpl<
       }
       return failure.response as T
     }
-    return (returnResponse ? resp : resp.data) as T
+    return successfulResult(resp)
   }
 
   // Validate the captured target before the worker handoff as well as inside it.
@@ -1494,7 +1501,7 @@ async function bgRequestImpl<
     }
     return failure.response as T
   }
-  return (returnResponse ? resp : resp.data) as T
+  return successfulResult(resp)
 }
 
 export interface BgStreamInit<
