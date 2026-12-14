@@ -91,6 +91,7 @@ def iter_webhook_attempts(*, url: str, payload: dict[str, Any]) -> Iterator[Webh
     for number in range(1, max_attempts + 1):
         start = monotonic()
         retry_after = None
+        code: int | None
         try:
             with create_client(timeout=5.0) as client:
                 response = fetch(
