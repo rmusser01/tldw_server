@@ -29,11 +29,13 @@ from typing import Any
 from uuid import uuid4
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import ensure_trusted_database_parent_dir
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
     begin_immediate_if_needed,
     configure_sqlite_connection,
 )
+
 
 def _validate_regex_pattern(pattern: str) -> None:
     """Validate a regex pattern for ReDoS safety at creation time.
@@ -321,6 +323,7 @@ class GuardianDB:
             )
             self.db_path = str(resolved_db_path)
         self._lock = threading.RLock()
+        self._invite_conn: sqlite3.Connection | None = None
         self._ensure_schema()
         self._migrate_schema()
 
@@ -332,6 +335,30 @@ class GuardianDB:
         except _GUARDIAN_NONCRITICAL_EXCEPTIONS:
             pass
         return conn
+
+    @contextmanager
+    def _wizard_connection(self) -> Iterator[sqlite3.Connection]:
+        """Borrow the current invite transaction under the instance lock."""
+        if self._invite_conn is not None:
+            yield self._invite_conn
+        else:
+            with closing(self._connect()) as conn:
+                yield conn
+
+    @contextmanager
+    def household_invite_transaction(self) -> Iterator[sqlite3.Connection]:
+        """Serialize synchronous wizard changes, including all nested writes."""
+        with self._lock:
+            if self._invite_conn is not None:
+                yield self._invite_conn
+                return
+            with closing(self._connect()) as conn, conn:
+                begin_immediate_if_needed(conn)
+                self._invite_conn = conn
+                try:
+                    yield conn
+                finally:
+                    self._invite_conn = None
 
     def _ensure_schema(self) -> None:
         with self._lock:
@@ -846,10 +873,9 @@ class GuardianDB:
             created_at=now,
             updated_at=now,
         )
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._wizard_connection() as conn:
             try:
-                conn.execute(
+                inserted = conn.execute(
                     """INSERT INTO guardian_relationships
                     (id, guardian_user_id, dependent_user_id, relationship_type,
                      status, consent_given_by_dependent, consent_given_at,
@@ -857,22 +883,28 @@ class GuardianDB:
                      metadata, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
-                        rel.id, rel.guardian_user_id, rel.dependent_user_id,
-                        rel.relationship_type, rel.status,
-                        int(rel.consent_given_by_dependent), rel.consent_given_at,
-                        int(rel.dependent_visible), rel.dissolution_reason,
+                        rel.id,
+                        rel.guardian_user_id,
+                        rel.dependent_user_id,
+                        rel.relationship_type,
+                        rel.status,
+                        int(rel.consent_given_by_dependent),
+                        rel.consent_given_at,
+                        int(rel.dependent_visible),
+                        rel.dissolution_reason,
                         rel.dissolved_at,
                         json.dumps(rel.metadata) if rel.metadata else None,
-                        rel.created_at, rel.updated_at,
+                        rel.created_at,
+                        rel.updated_at,
                     ),
                 )
+                if inserted.rowcount != 1:
+                    raise sqlite3.DatabaseError("Failed to create guardian relationship")
                 return rel
             except sqlite3.IntegrityError as e:
                 raise ValueError(
                     f"Relationship already exists between {guardian_user_id} and {dependent_user_id}"
                 ) from e
-            finally:
-                conn.close()
 
     def get_relationship(self, relationship_id: str) -> GuardianRelationship | None:
         with self._lock:
@@ -2401,8 +2433,7 @@ class GuardianDB:
 
     def get_household_draft(self, draft_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_household_drafts WHERE id = ?",
                     (draft_id,),
@@ -2419,8 +2450,6 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def get_latest_household_draft(self, owner_user_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -2609,8 +2638,7 @@ class GuardianDB:
 
     def get_household_member_draft(self, member_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_household_member_drafts WHERE id = ?",
                     (member_id,),
@@ -2636,8 +2664,6 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def resolve_household_member_draft_user(self, member_id: str, user_id: str) -> bool:
         now = _utcnow_iso()
@@ -2955,8 +2981,7 @@ class GuardianDB:
             raise ValueError(f"Invalid relationship draft status: {status}")
         now = _utcnow_iso()
         relationship_draft_id = _new_id()
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._wizard_connection() as conn:
             try:
                 conn.execute(
                     """INSERT INTO guardian_relationship_drafts
@@ -2982,8 +3007,6 @@ class GuardianDB:
                 raise ValueError(
                     "Relationship draft already exists for this guardian/dependent pair"
                 ) from e
-            finally:
-                conn.close()
 
     def list_relationship_drafts(self, household_draft_id: str) -> list[dict[str, Any]]:
         with self._lock:
@@ -3016,8 +3039,7 @@ class GuardianDB:
 
     def get_relationship_draft(self, relationship_draft_id: str) -> dict[str, Any] | None:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 row = conn.execute(
                     "SELECT * FROM guardian_relationship_drafts WHERE id = ?",
                     (relationship_draft_id,),
@@ -3037,8 +3059,6 @@ class GuardianDB:
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
                 }
-            finally:
-                conn.close()
 
     def link_relationship_draft(
         self,
@@ -3049,8 +3069,7 @@ class GuardianDB:
         if status not in ("pending", "pending_provisioning", "active", "declined", "revoked"):
             raise ValueError(f"Invalid relationship draft status: {status}")
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._wizard_connection() as conn:
                 result = conn.execute(
                     """UPDATE guardian_relationship_drafts
                        SET relationship_id = ?, status = ?, updated_at = ?
@@ -3058,8 +3077,6 @@ class GuardianDB:
                     (relationship_id, status, _utcnow_iso(), relationship_draft_id),
                 )
                 return (result.rowcount or 0) > 0
-            finally:
-                conn.close()
 
     def create_guardrail_plan_draft(
         self,
