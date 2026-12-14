@@ -1437,24 +1437,12 @@ Respond conversationally and get straight to the point."""
         session: VoiceSessionContext,
     ) -> ActionResult:
         """Handle workflow status query."""
-        # Check for active workflow in session metadata
-        last_result = session.last_action_result
-        if not last_result:
-            return ActionResult(
-                success=True,
-                action_type=ActionType.CUSTOM,
-                response_text="I don't have any active workflows to check.",
-            )
-
-        run_id = None
-        if isinstance(last_result, dict):
-            run_id = last_result.get("data", {}).get("run_id")
-
+        run_id = session.last_workflow_run_id
         if not run_id:
             return ActionResult(
                 success=True,
                 action_type=ActionType.CUSTOM,
-                response_text="I couldn't find a workflow to check.",
+                response_text="I don't have any active workflows to check.",
             )
 
         status = await self.get_workflow_status(run_id, session.user_id)
@@ -1509,12 +1497,7 @@ Respond conversationally and get straight to the point."""
         session: VoiceSessionContext,
     ) -> ActionResult:
         """Handle workflow cancel request."""
-        # Check for active workflow in session metadata
-        last_result = session.last_action_result
-        run_id = None
-        if isinstance(last_result, dict):
-            run_id = last_result.get("data", {}).get("run_id")
-
+        run_id = session.last_workflow_run_id
         if not run_id:
             return ActionResult(
                 success=True,
