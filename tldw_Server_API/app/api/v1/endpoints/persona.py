@@ -7600,8 +7600,8 @@ async def persona_stream(
             if isinstance(frame, dict):
                 event_name = frame.get("type")
                 if event_name is None or event_name == "":
-                    event_name = frame.get("event", "unknown")
-            if not isinstance(event_name, str):
+                    event_name = frame.get("event")
+            if not isinstance(event_name, str) or not event_name.strip():
                 await _emit_notice(
                     session_id=st.default_session_id,
                     level="error",
@@ -7611,7 +7611,7 @@ async def persona_stream(
                 continue
 
             st.msg = frame
-            st.mtype = event_name or "unknown"
+            st.mtype = event_name
             admission_session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
             try:
                 admitted = await run_quiescent_operation(

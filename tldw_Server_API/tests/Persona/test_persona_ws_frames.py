@@ -33,6 +33,10 @@ def test_invalid_frames_leave_the_connection_and_history_usable(
             '{"type":{"x":1}}',
             '{"type":[]}',
             '{"event":{}}',
+            "{}",
+            '{"type":null}',
+            '{"event":""}',
+            '{"type":"   "}',
         ):
             ws.send_text(raw)
             notice = ws.receive_json()
