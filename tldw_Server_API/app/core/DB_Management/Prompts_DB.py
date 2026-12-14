@@ -2722,7 +2722,7 @@ class PromptsDatabase:
         if offset is None:
             offset = (page - 1) * results_per_page
         elif offset < 0:
-            raise ValueError("Offset must be nonnegative")  # noqa: TRY003
+            raise ValueError("Offset must be nonnegative")  # noqa: TRY003 -- match page validation errors
 
         base_select = "SELECT p.*"
         count_select = "SELECT COUNT(p.id)"
