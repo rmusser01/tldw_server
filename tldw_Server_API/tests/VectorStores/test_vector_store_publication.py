@@ -276,3 +276,67 @@ async def test_inconsistent_source_cannot_publish(provider, monkeypatch, issue):
         await copy()
     assert list(provider.collections) == ["legacy"]
     assert meta.find_store_by_name("7", "copy") is None
+
+
+async def test_delayed_patch_cannot_republish_a_deleted_store(provider, monkeypatch):
+    """Deletion can finish while a PATCH waits for its provider snapshot."""
+    dest = await create("mine")
+    read = provider.get_collection_stats
+
+    async def delayed_stats(sid):
+        stats = await read(sid)
+        provider.pause.set()
+        await provider.resume.wait()
+        return stats
+
+    monkeypatch.setattr(provider, "get_collection_stats", delayed_stats)
+    pending = asyncio.create_task(api.update_vector_store(dest.id, api.VectorStoreUpdate(name="new"), USER))
+    try:
+        await asyncio.wait_for(provider.pause.wait(), timeout=3)
+        await api.delete_vector_store(dest.id, USER)
+    finally:
+        provider.resume.set()
+    with pytest.raises(HTTPException) as error:
+        await pending
+    assert error.value.status_code == 404
+    assert dest.id not in provider.collections
+    assert meta.find_store_by_name("7", "new") is None
+
+
+async def test_delete_excludes_patch_until_provider_returns(provider, monkeypatch):
+    """A delete in progress must retain ownership until its registry cleanup."""
+    dest = await create("mine")
+    delete = provider.delete_collection
+
+    async def delayed_delete(sid):
+        provider.pause.set()
+        await provider.resume.wait()
+        await delete(sid)
+
+    monkeypatch.setattr(provider, "delete_collection", delayed_delete)
+    pending = asyncio.create_task(api.delete_vector_store(dest.id, USER))
+    try:
+        await asyncio.wait_for(provider.pause.wait(), timeout=3)
+        with pytest.raises(HTTPException) as error:
+            await api.update_vector_store(dest.id, api.VectorStoreUpdate(name="new"), USER)
+        assert error.value.status_code == 409
+    finally:
+        provider.resume.set()
+        await pending
+    assert (await create("mine")).id != dest.id
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_failed_delete_releases_the_claim(provider, monkeypatch, failure):
+    """A provider failure leaves the original store available for another writer."""
+    dest = await create("mine")
+
+    async def fail_delete(sid):
+        raise failure("provider unavailable")
+
+    monkeypatch.setattr(provider, "delete_collection", fail_delete)
+    with pytest.raises(failure, match="provider unavailable"):
+        await api.delete_vector_store(dest.id, USER)
+    renamed = await api.update_vector_store(dest.id, api.VectorStoreUpdate(name="new"), USER)
+    assert renamed.name == "new"
+    assert meta.find_store_by_name("7", "new")["id"] == dest.id

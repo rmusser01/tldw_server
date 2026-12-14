@@ -10,6 +10,10 @@ from typing import Any
 from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
 
 
+class StoreNotFound(Exception):
+    """The managed store was deleted before its writer obtained a claim."""
+
+
 class NameConflict(Exception):
     """Another store owns the name, or the same store is already being changed."""
 
@@ -52,14 +56,19 @@ def finish_discovery(uid: str, legacy: list[tuple[str, str, int]]) -> None:
         conn.execute("INSERT INTO store_migrations VALUES (1)")
 
 
-def reserve_store(uid: str, sid: str, name: str, *, creating: bool) -> None:
-    """Retain the original name during rename until the new name is published."""
-    key = name.strip().lower()
+def reserve_store(
+    uid: str, sid: str, name: str | None, *, creating: bool, require_existing: bool = False,
+) -> None:
+    """Claim a proposed name, or the current name for a managed deletion."""
     with _writer(uid) as conn:
-        row = conn.execute("SELECT id FROM vector_stores WHERE name_lower=?", (key,)).fetchone()
-        if row and (creating or row[0] != sid):
+        current = conn.execute("SELECT name_lower FROM vector_stores WHERE id=?", (sid,)).fetchone()
+        if current is None and (require_existing or name is None):
+            raise StoreNotFound
+        if creating and current is not None:
             raise NameConflict
-        if creating and conn.execute("SELECT 1 FROM vector_stores WHERE id=?", (sid,)).fetchone():
+        key = name.strip().lower() if name is not None else current[0]
+        row = conn.execute("SELECT id FROM vector_stores WHERE name_lower=?", (key,)).fetchone()
+        if row and row[0] != sid:
             raise NameConflict
         try:
             conn.execute("INSERT INTO store_claims VALUES (?,?)", (sid, key))
@@ -67,9 +76,11 @@ def reserve_store(uid: str, sid: str, name: str, *, creating: bool) -> None:
             raise NameConflict from exc
 
 
-def release_store(uid: str, sid: str) -> None:
-    """Release a failed operation's claim without disturbing published rows."""
+def release_store(uid: str, sid: str, *, deleted: bool = False) -> None:
+    """Drop the published row with the claim only after provider deletion succeeds."""
     with _writer(uid) as conn:
+        if deleted:
+            conn.execute("DELETE FROM vector_stores WHERE id=?", (sid,))
         conn.execute("DELETE FROM store_claims WHERE id=?", (sid,))
 
 

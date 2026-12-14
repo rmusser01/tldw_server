@@ -362,16 +362,25 @@ async def _prepare_catalog(uid: str, adapter: VectorStoreAdapter) -> None:
     _catalog.finish_discovery(uid, legacy)
 
 
-@contextlib.contextmanager
-def _claim(uid: str, sid: str, metadata: dict[str, Any], *, creating: bool) -> Iterator[None]:
-    """Claim first, then commit only after the caller finishes all provider work."""
+def _reserve(uid: str, sid: str, name: str | None, *, creating: bool) -> None:
+    """Recheck managed store existence in the transaction that claims the writer slot."""
     try:
-        _catalog.reserve_store(uid, sid, metadata["name"], creating=creating)
+        _catalog.reserve_store(
+            uid, sid, name, creating=creating, require_existing=not creating and bool(_MANAGED_ID.fullmatch(sid)),
+        )
+    except _catalog.StoreNotFound as exc:
+        raise HTTPException(404, detail="Vector store not found") from exc
     except _catalog.NameConflict as exc:
         raise HTTPException(409, detail="Vector store or name already in use") from exc
     except Exception as exc:
         logger.warning("Failed to reserve vector store name")
         raise HTTPException(503, detail="Vector store registry unavailable") from exc
+
+
+@contextlib.contextmanager
+def _claim(uid: str, sid: str, metadata: dict[str, Any], *, creating: bool) -> Iterator[None]:
+    """Claim first, then commit only after the caller finishes all provider work."""
+    _reserve(uid, sid, metadata["name"], creating=creating)
     try:
         yield
         try:
@@ -619,20 +628,24 @@ async def delete_vector_store(
     store_id: str = Path(...),
     current_user: User = Depends(get_request_user)
 ):
-    _require_visible(_owner(current_user), store_id)
+    uid = _owner(current_user)
+    _require_visible(uid, store_id)
     adapter = await _get_adapter_for_user(current_user, 1536)
     await adapter.initialize()
-    await adapter.delete_collection(store_id)
-    try:
-        _vector_store_meta_db.delete_store(
-            _auth_deps.resolve_user_id_for_request(
-                current_user,
-                error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
-            ),
-            store_id,
-        )
-    except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
-        logger.warning("Failed to delete vector store from meta DB")
+    if _MANAGED_ID.fullmatch(store_id):
+        _reserve(uid, store_id, None, creating=False)
+        deleted = False
+        try:
+            await adapter.delete_collection(store_id)
+            deleted = True
+        finally:
+            _catalog.release_store(uid, store_id, deleted=deleted)
+    else:
+        await adapter.delete_collection(store_id)
+        try:
+            _vector_store_meta_db.delete_store(uid, store_id)
+        except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
+            logger.warning("Failed to delete vector store from meta DB")
     # Remove from in-memory registry
     with contextlib.suppress(_VECTORSTORE_NONCRITICAL_EXCEPTIONS):
         _STORE_DIMENSIONS.pop(store_id, None)
