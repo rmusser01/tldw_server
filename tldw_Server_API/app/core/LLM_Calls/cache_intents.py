@@ -7,12 +7,10 @@ authoritative cache reads and writes still come from provider usage metadata.
 
 from __future__ import annotations
 
-import copy
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
-
 
 SUPPORTED_BILLING_CACHE_INTENT_PROVIDERS: frozenset[str] = frozenset(
     {"openai", "anthropic", "google", "openrouter"}
@@ -195,7 +193,7 @@ def _base_diagnostic(
         scope=intent.scope,
         ttl_seconds=intent.ttl_seconds,
         static_segment_fingerprint=intent.static_segment_fingerprint,
-        provider_hint_keys=tuple(sorted(str(key) for key in intent.provider_hint.keys())),
+        provider_hint_keys=tuple(sorted(str(key) for key in intent.provider_hint)),
         applied_fields=tuple(applied_fields),
         provider_usage_authoritative=False,
     )
@@ -217,7 +215,7 @@ def _cache_control(intent: BillingPromptCacheIntent, hint: Mapping[str, Any] | N
     control = {"type": "ephemeral"}
     hint = hint or {}
     requested_ttl = hint.get("ttl")
-    if requested_ttl in {"1h", "5m"}:
+    if isinstance(requested_ttl, str) and requested_ttl in {"1h", "5m"}:
         if requested_ttl == "1h":
             control["ttl"] = "1h"
         return control
@@ -233,7 +231,7 @@ def _apply_openai(
 ) -> tuple[dict[str, Any], BillingPromptCacheIntentDiagnostic]:
     applied_fields: list[str] = []
     hint_key = intent.provider_hint.get("prompt_cache_key")
-    cache_key = _sanitize_prompt_cache_key(hint_key)
+    cache_key = _sanitize_prompt_cache_key(hint_key) if isinstance(hint_key, str) else None
     if cache_key is None:
         cache_key = _sanitize_prompt_cache_key(intent.static_segment_fingerprint, from_fingerprint=True)
     if cache_key:
@@ -241,6 +239,8 @@ def _apply_openai(
         applied_fields.append("prompt_cache_key")
 
     retention = intent.provider_hint.get("prompt_cache_retention")
+    if not isinstance(retention, str):
+        retention = None
     if retention not in {"in_memory", "24h"} and intent.ttl_seconds is not None and intent.ttl_seconds >= 86_400:
         retention = "24h"
     if retention in {"in_memory", "24h"}:
@@ -269,15 +269,18 @@ def _mark_content_block(
     if not isinstance(content, list):
         return content, False
 
-    copied = copy.deepcopy(content)
+    copied = content
     marked = 0
     breakpoint_limit = max(1, min(max_breakpoints, _ANTHROPIC_MAX_CACHE_BREAKPOINTS))
-    for item in reversed(copied):
+    for index in range(len(content) - 1, -1, -1):
+        item = content[index]
         if not isinstance(item, dict):
             continue
         if item.get("type") != "text" or not isinstance(item.get("text"), str) or not item.get("text"):
             continue
-        item["cache_control"] = dict(cache_control)
+        if copied is content:
+            copied = list(content)
+        copied[index] = {**item, "cache_control": dict(cache_control)}
         marked += 1
         if marked >= breakpoint_limit:
             break
@@ -399,7 +402,7 @@ def _openrouter_cache_control_hint(intent: BillingPromptCacheIntent) -> Mapping[
         control_type = raw_control.get("type")
         if control_type == "ephemeral":
             return _cache_control(intent, raw_control)
-    if raw_control in {"automatic", "anthropic_ephemeral", True}:
+    if raw_control is True or (isinstance(raw_control, str) and raw_control in {"automatic", "anthropic_ephemeral"}):
         return _cache_control(intent, openrouter_hint)
     return {}
 
@@ -438,13 +441,15 @@ def apply_billing_prompt_cache_intent(
 ) -> tuple[dict[str, Any], BillingPromptCacheIntentDiagnostic]:
     """Apply an explicit billing prompt-cache intent to a provider payload.
 
-    The returned diagnostic describes request intent only. Authoritative cache
+    The result shares untouched nested values with the input. Translators
+    copy fields they modify. The diagnostic describes request intent only. Authoritative cache
     hits, writes, and billing effects must still come from provider usage data.
     """
 
     provider_name = _provider_key(provider)
     intent = _request_intent(request)
-    payload_copy = copy.deepcopy(dict(payload or {}))
+    # Translators replace top-level fields and copy nested blocks before editing.
+    payload_copy = dict(payload or {})
     if not intent.enabled:
         return payload_copy, _base_diagnostic(
             provider_name,
