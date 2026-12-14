@@ -11,7 +11,7 @@ import shutil
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Optional, Protocol, TypedDict
 
 #
 # Third-party Imports
@@ -54,8 +54,17 @@ from .voice_reference_store import (
 #
 # Voice Management Classes and Service
 
-# Provider requirements for voice samples
-PROVIDER_REQUIREMENTS = {
+class _VoiceRequirements(TypedDict, total=False):
+    """Audio constraints for provider-specific validation and conversion."""
+
+    formats: list[str]
+    max_size_mb: int
+    duration: dict[str, float]
+    sample_rate: int
+    convert_to: str
+
+
+PROVIDER_REQUIREMENTS: dict[str, _VoiceRequirements] = {
     "vibevoice": {
         "formats": [".wav", ".mp3", ".flac", ".ogg"],
         "max_size_mb": 50,
@@ -291,7 +300,7 @@ class VoiceFileValidator:
     @staticmethod
     def size_limit(provider: str) -> int:
         """Return the provider's input limit in bytes."""
-        return PROVIDER_REQUIREMENTS.get(provider, {}).get("max_size_mb", 50) * 1024 * 1024
+        return PROVIDER_REQUIREMENTS.get(provider, _VoiceRequirements()).get("max_size_mb", 50) * 1024 * 1024
 
     @staticmethod
     def validate_file_size(size_bytes: int, provider: str = "vibevoice") -> tuple[bool, str]:
@@ -383,7 +392,7 @@ async def _voice_tool_output(
     except (asyncio.TimeoutError, asyncio.CancelledError):
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        with contextlib.suppress(_VOICE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_VOICE_NONCRITICAL_EXCEPTIONS):
             await await_owned_worker(proc.communicate())
         raise
 
@@ -980,7 +989,7 @@ class VoiceManager:
         audio_path: Path,
     ) -> VoiceInfo:
         duration = await self._get_audio_duration(audio_path)
-        provider_reqs = PROVIDER_REQUIREMENTS.get(provider, {})
+        provider_reqs = PROVIDER_REQUIREMENTS.get(provider, _VoiceRequirements())
         try:
             with open(audio_path, "rb") as f:
                 file_hash = hashlib.sha256(f.read()).hexdigest()
@@ -1150,7 +1159,7 @@ class VoiceManager:
             duration = await self._get_audio_duration(upload_path)
 
             # Validate duration for provider
-            provider_reqs = PROVIDER_REQUIREMENTS.get(request.provider, {})
+            provider_reqs = PROVIDER_REQUIREMENTS.get(request.provider, _VoiceRequirements())
             min_duration = provider_reqs.get("duration", {}).get("min", 0)
             max_duration = provider_reqs.get("duration", {}).get("max", float('inf'))
 
@@ -1397,7 +1406,7 @@ class VoiceManager:
 
     async def _process_for_provider(self, input_path: Path, output_path: Path, provider: str) -> Path:
         """Only make fully verified audio visible to filesystem-based voice discovery."""
-        requirements = PROVIDER_REQUIREMENTS.get(provider, {})
+        requirements = PROVIDER_REQUIREMENTS.get(provider, _VoiceRequirements())
         target_format = requirements.get("convert_to", "wav")
         rate = requirements.get("sample_rate", 22050)
         output_path = output_path.with_suffix(f".{target_format}")
