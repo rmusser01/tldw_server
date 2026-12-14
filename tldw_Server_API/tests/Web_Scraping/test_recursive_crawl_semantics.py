@@ -151,3 +151,59 @@ async def test_phase5_seed_relative_depth_filters_robots_and_exact_scores(strate
     candidate_calls = [call for call in harness.policy_calls if call["stage"] == "discovery"]
     assert [call["url"] for call in candidate_calls] == [child, f"{base}/blocked"]
     assert all(call["respect_robots"] is True for call in candidate_calls)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["default", "best_first"])
+async def test_crawl_keeps_first_resolved_url_and_distinguishes_material_variants(strategy):
+    base = "https://example.com/docs/start"
+    first = "https://EXAMPLE.com:443/docs/list?tag=b&tag=a&utm_source=first#top"
+    expected = [
+        first,
+        "https://example.com/docs/list?tag=a&tag=b",
+        "https://example.com/docs/list;edition=1",
+        "https://example.com/docs/list;edition=2",
+        "https://example.com/docs/list",
+        "https://example.com/docs/list/",
+        "https://example.com/docs//list",
+        "https://example.com/docs/list?q=a%2Fb",
+        "https://example.com/docs/list?q=a/b",
+    ]
+    links = [
+        first,
+        "list?tag=b&tag=a#other",
+        "list?tag=b&tag=a&utm_medium=second",
+        "list?tag=a&tag=b",
+        "list;edition=1",
+        "list;edition=2",
+        "list",
+        "list",
+        "list/",
+        "/docs//list",
+        "list?q=a%2Fb",
+        "list?q=a/b",
+    ]
+    harness = make_harness(
+        profile="enhanced_recursive",
+        outcomes=[{"url": base, "links": links}, *({"url": url} for url in expected)],
+    )
+    result = await harness.run(max_pages=20, max_depth=2, crawl_strategy=strategy)
+    assert sorted(harness.attempted_urls) == sorted([base, *expected])
+    assert [row["url"] for row in result] == harness.attempted_urls
+    assert all(row["metadata"]["parent_url"] == base for row in result[1:])
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", ["default", "best_first"])
+async def test_dotted_parent_retains_extensionless_child_and_skips_binary(strategy):
+    base = "https://example.com/api"
+    guide = "https://example.com/api/v1.2/guide"
+    harness = make_harness(
+        profile="enhanced_recursive",
+        outcomes=[{"url": base, "links": ["/api/v1.2/guide", "/api/v1.2/manual.pdf"]}, {"url": guide}],
+    )
+    result = await harness.run(max_pages=3, max_depth=2, crawl_strategy=strategy)
+    assert harness.attempted_urls == [base, guide]
+    assert [row["url"] for row in result] == [base, guide]

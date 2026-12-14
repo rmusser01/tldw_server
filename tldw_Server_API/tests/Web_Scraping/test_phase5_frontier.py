@@ -69,6 +69,18 @@ def test_strategy_order_and_lexical_tiebreak(strategy, want):
     assert [frontier.take().url for _ in range(3)] == ["https://example.com" + path for path in want]
 
 
+def test_restore_preserves_request_and_rebuilds_identity_from_original_fields():
+    crawl_plan = plan(crawl_strategy="default")
+    frontier = Frontier(crawl_plan)
+    first = entry("http://EXAMPLE.com:80/a;v=1?key=b&key=a&ref=first#top")
+    assert frontier.admit(first)
+    restored = Frontier.from_snapshot(crawl_plan, frontier.snapshot())
+    assert not restored.admit(entry("http://example.com/a;v=1?key=b&key=a", 1))
+    reverse = entry("http://example.com/a;v=1?key=a&key=b", 2)
+    assert restored.admit(reverse)
+    assert restored.snapshot().queued == (first, reverse)
+
+
 def test_normalized_identity_deduplicates_without_charging_candidates():
     frontier = Frontier(plan())
     assert frontier.admit(entry("https://example.com/a?utm_source=x"))
@@ -157,16 +169,16 @@ def test_legacy_url_level_uses_existing_set_pop_traversal(numbers):
 
 @pytest.mark.parametrize("allowance", [48, 49])
 def test_seed_identity_admits_unicode_query_before_normalized_allocation(monkeypatch, allowance):
-    from tldw_Server_API.app.core.Web_Scraping import url_utils
+    from tldw_Server_API.app.core.Web_Scraping.crawl import discovery
 
-    original, encoded = url_utils.urlencode, []
+    original, encoded = discovery.quote, []
 
     def encode(*args, **kwargs):
         encoded.append(True)
-        assert allowance == 49, "over-limit seed identity reached allocating urlencode"
+        assert allowance == 49, "over-limit seed identity reached allocating quote"
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(url_utils, "urlencode", encode)
+    monkeypatch.setattr(discovery, "quote", encode)
     frontier = Frontier(
         replace(plan(), request=CrawlRequest("https://e.test/a"), limits=CrawlLimits(max_url_bytes=allowance))
     )
