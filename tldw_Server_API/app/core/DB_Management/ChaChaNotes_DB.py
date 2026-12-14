@@ -905,6 +905,17 @@ class CharactersRAGDB:
     """
     if TYPE_CHECKING:
 
+        def add_persona_memory_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
+
+        def get_persona_memory_entry_by_id(
+            self,
+            *,
+            entry_id: str,
+            user_id: str,
+            persona_id: str | None = None,
+            include_deleted: bool = False,
+        ) -> dict[str, Any] | None: ...
+
         def add_character_card(self, card_data: dict[str, Any]) -> int | None: ...
 
         def get_character_card_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None: ...
