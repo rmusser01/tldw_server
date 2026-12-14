@@ -1141,3 +1141,82 @@ def test_independent_actions_are_split_on_a_new_subject(separator):
 
     parts = _independent_claims(f"HUD proposes reform{separator}Congress passed it [P1]")
     assert len(parts) == 2 and parts[1].startswith("Congress")
+
+
+def test_strict_judge_distinguishes_options_events_and_shared_units():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    prompt = HybridClaimVerifier(None, strict_citation_support=True)._judge_prompt(
+        "The plan advocates simplifying appeals.", "An agency could simplify appeals."
+    )
+    assert "advocacy" in prompt and "deadline" in prompt and "row label" in prompt
+
+
+@pytest.mark.parametrize("subject", [
+    "The chapter says the Office of Management and Budget",
+    "The Department of Housing and Urban Development",
+    "The oversight board and Congress",
+    "The author proposes that Health and Education",
+    "Only if authorized, HUD should act and Congress",
+])
+def test_shared_subject_or_prerequisite_stays_attached(subject):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    text = f"{subject} should review the request [P1]"
+    assert _independent_claims(text) == [text]
+
+
+def test_named_office_does_not_hide_next_independent_action():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _independent_claims
+
+    text = "The Office of Management and Budget should review requests and Congress must vote [P1]"
+    assert _independent_claims(text) == [
+        "The Office of Management and Budget should review requests", "Congress must vote [P1]",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount,expected", [
+    ("$58.3 billion or $63.6 billion", "supported"),
+    ("$58.3 million", "unsupported"), ("$58.4 billion", "unsupported"),
+    ("$9.4 billion", "unsupported"), ("$17 billion", "unsupported"),
+    ("$17 million", "supported"), ("$58.3", "unsupported"),
+])
+async def test_shared_table_scale_applies_only_to_its_row(amount, expected):
+    table = ("|In Billions of Dollars|$58.3|$63.6|\n|As Percentage|9.4%|10.2%|\n"
+             "| **In Millions of Dollars** | 17 | 28 |")
+    report = await verify_cited_text(
+        f"Estimated amounts are {amount} [P1]", {"P1": {"text": table}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected
+    assert report["evidence"]["P1"]["text_sha256"] == hashlib.sha256(table.encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim,expected", [
+    ("Agencies must send rules 60 days before publication, except emergency rules.", "unsupported"),
+    ("Agencies must send rules 60 days before submission for publication.", "unsupported"),
+    ("Agencies must send rules 60 days prior to publication, except emergency rules.", "unsupported"),
+    ("Agencies must send rules 60 days after submission for publication, except emergency rules.", "unsupported"),
+    ("Agencies must send rules 60 days before submission for publication, except routine rules.", "unsupported"),
+    ("Except for emergency rules, agencies must send rules 60 days before submission for publication.", "supported"),
+    ("Agencies must send rules 60 days before publication. Submission is routine.", "unsupported"),
+    ("The agency proposes that the FCC require specific terms of service.", "unsupported"),
+    ("The FCC could require specific terms of service.", "supported"),
+    ("The agency proposes requiring transparent appeals.", "supported"),
+    ("The department should strengthen work requirements.", "unsupported"),
+    ("Where legally permissible, the department should strengthen work requirements.", "supported"),
+    ("The department should evaluate work requirements.", "supported"),
+])
+async def test_governing_qualifiers_survive_an_overconfident_judge(claim, expected):
+    passage = ("Agencies must send any proposed rule (other than emergency rules) at least 60 days before "
+               "a notice is submitted for publication. The FCC could require platforms to provide more "
+               "specific terms of service. Platforms should be required to offer transparent appeals. "
+               "Where admissible in regulatory action, the department should strengthen work requirements. "
+               "The department should evaluate work requirements.")
+    report = await verify_cited_text(
+        f"{claim} [P1]", {"P1": {"text": passage}},
+        provider="openai", model="test", analyze_fn=lambda *a, **kw: response(),
+    )
+    assert report["findings"][0]["status"] == expected

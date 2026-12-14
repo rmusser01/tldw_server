@@ -199,6 +199,88 @@ def _measure_failures(
     return failures
 
 
+_DEADLINE = re.compile(r"\b(\d+)\s+(days?|weeks?|months?)\s+(before|prior to|after)\s+([^.;\n]{1,160})", re.I)
+_SUBMISSION = re.compile(r"\b(?:submi(?:t|ts|tted|tting|ssion)|fil(?:e|ing|ed))\b", re.I)
+_PUBLICATION = re.compile(r"\b(?:publication|publish(?:ed|ing)?)\b", re.I)
+_EXCEPTION = re.compile(r"\b(?:except(?:ing)?|other than|excluding|exempt(?:ed)?|unless)\b", re.I)
+_MANDATE = re.compile(r"\brequir(?:e|es|ing|ed)\b", re.I)
+_OPTION = re.compile(r"\b(?:could|may|might|option(?:ally)?|possible|potentially)\b", re.I)
+_LEGAL_LIMIT = re.compile(
+    r"\b(?:(?:where|when|if|as|to the extent) (?:legally )?"
+    r"(?:admissible|permitted|permissible|authorized|allowed|lawful)|within (?:its )?(?:legal|regulatory) authority)\b",
+    re.I,
+)
+_DIRECTIVE = re.compile(r"\b(?:should|shall|must|proposes? to|recommends? that \w+)\s+(\w+)\b", re.I)
+
+
+def _deadline_failure(deadline: re.Match[str], claim: str, sentences: list[str]) -> str | None:
+    """Check the clock and exception together on the same publication deadline."""
+    if not _PUBLICATION.search(deadline[4]):
+        return None
+    failure = None
+    for sentence in sentences:
+        for source in _DEADLINE.finditer(sentence):
+            if (source[1] != deadline[1] or source[2].lower() != deadline[2].lower()
+                    or not _PUBLICATION.search(source[4])):
+                continue
+            if ((source[3].lower() == "after") != (deadline[3].lower() == "after")
+                    or bool(_SUBMISSION.search(source[4])) != bool(_SUBMISSION.search(deadline[4]))):
+                failure = "Preserve the deadline relative to submission for publication or publication itself"
+                continue
+            if _EXCEPTION.search(sentence) and not _EXCEPTION.search(claim):
+                failure = "Preserve the exception to the cited deadline"
+                continue
+            if re.search(r"\bemergenc(?:y|ies)\b", sentence, re.I) and _EXCEPTION.search(sentence):
+                if not re.search(r"\bemergenc(?:y|ies)\b", claim, re.I):
+                    failure = "Preserve the emergency exception to the cited deadline"
+                    continue
+            return None
+    return failure
+
+
+def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
+    """Catch narrow event and modality changes even when the judge approves a paraphrase."""
+    deadlines = list(_DEADLINE.finditer(claim))
+    mandates = list(_MANDATE.finditer(claim))
+    directives = list(_DIRECTIVE.finditer(claim)) if not _LEGAL_LIMIT.search(claim) else []
+    if not deadlines and not mandates and not directives:
+        return []
+    sentences = [s for doc in documents for s in re.split(r"(?<=[.!?;])\s+(?=[A-Z])", doc.content)]
+    for deadline in deadlines:
+        if failure := _deadline_failure(deadline, claim, sentences):
+            return [failure]
+    for directive in directives:
+        terms = _action_terms(claim[directive.end():])
+        matches = [s for s in sentences for action in _DIRECTIVE.finditer(s)
+                   if action[1].lower() == directive[1].lower() and len(terms & _action_terms(s[action.end():])) >= 2]
+        if matches and all(_LEGAL_LIMIT.search(s) for s in matches):
+            return ["Keep the legal permission condition on this action"]
+    for mandate in mandates:
+        prefix = re.split(r"[,.;]", claim[:mandate.start()])[-1]
+        if _OPTION.search(prefix):
+            continue
+        # Compare the object of this requirement, not an adjacent requirement.
+        target = _action_terms(claim[mandate.end():])
+        if len(target) < 2:
+            continue
+        options = []
+        for sentence in sentences:
+            for verb in _MANDATE.finditer(sentence):
+                if len(target & _action_terms(sentence[verb.end():])) >= 2:
+                    options.append(bool(_OPTION.search(re.split(r"[,.;]", sentence[:verb.start()])[-1])))
+        if options and all(options):
+            return ["The cited action is a possibility. Preserve that qualification when describing the requirement"]
+    return []
+
+
+def _action_terms(text: str) -> set[str]:
+    """Use local content words, stopping before a coordinated action."""
+    fragment = re.split(r"[,.;]|\b(?:and|but|while)\b", text[:180], maxsplit=1, flags=re.I)[0]
+    return set(re.findall(r"\b[a-z]{4,}\b", fragment.lower())) - {
+        "that", "these", "those", "their", "with", "from", "provide", "more", "must", "should",
+    }
+
+
 def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] | None = None) -> dict[str, Any]:
     """Require an explicit complete semantic judgment, not legacy text-only success."""
     if not isinstance(raw, dict):
@@ -236,6 +318,7 @@ def _strict_response(raw: Any, claim_text: str = "", documents: list[Document] |
                 raise ValueError("judge_response_invalid")
             if not item["supported"]:
                 failed.append(f"{item['claim']} vs. {item['evidence']}")
+        failed.extend(_qualification_failures(claim_text, documents or []))
         measures = policy_list_items(claim_text)
         if measures:
             failed.extend(_measure_failures(measures, comparisons, documents or []))
@@ -409,9 +492,14 @@ def _bounded_report(report: dict[str, Any], text: str) -> dict[str, Any]:
 
 # A single trailing citation run can cover several independent sentences. Keep
 # its exact offsets and IDs as the portable finding while testing each part.
+_ACTION = r"(?:approved|passed|adopted|proposes|proposed|recommends|argues|says|states|would|should|must|will)"
 _BOUNDARY = re.compile(
     r"(?<!\b[A-Z]\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bNo\.)(?<!\bSt\.)"
-    r"(?:(?<=[.!?;])\s+|,?\s+and\s+(?=[A-Z][\w-]+\s+(?:approved|passed|adopted|proposes|proposed|recommends|argues|says|states|would|should|must|will)\b))(?=[A-Z])"
+    rf"(?:(?<=[.!?;])\s+|,?\s+and\s+(?=[A-Z][\w-]+\s+{_ACTION}\b))(?=[A-Z])"
+)
+_LEFT_ACTION = re.compile(rf"\b{_ACTION}\s+(?!that\b|whether\b)\S+", re.I)
+_SHARED_CONDITION = re.compile(
+    r"^(?:only\s+)?(?:if|unless|when|where|provided|subject to|to the extent|except|after|before|until)\b", re.I,
 )
 _DEPENDENT = re.compile(
     r"^(?:it|they|he|she|these|that|this|those|such|also|however|otherwise|then|"
@@ -428,7 +516,20 @@ def _independent_claims(text: str) -> list[str]:
     """Split only self-contained assertions. Preserve shared conditions and speaker context."""
     if any(marker in text for marker in ('"', "“", "”", "Attributed to:", "Interpretation:", "Limitations:", "\n")):
         return [text]
-    parts = _BOUNDARY.split(text)
+    parts = []
+    start = 0
+    for boundary in _BOUNDARY.finditer(text):
+        left = text[start:boundary.start()]
+        if "and" in boundary.group():
+            # A verb after the conjunction can belong to a shared subject
+            # (Office of Management and Budget should ...).
+            if not _LEFT_ACTION.search(left) or _SHARED_CONDITION.match(left):
+                continue
+            if re.search(r"\b(?:of|for|on)\s+[A-Z][\w-]*$", left):
+                continue
+        parts.append(left)
+        start = boundary.end()
+    parts.append(text[start:])
     if len(parts) == 1 or any(
         len(_CITATIONS.sub("", part).split()) < 3 or _DEPENDENT.match(part) for part in parts
     ):

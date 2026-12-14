@@ -17,6 +17,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from functools import partial
 from typing import Any, Protocol
 
@@ -357,6 +358,39 @@ def policy_list_items(text: str) -> list[str]:
         if all(parts):
             items.extend(parts)
     return items
+
+
+_SCALES = {"thousand": 3, "million": 6, "billion": 9, "trillion": 12}
+_ROW_SCALE = re.compile(r"(?:in\s+)?(thousand|million|billion|trillion)s?\s+of\s+dollars", re.I)
+_AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,9})?"
+_DOLLAR_CELL = re.compile(rf"\$?\s*({_AMOUNT})")
+_SCALED_VALUE = re.compile(rf"(?<![\d.,])({_AMOUNT})\s+(thousand|million|billion|trillion)s?\b", re.I)
+
+
+def _scaled_amount(number: str, unit: str) -> str:
+    """Use exact decimals for the numeric guard's private copy of a quantity."""
+    value = Decimal(number.replace(",", "")).scaleb(_SCALES[unit.lower()])
+    return format(value.normalize(), "f")
+
+
+def _expand_dollar_rows(text: str) -> str:
+    """Bind an explicit scale only to bare dollar amounts on the same Markdown row."""
+    if "|" not in text:
+        return text
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = line.split("|")
+        label = _ROW_SCALE.fullmatch(cells[1].strip(" \t*_"))
+        if not label:
+            continue
+        for column in range(2, len(cells)):
+            amount = _DOLLAR_CELL.fullmatch(cells[column].strip(" \t*_"))
+            if amount:
+                cells[column] = _scaled_amount(amount[1], label[1])
+        lines[index] = "|".join(cells)
+    return "\n".join(lines)
 
 
 CITATION_CHECKS = ("actors_match", "conditions_preserved", "scope_preserved")
@@ -1177,6 +1211,13 @@ class HybridClaimVerifier:
                 "in evidence. Mark absent attribution unsupported. conditions_preserved: retain prerequisites governing "
                 "whether action is authorized, including regulatory limits and specific triggers. Generic "
                 "inability is not the same as failure to authorize. Distinguish proposals from mandates. "
+                "A possible option, criticism of existing practice or a favorable comparison alone does "
+                "not establish advocacy. For each coordinated recommendation identify language endorsing "
+                "that specific measure. Preserve could versus should even when an adjacent action is required. "
+                "For a deadline check its triggering event, interval, direction and exceptions separately. "
+                "Submission for publication and publication itself are distinct events. "
+                "For tables apply a shared row label to the amounts in that row only. Check each value "
+                "against its own scenario and distinguish modeled estimates from observed results. "
                 "scope_preserved: preserve which subset a rule or test applies to. If a test applies only "
                 "to municipal grants, applying it to grants generally changes its reach. In contrast, "
                 "describing a review of program effectiveness as a review of programs is valid compression. "
@@ -1428,6 +1469,7 @@ class HybridClaimVerifier:
         should_check_numbers = bool(
             (claim.claim_type == ClaimType.STATISTIC and claim.extracted_values.get("numbers"))
             or (nums_dates["numbers"] and numeric_precision_mode in {"strict", "academic"})
+            or (self._strict_citation_support and re.search(r"\$\s*\d", claim_text))
         )
         if should_check_numbers:
             try:
@@ -1445,6 +1487,11 @@ class HybridClaimVerifier:
 
                         numeric_text = expand_units(numeric_text)
                         numeric_docs = [replace(doc, content=expand_units(doc.content)) for doc in candidate_docs]
+                    if "|" in source:
+                        expanded = [replace(doc, content=_expand_dollar_rows(doc.content)) for doc in numeric_docs]
+                        if any(a.content != b.content for a, b in zip(expanded, numeric_docs)):
+                            numeric_docs = expanded
+                            numeric_text = _SCALED_VALUE.sub(lambda m: _scaled_amount(m[1], m[2]), numeric_text)
                 num_result = check_numeric_precision(
                     numeric_text,
                     numeric_docs,
