@@ -9,7 +9,16 @@ import math
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.Persona.archetype_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
@@ -940,7 +949,11 @@ class PersonaVoiceDefaults(BaseModel):
             raise ValueError("Expected whole milliseconds") from exc
         if not numeric.is_finite() or numeric != numeric.to_integral_value():
             raise ValueError("Expected whole milliseconds")
-        return int(max(50, min(10_000, numeric)))
+        if numeric < 50:
+            return 50
+        if numeric > 10_000:
+            return 10_000
+        return int(numeric)
 
     @classmethod
     def from_stored(cls, raw: Any) -> PersonaVoiceDefaults:
@@ -948,10 +961,11 @@ class PersonaVoiceDefaults(BaseModel):
         if not isinstance(raw, dict):
             return cls()
         try:
-            return cls.model_validate(raw)
+            settings: PersonaVoiceDefaults = cls.model_validate(raw)
         except ValidationError as exc:
             invalid = {error["loc"][0] for error in exc.errors(include_input=False) if error["loc"]}
-            return cls.model_validate({key: value for key, value in raw.items() if key not in invalid})
+            settings = cls.model_validate({key: value for key, value in raw.items() if key not in invalid})
+        return settings
 
 
 class PersonaSetupState(BaseModel):
