@@ -1373,7 +1373,7 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
     scheduled = []
 
     async def capture(self, kind, config, context, last, run, **kwargs):
-        scheduled.append((run.run_id, last))
+        scheduled.append((run.run_id, run.user_id, last))
         return {"ok": True}
 
     monkeypatch.setattr(research_wait_bridge.WorkflowEngine, "_run_step_adapter", capture)
@@ -1381,8 +1381,9 @@ async def test_resume_workflows_waiting_on_research_checkpoint_resumes_only_matc
         research_run_id="research-session-21", checkpoint_id="checkpoint-21", owner_user_id="1", db=db,
     )
     assert resumed == 1
-    (workflow_run_id, last), = scheduled
+    ((workflow_run_id, owner_id, last),) = scheduled
     assert workflow_run_id == "wf-match"
+    assert owner_id == "1"
     assert last["research_checkpoint_id"] == "checkpoint-21"
 
     matched_link = db.get_research_wait_link(workflow_run_id="wf-match", step_id="wait")

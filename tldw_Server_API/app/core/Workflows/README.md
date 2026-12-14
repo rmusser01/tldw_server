@@ -30,6 +30,15 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
 - For `media_ingest`, supply one of `url`, `file_uri`, or inline `content`. Existing workflows may supply a `sources` list instead. HTTP(S) uses the tenant's download policy. Local UTF-8 text and inline content support chunking and optional persistence to the run owner's media database with `indexing.index_in_rag`. Title, author, keywords, tags and overwrite apply to those writes. Use the separate STT and embedding steps for transcription and vector generation.
 - `pdf_extract` accepts `file_uri` or legacy `pdf_uri` and returns the parser's text for the entire document. Choose a PDF `parser` and set `ocr_enabled` for scanned pages. Use `document_table_extract` for structured tables. `ocr` accepts an image's `file_uri` or legacy `image_uri`. Its `engine` (legacy `backend`) must be installed and support the requested output format. File-based steps resolve inputs under the server's workflow file-access policy.
 
+### Calling a saved workflow
+
+A `workflow_call` step takes the saved definition's numeric `workflow_id` as a string and an optional `inputs` mapping. The child uses the parent run's database, tenant and user. The engine pins the selected definition's version and snapshot before dispatch. Missing, inactive and inaccessible definitions return `workflow_not_found`. Recursive calls return `workflow_call_cycle`.
+
+- With `wait: true` (the default), the parent runs the child inline and receives its `run_id`, `status`, `outputs` and `result`. A failed child fails the calling step. A cancellation or timeout while waiting cancels the child. Set `timeout_seconds` in the config to change the default 300-second wait. The enclosing step timeout still applies.
+- With `wait: false`, the engine submits the child to the workflow scheduler and returns `run_id`, `status: submitted` and `async: true`. After submission the child runs independently. Use its run ID to follow its outcome.
+
+Automatic retries of the same step run reuse the recorded child ID.
+
 Related Endpoints (file:line)
 - Router (prefix `/api/v1/workflows`): tldw_Server_API/app/api/v1/endpoints/workflows.py:46
   - Create definition: 104
