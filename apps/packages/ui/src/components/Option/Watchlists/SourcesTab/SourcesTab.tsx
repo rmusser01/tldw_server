@@ -341,21 +341,19 @@ export const SourcesTab: React.FC = () => {
   }
 
   const loadJobsForSourceUsageCheck = useCallback(() => {
-    const params = {
-      watchlist_id: selectedWatchlistId ?? undefined,
-      size: SOURCE_USAGE_LOOKUP_PAGE_SIZE
-    }
+    // Feed deletion affects every Watchlist that uses the feed.
+    const params = { size: SOURCE_USAGE_LOOKUP_PAGE_SIZE }
     return fetchWatchlistsQuery("jobs", { ...params, maxPages: SOURCE_USAGE_LOOKUP_MAX_PAGES }, async ({ signal }) => {
-      const allJobs: WatchlistJob[] = []
+      const allJobs = new Map<number, WatchlistJob>()
       for (let page = 1; page <= SOURCE_USAGE_LOOKUP_MAX_PAGES; page += 1) {
         const response = await fetchWatchlistJobs({ ...params, page }, signal)
-        const pageItems = Array.isArray(response.items) ? response.items : []
-        allJobs.push(...pageItems)
-        if (pageItems.length < params.size || allJobs.length >= Number(response.total || 0)) break
+        for (const job of response.items) allJobs.set(job.id, job)
+        if (allJobs.size === response.total && !response.has_more) return Array.from(allJobs.values())
+        if (!response.items.length) break
       }
-      return allJobs
+      throw new Error("Incomplete monitor lookup")
     })
-  }, [fetchWatchlistsQuery, selectedWatchlistId])
+  }, [fetchWatchlistsQuery])
 
   // Handle delete
   const handleDelete = async (sourceId: number) => {
@@ -409,19 +407,15 @@ export const SourcesTab: React.FC = () => {
   }
 
   const requestDeleteConfirmation = useCallback(async (source: WatchlistSource) => {
+    let lookupFailed = false
     let activeUsage: Array<{ id: number; name: string }> = []
     try {
       const jobs = await loadJobsForSourceUsageCheck()
-      activeUsage = findActiveSourceUsage(jobs, source.id)
+      activeUsage = findActiveSourceUsage(jobs, source)
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return
       console.error("Failed to check source usage:", err)
-      message.warning(
-        t(
-          "watchlists:sources.deleteUsageLookupError",
-          "Could not verify active monitor usage before deletion."
-        )
-      )
+      lookupFailed = true
     }
 
     if (!isCurrentAccount()) return
@@ -430,7 +424,9 @@ export const SourcesTab: React.FC = () => {
       title: usageCount > 0
         ? t("watchlists:sources.deleteConfirmInUseTitle", "Feed is used by active monitors")
         : t("watchlists:sources.deleteConfirm", "Delete this feed?"),
-      content: usageCount > 0 ? (
+      content: lookupFailed
+        ? t("watchlists:sources.deleteUsageLookupError", "Could not verify active monitor usage before deletion.")
+        : usageCount > 0 ? (
         <div className="space-y-2">
           <p>
             {t(
@@ -472,7 +468,7 @@ export const SourcesTab: React.FC = () => {
           { seconds: SOURCE_DELETE_UNDO_WINDOW_SECONDS }
         )
       ),
-      okText: usageCount > 0
+      okText: lookupFailed || usageCount > 0
         ? t("watchlists:sources.deleteConfirmForce", "Delete anyway")
         : t("watchlists:sources.delete", "Delete"),
       cancelText: t("common:cancel", "Cancel"),
@@ -695,20 +691,16 @@ export const SourcesTab: React.FC = () => {
     if (!isCurrentAccount() || selectedSources.length === 0) return
 
     const selectedIds = selectedSources.map((source) => source.id)
+    let lookupFailed = false
     let usageMap = new Map<number, Array<{ id: number; name: string }>>()
 
     try {
       const jobs = await loadJobsForSourceUsageCheck()
-      usageMap = mapActiveSourceUsage(jobs, selectedIds)
+      usageMap = mapActiveSourceUsage(jobs, selectedSources)
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return
       console.error("Failed to check selected source usage:", err)
-      message.warning(
-        t(
-          "watchlists:sources.deleteUsageLookupError",
-          "Could not verify active monitor usage before deletion."
-        )
-      )
+      lookupFailed = true
     }
 
     if (!isCurrentAccount()) return
@@ -739,6 +731,7 @@ export const SourcesTab: React.FC = () => {
               }
             )}
           </p>
+          {lookupFailed && <p role="alert">{t("watchlists:sources.deleteUsageLookupError", "Could not verify active monitor usage before deletion.")}</p>}
           {impactedSourcesCount > 0 && (
             <>
               <p>
