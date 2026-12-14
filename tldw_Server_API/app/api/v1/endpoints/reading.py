@@ -1573,6 +1573,14 @@ async def export_reading_items(
                 grouped = service.collections.list_highlights_by_items(list(by_id))
             except _READING_NONCRITICAL_EXCEPTIONS:
                 logger.debug("reading_export_highlights_fetch_failed")
+                # Keep the per-item fallback from before batching. One unreadable
+                # article must not erase its neighbours' highlights from the export.
+                if len(by_id) > 1:
+                    for item_id in by_id:
+                        try:
+                            grouped.update(service.collections.list_highlights_by_items([item_id]))
+                        except _READING_NONCRITICAL_EXCEPTIONS:
+                            logger.debug("reading_export_item_highlights_fetch_failed")
         for item_id in batch_ids:
             if item_id in by_id:
                 payload = _serialize_row(by_id[item_id], grouped.get(item_id, []))

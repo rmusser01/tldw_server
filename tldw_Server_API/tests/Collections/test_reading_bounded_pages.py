@@ -316,3 +316,26 @@ async def test_pre16_digest_filter_handles_invalid_json_on_one_connection(pg_dat
     finally:
         CollectionsDatabase._bootstrapped_backend_targets.discard(CollectionsDatabase._backend_target_key(backend))
         backend.get_pool().close_all()
+
+
+@pytest.mark.parametrize("export_format", ["jsonl", "zip"])
+async def test_export_highlight_failure_is_confined_to_one_item(db, monkeypatch, export_format):
+    _seed_items(db, 3)
+    original = db.list_highlights_by_items
+
+    def read_batch(item_ids):
+        if 2 in item_ids:
+            raise RuntimeError("unavailable highlights for one item")
+        return original(item_ids)
+
+    monkeypatch.setattr(db, "list_highlights_by_items", read_batch)
+    response = await _download(db, monkeypatch, format=export_format)
+    data = b"".join([chunk async for chunk in response.body_iterator])
+    if export_format == "zip":
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            data = archive.read("reading_export.jsonl")
+    quotes = {}
+    for line in data.splitlines():
+        row = json.loads(line)
+        quotes[row["id"]] = [highlight["quote"] for highlight in row["highlights"]]
+    assert quotes == {1: ["first", "last"], 2: [], 3: ["first", "last"]}  # nosec B101
