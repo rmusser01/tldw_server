@@ -3145,7 +3145,10 @@ def _stored_memory_extraction(settings: dict[str, Any]) -> CharacterMemoryExtrac
     if "characterMemoryExtraction" not in settings:
         return None
     try:
-        return CharacterMemoryExtractionSettings.model_validate(settings["characterMemoryExtraction"])
+        extraction: CharacterMemoryExtractionSettings = CharacterMemoryExtractionSettings.model_validate(
+            settings["characterMemoryExtraction"]
+        )
+        return extraction
     except ValidationError:
         logger.warning("Ignoring invalid stored character memory extraction settings")
         return None
