@@ -336,7 +336,8 @@ def _coerce_tokens_payload(
                 detail=_http_error_detail("Token payload length must be a multiple of 4 bytes", request_id),
             )
         _enforce_token_count(count, max_tokens, request_id)
-        return np.frombuffer(data, dtype=np.int32).tolist()
+        tokens: list[int] = np.frombuffer(data, dtype=np.int32).tolist()
+        return tokens
     if isinstance(payload, list):
         _enforce_payload_size(len(payload) * width, max_payload_mb, request_id)
         _enforce_token_count(len(payload), max_tokens, request_id)
