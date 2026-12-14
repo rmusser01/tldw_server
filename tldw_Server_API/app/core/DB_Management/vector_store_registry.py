@@ -17,4 +17,4 @@ def fetch_store_by_id(connection: sqlite3.Connection, store_id: str) -> dict[str
 
 def count_stores(connection: sqlite3.Connection) -> int:
     """Count registered stores, including collections with no vectors."""
-    return connection.execute("SELECT COUNT(*) FROM vector_stores").fetchone()[0]
+    return int(connection.execute("SELECT COUNT(*) FROM vector_stores").fetchone()[0])
