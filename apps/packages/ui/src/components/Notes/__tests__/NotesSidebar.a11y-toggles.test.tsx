@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import NotesSidebar from "../NotesSidebar"
 import { buildNotesSidebarProps } from "./notes-sidebar-test-props"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -50,26 +51,29 @@ const baseProps = buildNotesSidebarProps({
 // AX-08 (#3124): and a focus ring in the focus colour.
 
 describe("NotesSidebar toggle and help-button accessibility", () => {
-  it("exposes the selected list mode with aria-pressed", () => {
+  // NL-12: Notes and Trash are a radio group, so the choice is aria-checked.
+  it("exposes the selected list mode as the checked radio", () => {
     const { rerender } = render(<NotesSidebar {...baseProps} />)
 
-    expect(screen.getByTestId("notes-mode-active")).toHaveAttribute("aria-pressed", "true")
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "false")
+    expect(screen.getByTestId("notes-mode-active")).toBeChecked()
+    expect(screen.getByTestId("notes-mode-trash")).not.toBeChecked()
 
     rerender(<NotesSidebar {...baseProps} listMode="trash" />)
 
-    expect(screen.getByTestId("notes-mode-active")).toHaveAttribute("aria-pressed", "false")
-    expect(screen.getByTestId("notes-mode-trash")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("notes-mode-active")).not.toBeChecked()
+    expect(screen.getByTestId("notes-mode-trash")).toBeChecked()
   })
 
-  it("exposes the selected view with aria-pressed", () => {
+  // NL-12: the view is a select, so the choice is the selected option.
+  it("exposes the selected view as the selected option", async () => {
     render(<NotesSidebar {...baseProps} listViewMode="timeline" />)
+    await openNotesViewSelect()
 
-    const pressed = ["list", "timeline", "inbox", "moodboard", "graph"].map((mode) => [
+    const selected = ["list", "timeline", "inbox", "moodboard", "graph"].map((mode) => [
       mode,
-      screen.getByTestId(`notes-view-mode-${mode}`).getAttribute("aria-pressed")
+      screen.getByTestId(`notes-view-mode-${mode}`).getAttribute("aria-selected")
     ])
-    expect(pressed).toEqual([
+    expect(selected).toEqual([
       ["list", "false"],
       ["timeline", "true"],
       ["inbox", "false"],

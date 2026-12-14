@@ -4,6 +4,9 @@ The AI Ops pages help administrators monitor AI resource consumption, enforce bu
 
 ---
 
+
+The AI Operations token total covers the lifetime of the stored ACP sessions. Active session counts and token totals come from the same metrics read. AI Overview shows the seven-day cost of sessions started in that window, ranked by estimated model cost. Missing model prices leave the total unavailable. Its provider inventory includes configured providers enabled for the current account.
+
 ## AI Spend Tracking
 
 The **AI Spend** card on the dashboard shows real-time and historical cost data for LLM, embedding, transcription, and TTS usage.

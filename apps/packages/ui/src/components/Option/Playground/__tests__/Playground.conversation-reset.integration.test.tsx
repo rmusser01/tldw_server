@@ -161,11 +161,18 @@ describe("Playground conversation reset (#3106)", { timeout: 60_000 }, () => {
     })
   })
 
-  it("CS-01 (#3106): New chat from Ctrl+Shift+U starts a clean conversation", async () => {
+  it("CS-01 (#3106): Ctrl+Shift+U starts a clean conversation only outside the composer", async () => {
     const server = createFakeTldwServer()
     const view = await renderPlayground({ server, extras: <NewChatShortcut /> })
+    const shortcut = "{Control>}{Shift>}u{/Shift}{/Control}"
     await expectNewChatStartsClean(view, async () => {
-      await view.user.keyboard("{Control>}{Shift>}u{/Shift}{/Control}")
+      const currentHistoryId = useStoreMessageOption.getState().historyId
+      expect(view.composer).toHaveFocus()
+      await view.user.keyboard(shortcut)
+      expect(useStoreMessageOption.getState().historyId).toBe(currentHistoryId)
+
+      screen.getByTestId("composer-options-toggle").focus()
+      await view.user.keyboard(shortcut)
       await waitFor(() => expect(useStoreMessageOption.getState().historyId).toBeNull(), HARNESS_WAIT)
     })
   })

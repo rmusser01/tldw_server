@@ -5,12 +5,12 @@ import { PermissionGuard } from '@/components/PermissionGuard';
 import { ResponsiveLayout } from '@/components/ResponsiveLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { CardSkeleton } from '@/components/ui/skeleton';
 import { Brain, DollarSign, Zap, Users, RefreshCw } from 'lucide-react';
 import { AccessibleIconButton } from '@/components/ui/accessible-icon-button';
 import { api } from '@/lib/api-client';
+import { isConfiguredProvider, providerInventory } from '@/lib/provider-inventory';
 
 function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -18,28 +18,18 @@ function formatCompact(n: number): string {
   return String(n);
 }
 
-interface ProviderUsage {
-  name: string;
-  requests: number;
-  tokens: number;
-  cost: number;
-  errorRate: number;
-}
-
 interface AgentUsage {
   agent_type: string;
   invocation_count: number;
   total_tokens: number;
-  estimated_cost_usd: number;
+  estimated_cost_usd: number | null;
 }
 
 export default function AIOverviewPage() {
   const [loading, setLoading] = useState(true);
-  const [activeSessions, setActiveSessions] = useState<number>(0);
-  const [totalTokens, setTotalTokens] = useState<number>(0);
-  const [totalCost, setTotalCost] = useState<number>(0);
-  const [providerUsage, setProviderUsage] = useState<ProviderUsage[]>([]);
-  const [topAgents, setTopAgents] = useState<AgentUsage[]>([]);
+  const [activeSessions, setActiveSessions] = useState<number | null>(null);
+  const [providerNames, setProviderNames] = useState<string[] | null>(null);
+  const [usage, setUsage] = useState<AgentUsage[] | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -51,37 +41,11 @@ export default function AIOverviewPage() {
         api.getLLMProviders(),
       ]);
 
-      // Active sessions count
-      if (sessionsResult.status === 'fulfilled') {
-        const data = sessionsResult.value as { total?: number; sessions?: unknown[] };
-        setActiveSessions(data.total ?? (Array.isArray(data.sessions) ? data.sessions.length : 0));
-      }
-
-      // Agent usage (top 5 by cost)
-      if (agentUsageResult.status === 'fulfilled') {
-        const data = agentUsageResult.value as { agents: AgentUsage[] };
-        const agents = data.agents || [];
-        setTopAgents(agents.slice(0, 5));
-        setTotalTokens(agents.reduce((sum, a) => sum + a.total_tokens, 0));
-        setTotalCost(agents.reduce((sum, a) => sum + a.estimated_cost_usd, 0));
-      }
-
-      // Provider usage
-      if (providersResult.status === 'fulfilled') {
-        const providers = Array.isArray(providersResult.value) ? providersResult.value : [];
-        setProviderUsage(
-          // TODO: Replace these placeholder per-provider metrics when the admin API exposes them.
-          providers
-            .filter((p: Record<string, unknown>) => p.enabled)
-            .map((p: Record<string, unknown>) => ({
-              name: String(p.name || 'Unknown'),
-              requests: 0,
-              tokens: 0,
-              cost: 0,
-              errorRate: 0,
-            }))
-        );
-      }
+      const sessionData = sessionsResult.status === 'fulfilled' ? sessionsResult.value as { total?: number } : null;
+      setActiveSessions(sessionData?.total ?? null);
+      setUsage(agentUsageResult.status === 'fulfilled' ? agentUsageResult.value.agents : null);
+      const providers = providersResult.status === 'fulfilled' ? providerInventory(providersResult.value) : null;
+      setProviderNames(providers ? providers.filter(isConfiguredProvider).map(provider => provider.name) : null);
     } catch (err) {
       console.error('Failed to load AI overview:', err);
     } finally {
@@ -92,6 +56,14 @@ export default function AIOverviewPage() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const pricedAgents = usage?.filter((agent): agent is AgentUsage & { estimated_cost_usd: number } =>
+    agent.estimated_cost_usd != null
+  ) ?? [];
+  const topAgents = pricedAgents.sort((a, b) => b.estimated_cost_usd - a.estimated_cost_usd || a.agent_type.localeCompare(b.agent_type)).slice(0, 5);
+  const incomplete = usage !== null && pricedAgents.length < usage.length;
+  const totalCost = usage === null || incomplete ? null : pricedAgents.reduce((sum, agent) => sum + agent.estimated_cost_usd, 0);
+  const totalTokens = usage?.reduce((sum, agent) => sum + agent.total_tokens, 0);
 
   return (
     <PermissionGuard variant="route" requireAuth role={['admin', 'super_admin', 'owner']}>
@@ -131,8 +103,8 @@ export default function AIOverviewPage() {
                     <DollarSign className="h-4 w-4 text-muted-foreground" />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">${totalCost.toFixed(2)}</div>
-                    <p className="text-xs text-muted-foreground">Estimated from agent sessions</p>
+                    <div className="text-2xl font-bold">{totalCost === null ? 'Unavailable' : `$${totalCost.toFixed(2)}`}</div>
+                    <p className="text-xs text-muted-foreground">{incomplete ? 'Incomplete pricing for one or more agents' : 'Estimated from agent sessions'}</p>
                   </CardContent>
                 </Card>
                 <Card>
@@ -141,7 +113,7 @@ export default function AIOverviewPage() {
                     <Zap className="h-4 w-4 text-muted-foreground" />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">{formatCompact(totalTokens)}</div>
+                    <div className="text-2xl font-bold">{totalTokens === undefined ? 'Unavailable' : formatCompact(totalTokens)}</div>
                     <p className="text-xs text-muted-foreground">Across all agent types</p>
                   </CardContent>
                 </Card>
@@ -151,17 +123,17 @@ export default function AIOverviewPage() {
                     <Users className="h-4 w-4 text-muted-foreground" />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">{activeSessions}</div>
+                    <div className="text-2xl font-bold">{activeSessions ?? 'Unavailable'}</div>
                     <p className="text-xs text-muted-foreground">ACP sessions right now</p>
                   </CardContent>
                 </Card>
                 <Card>
                   <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                    <CardTitle className="text-sm font-medium">Enabled Providers</CardTitle>
+                    <CardTitle className="text-sm font-medium">Configured Providers</CardTitle>
                     <Brain className="h-4 w-4 text-muted-foreground" />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-2xl font-bold">{providerUsage.length}</div>
+                    <div className="text-2xl font-bold">{providerNames?.length ?? 'Unavailable'}</div>
                     <p className="text-xs text-muted-foreground">LLM providers configured</p>
                   </CardContent>
                 </Card>
@@ -171,11 +143,11 @@ export default function AIOverviewPage() {
               <Card>
                 <CardHeader>
                   <CardTitle>Top Agents by Cost (7d)</CardTitle>
-                  <CardDescription>Agent types ranked by estimated token spend</CardDescription>
+                  <CardDescription>Agent types with a known cost, ranked by estimated token spend</CardDescription>
                 </CardHeader>
                 <CardContent>
                   {topAgents.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No agent usage data available.</p>
+                    <p className="text-sm text-muted-foreground">{usage === null ? 'Agent usage unavailable.' : usage.length ? 'No agents with known pricing.' : 'No agent usage recorded.'}</p>
                   ) : (
                     <Table>
                       <TableHeader>
@@ -203,19 +175,20 @@ export default function AIOverviewPage() {
                 </CardContent>
               </Card>
 
-              {/* Enabled Providers */}
+              {/* Configured Providers */}
               <Card>
                 <CardHeader>
-                  <CardTitle>Enabled Providers</CardTitle>
-                  <CardDescription>LLM providers currently active in the platform</CardDescription>
+                  <CardTitle>Configured Providers</CardTitle>
+                  <CardDescription>Configured LLM providers enabled for this account</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <div className="flex flex-wrap gap-2">
-                    {providerUsage.map((p) => (
-                      <Badge key={p.name} variant="secondary" className="text-sm">{p.name}</Badge>
+                    {providerNames?.map(name => (
+                      <Badge key={name} variant="secondary" className="text-sm">{name}</Badge>
                     ))}
-                    {providerUsage.length === 0 && (
-                      <p className="text-sm text-muted-foreground">No providers enabled.</p>
+                    {providerNames === null && <p>Provider inventory unavailable.</p>}
+                    {providerNames?.length === 0 && (
+                      <p className="text-sm text-muted-foreground">No providers configured.</p>
                     )}
                   </div>
                 </CardContent>

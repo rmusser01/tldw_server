@@ -252,6 +252,40 @@ def serialize_prompt_definition(prompt_definition: Any) -> Optional[str]:
         raise ValueError("invalid_prompt_definition") from error
 
 
+PROMPT_BODY_FIELDS = frozenset({
+    "system_prompt", "user_prompt", "prompt_format", "prompt_schema_version", "prompt_definition",
+})
+
+
+def native_artifact_type(definition: Any) -> str:
+    """Classify the two formats an ordinary server save can author."""
+    if isinstance(definition, str):
+        try:
+            definition = json.loads(definition)
+        except (ValueError, RecursionError):
+            return "prompt"
+    return "recipe" if isinstance(definition, dict) and definition.get("definition_kind") == "single_text_recipe" else "prompt"
+
+
+def compatibility_only(record: dict) -> bool:
+    """Identify documents this editor can display but cannot rewrite or render."""
+    definition = record.get("prompt_definition")
+    kind = record.get("artifact_type", native_artifact_type(definition))
+    if record.get("prompt_format", "legacy") == "legacy":
+        if definition is None:
+            return kind != "prompt" or record.get("prompt_schema_version") not in (None, 1)
+        # Older native DB writers accepted a v1 authored definition alongside the legacy lanes.
+        if kind != "prompt" or not isinstance(definition, dict) or definition.get("schema_version", 1) != 1:
+            return True
+    if not isinstance(definition, dict) or kind != native_artifact_type(definition):
+        return True
+    try:
+        parse_stored_prompt_definition(definition, schema_version=record.get("prompt_schema_version"))
+    except (ValueError, RecursionError):
+        return True
+    return False
+
+
 def deserialize_prompt_record(prompt_data: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
     """Hydrate a prompt row dict with a decoded ``prompt_definition`` field."""
     if not prompt_data:
@@ -260,22 +294,18 @@ def deserialize_prompt_record(prompt_data: Optional[dict[str, Any]]) -> Optional
     record = dict(prompt_data)
     record["prompt_format"] = record.get("prompt_format") or "legacy"
 
-    prompt_definition_payload = record.pop("prompt_definition_json", None)
-    if prompt_definition_payload is None:
-        record["prompt_definition"] = None
-        return record
-
-    if isinstance(prompt_definition_payload, dict):
-        record["prompt_definition"] = prompt_definition_payload
-        return record
-
-    if isinstance(prompt_definition_payload, str) and prompt_definition_payload.strip():
+    raw = record.pop("prompt_definition_json", None)
+    definition = raw
+    if isinstance(raw, str):
         try:
-            record["prompt_definition"] = json.loads(prompt_definition_payload)
-        except json.JSONDecodeError:
-            record["prompt_definition"] = prompt_definition_payload
-    else:
-        record["prompt_definition"] = None
+            definition = json.loads(raw)
+        except (ValueError, RecursionError):
+            definition = raw
+    record["prompt_definition"] = definition
+    record.setdefault("artifact_type", native_artifact_type(definition))
+    record["compatibility_only"] = compatibility_only(record)
+    if record["compatibility_only"]:
+        record["stored_definition_text"] = raw if isinstance(raw, str) else None
     return record
 
 

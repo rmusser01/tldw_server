@@ -3,11 +3,14 @@ Abstract base class for queue backends.
 Defines the interface that all backends must implement.
 """
 
+import sqlite3
+import uuid
 from abc import ABC, abstractmethod
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 from typing import Any, Optional
 
+from .exceptions import BackendError
 from .task import Task
 
 
@@ -43,12 +46,27 @@ class QueueBackend(ABC):
             task: Task to enqueue
 
         Returns:
-            Task ID
-
-        Raises:
-            DuplicateTaskError: If idempotency_key already exists
+            Admitted task ID, including the existing ID for a duplicate owner/key pair.
         """
         pass
+
+    async def _has_occurrence_receipt(self, task_id: str) -> bool:
+        """The memory backend retains tasks only for the lifetime of the queue."""
+        return await self.get_task(task_id) is not None
+
+    async def enqueue_occurrence(self, task: Task, occurrence_key: str) -> str:
+        """Resolve retry and concurrent receipt conflicts to the original task."""
+        task.id = str(uuid.uuid5(uuid.NAMESPACE_URL, occurrence_key))
+        task.metadata["recurring_task_id"] = task.id
+        if await self._has_occurrence_receipt(task.id):
+            return task.id
+        try:
+            # Native backends reserve NEW.id in the same transaction as the task.
+            return await self.enqueue(task)
+        except (sqlite3.IntegrityError, BackendError):
+            if await self._has_occurrence_receipt(task.id):
+                return task.id
+            raise
 
     @abstractmethod
     async def bulk_enqueue(self, tasks: list[Task]) -> list[str]:
@@ -59,7 +77,7 @@ class QueueBackend(ABC):
             tasks: List of tasks to enqueue
 
         Returns:
-            List of task IDs that were successfully enqueued
+            Admitted task ID for each input in order, including repeats of existing owner/key pairs.
         """
         pass
 
@@ -146,12 +164,13 @@ class QueueBackend(ABC):
         pass
 
     @abstractmethod
-    async def get_task_by_idempotency_key(self, idempotency_key: str) -> Optional[str]:
+    async def get_task_by_idempotency_key(self, idempotency_key: str, owner_id: Optional[str] = None) -> Optional[str]:
         """
         Get a task ID by idempotency key, if it exists.
 
         Args:
             idempotency_key: Idempotency key to look up
+            owner_id: Task owner. Omit only for an unambiguous backend-level lookup.
 
         Returns:
             Task ID if found, otherwise None

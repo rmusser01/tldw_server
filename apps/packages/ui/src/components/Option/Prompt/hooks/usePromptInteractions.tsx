@@ -1,3 +1,4 @@
+import { normalizePromptSegment, type PromptSegment } from "../prompt-workspace-types"
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQuery, type QueryClient } from "@tanstack/react-query"
 import { notification, Form } from "antd"
@@ -47,15 +48,6 @@ type LocalQuickTestPrompt = {
   systemText?: string
   userText?: string
 }
-
-type PromptSegment = "custom" | "copilot" | "studio" | "trash"
-
-const PROMPT_SEGMENTS: PromptSegment[] = ["custom", "copilot", "studio", "trash"]
-
-const normalizePromptSegment = (value: string | undefined): PromptSegment =>
-  PROMPT_SEGMENTS.includes(value as PromptSegment)
-    ? (value as PromptSegment)
-    : "custom"
 
 export interface UsePromptInteractionsDeps {
   expectedOwnerId?: string | null
@@ -342,8 +334,8 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
         } else {
           const quickContent = resolvedUser ?? resolvedSystem
           if (!quickContent) return
+          // A message prompt only fills the draft; the chat's instructions stay.
           setSelectedQuickPrompt(quickContent)
-          setSelectedSystemPrompt(undefined)
         }
         setInsertPrompt(null)
         setInsertVariableValues({})
@@ -396,7 +388,6 @@ export function usePromptInteractions(deps: UsePromptInteractionsDeps) {
           record.id,
           () => {
             setSelectedQuickPrompt(quickContent)
-            setSelectedSystemPrompt(undefined)
             navigate("/chat")
           },
           [quickContent],

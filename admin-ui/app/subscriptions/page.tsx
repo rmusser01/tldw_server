@@ -7,6 +7,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
+import { Pagination } from '@/components/ui/pagination';
+import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
 import { TableSkeleton } from '@/components/ui/skeleton';
@@ -132,48 +134,47 @@ function OrgDisplayName({ sub }: { sub: Subscription }) {
 function SubscriptionsPageContent() {
   const { error: showError } = useToast();
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
-  const [orgNames, setOrgNames] = useState<Record<string, string>>({});
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
-  const fetchSubscriptions = useCallback(async () => {
+  const fetchSubscriptions = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setLoadError('');
     try {
-      const params: Record<string, string> = {};
-      if (statusFilter !== 'all') {
-        params.status = statusFilter;
-      }
-      const data = await api.getSubscriptions(params);
-      setSubscriptions(data);
-      // Batch-fetch org names for display
-      try {
-        const orgs = await api.getOrganizations();
-        const names: Record<string, string> = {};
-        (Array.isArray(orgs) ? orgs : []).forEach((o: { id: number | string; name: string }) => {
-          names[String(o.id)] = o.name;
-        });
-        setOrgNames(names);
-      } catch (err) {
-        console.error('Failed to fetch organization names for subscriptions:', err);
-      }
+      const data = await api.getSubscriptionsPage({
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      }, signal);
+      if (signal.aborted) return;
+      setSubscriptions(data.items);
+      setTotal(data.total);
     } catch (err) {
+      if (signal.aborted) return;
+      setSubscriptions([]);
+      setTotal(0);
       const message = err instanceof Error ? err.message : 'Failed to load subscriptions';
       setLoadError(message);
       showError(message);
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [statusFilter, showError]);
+  }, [statusFilter, page, pageSize, showError]);
 
   useEffect(() => {
+    const controller = new AbortController();
     if (isBillingEnabled()) {
-      fetchSubscriptions();
+      void fetchSubscriptions(controller.signal);
     } else {
       setLoading(false);
     }
-  }, [fetchSubscriptions]);
+    return () => controller.abort();
+  }, [fetchSubscriptions, retry]);
 
   if (!isBillingEnabled()) {
     return (
@@ -197,11 +198,12 @@ function SubscriptionsPageContent() {
             <div className="flex items-center gap-2">
               <ExportMenu
                 onExport={(format: ExportFormat) => exportSubscriptions(subscriptions, format)}
-                disabled={subscriptions.length === 0}
+                label="Export current page"
+                disabled={loading || !!loadError || subscriptions.length === 0}
               />
               <Select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
                 className="w-48"
                 aria-label="Filter by status"
               >
@@ -218,10 +220,11 @@ function SubscriptionsPageContent() {
           {loadError && (
             <Alert variant="destructive" className="mb-4">
               <AlertDescription>{loadError}</AlertDescription>
+              <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry</Button>
             </Alert>
           )}
 
-          {!loading && (() => {
+          {!loading && !loadError && (() => {
             const atRisk = subscriptions.filter(s => s.status === 'past_due' || s.status === 'incomplete');
             if (atRisk.length === 0) return null;
             return (
@@ -235,7 +238,7 @@ function SubscriptionsPageContent() {
 
           {loading ? (
             <TableSkeleton rows={5} columns={6} />
-          ) : subscriptions.length === 0 ? (
+          ) : loadError ? null : subscriptions.length === 0 ? (
             <EmptyState title="No subscriptions found" />
           ) : (
             <Table>
@@ -283,6 +286,11 @@ function SubscriptionsPageContent() {
                 ))}
               </TableBody>
             </Table>
+          )}
+          {!loading && !loadError && total > 0 && (
+            <Pagination currentPage={page} totalPages={Math.ceil(total / pageSize)} totalItems={total}
+              pageSize={pageSize} onPageChange={setPage}
+              onPageSizeChange={size => { setPageSize(size); setPage(1); }} />
           )}
         </CardContent>
       </Card>

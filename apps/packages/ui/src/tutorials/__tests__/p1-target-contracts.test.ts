@@ -54,8 +54,8 @@ describe("P0/P1 tutorial selector contracts", () => {
     expect(tutorial?.steps.map((step) => step.target)).toEqual([
       '[data-testid="watchlists-outcome-first-region"]',
       '[data-tour="watchlists-add-feeds"]',
-      '[data-tour="watchlists-create-monitors"]',
-      '[data-tour="watchlists-review-updates"]'
+      '[data-tour="watchlists-review-updates"]',
+      '[data-tour="watchlists-view-reports"]'
     ])
 
     for (const step of tutorial?.steps ?? []) {
@@ -209,12 +209,21 @@ describe("P0/P1 tutorial selector contracts", () => {
 
   it("keeps required prompts tutorial anchors in source", () => {
     const content = readSource("components/Option/Prompt/index.tsx")
+    const filters = readSource("components/Option/Prompt/FacetedFilters.tsx")
+    const tutorial = getTutorialById("prompts-basics")
+    expect(tutorial?.steps.map((step) => step.target)).toEqual([
+      '[data-testid="prompts-add"]',
+      '[data-testid="prompts-search"]',
+      '[data-testid="prompts-segmented"]'
+    ])
+    expect(content).toContain("<FacetedFilters")
+    expect(filters).toContain('data-testid={`facet-type-${opt.value}`}')
+    expect(filters).toContain('data-testid={`facet-tag-${tag}`}')
     const anchors = [
       'data-testid="prompts-segmented"',
       'data-testid="prompts-add"',
       'data-testid="prompts-search"',
-      'data-testid="prompts-type-filter"',
-      'data-testid="prompts-tag-filter"',
+      'data-testid="prompts-filters-drawer"',
       'data-testid="prompts-export"',
       'data-testid="prompts-import"'
     ]
@@ -248,18 +257,21 @@ describe("P0/P1 tutorial selector contracts", () => {
     const headerContent = readSource("components/Notes/NotesEditorHeader.tsx")
     const editorPaneContent = readSource("components/Notes/NotesEditorPane.tsx")
     const sidebarContent = readSource("components/Notes/NotesSidebar.tsx")
+    const viewControlsContent = readSource("components/Notes/NotesViewControls.tsx")
 
     // Sidebar anchors
     const sidebarAnchors = [
       'data-testid="notes-list-region"',
-      'data-testid="notes-mode-active"',
-      'data-testid="notes-mode-trash"',
       'data-testid="notes-sort-select"',
       'data-testid="notes-notebook-select"'
     ]
     for (const anchor of sidebarAnchors) {
       expect(sidebarContent).toContain(anchor)
     }
+    // The Notes/Trash radios moved into the Views controls (NL-12).
+    expect(sidebarContent).toContain("<NotesViewControls")
+    expect(viewControlsContent).toContain("'notes-mode-active'")
+    expect(viewControlsContent).toContain("'notes-mode-trash'")
 
     // Editor pane anchors
     expect(editorPaneContent).toContain('data-testid="notes-editor-region"')

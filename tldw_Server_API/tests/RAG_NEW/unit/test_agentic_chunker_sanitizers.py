@@ -554,9 +554,11 @@ async def test_agentic_outer_cache_cannot_hide_later_runtime_resolution_failure(
         "get_embedding_config",
         lambda: {"embedding_config": embedding_settings},
     )
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
     monkeypatch.setattr(
-        Embeddings_Create,
-        "create_embeddings_batch",
+        provider_runtime,
+        "create_embeddings_batch_blocking",
         lambda texts, *args, **kwargs: [[1.0, 0.0] for _ in texts],
     )
     cfg = ac.AgenticConfig(

@@ -20,6 +20,15 @@ describe('real-backend project env', () => {
     expect(shouldManageBackend(project.projectName, {})).toBe(true);
   });
 
+  it.each(['chromium-real-jwt', 'chromium-real-single-user'] as const)('enables disposable encrypted BYOK fixtures for %s', project => {
+    vi.stubEnv('BYOK_ENCRYPTION_KEY', '');
+    const env = buildBackendEnv(getProjectEnv(project, {}));
+    expect(env.BYOK_ENABLED).toBe('true');
+    expect(env.DEFAULT_MODEL_ANTHROPIC).toBeTruthy();
+    expect(env.DEFAULT_MODEL_OPENAI).toBeTruthy();
+    expect(Buffer.from(env.BYOK_ENCRYPTION_KEY || '', 'base64').length).toBe(32);
+  });
+
   it('enables the canonical webhook runtime for the managed jwt project', () => {
     for (const name of [
       'TLDW_ADMIN_WEBHOOKS_MODE',

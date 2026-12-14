@@ -98,41 +98,38 @@ class TestErrorScenarios:
             assert result["raw_score"] == 4.0
 
     @pytest.mark.asyncio
-    async def test_network_timeout(self):
+    async def test_network_timeout(self, runtime_embeddings):
         """Test handling of network timeouts."""
         evaluator = RAGEvaluator()
 
-        def slow_embed(*args, **kwargs):
+        async def slow_embed(*args, **kwargs):
 
-            # Simulate a synchronous provider taking longer than the request timeout.
-            import time
-            time.sleep(0.5)  # must exceed the 0.1s wait_for timeout below; was 10s wasted wall-clock
+            # Simulate a provider taking longer than the request timeout.
+            await asyncio.sleep(0.5)  # must exceed the 0.1s wait_for timeout below; was 10s wasted wall-clock
             return [[1.0, 0.0], [1.0, 0.0]]
 
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
-            mock_embed.side_effect = slow_embed
-            evaluator.embedding_available = True
+        runtime_embeddings.side_effect = slow_embed
+        evaluator.embedding_available = True
 
-            # Should timeout or fall back
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(
-                    evaluator._evaluate_answer_similarity("response", "ground_truth"),
-                    timeout=0.1
-                )
+        # Should timeout or fall back
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                evaluator._evaluate_answer_similarity("response", "ground_truth"),
+                timeout=0.1
+            )
 
     @pytest.mark.asyncio
-    async def test_resource_exhaustion(self):
+    async def test_resource_exhaustion(self, runtime_embeddings):
         """Test handling when resources are exhausted."""
         evaluator = RAGEvaluator()
 
         # Simulate memory error in embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
-            mock_embed.side_effect = MemoryError("Out of memory")
-            evaluator.embedding_available = True
+        runtime_embeddings.side_effect = MemoryError("Out of memory")
+        evaluator.embedding_available = True
 
-            # MemoryError is treated as a critical failure and should propagate.
-            with pytest.raises(MemoryError):
-                await evaluator._evaluate_answer_similarity("response", "ground_truth")
+        # MemoryError is treated as a critical failure and should propagate.
+        with pytest.raises(MemoryError):
+            await evaluator._evaluate_answer_similarity("response", "ground_truth")
 
     @pytest.mark.asyncio
     async def test_concurrent_failure_isolation(self):
@@ -178,20 +175,18 @@ class TestErrorScenarios:
             # The failure case may or may not produce failed_metrics key
             # depending on how the error is handled
 
-    @pytest.mark.asyncio
-    async def test_invalid_api_credentials(self):
-        """Test handling of invalid API credentials."""
+    def test_invalid_api_credentials(self, runtime_embeddings):
+        """Test handling of invalid API credentials (the readiness probe blocks: run it off the event loop)."""
         # Test with invalid OpenAI key - mock the initialization to fail
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create:
-            mock_create.side_effect = RuntimeError("Invalid API key")
+        runtime_embeddings.side_effect = RuntimeError("Invalid API key")
 
-            evaluator = RAGEvaluator(
-                embedding_provider="openai",
-                api_key="invalid-key"
-            )
+        evaluator = RAGEvaluator(
+            embedding_provider="openai",
+            api_key="invalid-key"
+        )
 
-            # Should fall back or handle gracefully - embedding_available will be False when initialization fails
-            assert evaluator.embedding_available == False
+        # Should fall back or handle gracefully - embedding_available will be False when initialization fails
+        assert evaluator.embedding_available == False
 
     @pytest.mark.asyncio
     async def test_database_corruption(self, tmp_path, monkeypatch):
@@ -314,24 +309,23 @@ class TestEdgeCases:
             assert "Evaluation failed" not in result.get("explanation", "")
 
     @pytest.mark.asyncio
-    async def test_perfect_score_handling(self):
+    async def test_perfect_score_handling(self, runtime_embeddings):
         """Test handling of perfect scores."""
         evaluator = RAGEvaluator()
 
         # Create identical embeddings for perfect similarity
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
-            same_embedding = [1.0, 0.0, 0.0]
-            mock_embed.return_value = [same_embedding, same_embedding]
-            evaluator.embedding_available = True
+        same_embedding = [1.0, 0.0, 0.0]
+        runtime_embeddings.return_value = [same_embedding, same_embedding]
+        evaluator.embedding_available = True
 
-            _, result = await evaluator._evaluate_answer_similarity(
-                "identical text",
-                "identical text"
-            )
+        _, result = await evaluator._evaluate_answer_similarity(
+            "identical text",
+            "identical text"
+        )
 
-            # Should be very close to 1.0
-            assert result["score"] > 0.99
-            assert result["raw_score"] > 4.9
+        # Should be very close to 1.0
+        assert result["score"] > 0.99
+        assert result["raw_score"] > 4.9
 
     @pytest.mark.asyncio
     async def test_single_metric_evaluation(self):
@@ -392,39 +386,38 @@ class TestEdgeCases:
             assert "relevance" in result["metrics"] or "answer_relevance" in result["metrics"]
 
     @pytest.mark.asyncio
-    async def test_mixed_success_and_failure(self):
+    async def test_mixed_success_and_failure(self, runtime_embeddings):
         """Test when some metrics succeed and others fail."""
         evaluator = RAGEvaluator()
 
         # Make embeddings work but LLM fail for some metrics
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
-            mock_embed.return_value = [[1.0, 0.0], [1.0, 0.0]]
-            evaluator.embedding_available = True
+        runtime_embeddings.return_value = [[1.0, 0.0], [1.0, 0.0]]
+        evaluator.embedding_available = True
 
-            with patch(
-                'tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread',
-                new_callable=AsyncMock
-            ) as mock_thread:
-                mock_thread.side_effect = Exception("LLM unavailable")
+        with patch(
+            'tldw_Server_API.app.core.Evaluations.rag_evaluator.asyncio.to_thread',
+            new_callable=AsyncMock
+        ) as mock_thread:
+            mock_thread.side_effect = Exception("LLM unavailable")
 
-                result = await evaluator.evaluate(
-                    query="query",
-                    contexts=["context"],
-                    response="response",
-                    ground_truth="truth",
-                    metrics=["relevance", "answer_similarity"]
-                )
+            result = await evaluator.evaluate(
+                query="query",
+                contexts=["context"],
+                response="response",
+                ground_truth="truth",
+                metrics=["relevance", "answer_similarity"]
+            )
 
-                # answer_similarity should succeed (uses embeddings)
-                # relevance should fail (uses LLM)
-                assert "answer_similarity" in result["metrics"]
-                # Check if failed_metrics exists - it should when metrics fail
-                if "failed_metrics" not in result:
-                    # If no failed_metrics key, the error was caught but not properly reported
-                    # This is acceptable as long as we have some successful metrics
-                    assert len(result["metrics"]) > 0
-                else:
-                    assert "relevance" in result["failed_metrics"]
+            # answer_similarity should succeed (uses embeddings)
+            # relevance should fail (uses LLM)
+            assert "answer_similarity" in result["metrics"]
+            # Check if failed_metrics exists - it should when metrics fail
+            if "failed_metrics" not in result:
+                # If no failed_metrics key, the error was caught but not properly reported
+                # This is acceptable as long as we have some successful metrics
+                assert len(result["metrics"]) > 0
+            else:
+                assert "relevance" in result["failed_metrics"]
 
     def test_migration_idempotency(self):
 

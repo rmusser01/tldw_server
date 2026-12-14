@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.embeddings_retrieval import (
     build_embedding_recipe_retrieval,
 )
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
     ABTestChunking,
     ABTestQuery,
     EmbeddingsABTestConfig,
@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
+from tldw_Server_API.app.core.DB_Management.evaluation_recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval, unavailable_judgment
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import resolve_run_dataset
@@ -196,6 +196,12 @@ def _coerce_media_ids(run_config: dict[str, Any], dataset: list[dict[str, Any]])
 
 
 def _classify_recipe_run_job_error(exc: Exception) -> RecipeRunJobError:
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import embeddings_refusal_code, is_embeddings_refusal
+
+    if is_embeddings_refusal(exc):
+        # The run fails with the refusal's code; only a credential store outage is worth retrying.
+        code = embeddings_refusal_code(exc)
+        return RecipeRunJobError(code, retryable=code == "credential_store_unavailable", backoff_seconds=15)
     if isinstance(exc, RecipeRunJobError):
         return exc
     if hasattr(exc, "retryable"):
@@ -804,7 +810,7 @@ def _score_retrieval_tuning(
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or "").strip()
         plan = index_plans[candidate_id]
-        candidate_index = indexes.resolve(plan, candidate)
+        candidate_index = indexes.index_for(plan, candidate)
         serialized_index_plans[candidate_id].update(
             storage="owner_base" if plan.index_key == plan.base_index_key else "attempt_snapshot",
             source_modes={

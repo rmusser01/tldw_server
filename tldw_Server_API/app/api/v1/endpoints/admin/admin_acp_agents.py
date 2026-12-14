@@ -6,6 +6,7 @@ configurations, and tool permission policy management.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
@@ -16,6 +17,7 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACPAgentConfigCreate,
     ACPAgentConfigListResponse,
     ACPAgentConfigResponse,
+    ACPAgentConfigUpdate,
     ACPAgentInfo,
     ACPAgentMetrics,
     ACPAgentMetricsListResponse,
@@ -30,6 +32,7 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACPPermissionPolicyCreate,
     ACPPermissionPolicyListResponse,
     ACPPermissionPolicyResponse,
+    ACPPermissionPolicyUpdate,
     ACPSessionBudgetRequest,
     ACPSessionBudgetResponse,
     ACPSessionInfo,
@@ -312,10 +315,21 @@ async def admin_get_agent_config(config_id: int) -> ACPAgentConfigResponse:
 
 
 @router.put("/acp/agents/{config_id}", response_model=ACPAgentConfigResponse)
-async def admin_update_agent_config(config_id: int, payload: ACPAgentConfigCreate) -> ACPAgentConfigResponse:
-    """Update an agent configuration."""
+async def admin_replace_agent_config(config_id: int, payload: ACPAgentConfigCreate) -> ACPAgentConfigResponse:
+    """Replace the stored configuration, applying defaults for omitted fields."""
+    return await _update_agent_config(config_id, payload.model_dump())
+
+
+@router.patch("/acp/agents/{config_id}", response_model=ACPAgentConfigResponse)
+async def admin_update_agent_config(config_id: int, payload: ACPAgentConfigUpdate) -> ACPAgentConfigResponse:
+    """Update only the fields supplied by the caller."""
+    return await _update_agent_config(config_id, payload.model_dump(exclude_unset=True))
+
+
+async def _update_agent_config(config_id: int, changes: dict[str, Any]) -> ACPAgentConfigResponse:
+    """Apply validated fields and return the updated record."""
     store = await _admin_acp_sessions_service.get_acp_session_store()
-    config = await store.update_agent_config(config_id, payload.model_dump())
+    config = await store.update_agent_config(config_id, changes)
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="agent_config_not_found")
     return ACPAgentConfigResponse(**config.to_dict())
@@ -381,10 +395,21 @@ async def admin_create_permission_policy(payload: ACPPermissionPolicyCreate) -> 
 
 
 @router.put("/acp/permission-policies/{policy_id}", response_model=ACPPermissionPolicyResponse)
-async def admin_update_permission_policy(policy_id: int, payload: ACPPermissionPolicyCreate) -> ACPPermissionPolicyResponse:
-    """Update a permission policy."""
+async def admin_replace_permission_policy(policy_id: int, payload: ACPPermissionPolicyCreate) -> ACPPermissionPolicyResponse:
+    """Replace the stored configuration, applying defaults for omitted fields."""
+    return await _update_permission_policy(policy_id, payload.model_dump())
+
+
+@router.patch("/acp/permission-policies/{policy_id}", response_model=ACPPermissionPolicyResponse)
+async def admin_update_permission_policy(policy_id: int, payload: ACPPermissionPolicyUpdate) -> ACPPermissionPolicyResponse:
+    """Update only the fields supplied by the caller."""
+    return await _update_permission_policy(policy_id, payload.model_dump(exclude_unset=True))
+
+
+async def _update_permission_policy(policy_id: int, changes: dict[str, Any]) -> ACPPermissionPolicyResponse:
+    """Apply validated fields and return the updated record."""
     store = await _admin_acp_sessions_service.get_acp_session_store()
-    policy = await store.update_permission_policy(policy_id, payload.model_dump())
+    policy = await store.update_permission_policy(policy_id, changes)
     if not policy:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="policy_not_found")
     return ACPPermissionPolicyResponse(

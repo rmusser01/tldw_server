@@ -2,6 +2,7 @@
 # Description:
 #
 # Imports
+import asyncio
 import base64
 import io
 import json
@@ -1212,7 +1213,8 @@ async def create_character_exemplars_endpoint(
                     created = db.add_character_exemplar(character_id, flattened)
                     created_items.append(_convert_db_exemplar_to_response_model(created))
                     created_rows_for_sync.append(created)
-            _sync_exemplar_embeddings_best_effort(
+            await asyncio.to_thread(
+                _sync_exemplar_embeddings_best_effort,
                 db=db,
                 character_id=character_id,
                 exemplars=created_rows_for_sync,
@@ -1221,7 +1223,8 @@ async def create_character_exemplars_endpoint(
 
         flattened = _flatten_character_exemplar_payload(exemplar_payload.model_dump(exclude_none=False))
         created = db.add_character_exemplar(character_id, flattened)
-        _sync_exemplar_embeddings_best_effort(
+        await asyncio.to_thread(
+            _sync_exemplar_embeddings_best_effort,
             db=db,
             character_id=character_id,
             exemplars=[created],
@@ -1306,7 +1309,8 @@ async def update_character_exemplar_endpoint(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Exemplar '{exemplar_id}' not found for character {character_id}.",
             )
-        _sync_exemplar_embeddings_best_effort(
+        await asyncio.to_thread(
+            _sync_exemplar_embeddings_best_effort,
             db=db,
             character_id=character_id,
             exemplars=[updated],
@@ -1402,7 +1406,8 @@ async def search_character_exemplars_endpoint(
                 detail=f"Character with ID {character_id} not found.",
             )
 
-        results, total = _search_character_exemplars_hybrid_best_effort(
+        results, total = await asyncio.to_thread(
+            _search_character_exemplars_hybrid_best_effort,
             db=db,
             character_id=character_id,
             search_request=search_request,
@@ -1474,7 +1479,8 @@ async def select_character_exemplars_debug_endpoint(
 
             embedding_callback = _embedding_callback
 
-        selected_result = _persona_exemplar_selector.select_character_exemplars(
+        selected_result = await asyncio.to_thread(
+            _persona_exemplar_selector.select_character_exemplars,
             db=db,
             character_id=character_id,
             user_turn=request.user_turn,

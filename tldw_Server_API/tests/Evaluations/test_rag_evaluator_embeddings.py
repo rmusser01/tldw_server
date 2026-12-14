@@ -15,12 +15,9 @@ class TestRAGEvaluatorEmbeddings:
     """Test RAG evaluator with real embeddings integration."""
 
     @pytest.fixture
-    def mock_embedding_batch(self):
-        """Mock the synchronous pair-embedding backend."""
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_create:
-            # Return a consistent embedding vector
-            mock_create.return_value = [[1.0, 0.0], [1.0, 0.0]]
-            yield mock_create
+    def mock_embedding_batch(self, runtime_embeddings):
+        """Mock the runtime's batch function (the evaluator's default model is configured)."""
+        return runtime_embeddings
 
     @pytest.mark.asyncio
     async def test_evaluator_initialization_with_embeddings(self, mock_embedding_batch):
@@ -34,16 +31,14 @@ class TestRAGEvaluatorEmbeddings:
         assert evaluator.embedding_provider == "openai"
         assert evaluator.embedding_model == "text-embedding-3-small"
 
-    @pytest.mark.asyncio
-    async def test_evaluator_initialization_fallback(self):
+    def test_evaluator_initialization_fallback(self, mock_embedding_batch):
         """Test that RAGEvaluator falls back gracefully when embeddings fail."""
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create:
-            mock_create.side_effect = RuntimeError("API key not found")
+        mock_embedding_batch.side_effect = RuntimeError("API key not found")
 
-            evaluator = RAGEvaluator()
+        evaluator = RAGEvaluator()
 
-            # Force evaluation of embedding_available property
-            assert evaluator.embedding_available is False
+        # Force evaluation of embedding_available property (a blocking probe: off the event loop)
+        assert evaluator.embedding_available is False
 
     @pytest.mark.asyncio
     async def test_answer_similarity_with_embeddings(self, mock_embedding_batch):

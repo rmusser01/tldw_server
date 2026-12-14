@@ -102,7 +102,7 @@ def _mock_perform_chat_api_call(monkeypatch, request):
     this by patching `perform_chat_api_call` in the test body.
     """
     if request.node.get_closest_marker("real_chat_service"):
-        # The fake sits on chat_service itself, so tests that drive the real adapter opt out.
+        # Tests that drive the real adapter opt out of both dispatch mocks.
         return
     def _stream_generator():
 
@@ -136,6 +136,7 @@ def _mock_perform_chat_api_call(monkeypatch, request):
             "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
         }
 
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call", _fake_chat_call)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _fake_chat_call)
 
 # =====================================================================

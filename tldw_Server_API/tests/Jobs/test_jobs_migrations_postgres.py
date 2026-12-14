@@ -1715,7 +1715,9 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
             raise AssertionError("Unexpected recording-cursor scalar query")
 
         def fetchall(self) -> list[object]:
-            """Keep the existing empty legacy-row/catalog response."""
+            """Model the current job columns and empty legacy-row/catalog response."""
+            if "attname IN ('claim_count','failure_timeline')" in self.calls[-1][0]:
+                return [("claim_count",), ("failure_timeline",)]
             return []
 
     class _RecordingConnection:

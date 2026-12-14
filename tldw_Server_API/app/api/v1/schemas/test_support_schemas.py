@@ -11,6 +11,15 @@ class AdminE2EResetResponse(BaseModel):
     ok: bool = True
 
 
+class AdminE2EJobsSlaFixture(BaseModel):
+    """Identity of a disposable queued job for the authenticated Jobs browser test."""
+
+    job_id: int
+    domain: str
+    queue: str
+    job_type: str
+
+
 class AdminE2ERunDueBackupSchedulesResponse(BaseModel):
     """Response for deterministic backup schedule trigger helpers."""
 

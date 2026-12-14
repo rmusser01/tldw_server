@@ -229,6 +229,22 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
     assert "mypy tldw_Server_API/" not in run_script
 
 
+def test_backend_required_runs_the_embeddings_call_graph_scan() -> None:
+    workflow = _load(".github/workflows/backend-required.yml")
+    steps = workflow["jobs"]["backend-required"]["steps"]
+    names = [step.get("name") for step in steps]
+    scan = _get_step(steps, "Check sync embedding calls stay off the event loop")
+    position = names.index(scan["name"])
+    assert names[position - 1] == "Check HTTP client patching"
+    assert names[position + 1] == "Compile backend modules"
+    assert scan["if"] == "inputs.backend_changed == 'true'"
+    assert "python -I Helper_Scripts/ci/embeddings_call_graph.py --selftest" in scan["run"]
+    assert (
+        'python -I Helper_Scripts/ci/embeddings_call_graph.py --worktree --enforce --only-if-changed "$BASE_SHA" "$HEAD_SHA"'
+        in scan["run"]
+    )
+
+
 def test_coverage_required_is_path_conditional() -> None:
     """The orchestrator runs the coverage lane only on main PRs that change a coverage path
     (TASK-15788); both floors then run, and the lane's verdict needs both."""

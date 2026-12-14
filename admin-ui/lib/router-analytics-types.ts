@@ -3,6 +3,7 @@ export type RouterAnalyticsRange = 'realtime' | '1h' | '8h' | '24h' | '7d' | '30
 export type RouterAnalyticsGranularity = '1m' | '5m' | '15m' | '1h';
 
 export type RouterAnalyticsQuery = {
+  signal?: AbortSignal;
   range?: RouterAnalyticsRange;
   orgId?: number;
   provider?: string;

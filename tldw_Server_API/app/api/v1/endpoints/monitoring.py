@@ -12,12 +12,14 @@ import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
+    RequireRole,
     get_auth_principal,
     require_api_key_scope,
 )
@@ -26,6 +28,7 @@ from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import (
     AlertItem,
     AlertsListResponse,
     MarkReadResponse,
+    MetricHistoryResponse,
     NotificationSettings,
     NotificationSettingsUpdate,
     NotificationTestRequest,
@@ -60,6 +63,35 @@ _TOPIC_MONITORING_DB: TopicMonitoringDB | None = None
 router = APIRouter(
     dependencies=[Depends(RequirePermission(SYSTEM_LOGS))],
 )
+
+
+@router.get("/monitoring/metrics", response_model=MetricHistoryResponse, response_model_exclude_none=True, tags=["monitoring"])
+async def get_metric_history(
+    start: datetime,
+    end: datetime,
+    granularity: Literal["1m", "5m", "15m", "1h", "6h", "1d"],
+    series: Literal["all", "queue_depth"] = "all",
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> MetricHistoryResponse:
+    """Read observations in [start, end); queue depth uses the global Jobs stats guard."""
+    from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import _enforce_domain_scope_unified
+    from tldw_Server_API.app.core.Metrics.monitoring_history import GRANULARITY_SECONDS, metric_history
+
+    if start.utcoffset() is None or end.utcoffset() is None or end <= start:
+        raise HTTPException(status_code=422, detail="Use an ordered UTC-offset time range")
+    step = GRANULARITY_SECONDS[granularity]
+    if (end - start).total_seconds() > 512 * step:
+        raise HTTPException(status_code=422, detail="Use a coarser granularity or a shorter range")
+    try:
+        await RequireRole("admin")(principal)
+        _enforce_domain_scope_unified(principal, None)
+        include_queue = True
+    except HTTPException as exc:
+        if series == "queue_depth" or exc.status_code != 403:
+            raise
+        include_queue = False
+    rows = await asyncio.to_thread(metric_history, start, end, step, include_queue=include_queue, queue_only=series == "queue_depth")
+    return MetricHistoryResponse(items=rows)
 
 
 def _find_project_root(start: Path) -> Path | None:

@@ -15,6 +15,11 @@ import { CodeBlock } from "./CodeBlock"
 import { CODE_BLOCK_GROUP_CLASS, CodeBlockToolbar } from "./CodeBlockToolbar"
 import { TableBlock } from "./TableBlock"
 import { ManagedMarkdownImage } from "./ManagedMarkdownImage"
+import {
+  acquireNoteAttachmentObjectUrl,
+  parseNoteAttachmentPath,
+  releaseNoteAttachmentObjectUrl
+} from "@/services/note-attachment-images"
 import { MermaidDiagramBlock } from "./MermaidDiagramBlock"
 import { preprocessLaTeX } from "@/utils/latex"
 import { useStorage } from "@plasmohq/storage/hook"
@@ -166,11 +171,14 @@ const collectClosedMermaidFenceSources = (
   return sources
 }
 
+export type MarkdownVariant = "message" | "document" | "compact"
+
 function MarkdownContent({
+  variant = "message",
   message,
   className = "prose break-words dark:prose-invert prose-p:leading-relaxed prose-pre:p-0 dark:prose-dark",
   searchQuery,
-  codeBlockVariant = "default",
+  codeBlockVariant = variant === "compact" ? "compact" : "default",
   allowExternalImages,
   richTextModeOverride,
   headingAnchorIds,
@@ -179,6 +187,7 @@ function MarkdownContent({
   enableMermaidArtifactActions = false,
   artifactContextId,
 }: {
+  variant?: MarkdownVariant
   message: string
   className?: string
   searchQuery?: string
@@ -249,10 +258,10 @@ function MarkdownContent({
   const richTextMode = React.useMemo(
     () =>
       normalizeChatRichTextMode(
-        richTextModeOverride ?? chatRichTextModeRaw,
+        richTextModeOverride ?? (variant === "document" ? "safe_markdown" : chatRichTextModeRaw),
         DEFAULT_CHAT_SETTINGS.chatRichTextMode
       ),
-    [chatRichTextModeRaw, richTextModeOverride]
+    [chatRichTextModeRaw, richTextModeOverride, variant]
   )
   const richTextStyleVars = React.useMemo(
     () =>
@@ -691,7 +700,18 @@ const MARKDOWN_COMPONENTS: Components = {
     const isAllowed = !isExternal || allowExternalImages
     if (!resolvedSrc) return null
     if (managedAssetUuid) {
-      return <ManagedMarkdownImage assetUuid={managedAssetUuid} alt={alt || ""} />
+      return <ManagedMarkdownImage assetKey={managedAssetUuid} alt={alt || ""} />
+    }
+    const noteAttachmentPath = parseNoteAttachmentPath(resolvedSrc)
+    if (noteAttachmentPath) {
+      return (
+        <ManagedMarkdownImage
+          assetKey={noteAttachmentPath}
+          alt={alt || ""}
+          acquire={acquireNoteAttachmentObjectUrl}
+          release={releaseNoteAttachmentObjectUrl}
+        />
+      )
     }
     if (!isAllowed) {
       return (

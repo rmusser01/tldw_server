@@ -21,10 +21,12 @@ from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.exceptions import APIValidationError, WatchlistSourceConflictError
 from tldw_Server_API.app.core.Personalization import (
     record_watchlist_source_deleted,
 )
 import tldw_Server_API.app.core.Personalization as _Personalization
+from tldw_Server_API.app.core.Watchlists.feed_validation import feed_validation_error
 
 FEED_ORIGIN = "feed"
 _COLLECTIONS_COMPANION_SURFACE = "api.collections"
@@ -385,6 +387,9 @@ async def create_feed_subscription(
     schedule_expr = payload.schedule_expr or _DEFAULT_HOURLY_CRON
     schedule_timezone = payload.timezone
     detected_type = _detect_source_type(str(payload.url))
+    if detected_type == "rss":
+        if reason := await feed_validation_error(str(payload.url), getattr(current_user, "tenant_id", None) or "default"):
+            raise APIValidationError(reason)
     try:
         source = db.create_source(
             name=name,
@@ -395,6 +400,8 @@ async def create_feed_subscription(
             tags=tags,
             group_ids=None,
         )
+    except WatchlistSourceConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("collections_feeds_create_source_failed")
         raise HTTPException(status_code=400, detail="feed_create_failed") from exc
@@ -549,10 +556,18 @@ async def update_feed_subscription(
         patch["name"] = name
     if payload.url is not None:
         patch["url"] = str(payload.url)
+        if source.source_type == "rss" and patch["url"] != source.url:
+            if reason := await feed_validation_error(patch["url"], getattr(current_user, "tenant_id", None) or "default"):
+                raise APIValidationError(reason)
     if payload.active is not None:
         patch["active"] = payload.active
     try:
-        source = db.update_source(feed_id, patch)
+        if payload.url is None:
+            source = db.update_source(feed_id, patch)
+        else:
+            source = db.update_source(feed_id, patch, expected_source=source)
+    except WatchlistSourceConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except _COLLECTIONS_FEEDS_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("collections_feeds_update_source_failed")
         raise HTTPException(status_code=400, detail="feed_update_failed") from exc

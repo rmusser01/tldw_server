@@ -24,8 +24,8 @@ from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
     _require_session_access,
     _resolve_acp_session_persona_id,
     get_runner_client,
-    get_session_event_bus,
 )
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import get_session_event_bus
 from tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.protocol import MultiplexMessage
 import tldw_Server_API.app.core.Agent_Client_Protocol.multiplex.manager as _manager
 

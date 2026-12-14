@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesEditorHeader from "../NotesEditorHeader"
 
@@ -114,6 +114,25 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
 
     // On mobile the editor mode toggle group is hidden
     expect(screen.queryByRole("group", { name: "Editor mode" })).not.toBeInTheDocument()
+  })
+
+  it("focuses the first available overflow action and returns focus on Escape", async () => {
+    responsiveState.isMobile = true
+    renderHeader()
+
+    const trigger = screen.getByRole("button", { name: "More actions" })
+    trigger.focus()
+    fireEvent.click(trigger)
+
+    const split = await screen.findByRole("menuitem", { name: "Split" })
+    await waitFor(() => expect(split).toHaveFocus())
+    const menu = screen.getByRole("menu")
+    expect(trigger).toHaveAttribute("aria-controls", menu.id)
+    expect(trigger).toHaveAttribute("aria-expanded", "true")
+
+    fireEvent.keyDown(split, { key: "Escape" })
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
   })
 
   it("disables desktop Save & new while a save is in progress", () => {

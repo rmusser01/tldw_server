@@ -1543,8 +1543,9 @@ async def export_writing_snapshot(
         ]
         sessions_by_id: dict[str, dict[str, Any]] = {}
         if session_ids:
-            if hasattr(db, "get_writing_sessions_by_ids"):
-                for session in db.get_writing_sessions_by_ids(session_ids):
+            store = getattr(db, "writing_store", None)
+            if hasattr(store, "get_writing_sessions_by_ids"):
+                for session in store.get_writing_sessions_by_ids(session_ids):
                     session_id = str(session.get("id") or "").strip()
                     if session_id:
                         sessions_by_id[session_id] = session

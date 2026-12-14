@@ -97,7 +97,9 @@ def test_timed_routes_finish_before_provider_releases(mounted_agentic, monkeypat
             }
         },
     )
-    monkeypatch.setattr(Embeddings_Create, "create_embeddings_batch", slow)
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", slow)
     payload = {
         "strategy": "agentic",
         "query": "slow lookup",

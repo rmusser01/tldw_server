@@ -81,8 +81,9 @@ def migrated_runtime(pg_restricted_backend, pg_database_config, monkeypatch, req
                     pg_user=role,
                     pg_password=password,
                     connection_string=None,
-                    pool_size=2,
-                    max_overflow=2,
+                    # The cold document test holds two scoped ChaCha checkouts
+                    # while a separate connection verifies the table policy.
+                    pool_size=3,
                 )
             )
             flags = runtime.execute(
@@ -1085,30 +1086,29 @@ def test_migrated_document_store_supports_cold_dml_only_runtime(migrated_runtime
     with chacha_operation(independent=True):
         a = CharactersRAGDB(":memory:", client_id="101", backend=runtime)
         b = CharactersRAGDB(":memory:", client_id="202", backend=runtime)
-        try:
-            first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
-            doc_id = first.create_manual_document(title="DML only", content="stored")
-            assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
-            assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
-            assert other.delete_generated_document(doc_id) is False  # nosec B101
-            # A plain table read exercises the database policy independently of the store's owner predicates.
-            assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
-            # Empty app.current_user_id must fail closed under NULLIF RLS for both reads and forged empty-owner writes.
-            with runtime.transaction() as conn:
-                runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
-                assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
-            with pytest.raises(AuthorizationDeniedError):
-                with runtime.transaction() as conn:
-                    runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
-                    runtime.execute(
-                        "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
-                        "VALUES ('','summary','forged','body','ollama','m')",
-                        connection=conn,
-                    )
-            assert first.delete_generated_document(doc_id)  # nosec B101
-        finally:
-            a.close_all_connections()
-            b.close_all_connections()
+        first, other = DocumentGeneratorService(a), DocumentGeneratorService(b)
+        doc_id = first.create_manual_document(title="DML only", content="stored")
+        assert first.get_generated_document_by_id(doc_id)["content"] == "stored"  # nosec B101
+        assert other.get_generated_document_by_id(doc_id) is None  # nosec B101
+        assert other.delete_generated_document(doc_id) is False  # nosec B101
+        # A plain table read exercises the database policy independently of the store's owner predicates.
+        assert b.execute_query("SELECT COUNT(*) AS n FROM generated_documents", read_only=True).fetchone()["n"] == 0  # nosec B101
+
+    # Return both handle-owned checkouts before the independent RLS checks use the two-slot pool.
+    with runtime.transaction() as conn:
+        runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+        assert runtime.execute("SELECT COUNT(*) AS n FROM generated_documents", connection=conn).first["n"] == 0  # nosec B101
+    with pytest.raises(AuthorizationDeniedError):
+        with runtime.transaction() as conn:
+            runtime.execute("SELECT set_config('app.current_user_id', '', true)", connection=conn)
+            runtime.execute(
+                "INSERT INTO generated_documents(client_id,document_type,title,content,provider,model) "
+                "VALUES ('','summary','forged','body','ollama','m')",
+                connection=conn,
+            )
+
+    with chacha_operation(independent=True):
+        assert first.delete_generated_document(doc_id)  # nosec B101
 
 
 @pytest.mark.parametrize(
@@ -1157,3 +1157,27 @@ def test_nonowner_document_schema_reopen_rejects_catalog_drift(migrated_runtime,
     with pytest.raises(CharactersRAGDBError, match="Document generator PostgreSQL") as exc:
         CharactersRAGDB(":memory:", client_id="101", backend=f.backend)
     assert isinstance(exc.value.__cause__, SchemaError)  # nosec B101
+
+
+@pytest.mark.parametrize("migrated_runtime", [False], indirect=True)
+def test_metadata_search_helper_upgrades_and_serves_restricted_role(migrated_runtime):
+    """Older content schemas gain safe extraction through the normal owner reopen."""
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    f = migrated_runtime
+    f.admin.execute("DROP FUNCTION public.tldw_safe_metadata_field(text, text)")
+    with pytest.raises(DatabaseError, match="schema-owner|catalog"):
+        MediaDatabase(":memory:", client_id="101", backend=f.backend)
+    owner_backend = DatabaseBackendFactory.create_backend(f.owner.config)
+    try:
+        owner = MediaDatabase(":memory:", client_id="101", backend=owner_backend)
+        owner.close_connection()
+    finally:
+        owner_backend.get_pool().close_all()
+    db = MediaDatabase(":memory:", client_id="101", backend=f.backend)
+    try:
+        db.create_document_version(f.source_id, "edition", safe_metadata='{"journal":"Blue Atlas"}')
+        rows, total = db.search_by_safe_metadata(filters=[{"field": "journal", "op": "endswith", "value": "Atlas"}])
+        assert (total, [row["media_id"] for row in rows]) == (1, [f.source_id])
+    finally:
+        db.close_connection()

@@ -559,7 +559,13 @@ export interface WorkspaceConfig {
 // Add Source Modal Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type AddSourceTab = "upload" | "url" | "paste" | "search" | "existing"
+export type AddSourceTab =
+  | "upload"
+  | "url"
+  | "paste"
+  | "search"
+  | "discover"
+  | "existing"
 
 export interface AddSourceModalState {
   open: boolean
@@ -640,8 +646,10 @@ export const DEFAULT_AUDIO_SETTINGS: AudioGenerationSettings = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface WorkspaceNote extends KnowledgeNoteHead {
+  workspaceTagBase?: { workspaceId: string; authority?: string; tags: string[]; version: number };
   pendingNoteWriteKey?: string;
   pendingKnowledgeProvenance?: KnowledgeNoteProvenance;
+  pendingMessageRefs?: { workspaceId: string; ids: string[] };
   id?: string | number; // Canonical Notes UUID or legacy workspace note ID
   title: string;
   content: string;

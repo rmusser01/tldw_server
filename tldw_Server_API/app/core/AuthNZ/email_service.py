@@ -440,6 +440,10 @@ def _mask_email(address: str) -> str:
 # Email Service Class
 #
 
+class EmailDeliveryUnconfirmed(RuntimeError):
+    """The transport lost its reply while submitting a message; acceptance is unknown."""
+
+
 class EmailService:
     """
     Email service with support for multiple providers including mock for development
@@ -566,6 +570,7 @@ class EmailService:
         attachments: Optional[list[dict[str, Any]]] = None,
         *,
         redact_mock_tokens: bool = False,
+        raise_on_uncertain_delivery: bool = False,
         _template: Optional[str] = None,
     ) -> bool:
         """
@@ -579,6 +584,7 @@ class EmailService:
             from_email: Sender email (uses default if not provided)
             attachments: List of attachments
             redact_mock_tokens: Whether mock transport should redact token-bearing content
+            raise_on_uncertain_delivery: Raise EmailDeliveryUnconfirmed if SMTP acceptance cannot be determined.
             _template: Internal hint identifying the email template (for delivery tracking)
 
         Returns:
@@ -608,6 +614,14 @@ class EmailService:
                 result = await self._send_smtp_email(
                     to_email, subject, html_body, text_body, from_email, attachments
                 )
+            except EmailDeliveryUnconfirmed:
+                self._record_delivery(
+                    recipient=to_email, subject=subject, template=_template, status="unconfirmed",
+                    error="SMTP acceptance could not be confirmed",
+                )
+                if raise_on_uncertain_delivery:
+                    raise
+                return False
             except Exception as exc:
                 self._record_delivery(
                     recipient=to_email,
@@ -872,6 +886,8 @@ class EmailService:
             logger.info("Email sent successfully to {}", _mask_email(to_email))
             return True
 
+        except EmailDeliveryUnconfirmed:
+            raise
         except Exception as e:
             smtp_code = getattr(e, "smtp_code", None)
             logger.error(
@@ -884,14 +900,28 @@ class EmailService:
 
     def _deliver_smtp_message(self, message: MIMEMultipart) -> None:
         """Blocking SMTP delivery executed in a worker thread."""
-        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as server:
-            if self.smtp_use_tls:
-                server.starttls()
+        phase = "connecting"
+        try:
+            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as server:
+                if self.smtp_use_tls:
+                    server.starttls()
+                if self.smtp_username and self.smtp_password:
+                    server.login(self.smtp_username, self.smtp_password)
 
-            if self.smtp_username and self.smtp_password:
-                server.login(self.smtp_username, self.smtp_password)
-
-            server.send_message(message)
+                phase = "submitting"
+                try:
+                    server.send_message(message)
+                except (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException, smtplib.SMTPNotSupportedError):
+                    phase = "rejected"
+                    raise
+                phase = "accepted"
+        except OSError:
+            # SMTP acknowledged DATA before the context manager attempted QUIT.
+            if phase == "accepted":
+                return
+            if phase == "submitting":
+                raise EmailDeliveryUnconfirmed("SMTP acceptance could not be confirmed") from None
+            raise
 
     async def send_password_reset_email(
         self,

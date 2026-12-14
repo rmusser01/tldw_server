@@ -20,6 +20,26 @@ class RoleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class RoleDescriptionUpdate(BaseModel):
+    """Keep identity-bearing role names stable while editing their description."""
+
+    description: str | None = Field(..., max_length=500)
+    model_config = ConfigDict(extra="forbid")
+
+
+class AssignedRoleUser(BaseModel):
+    id: int
+    username: str
+    email: str
+
+
+class AssignedRoleUserPage(BaseModel):
+    items: list[AssignedRoleUser]
+    total: int
+    limit: int
+    offset: int
+
+
 class PermissionCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=128, description="Permission code e.g., media.read")
     description: Optional[str] = None

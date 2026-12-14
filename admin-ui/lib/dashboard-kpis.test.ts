@@ -75,21 +75,35 @@ describe('buildDashboardOperationalKpis', () => {
       llmUsageSummary,
       jobsStats,
       metricsText,
-      previousJobsSnapshot: { activeJobs: 3, queuedJobs: 8, failedJobs: 2, queueDepth: 10 },
+      previousJobsSnapshot: { activeJobs: 3, queuedJobs: 8, scheduledJobs: 2, quarantinedJobs: 0, failedJobs: null, queueDepth: 10 },
     });
 
     expect(result.kpis.latencyP95Ms).toBeCloseTo(350, 0);
     expect(result.kpis.errorRatePct).toBeCloseTo((7 / 150) * 100, 4);
     expect(result.kpis.dailyCostUsd).toBeCloseTo(12.75, 2);
     expect(result.kpis.activeJobs).toBe(5);
-    expect(result.kpis.queuedJobs).toBe(15);
-    expect(result.kpis.failedJobs).toBe(1);
-    expect(result.kpis.queueDepth).toBe(16);
+    expect(result.kpis.queuedJobs).toBe(12);
+    expect(result.kpis.scheduledJobs).toBe(3);
+    expect(result.kpis.quarantinedJobs).toBe(1);
+    expect(result.kpis.failedJobs).toBeNull();
+    expect(result.kpis.queueDepth).toBe(15);
     expect(result.kpis.errorRateTrend?.direction).toBe('down');
     expect(result.kpis.dailyCostTrend?.direction).toBe('up');
     expect(result.kpis.activeJobsTrend?.direction).toBe('up');
     expect(result.kpis.queueDepthTrend?.direction).toBe('up');
-    expect(result.jobsSnapshot).toEqual({ activeJobs: 5, queuedJobs: 15, failedJobs: 1, queueDepth: 16 });
+    expect(result.jobsSnapshot).toEqual({ activeJobs: 5, queuedJobs: 12, scheduledJobs: 3, quarantinedJobs: 1, failedJobs: null, queueDepth: 15 });
+  });
+
+  it('separates quarantine from terminal failure, including an explicitly measured zero', () => {
+    const row = { queued: 2, scheduled: 3, processing: 1, quarantined: 4 };
+    const current = buildDashboardOperationalKpis({ jobsStats: [row] }).kpis;
+    expect(current).toMatchObject({
+      activeJobs: 1, queuedJobs: 2, scheduledJobs: 3, quarantinedJobs: 4, failedJobs: null, queueDepth: 5,
+    });
+    expect(buildDashboardOperationalKpis({ jobsStats: [{ ...row, failed: 0 }] }).kpis.failedJobs).toBe(0);
+    expect(buildDashboardOperationalKpis({ jobsStats: [row, { ...row, failed: 1 }] }).kpis.failedJobs).toBeNull();
+    expect(buildDashboardOperationalKpis({ jobsStats: [] }).kpis).toMatchObject({ queueDepth: 0, failedJobs: null });
+    expect(buildDashboardOperationalKpis({ jobsStats: {} }).jobsSnapshot).toBeNull();
   });
 
   it('returns N/A-compatible null values when operational endpoints are unavailable', () => {

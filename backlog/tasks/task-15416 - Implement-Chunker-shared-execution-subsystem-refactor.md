@@ -1,7 +1,7 @@
 ---
 id: TASK-15416
 title: Implement Chunker shared execution subsystem refactor
-status: In Progress
+status: Done
 labels:
 - chunking
 - refactor
@@ -77,20 +77,25 @@ Descartes reviewed the full rebased change and rechecked both confirmed fixes. R
 Verification: Chunking, Workspaces and WebScraping 1122 passed / 18 skipped; final lifetime contract selection 13 passed; published dev preflight contract selection 443 passed; local AuthNZ s-z plus single-user and runtime selections 124 passed / 108 skipped (not a hosted Windows run). Ruff, scoped Black, compileall, execution-module mypy and git diff checks pass. Production Bandit 0 findings / 0 errors; no new test findings. Pinned dev reproduces both broader CI contract failures (embedding assignment and eight test-quality offenses), the six full-shard assignment misses and the five unchanged function-size findings. Env-read ratchets pass, no guard, baseline or test exclusions changed.
 
 Publish with a pinned lease and request merge only through the repository queue when the reviewed head is verified. Required hosted CI remains a queue gate for the newly published head. Prior Windows results are not transferred; this task remains In Progress pending integration.
+## December 10 integration closeout
+
+GitHub reports [PR #3405](https://github.com/rmusser01/tldw_server/pull/3405) merged into dev on 2026-12-08 at 22:05:16 UTC, merge commit `d8a5915de7ea1bcf358c0c9e1c699c8c284334a7`, after the queue integrated dev at PR head `7252574232cc9ca27d5100aab6bd323f3194082d`. The merge commit is an ancestor of current dev. The [final required CI run](https://github.com/rmusser01/tldw_server/actions/runs/48170445675) completed successfully: backend, frontend, security and pre-commit ran, the required aggregate passed, and the trusted frontend license context also passed on that head. Other lanes were skipped by the dev workflow, not rerun as full qualification.
+
+The [previous Windows qualification](https://github.com/rmusser01/tldw_server/actions/runs/46298658981) on `eed4c2678e0761b0757c8f2ff0ff3a9a5c76e5d7` passed both AuthNZ s-z shards (Python 3.12 and 3.13). The full qualification run was not green; the Windows auth-core-unit-m-z jobs failed and the Windows Python 3.13 auth-sqlite job was cancelled. No Windows result is claimed for the final merge head. The requester's Qodo and human Change summary waivers applied only to PR #3405. This closeout changes only this task record; no new code scan is applicable.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Implemented and independently reviewed the Chunker execution extraction. Latest review remediation fixes paused normalized-method retention, missing MCP spy fixture, stale generated import anchors and six VN membership fixture setup errors. Local verification: 991 Chunking passes/one established skip, 63 MCP, 10 inventory, 14 VN and 35 ratchet passes; scoped static/Bandit clean. Requester waived Qodo and the human Change summary for this PR. PR3405 stays draft and task In Progress: fresh new-head CI and the unexplained optional AuthNZ 55-minute timeout remain open; no merge or ready conversion performed.
+Implemented the shared Chunker execution refactor under ADR-107, retaining the public facade, public output and path-specific behavior. Independent whole-branch review and follow-up verification are recorded above. PR #3405 merged into dev on 2026-12-08 as d8a5915de7ea1bcf358c0c9e1c699c8c284334a7 after the required dev checks passed. The earlier Windows s-z shard passes and full-suite limitations are recorded separately.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

@@ -23,6 +23,7 @@ import {
   Clock,
   Settings2
 } from "lucide-react"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { useAudiobookStudioStore, type AudioChapter } from "@/store/audiobook-studio"
 import { useAudiobookGeneration } from "@/hooks/useAudiobookGeneration"
 import { ChapterVoiceSelector } from "./ChapterVoiceSelector"
@@ -94,32 +95,38 @@ export const ChapterItem: React.FC<ChapterItemProps> = ({ chapter, index }) => {
     return `${mins}:${secs.toString().padStart(2, "0")}`
   }
 
-  const getStatusTag = () => {
+  const getStatusBadge = () => {
     switch (chapter.status) {
       case "generating":
         return (
-          <Tag color="processing" icon={<Loader2 className="h-3 w-3 animate-spin" />}>
+          <Badge variant="info">
+            <Loader2 className="size-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             {t("audiobook:status.generating", "Generating...")}
-          </Tag>
+          </Badge>
         )
       case "completed":
         return (
-          <Tag color="success" icon={<Check className="h-3 w-3" />}>
-            {t("audiobook:status.completed", "Completed")}
-            {chapter.audioDuration && ` (${formatDuration(chapter.audioDuration)})`}
-          </Tag>
+          <Badge variant="success">
+            <Check className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              {t("audiobook:status.completed", "Completed")}
+              {chapter.audioDuration && ` (${formatDuration(chapter.audioDuration)})`}
+            </span>
+          </Badge>
         )
       case "error":
         return (
-          <Tag color="error" icon={<AlertCircle className="h-3 w-3" />}>
+          <Badge variant="danger">
+            <AlertCircle className="size-3 shrink-0" aria-hidden="true" />
             {t("audiobook:status.error", "Error")}
-          </Tag>
+          </Badge>
         )
       default:
         return (
-          <Tag color="default" icon={<Clock className="h-3 w-3" />}>
+          <Badge variant="secondary">
+            <Clock className="size-3 shrink-0" aria-hidden="true" />
             {t("audiobook:status.pending", "Pending")}
-          </Tag>
+          </Badge>
         )
     }
   }
@@ -150,7 +157,7 @@ export const ChapterItem: React.FC<ChapterItemProps> = ({ chapter, index }) => {
             ) : (
               <Text strong>{chapter.title}</Text>
             )}
-            {getStatusTag()}
+            {getStatusBadge()}
           </div>
           <Space size="small">
             {isEditing ? (

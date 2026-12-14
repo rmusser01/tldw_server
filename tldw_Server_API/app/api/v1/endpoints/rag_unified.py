@@ -86,10 +86,6 @@ from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
 )
-from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
-    MultiDatabaseRetriever,
-    RetrievalConfig,
-)
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
 from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
     ResolvedRequestBundle,
@@ -692,28 +688,6 @@ def _checkpoint_error_codes(
     return codes
 
 
-def _sync_retriever_overrides_to_pipeline() -> None:
-    """
-    Keep endpoint-level retriever monkeypatches effective.
-
-    Several integration tests patch ``rag_unified.MultiDatabaseRetriever``.
-    The streaming and unified endpoints now delegate retrieval to
-    ``unified_rag_pipeline`` which references its own module globals.
-    This hook synchronizes the pipeline's references with the endpoint's.
-    """
-    try:
-        import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
-
-        if getattr(up, "MultiDatabaseRetriever", None) is not MultiDatabaseRetriever:
-            up.MultiDatabaseRetriever = MultiDatabaseRetriever  # type: ignore[assignment]
-
-        # RetrievalConfig should normally already be set, but be defensive.
-        if getattr(up, "RetrievalConfig", None) is None and RetrievalConfig is not None:
-            up.RetrievalConfig = RetrievalConfig  # type: ignore[assignment]
-    except (ImportError, AttributeError, TypeError):
-        logger.debug("Failed to sync retriever overrides to unified pipeline", exc_info=True)
-
-
 def _resolve_implicit_feedback_user_id(
     request_user_id: Optional[str],
     current_user: Optional[User],
@@ -838,7 +812,10 @@ import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
 import tldw_Server_API.app.core.config as _config
 
-router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
+
+router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
 
 # Use central limiter instance for consistency across the app
 
@@ -1628,7 +1605,6 @@ async def unified_search_endpoint(
             # Execute unified pipeline with all parameters from request
             kwargs = dict(standard_bundle.pipeline_kwargs)
             kwargs["credential_runtime"] = credential_runtime
-            _sync_retriever_overrides_to_pipeline()
             result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**kwargs))
 
         # Convert to response format
@@ -1809,6 +1785,10 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
+            if any(source in {"notes", "sql"} for source in (request.sources or ())):
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+                if deletion_epoch is not None:
+                    checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
                 "rag_batch",
                 total_items=len(request.queries or []),
@@ -2069,6 +2049,10 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
+        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
+                raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
         if checkpoint.is_complete:
             return UnifiedBatchResponse(
@@ -2395,7 +2379,6 @@ async def unified_search_stream_endpoint(
         "build_agentic_execution_context": build_agentic_execution_context,
         "generate_streaming_response": generate_streaming_response,
         "request_defaults": request_defaults,
-        "sync_retriever_overrides": _sync_retriever_overrides_to_pipeline,
     }
 
     async def event_generator():

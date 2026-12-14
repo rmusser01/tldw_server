@@ -87,7 +87,6 @@ _EXTRA_CONTROL_KEYS = {
     "build_agentic_execution_context",
     "generate_streaming_response",
     "request_defaults",
-    "sync_retriever_overrides",
 }
 
 
@@ -785,13 +784,9 @@ async def stream_rag_events(
         "build_agentic_execution_context",
         build_agentic_execution_context,
     )
-    sync_retriever_overrides = context.get("sync_retriever_overrides")
     output_emitted = False
 
     try:
-        if callable(sync_retriever_overrides):
-            sync_retriever_overrides()
-
         docs: list[Any] = []
         security_filter = None
         source_status = None

@@ -28,7 +28,7 @@ from tldw_Server_API.app.core.Persona.buddy import (
     normalize_persona_buddy_overlay_preferences,
     resolve_persona_buddy_profile,
 )
-from tldw_Server_API.app.core.Persona.state_documents import PERSONA_STATE_FIELD_TO_MEMORY_TYPE
+from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import PERSONA_STATE_FIELD_TO_MEMORY_TYPE
 from tldw_Server_API.app.core.Persona.visual_candidate_provenance import (
     normalize_persona_visual_candidate_provenance,
 )

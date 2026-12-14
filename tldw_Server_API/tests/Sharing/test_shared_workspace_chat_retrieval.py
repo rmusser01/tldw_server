@@ -986,6 +986,7 @@ def test_hidden_pipeline_kwargs_reads_are_explicitly_reviewed_absent() -> None:
         "claims_budget_usd",
         "claims_budget_tokens",
         "claims_budget_strict",
+        "answer_override",
         "faithfulness_llm",
     }
 
@@ -999,7 +1000,9 @@ def test_hidden_pipeline_kwargs_reads_are_explicitly_reviewed_absent() -> None:
         set(FIELD_GROUP) - set(inspect.signature(unified_rag_pipeline).parameters)
         == SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names
     )
-    assert SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names == expected_absent
+    # The #4103 runtime fields reach RagRunConfig through kwargs but are never read by name.
+    entry_only = {"evaluation_fixed_base", "evaluation_corpus_index"}
+    assert SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names == expected_absent | entry_only
     assert not (
         SHARED_RETRIEVAL_POLICY.reviewed_absent_kwarg_names
         & SHARED_RETRIEVAL_POLICY.pinned_parameter_names

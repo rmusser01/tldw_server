@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -539,8 +540,8 @@ async def fetch_llm_usage_summary(
     *,
     group_by: str | list[str],
     provider: str | None,
-    start: str | None,
-    end: str | None,
+    start: str | datetime | None,
+    end: str | datetime | None,
     org_ids: list[int] | None,
 ) -> list[dict[str, Any]]:
     """Summarize llm_usage_log grouped by a key.
@@ -565,14 +566,15 @@ async def fetch_llm_usage_summary(
     _add("ts <= ?", end)
     join_clause = ""
     if org_ids is not None:
-        join_clause = " JOIN org_members om ON om.user_id = llm_usage_log.user_id"
         if pg:
-            where.append(f"om.org_id = ANY(${len(params) + 1})")
+            org_match = f"om.org_id = ANY(${len(params) + 1})"
             params.append(org_ids)
         else:
             placeholders = ",".join("?" for _ in org_ids)
-            where.append(f"om.org_id IN ({placeholders})")
+            org_match = f"om.org_id IN ({placeholders})"
             params.extend(org_ids)
+        membership = "EXISTS (SELECT 1 FROM org_members om WHERE om.user_id = llm_usage_log.user_id AND {org_match})"
+        where.append(membership.format(org_match=org_match))
     where_clause = (" WHERE " + " AND ".join(where)) if where else ""
 
     group_fields = [group_by] if isinstance(group_by, str) else list(group_by)

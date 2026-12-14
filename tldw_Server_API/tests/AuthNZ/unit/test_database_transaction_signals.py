@@ -279,12 +279,12 @@ def test_transaction_is_the_only_public_transaction_context_api() -> None:
 @pytest.mark.asyncio
 async def test_transaction_delegates_to_private_backend_context() -> None:
     pool = _database_pool(None)
-    observed: list[tuple[float | None, bool]] = []
+    observed: list[tuple[float | None, bool, bool]] = []
     sentinel = object()
 
     @asynccontextmanager
-    async def _transaction_context(timeout: float | None, *, read_only: bool):
-        observed.append((timeout, read_only))
+    async def _transaction_context(timeout: float | None, *, read_only: bool, repeatable_read: bool):
+        observed.append((timeout, read_only, repeatable_read))
         yield sentinel
 
     pool._transaction_context = _transaction_context  # type: ignore[method-assign]
@@ -292,7 +292,10 @@ async def test_transaction_delegates_to_private_backend_context() -> None:
     async with pool.transaction(acquire_timeout_seconds=1.25) as conn:
         assert conn is sentinel
 
-    assert observed == [(1.25, False)]
+    async with pool.transaction(repeatable_read=True) as conn:
+        assert conn is sentinel
+
+    assert observed == [(1.25, False, False), (None, False, True)]
 
 
 @pytest.mark.asyncio

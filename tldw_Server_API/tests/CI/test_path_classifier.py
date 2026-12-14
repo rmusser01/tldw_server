@@ -4,6 +4,14 @@ from Helper_Scripts.ci.path_classifier import classify_paths
 from tldw_Server_API.tests.lint._moved_endpoint_code import REPO_ROOT, moved_files
 
 
+def test_embeddings_call_graph_scan_change_runs_backend_required() -> None:
+    for path in (
+        "Helper_Scripts/ci/embeddings_call_graph.py",
+        "Helper_Scripts/ci/embeddings_call_graph_allowlist.txt",
+    ):
+        assert classify_paths([path])["backend_changed"] is True, path
+
+
 def test_ui_only_change_disables_backend_and_coverage() -> None:
     flags = classify_paths(
         [

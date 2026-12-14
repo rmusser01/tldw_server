@@ -37,6 +37,8 @@ READS = {
     [
         ([], ["user"], False),
         ([], ["admin"], True),
+        (["users.read"], ["super_admin"], False),
+        (["users.read"], ["user"], False),
         (["*"], ["user"], True),
         (["system.configure"], ["user"], False),
     ],
@@ -58,6 +60,7 @@ def test_audio_diagnostic_capability_matches_server_admin_guard(
 
     assert capabilities.status_code == 200
     assert capabilities.json()["can_run_audio_diagnostics"] is expected
+    assert capabilities.json()["can_access_admin"] is expected
     assert protected.status_code == (200 if expected else 403)
 
 
@@ -125,7 +128,10 @@ def test_decisions_match_real_protected_read_routes(app, permissions, roles, adm
         response = client.get("/api/v1/users/me/capabilities?user_id=99")
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
-        assert response.json() == {"user_id": 7, **dict(zip(READS, expected)), "can_run_audio_diagnostics": expected_audio}
+        assert response.json() == {
+            "user_id": 7, **dict(zip(READS, expected)),
+            "can_run_audio_diagnostics": expected_audio, "can_access_admin": expected_audio,
+        }
         for capability, allowed in zip(READS, expected):
             protected = client.get(READS[capability])
             assert protected.status_code == (200 if allowed else 403), protected.text

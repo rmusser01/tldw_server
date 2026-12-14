@@ -182,14 +182,17 @@ async def run_async_claims_strategy(
     provider_modes: set[str] | None = None,
     catch_exceptions: tuple[type[BaseException], ...] = (Exception,),
 ) -> ClaimsExtractionDispatch:
-    # Automatic language/model selection can load a local NLP pipeline.
-    mode, lang = await asyncio.to_thread(
-        resolve_claims_strategy_mode, requested_mode,
-        text=text,
-        strategy_map=strategy_map,
-        language=language,
-        provider_modes=provider_modes,
-    )
+    if (requested_mode or "heuristic").strip().lower() in {"auto", "detect"}:
+        # Automatic language/model selection can load a local NLP pipeline.
+        mode, lang = await asyncio.to_thread(
+            resolve_claims_strategy_mode, requested_mode,
+            text=text, strategy_map=strategy_map, language=language, provider_modes=provider_modes,
+        )
+    else:
+        mode, lang = resolve_claims_strategy_mode(
+            requested_mode,
+            text=text, strategy_map=strategy_map, language=language, provider_modes=provider_modes,
+        )
 
     strategy = strategy_map.get(mode)
     if strategy is None:

@@ -1,6 +1,6 @@
 import React from "react"
 import { Tooltip, type TooltipProps } from "antd"
-import { StickyNote } from "lucide-react"
+import { NotepadText } from "lucide-react"
 import { useNotesDockStore } from "@/store/notes-dock"
 import { classNames } from "@/libs/class-name"
 import { useMobile } from "@/hooks/useMediaQuery"
@@ -15,7 +15,7 @@ type NotesDockButtonProps = {
 export const NotesDockButton: React.FC<NotesDockButtonProps> = ({
   className,
   tooltipPlacement = "right",
-  ariaLabel = "Open Notes Dock",
+  ariaLabel = "Quick note",
   appearance = "ghost"
 }) => {
   const shortcutHint = "Ctrl/Cmd+Shift+N"
@@ -69,7 +69,8 @@ export const NotesDockButton: React.FC<NotesDockButtonProps> = ({
         aria-expanded={isOpen}
         className={classNames(buttonClassName, className)}
       >
-        <StickyNote className={appearance === "ghost" ? "size-4" : "size-5"} />
+        {/* Not StickyNote: that is the Notes page's icon (XP-11). */}
+        <NotepadText className={appearance === "ghost" ? "size-4" : "size-5"} />
       </button>
     </Tooltip>
   )

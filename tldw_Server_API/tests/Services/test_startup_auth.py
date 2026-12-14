@@ -91,10 +91,17 @@ def test_startup_auth_exception_guards_match_lifespan_contract() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("seed_replaces_pool", [False, True], ids=["retained-pool", "replaced-pool"])
+@pytest.mark.parametrize(
+    ("seed_replaces_pool", "pytest_runtime"),
+    [(False, False), (True, False), (False, True)],
+    ids=["retained-pool", "replaced-pool", "no-pytest-background-refresh"],
+)
 async def test_init_auth_services_runs_sqlite_startup_chain(
-    monkeypatch: pytest.MonkeyPatch, seed_replaces_pool: bool,
+    monkeypatch: pytest.MonkeyPatch, seed_replaces_pool: bool, pytest_runtime: bool,
 ) -> None:
+    if not pytest_runtime:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
     calls: list[object] = []
     db_pool = SimpleNamespace()
     replacement_pool = SimpleNamespace()
@@ -144,14 +151,16 @@ async def test_init_auth_services_runs_sqlite_startup_chain(
 
     expected_pool = replacement_pool if seed_replaces_pool else db_pool
     assert result is expected_pool
-    assert calls == [
+    expected_calls = [
         "get_db_pool",
         "ensure_schema",
         "seed",
         "get_db_pool",
         ("refresh", expected_pool),
-        "start_override_refresh_service",
     ]
+    if not pytest_runtime:
+        expected_calls.append("start_override_refresh_service")
+    assert calls == expected_calls  # nosec B101
 
 
 @pytest.mark.unit
@@ -951,6 +960,7 @@ async def test_init_auth_services_aborts_when_schema_readiness_import_is_unavail
 async def test_init_auth_services_skips_provider_override_runtime_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     db_pool = SimpleNamespace()
 
     async def _fake_get_db_pool():

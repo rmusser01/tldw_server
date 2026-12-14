@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from tldw_Server_API.app.core.Embeddings import provider_runtime
 from tldw_Server_API.app.core.RAG.rag_service import agentic_execution as execution
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
@@ -43,7 +44,6 @@ def test_numbered_fallback_stops_at_next_heading_with_exact_offsets():
 @pytest.mark.asyncio
 async def test_provider_ranks_changed_subgoals_and_reuses_warm_paragraphs(monkeypatch):
     from tldw_Server_API.app.core import config
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create as embeddings
 
     document = doc("rank", "orchard " * 80 + "\n\n" + "ocean " * 80)
     calls = []
@@ -51,22 +51,12 @@ async def test_provider_ranks_changed_subgoals_and_reuses_warm_paragraphs(monkey
         config.settings, "EMBEDDING_CONFIG", {"embedding_provider": "openai", "embedding_model": "rank-test"}
     )
 
-    def fake_batch(
-        texts,
-        user_app_config,
-        model_id_override=None,
-        *,
-        api_key_override=None,
-        base_url_override=None,
-        credentials_resolved=False,
-        _provider_call_credentials=None,
-        _require_provider_call_credentials=False,
-    ):
-        assert user_app_config["embedding_config"]["default_model_id"] == "openai:rank-test"
+    def fake_batch(texts, provider, model_id=None, dimensions=None, **_kwargs):
+        assert (provider, model_id) == ("openai", "openai:rank-test")
         calls.append(list(texts))
         return [[0, 1, 0] if t.startswith(("ocean", "tides")) else [1, 0, 0] for t in texts]
 
-    monkeypatch.setattr(embeddings, "create_embeddings_batch", fake_batch)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", fake_batch)
     execution._INTRA_DOC_VEC_CACHE.clear()
     cfg = settings(agentic_use_provider_embeddings_within=True, max_tool_calls=1, enable_query_decomposition=True)
     for goal, winner in [("fruit", "orchard"), ("tides", "ocean"), ("tides", "ocean")]:
@@ -112,7 +102,6 @@ async def test_clips_every_span_and_separator_to_budget(tools, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_timed_out_index_leaves_event_loop_and_cache_available(monkeypatch):
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create as embeddings
 
     calls, ticks = [], []
     release, finished = threading.Event(), threading.Event()
@@ -123,7 +112,7 @@ async def test_timed_out_index_leaves_event_loop_and_cache_available(monkeypatch
         finished.set()
         return [[1, 0, 0] for _ in texts]
 
-    monkeypatch.setattr(embeddings, "create_embeddings_batch", slow_batch)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", slow_batch)
     execution._INTRA_DOC_VEC_CACHE.clear()
 
     async def heartbeat():
@@ -269,7 +258,7 @@ async def test_model_dimensions_change_cache_and_augmented_query_failure_falls_b
         return [[1.0, *[0.0] * (dim - 1)] for _ in texts]
 
     monkeypatch.setattr(embeddings, "get_embedding_config", config)
-    monkeypatch.setattr(embeddings, "create_embeddings_batch", batch)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", batch)
     cfg = settings(
         enable_query_decomposition=True, agentic_use_provider_embeddings_within=True, max_tool_calls=1, top_k_docs=1
     )
@@ -305,7 +294,7 @@ async def test_cancelled_cloud_index_never_dispatches_next_document_or_publishes
         return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(embeddings, "get_embedding_config", config)
-    monkeypatch.setattr(embeddings, "create_embeddings_batch", block)
+    monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", block)
     execution._INTRA_DOC_VEC_CACHE.clear()
     runtime = _CredentialRuntime("openai")
     task = asyncio.create_task(
