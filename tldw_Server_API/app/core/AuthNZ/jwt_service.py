@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, TypeGuard
 from uuid import uuid4
 
 #
@@ -49,6 +49,8 @@ from tldw_Server_API.app.core.Utils.app_services import app_services
 
 class JWTService:
     """Service for creating and verifying JWT tokens with persistent secret management"""
+
+    _settings_generation: int
 
     # Valid token types - reject any token with an unknown type
     VALID_TOKEN_TYPES = frozenset({
@@ -1183,18 +1185,20 @@ def get_jwt_service() -> JWTService:
     services = app_services()
     generation = get_settings_generation()
 
-    def current(service: JWTService | None) -> bool:
+    def current(service: JWTService | None) -> TypeGuard[JWTService]:
         # Explicitly injected services are owned by their caller.
         return service is not None and getattr(service, "_settings_generation", generation) == generation
 
-    if current(services.jwt_service):
-        return services.jwt_service
+    service = services.jwt_service
+    if current(service):
+        return service
     with _jwt_service_lock:
-        if not current(services.jwt_service):
+        service = services.jwt_service
+        if not current(service):
             service = JWTService()
             service._settings_generation = generation
             services.jwt_service = service
-        return services.jwt_service
+        return service
 
 
 def create_access_token(user_id: int, username: str, role: str) -> str:

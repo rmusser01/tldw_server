@@ -53,6 +53,8 @@ class MFAService:
     - Recovery options
     """
 
+    _settings_generation: int
+
     def __init__(
         self,
         db_pool: Optional[DatabasePool] = None,
