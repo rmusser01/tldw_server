@@ -360,6 +360,7 @@ class WorkflowsSchedulerDB:
         coalesce: bool = True,
         acp_config_json: str | None = None,
         managed_watchlist_job_id: int | None = None,
+        next_run_at: str | None = None,
     ) -> None:
         now = _utcnow_iso()
         params = (
@@ -382,7 +383,7 @@ class WorkflowsSchedulerDB:
             0,
             acp_config_json,
             None,
-            None,
+            next_run_at,
             None,
             now,
             now,
@@ -586,6 +587,33 @@ class WorkflowsSchedulerDB:
             )
             return True
 
+    def retire_expired_schedule(self, schedule: WorkflowSchedule) -> bool:
+        """Retire only the unchanged, exhausted definition encountered on rescan."""
+        with self.backend.transaction() as conn:
+            result = self.backend.execute(
+                """UPDATE workflow_schedules
+                   SET enabled = FALSE, dispatch_cursor = NULL, next_run_at = NULL
+                   WHERE id = ? AND tenant_id = ? AND user_id = ? AND cron = ? AND enabled
+                   AND COALESCE(timezone, '') = ? AND COALESCE(dispatch_cursor, '') = ?""",
+                (
+                    schedule.id,
+                    schedule.tenant_id,
+                    schedule.user_id,
+                    schedule.cron,
+                    schedule.timezone or "",
+                    schedule.dispatch_cursor or "",
+                ),
+                connection=conn,
+            )
+            if result.rowcount != 1:
+                return False
+            self.backend.execute(
+                "DELETE FROM workflow_schedule_confirmed_batches WHERE schedule_id = ?",
+                (schedule.id,),
+                connection=conn,
+            )
+            return True
+
     def dispatch_already_confirmed(self, schedule: WorkflowSchedule, slot: str) -> bool:
         """Include decisions ahead of the cursor while an earlier dispatch is outstanding."""
         with self.backend.transaction() as conn:
@@ -602,8 +630,13 @@ class WorkflowsSchedulerDB:
             )
             return not result.rows
 
-    def confirm_dispatch_batch(self, schedule: WorkflowSchedule, first: str, after: str) -> None:
+    def confirm_dispatch_batch(self, schedule: WorkflowSchedule, first: str, after: str | None) -> None:
         """Merge contiguous acknowledged batches, preserving holes for handoff retry."""
+        # A terminal batch can finish ahead of an earlier admission. Keep its
+        # open-ended interval until every preceding gap has been acknowledged.
+        terminal = datetime.max.replace(tzinfo=timezone.utc).isoformat()
+        if after is None:
+            after = terminal
         with self.backend.transaction() as conn:
             query = """SELECT dispatch_cursor FROM workflow_schedules
                        WHERE id = ? AND tenant_id = ? AND user_id = ? AND cron = ? AND enabled
@@ -630,7 +663,13 @@ class WorkflowsSchedulerDB:
                        WHERE schedule_id = ? AND first_slot <= ? AND after_slot >= ?""", bounds, connection=conn,
                 )
                 first, after = min(first, overlap["earliest"]), max(after, overlap["latest"])
-            if first <= cursor:
+            if first <= cursor and after == terminal:
+                self.backend.execute(
+                    "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = NULL, dispatch_cursor = NULL WHERE id = ?",
+                    (schedule.id,),
+                    connection=conn,
+                )
+            elif first <= cursor:
                 self.backend.execute("UPDATE workflow_schedules SET dispatch_cursor = ? WHERE id = ?",
                                      (after, schedule.id), connection=conn)
             else:

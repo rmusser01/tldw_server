@@ -3261,9 +3261,15 @@ def test_screenshot_capture_step_missing_url(client_with_wf: TestClient):
     assert "missing_url" in (out.get("error") or "")
 
 
-def test_schedule_workflow_step_basic(client_with_wf: TestClient):
+def test_schedule_workflow_step_basic(client_with_wf: TestClient, step_scheduler):
     """Test schedule_workflow adapter basic scheduling."""
     client = client_with_wf
+    child = {
+        "name": "scheduled-child",
+        "version": 1,
+        "steps": [{"id": "echo", "type": "template_render", "config": {"template": "child"}}],
+    }
+    child_id = client.post("/api/v1/workflows", json=child).json()["id"]
     definition = {
         "name": "schedule-basic",
         "version": 1,
@@ -3271,11 +3277,7 @@ def test_schedule_workflow_step_basic(client_with_wf: TestClient):
             {
                 "id": "s1",
                 "type": "schedule_workflow",
-                "config": {
-                    "workflow_id": "some-workflow-id",
-                    "delay_seconds": 60,
-                    "inputs": {"key": "value"}
-                }
+                "config": {"workflow_id": str(child_id), "delay_seconds": 60, "inputs": {"key": "value"}},
             }
         ],
     }
@@ -3287,6 +3289,8 @@ def test_schedule_workflow_step_basic(client_with_wf: TestClient):
     assert out.get("scheduled") is True
     assert "schedule_id" in out
     assert "run_at" in out
+    row = step_scheduler.get(out["schedule_id"])
+    assert (row.workflow_id, row.user_id, row.tenant_id) == (child_id, "1", "default")
 
 
 def test_research_search_to_bibtex_chain(client_with_wf: TestClient):
