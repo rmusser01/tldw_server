@@ -11,7 +11,7 @@ MAX_TRIALS = 1000
 
 def _choices(value: Any) -> list[Any]:
     """Preserve the first occurrence of each stringified option, including None."""
-    unique = {}
+    unique: dict[str, Any] = {}
     for item in value if isinstance(value, list) else [value]:
         unique.setdefault(str(item), item)
     return list(unique.values())
