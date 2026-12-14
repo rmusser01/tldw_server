@@ -117,7 +117,7 @@ async def permanently_delete_file(
     if not file_record.get("is_deleted"):
         raise HTTPException(status_code=400, detail="File is not in trash")
 
-    await _require_import_files_published([file_record], user.id)
+    await _require_import_files_published([file_record], file_record["user_id"])
     success = bool(await _purge_owned_files(service, [file_record], trash_only=True))
 
     return PermanentDeleteResponse(success=success, file_id=file_id)

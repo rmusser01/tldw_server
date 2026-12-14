@@ -1395,7 +1395,7 @@ class StorageQuotaService:
         """Reread the selected registration under the publication and quota owner locks."""
         user_id = selected["user_id"]
         ref = selected.get("source_ref")
-        if is_vn_item_source_ref(selected.get("source_feature"), ref):
+        if isinstance(ref, str) and is_vn_item_source_ref(selected.get("source_feature") or "", ref):
             transaction = self._vn_item_storage_transaction(user_id=user_id, source_ref=ref)
         else:
             transaction = self.file_export_transaction(user_id)
