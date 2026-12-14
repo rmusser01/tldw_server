@@ -34,6 +34,19 @@ Deployments may also enforce RBAC scopes and rate limits.
 | `GET` | `/features` | Return feature groups and request parameter names. |
 | `GET` | `/health/simple` | Lightweight unified-pipeline health check. |
 
+### Lightweight retrieval readiness
+
+`GET /api/v1/rag/health/simple` returns HTTP 200 for both probe outcomes. Check `status` or `test_successful` in the body. The response always includes `pipeline` set to `unified` and `version` set to `1.0.0`.
+
+| Outcome | `status` | `test_successful` | `error` |
+| --- | --- | --- | --- |
+| Ready | `healthy` | `true` | Omitted |
+| Unavailable or probe failed | `unhealthy` | `false` | Generic error message |
+
+The probe checks the process's retriever and configuration bindings. If registered, the retrieval circuit must be closed and the retrieval monitor must report healthy. A fresh process can pass before either signal is registered, including when the corpus is empty.
+
+Polling does not open a user index, run a search, populate a query cache, rerank results or generate an answer. Use `/source-health` for user-specific source diagnostics. The simple probe cannot establish connectivity to an individual corpus.
+
 ## Health And Operations Routes
 
 | Method | Route | Purpose |
