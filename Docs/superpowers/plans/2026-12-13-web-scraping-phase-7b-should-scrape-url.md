@@ -10,6 +10,8 @@
 
 **Spec:** [TASK-16438: approved Phase 7B design](../specs/2026-12-13-web-scraping-phase-7b-should-scrape-url-design.md)
 
+**Completed:** TASK-16440. Both import orders and the 45 focused cases passed. The combined regression run passed 473 tests with one optional `curl-cffi` skip. Both predicates matched the original results across 5,406 inputs. Task and whole-branch reviews passed.
+
 ## Global Constraints
 
 - Move the complete function unchanged, including its deprecation docstring. No warnings, normalization, shared patterns, factory, caching, new dependencies or modules.
@@ -65,12 +67,12 @@ Use a provisioned venv or prepend the existing verified dependency directory
 to `PYTHONPATH` and repeat the check. Pass the same setup to every test and
 fresh interpreter; do not change project dependencies or skip collection.
 
-#### Stage 1: Characterize the original (Not Started)
+#### Stage 1: Characterize the original (Complete)
 
-- [ ] Start clean. Search `PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . search should_scrape_url --plain`. Before edits find or create a separate implementation task linked to TASK-16438; set `TASK` and `RECORD` to its ID and exact file path. Record the baseline SHA and ADR assessment there.
-- [ ] Run `git grep -nE 'should_scrape_url|FilterChain|ContentTypeFilter|URLPatternFilter' -- tldw_Server_API`. Inspect aliases, dynamic lookups, patches and introspection. Stop for review if a caller depends on the old globals, defining module or raw annotations.
-- [ ] Run `regress` before creating the test. Require a clean baseline including inventory parity. Record `python -m bandit "$A" "$F"` and `python -m ruff check "$A" "$F"` for comparison. Planning baseline: 103 tests passed; both tools clean.
-- [ ] Create `$T` with literal expectations. Test the legacy path first; do not import the missing function by name during collection.
+- [x] Start clean. Search `PYTHONPATH=tools/backlog-py/src python -m backlog_py --cwd . search should_scrape_url --plain`. Before edits find or create a separate implementation task linked to TASK-16438; set `TASK` and `RECORD` to its ID and exact file path. Record the baseline SHA and ADR assessment there.
+- [x] Run `git grep -nE 'should_scrape_url|FilterChain|ContentTypeFilter|URLPatternFilter' -- tldw_Server_API`. Inspect aliases, dynamic lookups, patches and introspection. Stop for review if a caller depends on the old globals, defining module or raw annotations.
+- [x] Run `regress` before creating the test. Require a clean baseline including inventory parity. Record `python -m bandit "$A" "$F"` and `python -m ruff check "$A" "$F"` for comparison. Planning baseline: 103 tests passed; both tools clean.
+- [x] Create `$T` with literal expectations. Test the legacy path first; do not import the missing function by name during collection.
 
 ```python
 from inspect import Parameter, signature
@@ -113,11 +115,11 @@ def test_non_string_failure() -> None:
         legacy.should_scrape_url(1)
 ```
 
-- [ ] Run `python -m pytest -q "$T"`. Expect 44 passes before production edits. Investigate mismatches; never derive expectations from the moved predicate.
+- [x] Run `python -m pytest -q "$T"`. Expect 44 passes before production edits. Investigate mismatches; never derive expectations from the moved predicate.
 
-#### Stage 2: Prove ownership, then move (Not Started)
+#### Stage 2: Prove ownership, then move (Complete)
 
-- [ ] Append this test to `$T`. Use resolved hints because `filters.py` postpones annotation evaluation.
+- [x] Append this test to `$T`. Use resolved hints because `filters.py` postpones annotation evaluation.
 
 ```python
 @pytest.mark.filterwarnings("error::DeprecationWarning")
@@ -138,25 +140,25 @@ def test_owner_and_legacy_exports() -> None:
     assert predicate(url="/news/story") is False
 ```
 
-- [ ] Run `python -m pytest -q "$T"`. Require exactly one failure: missing `filters.should_scrape_url` in the new test, not a collection error. Do not commit red.
-- [ ] Move the original definition verbatim into `$F` immediately after `is_content_page`. In `$A` remove the old definition and use explicit same-name exports:
+- [x] Run `python -m pytest -q "$T"`. Require exactly one failure: missing `filters.should_scrape_url` in the new test, not a collection error. Do not commit red.
+- [x] Move the original definition verbatim into `$F` immediately after `is_content_page`. In `$A` remove the old definition and use explicit same-name exports:
   `ContentTypeFilter as ContentTypeFilter`, `FilterChain as FilterChain`, `URLPatternFilter as URLPatternFilter`, `should_scrape_url as should_scrape_url`. Keep `is_content_page` and its bindings unchanged. No wrapper, reverse import, lint suppression or new `__all__`.
-- [ ] Use separate imports from `tldw_Server_API.app.core.Web_Scraping.filters` for the four aliases and the existing unaliased `is_content_page`. Run `python -m ruff check --select I001,F401 "$A"`. Expect no findings: grouping all five triggers I001; dropping aliases triggers F401.
-- [ ] Run `python -m pytest -q "$T"`. Expect 45 passes. Identity ensures the characterization matrix exercises the canonical implementation. Inspect `git diff -- "$A" "$F"` for only the move and exports.
-- [ ] Run both commands in separate fresh interpreters. Each must exit zero.
+- [x] Use separate imports from `tldw_Server_API.app.core.Web_Scraping.filters` for the four aliases and the existing unaliased `is_content_page`. Run `python -m ruff check --select I001,F401 "$A"`. Expect no findings: grouping all five triggers I001; dropping aliases triggers F401.
+- [x] Run `python -m pytest -q "$T"`. Expect 45 passes. Identity ensures the characterization matrix exercises the canonical implementation. Inspect `git diff -- "$A" "$F"` for only the move and exports.
+- [x] Run both commands in separate fresh interpreters. Each must exit zero.
 
 ```bash
 python -c 'from tldw_Server_API.app.core.Web_Scraping import filters as f, Article_Extractor_Lib as a; assert a.should_scrape_url is f.should_scrape_url'
 python -c 'from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_Lib as a, filters as f; assert a.should_scrape_url is f.should_scrape_url'
 ```
 
-#### Stage 3: Verify and commit (Not Started)
+#### Stage 3: Verify and commit (Complete)
 
-- [ ] Run `python -m ruff format "$T"`, then `python -m ruff check "$A" "$F" "$T"` and `python -m ruff format --check "$T"`. Expect clean results. Format only the new file before regenerating inventories.
-- [ ] Run `python Helper_Scripts/web_scraping_refactor_inventory.py --root . --json "$J" --markdown "$M"`. Inspect `git diff -- "$J" "$M"`. Expect one new legacy import from `$T` in both outputs. Verify any shifted lines against source. Reject unrelated changes; the scanner does not track `filters.py`.
-- [ ] Run `regress "$T"`. Require all tests green, including regenerated inventory equality, Phase 7A's bound default and consumers, and preflight routing and result projection.
-- [ ] Run `python -m bandit "$A" "$F" "$T"`. Require no new production findings. Inspect test assertions (B101) separately; no suppressions. Address any other new findings before proceeding.
-- [ ] Record checks and self-review in `$RECORD` via backlog-py. Stage and review the paths and production diff against `$BASE`. Only the two production files, new test, two generated inventories and implementation record may change. Stop on any other path, including analyzer files.
+- [x] Run `python -m ruff format "$T"`, then `python -m ruff check "$A" "$F" "$T"` and `python -m ruff format --check "$T"`. Expect clean results. Format only the new file before regenerating inventories.
+- [x] Run `python Helper_Scripts/web_scraping_refactor_inventory.py --root . --json "$J" --markdown "$M"`. Inspect `git diff -- "$J" "$M"`. Expect one new legacy import from `$T` in both outputs. Verify any shifted lines against source. Reject unrelated changes; the scanner does not track `filters.py`.
+- [x] Run `regress "$T"`. Require all tests green, including regenerated inventory equality, Phase 7A's bound default and consumers, and preflight routing and result projection.
+- [x] Run `python -m bandit "$A" "$F" "$T"`. Require no new production findings. Inspect test assertions (B101) separately; no suppressions. Address any other new findings before proceeding.
+- [x] Record checks and self-review in `$RECORD` via backlog-py. Stage and review the paths and production diff against `$BASE`. Only the two production files, new test, two generated inventories and implementation record may change. Stop on any other path, including analyzer files.
 
 ```bash
 git add -- "$A" "$F" "$T" "$J" "$M" "$RECORD"
@@ -166,7 +168,7 @@ git diff --cached --name-status "$BASE"
 git diff --cached "$BASE" -- tldw_Server_API/app
 ```
 
-- [ ] Commit after all checks and self-review pass, then hand off for independent review:
+- [x] Commit after all checks and self-review pass, then hand off for independent review:
 
 ```bash
 git commit -m "Move should_scrape_url beside its filters without breaking legacy imports ($TASK)" -- "$A" "$F" "$T" "$J" "$M" "$RECORD"
