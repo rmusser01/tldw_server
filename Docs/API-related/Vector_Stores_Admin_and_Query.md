@@ -2,6 +2,14 @@
 
 This document describes vector store administration endpoints and advanced query filters.
 
+## Writing and querying vectors
+
+A store's declared dimension applies to raw and generated vectors, including width 1536. A new worker reads the Chroma declaration or pgvector column width. An undeclared legacy collection uses the stored vector width when populated. Only an empty undeclared collection can accept the width of its first write. A query never establishes a width.
+
+If Chroma metadata disagrees with an indexed vector, queries and upserts return HTTP 409 without changing the collection. Create a separate store with the intended dimension and re-embed the source content before switching clients. Changing the label alone cannot convert indexed vectors.
+
+Direct and batch upserts return HTTP 400 for an incorrect raw vector width or oversized input text. The `input_too_long` response includes zero-based positions in the original records list and token counts. A rejected batch records its failure. Generated vectors of the wrong store width return HTTP 422. Malformed provider responses return HTTP 502, including missing or extra vectors, uneven widths and non-finite elements. Each provider batch must pass validation before writing. For media imports, earlier successful batches remain counted if a later one fails.
+
 ## Endpoints
 
 - GET `/api/v1/vector_stores/{store_id}/vectors`

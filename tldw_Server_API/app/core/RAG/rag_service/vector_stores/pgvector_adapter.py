@@ -771,16 +771,29 @@ class PGVectorAdapter(VectorStoreAdapter):
         results.sort(key=lambda r: r.score, reverse=True)
         return results[:k]
 
+    async def get_collection_dimensions(self, collection_name: str) -> tuple[int | None, int | None]:
+        """PostgreSQL enforces the column width even for an empty collection."""
+        from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import pgvector_dimension
+
+        table = self._sanitize_collection(collection_name)
+        declared = await pgvector_dimension(self._query, table)
+        if declared is not None:
+            return declared, None
+        rows = await self.list_vectors_with_embeddings_paginated(collection_name, limit=1, offset=0)
+        items = rows["items"]
+        return None, len(items[0]["vector"]) if items else None
+
     async def get_collection_stats(self, collection_name: str) -> dict[str, Any]:
         tbl = self._sanitize_collection(collection_name)
         rows = await self._query(f"SELECT COUNT(*) FROM {tbl}")  # nosec B608
         count = int(rows[0][0]) if rows else 0
+        declared, observed = await self.get_collection_dimensions(collection_name)
         return {
             "collection": collection_name,
             "table": tbl,
             "count": count,
-            "dim": self.config.embedding_dim,
-            "dimension": self.config.embedding_dim,
+            "dim": declared or observed or self.config.embedding_dim,
+            "dimension": declared or observed or self.config.embedding_dim,
             "metric": self.config.distance_metric,
         }
 

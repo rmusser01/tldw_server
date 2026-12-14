@@ -471,6 +471,25 @@ class ChromaDBAdapter(VectorStoreAdapter):
             await self.initialize()
         self._require_manager().get_collection(collection_name)
 
+    async def get_collection_dimensions(self, collection_name: str) -> tuple[int | None, int | None]:
+        """Read declaration and stored width independently, without creating a collection."""
+        manager = self._require_manager()
+
+        def inspect_dimensions() -> tuple[int | None, int | None]:
+            collection = manager.client.get_collection(name=collection_name)
+            metadata = collection.metadata or {}
+            declared = metadata.get("embedding_dimension")
+            width = int(declared) if declared is not None else None
+            if not collection.count():
+                return width, None
+            sample = collection.get(limit=1, include=["embeddings"])
+            vectors = sample.get("embeddings")
+            if vectors is None or len(vectors) != 1:
+                raise ValueError("Could not verify stored vector width")
+            return width, len(vectors[0])
+
+        return await asyncio.to_thread(inspect_dimensions)
+
     async def get_collection_stats(self, collection_name: str) -> dict[str, Any]:
         """
         Get statistics about a ChromaDB collection.
