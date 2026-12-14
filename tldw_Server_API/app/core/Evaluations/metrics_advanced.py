@@ -52,7 +52,8 @@ class AdvancedEvaluationMetrics:
         else:
             self.registry = registry or (REGISTRY if PROMETHEUS_AVAILABLE else None)
 
-        if not self.enabled:
+        if not self.enabled or self.registry is None:
+            self.enabled = False
             return
 
         # === Business Metrics ===
