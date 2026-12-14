@@ -24,6 +24,7 @@ class DummyWebSocket:
     """In-memory WebSocket stub for Voice Assistant WebSocket tests."""
 
     def __init__(self, messages: Iterable[Dict[str, Any] | str]) -> None:
+        self.state = SimpleNamespace()
         self.headers: Dict[str, str] = {}
         self.query_params: Dict[str, str] = {}
         self.client = SimpleNamespace(host="127.0.0.1")
