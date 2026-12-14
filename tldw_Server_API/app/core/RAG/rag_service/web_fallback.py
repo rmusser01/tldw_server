@@ -75,7 +75,7 @@ def _truncate_content_by_tokens(
         suffix = marker if marker_cost < max_tokens else ""
         limit = max_tokens - marker_cost if suffix else max_tokens
         # A token boundary can bisect a Unicode code point. Drop its incomplete bytes.
-        prefix = encoding.decode(tokens[:limit], errors="ignore").rstrip()
+        prefix: str = encoding.decode(tokens[:limit], errors="ignore").rstrip()
         candidate = prefix + suffix
         # Joining the suffix can change token boundaries. Check once, without
         # searching over and re-encoding increasingly large prefixes.
