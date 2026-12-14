@@ -26,6 +26,10 @@ CodeGraph indexes trusted workspace source trees into a local code graph for MCP
 
 An index or sync reuses the stored graph for files whose content, parser version, and import bindings still match. The run reports these files in `files_unchanged`. An index with `force=true` rebuilds every eligible file in the requested scope. Existing databases populate their per-file records on the first sync after upgrade.
 
+Each file replacement invalidates references to its old nodes and edges in the same transaction as the replacement. SQLite cascades the endpoint deletions even if indexing stops before the next resolution pass. Existing stores gain lookup indexes for resolved targets and edges during initialization.
+
+Impact traversal counts each relationship once across all roots and hops. A full result reports `truncated` only when another distinct relationship exists within the requested depth and direction.
+
 ## Module Map
 
 - `config.py`: `CodeGraphSettings` and operational bounds.
