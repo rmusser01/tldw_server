@@ -490,9 +490,8 @@ class LiveWebSocketTransport:
                 request_ids=request_ids,
                 payload=payload,
             )
-        except Exception:
-            self._discard_pending(request_ids)
-            raise
+        finally:
+            self._discard_pending(request_ids, futures)
 
     async def notify(self, payload: JsonObject) -> object | None:
         """Send one JSON-RPC notification without awaiting a response."""
@@ -714,10 +713,15 @@ class LiveWebSocketTransport:
             futures.append(future)
         return futures
 
-    def _discard_pending(self, request_ids: list[object]) -> None:
-        for request_id in request_ids:
-            future = self._pending.pop(request_id, None)
-            if future is not None and not future.done():
+    def _discard_pending(
+        self,
+        request_ids: list[object],
+        futures: list[asyncio.Future[object]],
+    ) -> None:
+        # A reply can free an id for reuse before its entire batch completes.
+        for request_id, future in zip(request_ids, futures, strict=True):
+            if self._pending.get(request_id) is future:
+                del self._pending[request_id]
                 future.cancel()
 
     def _fail_pending(self, error: McpSmokeTransportError) -> None:

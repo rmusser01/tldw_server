@@ -173,10 +173,12 @@ class ExternalServerDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _validate_transport_fields(self) -> ExternalServerDefinition:
-        self.command = [part.strip() for part in self.command if part.strip()]
+        if self.command:
+            # Empty and whitespace-only arguments are meaningful after the executable.
+            self.command[0] = self.command[0].strip()
         if not self.enabled:
             return self
-        if self.transport == "stdio" and not self.command:
+        if self.transport == "stdio" and (not self.command or not self.command[0]):
             raise ValueError("stdio transport requires a non-empty command")
         if self.transport in ("websocket", "streamable_http", "sse") and not self.url:
             raise ValueError(f"{self.transport} transport requires a non-empty url")
