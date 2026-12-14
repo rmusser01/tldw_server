@@ -19,7 +19,14 @@ from tldw_Server_API.app.core.Chat.chat_orchestrator import (
     _CHAT_ORCHESTRATOR_PROVIDER_EXCEPTIONS,
     _is_network_exception,
 )
-from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.exceptions import (
+    ChatAPIError,
+    ChatAuthenticationError,
+    ChatProviderError,
+    ChatRateLimitError,
+    NetworkError,
+    RetryExhaustedError,
+)
 
 
 @pytest.mark.parametrize(
@@ -64,7 +71,6 @@ def test_chat_api_call_maps_a_network_error_through_the_real_handler(
     or a generic 500.
     """
     from tldw_Server_API.app.core.Chat import chat_orchestrator
-    from tldw_Server_API.app.core.exceptions import ChatProviderError, ChatRateLimitError
 
     def _failing_dispatch(**_kwargs: object) -> None:
         raise raised
@@ -75,3 +81,55 @@ def test_chat_api_call_maps_a_network_error_through_the_real_handler(
     with pytest.raises(expected_type) as excinfo:
         chat_orchestrator.chat_api_call("openai", [{"role": "user", "content": "hi"}])
     assert excinfo.value.status_code == expected_status
+
+
+class _ServiceUnavailable(RetryExhaustedError):
+    """Retries exhausted with a structured response status."""
+
+    status_code = 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("failure", "error_type", "status"),
+    [
+        (NetworkError("HTTP 401"), ChatAuthenticationError, 401),
+        (NetworkError("HTTP 429"), ChatRateLimitError, 429),
+        (NetworkError("HTTP 503"), ChatProviderError, 503),
+        (_ServiceUnavailable("gave up"), ChatProviderError, 503),
+        (NetworkError("HTTP 401", status_code=429), ChatRateLimitError, 429),
+        (RetryExhaustedError("gave up"), ChatProviderError, 504),
+        (NetworkError("connection lost"), ChatProviderError, 504),
+        (ChatProviderError(provider="openai", message="HTTP 401", status_code=502), ChatProviderError, 502),
+    ],
+)
+async def test_dispatch_preserves_provider_status(
+    monkeypatch: pytest.MonkeyPatch,
+    use_async: bool,
+    failure: Exception,
+    error_type: type[ChatAPIError],
+    status: int,
+) -> None:
+    """Both dispatch paths classify transport errors once, before falling back to 504."""
+    from tldw_Server_API.app.core.Chat import chat_orchestrator
+
+    def fail(**kwargs: object) -> None:
+        raise failure
+
+    async def fail_async(**kwargs: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(chat_orchestrator, "perform_chat_api_call", fail)
+    monkeypatch.setattr(chat_orchestrator, "perform_chat_api_call_async", fail_async)
+    messages = [{"role": "user", "content": "hi"}]
+    with pytest.raises(error_type) as caught:
+        if use_async:
+            await chat_orchestrator.chat_api_call_async("openai", messages)
+        else:
+            chat_orchestrator.chat_api_call("openai", messages)
+    assert caught.value.status_code == status
+    if isinstance(failure, ChatAPIError):
+        assert caught.value is failure
+    else:
+        assert caught.value.__cause__ is failure
