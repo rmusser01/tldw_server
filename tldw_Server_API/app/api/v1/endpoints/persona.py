@@ -2787,7 +2787,10 @@ async def create_persona_profile(
     try:
         create_data = payload.model_dump(exclude_none=True)
         create_data["user_id"] = user_id
-        return await _run_persona_db_call(_create_profile_with_defaults, db, user_id=user_id, create_data=create_data)
+        created: PersonaProfileResponse = await _run_persona_db_call(
+            _create_profile_with_defaults, db, user_id=user_id, create_data=create_data
+        )
+        return created
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
@@ -2844,7 +2847,7 @@ async def update_persona_profile(
     if not update_data:
         raise HTTPException(status_code=400, detail="No profile fields provided for update")
     try:
-        return await _run_persona_db_call(
+        updated: PersonaProfileResponse = await _run_persona_db_call(
             _update_profile_with_buddy,
             db,
             persona_id=persona_id,
@@ -2852,6 +2855,7 @@ async def update_persona_profile(
             update_data=update_data,
             expected_version=expected_version,
         )
+        return updated
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
