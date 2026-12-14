@@ -274,12 +274,12 @@ class LiveMeetingInsights:
         text = self._build_transcript_text([segment])
         if not text:
             return
-        text = await self._authorized_text(text, stage="live")
-        if text is None:
+        authorized = await self._authorized_text(text, stage="live")
+        if authorized is None:
             self._missing_history = True
             self._total_segments += 1
             return
-        self._remember(segment, text)
+        self._remember(segment, authorized)
         if self.settings.live_updates and self._should_emit_live(segment):
             self._live_requested = True
             if not any(not task.done() for task in self._pending):
@@ -454,7 +454,7 @@ class LiveMeetingInsights:
         """Walk only the suffix that fits, including line separators in its size."""
         live = stage == "live"
         budget = self.settings.max_context_chars if live else self.settings.final_summary_max_chars
-        selected = []
+        selected: list[dict[str, Any]] = []
         for segment in reversed(self._segments):
             if live and (
                 segment["segment_id"] <= self._last_summary_segment_id
@@ -533,14 +533,14 @@ class LiveMeetingInsights:
 
     async def _protect_insight(self, message: dict[str, Any]) -> None:
         """Check all generated text atomically, including nullable owner fields."""
-        targets = []
+        targets: list[tuple[Any, str | int]] = []
         for key in ("summary", "decisions", "topics"):
             targets.extend((message[key], index) for index in range(len(message[key])))
         for item in message["action_items"]:
             targets.extend((item, key) for key in ("description", "owner") if item[key])
         fields = await self.websocket.redact_final_fields([obj[key] for obj, key in targets])
-        for (obj, key), text in zip(targets, fields, strict=True):
-            obj[key] = text
+        for (obj, field), text in zip(targets, fields, strict=True):
+            obj[field] = text
 
     async def _call_llm(self, transcript_text: str, *, stage: str, partial: bool = False) -> dict[str, Any]:
         messages = [
