@@ -556,7 +556,7 @@ def validate_character_book_entry(entry: dict[str, Any], idx: int, entry_ids: se
                         f"Entry '{entry_name}' (index {idx}): 'keys[{key_idx}]' must be a string.")
 
     # Check for unique ID if present
-    if isinstance(entry.get('id'), optional_fields['id']):
+    if isinstance(entry.get('id'), (int, float)):
         if entry['id'] in entry_ids:
             validation_messages.append(f"Entry '{entry_name}' (index {idx}): Duplicate entry ID '{entry['id']}'.")
         else:
