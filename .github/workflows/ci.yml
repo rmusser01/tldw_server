@@ -1756,6 +1756,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
               tldw_Server_API/tests/Claims/test_claims_watchlist_notifications.py
               tldw_Server_API/tests/Claims/test_claims_webhook_delivery.py
+              tldw_Server_API/tests/Claims/test_claims_webhook_retry_policy.py
               tldw_Server_API/tests/Claims/test_ingestion_*.py
           - name: product-collections
             paths: >-
@@ -3561,6 +3562,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
               tldw_Server_API/tests/Claims/test_claims_watchlist_notifications.py
               tldw_Server_API/tests/Claims/test_claims_webhook_delivery.py
+              tldw_Server_API/tests/Claims/test_claims_webhook_retry_policy.py
               tldw_Server_API/tests/Claims/test_ingestion_*.py
           - name: product-collections
             paths: >-
@@ -5105,6 +5107,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
               tldw_Server_API/tests/Claims/test_claims_watchlist_notifications.py
               tldw_Server_API/tests/Claims/test_claims_webhook_delivery.py
+              tldw_Server_API/tests/Claims/test_claims_webhook_retry_policy.py
               tldw_Server_API/tests/Claims/test_ingestion_*.py
           - name: product-collections
             paths: >-
