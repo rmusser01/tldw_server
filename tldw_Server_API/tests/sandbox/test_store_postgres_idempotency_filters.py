@@ -1,61 +1,41 @@
+"""Check the PostgreSQL replay receipt filters with UTC timestamp windows."""
+
 from __future__ import annotations
 
-import os
-import time as _time
+import time
+from datetime import datetime, timezone
 
 import pytest
 
+from tldw_Server_API.app.core.Sandbox.store import PostgresStore
 
-def _has_psycopg() -> bool:
-
-
-    try:
-        import psycopg  # noqa: F401
-        return True
-    except Exception:
-        return False
+pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
 
 
 @pytest.mark.integration
-def test_postgres_idempotency_filters_with_iso_and_z(monkeypatch):
-    dsn = os.getenv("SANDBOX_TEST_PG_DSN")
-    if not dsn or not _has_psycopg():
-        pytest.skip("Postgres DSN not provided or psycopg not installed")
+@pytest.mark.postgres
+def test_postgres_idempotency_filters_with_iso_and_z(monkeypatch, pg_temp_db):
+    store = PostgresStore(dsn=pg_temp_db["dsn"])
+    endpoint = "pgtest/sessions"
+    base = time.time()
+    for index, offset in enumerate((-60, 60), start=1):
+        with monkeypatch.context() as patch:
+            patch.setattr(time, "time", lambda delta=offset: base + delta)
+            store.store_idempotency(
+                endpoint=endpoint,
+                user_id="u1",
+                key=f"pgtest-k{index}",
+                body={"index": index},
+                object_id=f"obj-{index}",
+                response={"ok": True},
+            )
 
-    from tldw_Server_API.app.core.Sandbox.store import PostgresStore
+    def timestamp(offset: int) -> str:
+        return datetime.fromtimestamp(base + offset, tz=timezone.utc).isoformat().replace("+00:00", "Z")
 
-    st = PostgresStore(dsn=dsn)
-    # Ensure clean idempotency table for this test keyspace
-    import psycopg
-    with psycopg.connect(dsn, autocommit=True) as con:
-        with con.cursor() as cur:
-            cur.execute("DELETE FROM sandbox_idempotency WHERE endpoint LIKE 'pgtest%' OR key LIKE 'pgtest%'")
-
-    # Insert two records with controlled timestamps using monkeypatch on store.time.time
-    base = _time.time()
-    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.store.time.time", lambda: base - 60)
-    st.store_idempotency(endpoint="pgtest/sessions", user_id="u1", key="pgtest-k1", body={"a": 1}, object_id="obj-1", response={"ok": True})
-    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.store.time.time", lambda: base + 60)
-    st.store_idempotency(endpoint="pgtest/sessions", user_id="u1", key="pgtest-k2", body={"b": 2}, object_id="obj-2", response={"ok": True})
-
-    from datetime import datetime, timezone, timedelta
-    def _z(dt):
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        else:
-            dt = dt.astimezone(timezone.utc)
-        return dt.isoformat().replace("+00:00", "Z")
-
-    from_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) - timedelta(seconds=10))
-    to_iso = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=10))
-
-    # Window should include only the first (k1)
-    items = st.list_idempotency(endpoint="pgtest/sessions", created_at_from=from_iso, created_at_to=to_iso, limit=10, offset=0)
-    keys = [it.get("key") for it in items]
-    assert "pgtest-k1" in keys and "pgtest-k2" not in keys
-
-    # Count with window matching second
-    from_iso2 = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=10))
-    to_iso2 = _z(datetime.fromtimestamp(base, tz=timezone.utc) + timedelta(seconds=120))
-    cnt = st.count_idempotency(endpoint="pgtest/sessions", created_at_from=from_iso2, created_at_to=to_iso2)
-    assert isinstance(cnt, int) and cnt >= 1
+    # Each 20-second window contains either one known receipt or the gap between them.
+    for center, expected in [(-60, ["pgtest-k1"]), (0, []), (60, ["pgtest-k2"])]:
+        window = {"created_at_from": timestamp(center - 10), "created_at_to": timestamp(center + 10)}
+        items = store.list_idempotency(endpoint=endpoint, limit=10, offset=0, **window)
+        assert [item["key"] for item in items] == expected
+        assert store.count_idempotency(endpoint=endpoint, **window) == len(expected)
