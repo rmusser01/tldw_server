@@ -66,7 +66,7 @@ _ABTEST_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     json.JSONDecodeError,
 )
-_ABTEST_CLEANUP_EXCEPTIONS = (
+_ABTEST_CLEANUP_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_ABTEST_NONCRITICAL_EXCEPTIONS,
     SQLiteError,
     DatabaseError,
