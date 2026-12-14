@@ -379,7 +379,7 @@ class OptimizationsRepository:
     def _iteration_row(self, cursor: Any, row: Any) -> dict[str, Any]:
         """Historical fields outside the JSON object-or-null API contract read as null."""
         db = self.session
-        record = db._row_to_dict(cursor, row, raw_json_fields=_ITERATION_OBJECT_FIELDS)
+        record: dict[str, Any] = db._row_to_dict(cursor, row, raw_json_fields=_ITERATION_OBJECT_FIELDS)
         for field in _ITERATION_OBJECT_FIELDS:
             value = record[field]
             try:
