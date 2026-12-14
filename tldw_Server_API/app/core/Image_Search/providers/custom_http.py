@@ -90,7 +90,8 @@ class _Snapshot:
 
 def validate_capabilities(payload: Mapping[str, Any]) -> BackendCapabilities:
     """Validate v1 facts without accepting policy, credentials or collection data."""
-    return BackendCapabilities.model_validate(payload)
+    facts: BackendCapabilities = BackendCapabilities.model_validate(payload)
+    return facts
 
 
 def _identity(config: BackendConfig) -> tuple[tuple[str, str | None, bytes], dict[str, str]]:
@@ -149,7 +150,8 @@ def get_cached_capabilities(
     ):
         cache.pop(id(config), None)
         return None
-    return entry.facts.model_copy(deep=True)
+    snapshot: BackendCapabilities = entry.facts.model_copy(deep=True)
+    return snapshot
 
 
 async def get_capabilities(*, client: httpx.AsyncClient, config: BackendConfig, now: float) -> BackendCapabilities:

@@ -100,7 +100,7 @@ async def search(
     credential = resolve_credential(config)
     transport = ProviderRequest(client)
     lens = config.provider == "serpapi_google_lens"
-    params = {"api_key": credential, "engine": "google_lens" if lens else "bing_reverse_image"}
+    params: dict[str, str | int | None] = {"api_key": credential, "engine": "google_lens" if lens else "bing_reverse_image"}
     if lens:
         params["type"] = LENS_SECTIONS[operation]
     else:
@@ -151,7 +151,7 @@ async def search(
             }
         if not isinstance(raw, Mapping):
             raise invalid_response()
-        candidate = {"name": raw.get("title"), "entity_type": "unknown", "evidence": []}
+        candidate: dict[str, Any] = {"name": raw.get("title"), "entity_type": "unknown", "evidence": []}
         reference = raw.get("source", raw.get("link"))
         if reference is not None:
             candidate["evidence"] = [{"title": raw.get("title"), "page_url": reference}]

@@ -108,7 +108,7 @@ class ProviderRequest:
         validate_provider_client(client)
         self.client = client
         self.retried = False
-        self.retry_after_seconds = None
+        self.retry_after_seconds: float | None = None
 
     async def json(
         self, method: str, url: str, *, status_handler: Callable[[int], None] | None = None, **kwargs: Any
