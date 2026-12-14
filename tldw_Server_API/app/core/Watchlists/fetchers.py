@@ -413,8 +413,8 @@ async def fetch_site_top_links(
         from bs4 import BeautifulSoup
 
         from tldw_Server_API.app.core.http_client import afetch
-        from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import is_content_page
         from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
+        from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
 
         parsed = parsed_base
         base_netloc = parsed.netloc.lower()
