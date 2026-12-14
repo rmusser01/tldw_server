@@ -387,6 +387,7 @@ class MCPServer:
         self._resource_shutdown_task: asyncio.Task[None] | None = None
         self._module_shutdown_task: asyncio.Task[None] | None = None
         self._module_shutdown_complete = False
+        self._module_shutdown_deferred = False
         self.lifecycle_guard.register_shutdown_transport_family(
             "mcp.websocket",
             active_count=self.get_active_connection_count,
@@ -791,6 +792,7 @@ class MCPServer:
         )
         task = asyncio.create_task(operation, name="mcp-module-registry-shutdown")
         self._module_shutdown_task = task
+        self._module_shutdown_deferred = deferred
         task.add_done_callback(self._module_shutdown_done)
         return task
 
@@ -842,7 +844,15 @@ class MCPServer:
                 "MCP module shutdown deferred pending_idempotency=true",
             )
         elif module_task is not None:
-            await module_task
+            # A snapshot thread or provider cleanup may outlive its cancelled caller.
+            # Keep the registry task owned for wait_for_shutdown_completion().
+            done, _ = await asyncio.wait({module_task}, timeout=_DEFERRED_MODULE_SHUTDOWN_WAIT_SECONDS)
+            if done:
+                await module_task
+            else:
+                self._module_shutdown_deferred = True
+                defer_modules = True
+                logger.warning("MCP module shutdown deferred pending_cleanup=true")
 
         logger.info(
             "MCP Server shutdown complete module_cleanup={module_cleanup}",
@@ -867,11 +877,14 @@ class MCPServer:
         else:
             defer_modules = self.protocol.has_pending_shutdown_work
             module_task = self._start_module_shutdown(deferred=defer_modules)
-            if module_task is not None and not defer_modules:
-                deferred_cancellation, _module_error = await _await_owned_shutdown_task(
-                    module_task,
-                    deferred_cancellation,
-                )
+            # The protocol can drain between calls. Never turn an already deferred
+            # task into a blocking wait; bound a fresh retry after a prior failure.
+            if module_task is not None and not self._module_shutdown_deferred:
+                try:
+                    await self.wait_for_shutdown_completion(timeout_seconds=_DEFERRED_MODULE_SHUTDOWN_WAIT_SECONDS)
+                except asyncio.CancelledError as exc:
+                    if deferred_cancellation is None:
+                        deferred_cancellation = exc
         if deferred_cancellation is not None:
             raise deferred_cancellation
 

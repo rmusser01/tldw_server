@@ -8,12 +8,14 @@ import asyncio
 import contextlib
 import re
 import time
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from loguru import logger
 from mcp_unified.interfaces.path_scope import PathScopeCandidate
@@ -21,9 +23,15 @@ from mcp_unified.interfaces.path_scope import PathScopeCandidate
 from ..execution_outcomes import (
     BreakerAction,
     ExpectedToolFailure,
+    ExpectedToolFailureReason,
     get_expected_tool_failure_reason,
 )
 from ..tool_observability import ensure_tool_definition_eval_metadata
+
+if TYPE_CHECKING:
+    from mcp_unified.interfaces.model_completion import ManagedModelCompletionPort
+
+    from ...Context_Integrity.resolver import ContextIntegrityResolver
 
 T = TypeVar("T")
 
@@ -159,6 +167,8 @@ class ModuleConfig:
     tool_catalog_handler: (
         Callable[[dict[str, Any], Any], Awaitable[dict[str, Any]]] | None
     ) = None
+    model_completion_port: "ManagedModelCompletionPort | None" = None
+    skill_integrity_resolver: "Callable[[], ContextIntegrityResolver | None] | None" = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +351,10 @@ class BaseModule(ABC):
     All modules must inherit from this class and implement required methods.
     """
 
+    _health_cache_seconds = 10
+    _admission_reserve: tuple[float, ExpectedToolFailureReason] | None = None
+    _neutral_validation_errors: tuple[type[Exception], ...] = ()
+
     def __init__(self, config: ModuleConfig):
         self.config = config
         self.name = config.name
@@ -367,6 +381,9 @@ class BaseModule(ABC):
         self._initializing = False
         self._shutdown = False
         self._lifecycle_lock = asyncio.Lock()
+        self._execution_deadline: ContextVar[tuple[weakref.ReferenceType, float | None] | None] = ContextVar(
+            "module_execution_deadline", default=None
+        )
         self._workspace_availability_generation = 0
 
         # Tools, resources, and prompts cache
@@ -497,7 +514,7 @@ class BaseModule(ABC):
             # Check if we need a new health check
             if self._health.last_check:
                 time_since_check = datetime.utcnow() - self._health.last_check
-                if time_since_check < timedelta(seconds=10):  # Cache for 10 seconds
+                if self._health_cache_seconds and time_since_check < timedelta(seconds=self._health_cache_seconds):
                     return self._health
 
             # Perform health check
@@ -553,6 +570,11 @@ class BaseModule(ABC):
         """Record a success for circuit breaker."""
         self._circuit_breaker.record_success()
 
+    def execution_deadline(self) -> float | None:
+        """Absolute loop deadline for this invocation, never inherited by child tasks."""
+        bound = self._execution_deadline.get()
+        return bound[1] if bound and bound[0]() is asyncio.current_task() else None
+
     async def execute_with_circuit_breaker(self, operation, *args, **kwargs):
         """Execute an operation with circuit breaker protection.
 
@@ -566,8 +588,14 @@ class BaseModule(ABC):
 
         async def _breaker_operation():
             acquired = False
+            token = None
+            reserve = self._admission_reserve
             try:
-                async with asyncio.timeout(self.config.timeout_seconds):
+                async with asyncio.timeout(self.config.timeout_seconds) as timeout:
+                    deadline = timeout.when()
+                    if reserve is not None and deadline is not None:
+                        # Limit queueing and late admission without restarting the outer clock.
+                        timeout.reschedule(deadline - reserve[0])
                     if self._semaphore is not None:
                         await self._semaphore.acquire()
                         acquired = True
@@ -576,6 +604,11 @@ class BaseModule(ABC):
                             await operation.admit()
                         except Exception as exc:
                             raise _IgnoredModuleOutcome(exc) from None
+                    if reserve is not None and deadline is not None:
+                        if asyncio.get_running_loop().time() >= deadline - reserve[0]:
+                            raise _IgnoredModuleOutcome(ExpectedToolFailure(reserve[1]))
+                        timeout.reschedule(deadline)
+                    token = self._execution_deadline.set((weakref.ref(asyncio.current_task()), deadline))
                     try:
                         if type(operation) is AdmittedModuleOperation:
                             return await operation.invoke(*args, **kwargs)
@@ -585,15 +618,21 @@ class BaseModule(ABC):
                         if reason is not None and reason.breaker_action is BreakerAction.IGNORE:
                             raise _IgnoredModuleOutcome(exc) from None
                         raise _CountedModuleOutcome(exc) from None
+                    except self._neutral_validation_errors as exc:
+                        raise _IgnoredModuleOutcome(exc) from None
                     except Exception as exc:
                         raise _CountedModuleOutcome(exc) from None
             except asyncio.TimeoutError:
+                if token is None and reserve is not None:
+                    raise _IgnoredModuleOutcome(ExpectedToolFailure(reserve[1])) from None
                 logger.error(f"Operation timeout in module {self.name}")
                 timeout_error = Exception(
                     f"Operation timeout after {self.config.timeout_seconds}s"
                 )
                 raise _CountedModuleOutcome(timeout_error) from None
             finally:
+                if token is not None:
+                    self._execution_deadline.reset(token)
                 if acquired:
                     with contextlib.suppress(Exception):
                         self._semaphore.release()

@@ -161,9 +161,9 @@ budget; abandoned work cannot return a result or dispatch.
 (new); existing `test_skills_module.py`, `test_tool_execution_outcomes.py`,
 `test_model_completion_adapter.py`, and Skills `test_skill_executor.py`.
 
-**Status**: In Progress (isolated rendering and settings only)
+**Status**: Complete locally (no host registration)
 
-- [ ] Add fake-port tests for schema and immutable server identity, combined
+- [x] Add fake-port tests for schema and immutable server identity, combined
   character/byte boundaries including boilerplate, repeated placeholders, one
   dispatch after verified release, stable errors and breaker domains, and
   no call after any invalid or unavailable state. Use events and fake/short
@@ -172,9 +172,9 @@ budget; abandoned work cannot return a result or dispatch.
   shutdown, and timely receipts with delayed cleanup. Assert no provider
   dispatch after a cancelled/timed-out snapshot.
 - [x] Add `skills_runner_settings.py` for strict, immutable operator selectors
-  and per-field resource limits. The module still needs to validate the
-  overall timeout relationship at initialization.
-- [ ] Add `tldw_Server_API/app/core/MCP_unified/modules/implementations/skills_runner_module.py`.
+  and per-field resource limits. Validate the overall timeout relationship
+  at module initialization.
+- [x] Add `tldw_Server_API/app/core/MCP_unified/modules/implementations/skills_runner_module.py`.
   Validate exact schema, no payload overrides, and
   no SQL sanitizer for argument text. Project only explicit authenticated user
   and active team/organization fields into `ModelInvocationIdentity`; reject
@@ -189,7 +189,7 @@ budget; abandoned work cannot return a result or dispatch.
   argument pass, and long indices without unbounded integer conversion or
   intermediate expansion. Test exact bounds, multi-byte text, escaped
   arguments, and differential examples against `SkillExecutor` within limits.
-- [ ] In `modules/base.py`, expose the existing absolute module deadline to
+- [x] In `modules/base.py`, expose the existing absolute module deadline to
   the admitted operation via a scoped, task-local accessor (reset on every
   exit). Preserve other modules' timeout and breaker behavior. Budget snapshot
   work including release as the smaller of its configured budget (default 5s,
@@ -197,14 +197,14 @@ budget; abandoned work cannot return a result or dispatch.
   insufficient before starting capture and immediately before dispatch. The
   effective module timeout starts before the semaphore and late admission.
   Validate at startup that it covers the configured sum (default 75s).
-- [ ] Own each bounded `asyncio.to_thread` capture through completion; await
+- [x] Own each bounded `asyncio.to_thread` capture through completion; await
   without implicitly abandoning or cancelling the worker. On timeout/caller
   cancellation, set cooperative stop, discard the result, and retain
   worker capacity until the actual thread finishes. Do not start an unbounded
   backlog or keep a late exception in logs. Drain worker and managed port
   lifecycles through the existing server/registry deferred shutdown contract.
   Keep caller cancellation distinct from a neutral local snapshot failure.
-- [ ] Call `ManagedModelCompletionPort.complete` directly once with the fixed
+- [x] Call `ManagedModelCompletionPort.complete` directly once with the fixed
   prompts and validated limits. Do not wrap it in another provider deadline,
   detached task, fallback, or retry. Map trusted `ModelCompletionFailure`
   codes/domains to fixed `ExpectedToolFailureReason` entries in
@@ -214,7 +214,7 @@ budget; abandoned work cannot return a result or dispatch.
   among expected provider failures. Preserve moderation as `llm_policy_refused`,
   cancellation propagation, and the adapter's timely accepted receipt. Emit
   only the exact success payload, with zero tools/supporting files.
-- [ ] Run the focused suites; review task lifetime, deadline scope, safe
+- [x] Run the focused suites; review task lifetime, deadline scope, safe
   telemetry, and the end-to-end checkout-before-port test before committing.
 
 Rendering checkpoint (2026-12-13): `skills_runner_prompt.py` builds an
@@ -223,6 +223,26 @@ model call is wired. The 29 focused tests include differential substitution,
 allocation ceilings on repeated placeholders and port-compatible selector
 checks. The four existing regression suites passed 269 tests. Independent
 review findings were addressed; Ruff, compilation and Bandit passed.
+
+Execution checkpoint (2026-12-13): the runner consumes typed module
+dependencies, including a late resolver lookup. Those two config fields
+landed here so tests could exercise the module without host registration.
+The adapter retains its existing failure codes and carries bounded response
+detail for tool calls, envelope overflow and text overflow. Policy replacement
+text is validated before receipt publication. The runner checks both the
+original deadline and current port readiness before the single direct call.
+
+Independent review follow-up: reserve time during queueing and admission;
+keep invalid context breaker-neutral; refresh port health without caching;
+bound registry shutdown while retaining the shared cleanup task, including
+repeat shutdown after protocol drain. Tests cover real SQLite release,
+caller cancellation while releasing, delayed paid receipts, late exceptions
+and worker exhaustion. Stage 2 hosted CI remains a qualification gate.
+
+Local verification: 1,337 tests passed with PostgreSQL required, 39 model
+contract cases passed serially (collection-time UUIDs differ across workers),
+and 17 additional server shutdown cases passed. Compilation and Ruff lint
+passed. Bandit reported no findings or scan errors across 11 runtime files.
 
 ## Stage 4: Default-Off Composition And Public Admission
 **Goal**: Only an explicitly enabled, qualified, authorized caller can dispatch.
@@ -248,7 +268,7 @@ and in-app prepared-policy, rate-limit and idempotency suites.
 - [ ] In `tldw_Server_API/app/core/MCP_unified/server.py`, validate runner
   selectors and limits before calling
   `MCPRuntimeDependencies.model_completion_port_factory`. Inject the qualified
-  port via an appended typed `ModuleConfig.model_completion_port` field; no
+  port via the typed `ModuleConfig.model_completion_port` field added in Stage 3; no
   service locator or port in YAML. Fail safely if capability, health, or
   factory qualification fails. Log module ID and fixed failure details only,
   not the entry's settings or provider exception payload. Keep other modules'

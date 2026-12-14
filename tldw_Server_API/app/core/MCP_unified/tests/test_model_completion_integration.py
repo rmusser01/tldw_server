@@ -998,6 +998,7 @@ async def test_gzip_expansion_is_bounded_before_json_parsing(composed, monkeypat
     with pytest.raises(ModelCompletionFailure) as caught:
         await port.complete(request(max_provider_response_bytes=1024), invocation)
     assert_failure(caught.value, "model_response_invalid", ModelFailureDomain.REQUEST)
+    assert caught.value.response_issue.value == "envelope_too_large"
     assert parses == []
     assert len(env.provider.requests) == 1
     assert env.provider.bodies[0].reads == 1
@@ -1076,6 +1077,12 @@ async def test_only_explicit_shared_transport_failure_is_breaker_eligible(compos
     with pytest.raises(ModelCompletionFailure) as caught:
         await port.complete(bounded, invocation)
     assert_failure(caught.value, code, domain)
+    issue = caught.value.response_issue
+    assert (issue.value if issue else None) == {
+        "tools": "unexpected_tool_call",
+        "characters": "output_too_large",
+        "bytes": "output_too_large",
+    }.get(outcome)
     assert len(env.provider.requests) == 1
     row = await assert_safe_surfaces(env, invocation)
     assert row["state"] == "ambiguous"

@@ -4,7 +4,7 @@
 
 - Task: `TASK-2294.3`
 - Parent: `TASK-2294`
-- Status: `TASK-2294.3.3` Stage 2 verified locally on SQLite and PostgreSQL; CI pending, runner not yet wired
+- Status: `TASK-2294.3.3` Stage 3 verified locally; Stage 2 hosted CI pending, runner not yet registered
 - Last reviewed: 2026-12-10
 - Plan: [Strict snapshot loader and opt-in runner](../plans/2026-12-10-mcp-skills-runner-implementation-plan.md)
 

@@ -50,6 +50,86 @@ class ExpectedToolFailureReason(Enum):
         "The request was refused.",
         BreakerAction.IGNORE,
     )
+    SKILL_NOT_FOUND = (
+        "skill_not_found",
+        "Skill not found.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_REQUIRES_FORK = (
+        "skill_run_requires_fork",
+        "Only fork-mode Skills can run.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_TOOLS_UNSUPPORTED = (
+        "skill_run_tools_unsupported",
+        "Skills declaring tools cannot run.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_MODEL_SELECTOR_UNSUPPORTED = (
+        "skill_run_model_selector_unsupported",
+        "Skills selecting a model cannot run.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_PROMPT_TOO_LARGE = (
+        "skill_run_prompt_too_large",
+        "The rendered prompt exceeds the configured limit.",
+        BreakerAction.IGNORE,
+    )
+    SKILLS_UNAVAILABLE = (
+        "skills_unavailable",
+        "Skill execution is temporarily unavailable.",
+        BreakerAction.IGNORE,
+    )
+    SKILLS_UNAVAILABLE_SHARED = (
+        "skills_unavailable",
+        "Skill execution is temporarily unavailable.",
+        BreakerAction.RECORD_FAILURE,
+    )
+    SKILL_RUN_PROVIDER_UNAVAILABLE = (
+        "skill_run_provider_unavailable",
+        "The configured model is temporarily unavailable.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_PROVIDER_UNAVAILABLE_SHARED = (
+        "skill_run_provider_unavailable",
+        "The configured model is temporarily unavailable.",
+        BreakerAction.RECORD_FAILURE,
+    )
+    SKILL_RUN_QUOTA_EXCEEDED = (
+        "skill_run_quota_exceeded",
+        "The model usage quota has been reached.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_EGRESS_DENIED = (
+        "skill_run_egress_denied",
+        "Provider access was denied.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_PROVIDER_RESPONSE_TOO_LARGE = (
+        "skill_run_provider_response_too_large",
+        "The provider response exceeds the configured limit.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_UNEXPECTED_TOOL_CALL = (
+        "skill_run_unexpected_tool_call",
+        "The provider returned an unexpected tool call.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_INVALID_PROVIDER_RESPONSE = (
+        "skill_run_invalid_provider_response",
+        "The provider returned an invalid response.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_OUTPUT_TOO_LARGE = (
+        "skill_run_output_too_large",
+        "The model output exceeds the configured limit.",
+        BreakerAction.IGNORE,
+    )
+    SKILL_RUN_TIMEOUT = (
+        "skill_run_timeout",
+        "The model completion timed out.",
+        BreakerAction.IGNORE,
+    )
 
     @property
     def reason_code(self) -> str:

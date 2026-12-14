@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.MCP_unified.interfaces.model_completion import (
     ModelCompletionFailure,
     ModelCompletionRequest,
     ModelFailureDomain,
+    ModelResponseIssue,
 )
 from tldw_Server_API.app.core.Moderation.gateway_hooks import (
     moderate_input_messages_for_surface_async,
@@ -399,14 +400,15 @@ class OpenAICompletionTransport:
                 result = None
                 failure = ModelCompletionFailure("model_policy_refused", ModelFailureDomain.REQUEST)
             else:
-                result = result if content == result.content else replace(result, content=content)
+                if content != result.content:
+                    result = replace(result, content=normalization.normalize_model_text(content, request))
                 if on_receipt is not None:
                     on_receipt(result.content)
         except asyncio.CancelledError as error:
             cancellation = error
         except EgressPolicyError:
             failure = ModelCompletionFailure("model_egress_denied", ModelFailureDomain.REQUEST)
-        except Exception:  # noqa: BLE001 - phase, not exception class, establishes provenance
+        except Exception as error:  # noqa: BLE001 - phase, not exception class, establishes provenance
             if phase == "certification":
                 self._capabilities = _UNCERTIFIED_CAPABILITIES
                 failure = ModelCompletionFailure(
@@ -417,13 +419,22 @@ class OpenAICompletionTransport:
             elif phase == "dispatch":
                 failure = dispatch_failure
             elif phase == "normalize":
-                failure = ModelCompletionFailure("invalid_model_output", ModelFailureDomain.REQUEST)
+                failure = ModelCompletionFailure(
+                    "invalid_model_output",
+                    ModelFailureDomain.REQUEST,
+                    response_issue=error.response_issue if type(error) is ModelCompletionFailure else None,
+                )
             elif phase == "moderate":  # the policy could not be resolved: fail closed, nothing is released
                 failure = ModelCompletionFailure("model_policy_refused", ModelFailureDomain.REQUEST)
             elif response_received:
                 failure = ModelCompletionFailure(
                     "model_response_rejected" if response_rejected else "model_response_invalid",
                     ModelFailureDomain.REQUEST,
+                    response_issue=(
+                        ModelResponseIssue.ENVELOPE_TOO_LARGE
+                        if not response_rejected and isinstance(error, hc.JSONResponseTooLarge)
+                        else None
+                    ),
                 )
             else:
                 failure = ModelCompletionFailure(

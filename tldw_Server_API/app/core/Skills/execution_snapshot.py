@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from itertools import islice
 from pathlib import Path
+from threading import Event
 
 import yaml
 from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent, DocumentStartEvent, ScalarEvent
@@ -291,9 +292,9 @@ def _read_main(file_fd: int, expected_size: int) -> bytes:
     return bytes(data)
 
 
-def _remaining(deadline: float) -> float:
+def _remaining(deadline: float, stop: Event | None = None) -> float:
     remaining = deadline - time.monotonic()
-    if not math.isfinite(remaining) or remaining <= 0:
+    if not math.isfinite(remaining) or remaining <= 0 or (stop is not None and stop.is_set()):
         raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
     return remaining
 
@@ -304,10 +305,10 @@ def _check_lock(skills_fd: int, lock_fd: int) -> None:
         raise _SnapshotError(_SnapshotFailure.CHANGED)
 
 
-def _lock_registry(handles: ExitStack, skills_fd: int, deadline: float) -> int:
+def _lock_registry(handles: ExitStack, skills_fd: int, deadline: float, stop: Event | None) -> int:
     """Use the CRUD lock inode; closing the owned descriptor releases flock."""
     try:
-        _remaining(deadline)
+        _remaining(deadline, stop)
         flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
         fd = _open_owned_at(handles, ".trash.lock", flags, skills_fd)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -317,8 +318,8 @@ def _lock_registry(handles: ExitStack, skills_fd: int, deadline: float) -> int:
                 _acquire_platform_file_lock(fd)
                 break
             except BlockingIOError:
-                time.sleep(min(0.05, _remaining(deadline)))
-        _remaining(deadline)
+                time.sleep(min(0.05, _remaining(deadline, stop)))
+        _remaining(deadline, stop)
         _check_lock(skills_fd, fd)
         return fd
     except OSError:
@@ -326,7 +327,9 @@ def _lock_registry(handles: ExitStack, skills_fd: int, deadline: float) -> int:
 
 
 @contextmanager
-def _capture_execution_skill(owner_dir: Path, name: str, *, deadline: float | None = None) -> Iterator[_SkillCapture]:
+def _capture_execution_skill(
+    owner_dir: Path, name: str, *, deadline: float | None = None, stop: Event | None = None
+) -> Iterator[_SkillCapture]:
     """Hold the captured identity through the caller's final in-scope check."""
     if not _supports_capture() or owner_dir.anchor != "/" or ".." in owner_dir.parts:
         raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
@@ -338,7 +341,7 @@ def _capture_execution_skill(owner_dir: Path, name: str, *, deadline: float | No
         try:
             owner_fd = handles.enter_context(_open_owner_directory(owner_dir, directory_flags))
             skills_fd = _open_owned_at(handles, "skills", directory_flags, owner_fd)
-            lock_fd = _lock_registry(handles, skills_fd, deadline) if deadline is not None else None
+            lock_fd = _lock_registry(handles, skills_fd, deadline, stop) if deadline is not None else None
             skill_fd = _open_owned_at(handles, name, directory_flags, skills_fd)
             owner_identity = _identity(os.fstat(owner_fd))
             skills_identity = _identity(os.fstat(skills_fd))
@@ -442,7 +445,9 @@ def _verify_digest(resolver: ContextIntegrityResolver, user_id: int, captured: _
         raise _SnapshotError(_SnapshotFailure.INTEGRITY_UNAVAILABLE) from None
 
 
-def _reconcile(db: CharactersRAGDB, captured: _SkillCapture, directory: Path, deadline: float) -> SkillRunSnapshot:
+def _reconcile(
+    db: CharactersRAGDB, captured: _SkillCapture, directory: Path, deadline: float, stop: Event | None
+) -> SkillRunSnapshot:
     parsed = captured.parsed
     name = parsed.name
     row = db.get_skill_registry(name, include_deleted=True)
@@ -469,7 +474,7 @@ def _reconcile(db: CharactersRAGDB, captured: _SkillCapture, directory: Path, de
         "file_hash": captured.file_hash,
     }
     captured.revalidate()
-    _remaining(deadline)
+    _remaining(deadline, stop)
     if row is None:
         uuid, version = db.insert_skill_registry(payload), 1
     else:
@@ -491,12 +496,18 @@ def _reconcile(db: CharactersRAGDB, captured: _SkillCapture, directory: Path, de
         raise _SnapshotError(_SnapshotFailure.CHANGED)
     captured.check_replacement(uuid)
     captured.revalidate()
-    _remaining(deadline)
+    _remaining(deadline, stop)
     return SkillRunSnapshot(name, version, parsed.content)
 
 
 def load_skill_run_snapshot(
-    *, user_id: int, db_path: Path, name: str, resolver: ContextIntegrityResolver | None, deadline: float
+    *,
+    user_id: int,
+    db_path: Path,
+    name: str,
+    resolver: ContextIntegrityResolver | None,
+    deadline: float,
+    stop: Event | None = None,
 ) -> SkillRunSnapshot:
     """Capture, verify, reconcile and release synchronously on one worker."""
     from tldw_Server_API.app.core.DB_Management.chacha.skill_execution import skill_execution_database
@@ -506,19 +517,19 @@ def load_skill_run_snapshot(
     if resolver is None or resolver.boot_state.mode not in ("enforce", "hardened") or resolver.boot_state.degraded:
         raise _SnapshotError(_SnapshotFailure.INTEGRITY_UNAVAILABLE)
     try:
-        _remaining(deadline)
+        _remaining(deadline, stop)
         owner = DatabasePaths.resolve_user_db_base_dir() / str(user_id)
         if db_path != owner / DatabasePaths.CHACHA_DB_NAME:
             raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
-        with _capture_execution_skill(owner, name, deadline=deadline) as captured:
+        with _capture_execution_skill(owner, name, deadline=deadline, stop=stop) as captured:
             if not captured.parsed.user_invocable or captured.parsed.disable_model_invocation:
                 raise _SnapshotError(_SnapshotFailure.NOT_FOUND)
             _verify_digest(resolver, user_id, captured)
-            _remaining(deadline)
+            _remaining(deadline, stop)
             with skill_execution_database(user_id, db_path) as db, db.transaction():
-                result = _reconcile(db, captured, owner / "skills" / name, deadline)
+                result = _reconcile(db, captured, owner / "skills" / name, deadline, stop)
             captured.revalidate()
-        _remaining(deadline)
+        _remaining(deadline, stop)
         return result
     except _SnapshotError:
         raise

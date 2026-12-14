@@ -739,6 +739,24 @@ async def test_receipt_notification_precedes_owned_client_cleanup(credentials):
 
 
 @pytest.mark.asyncio
+async def test_replacement_after_moderation_is_bounded_before_receipt(credentials, monkeypatch):
+    receipts = []
+    harness = Harness(body=Body([json.dumps(_envelope("cat")).encode()]))
+
+    async def redact(*args, **kwargs):
+        return "[REDACTED]", "redact"
+
+    monkeypatch.setattr(_api(), "moderate_output_text_for_surface_async", redact)
+    with pytest.raises(ModelCompletionFailure) as caught:
+        await harness.transport().complete(
+            _request(max_output_chars=3), await credentials(), on_receipt=receipts.append
+        )
+    _assert_failure(caught.value, "invalid_model_output", ModelFailureDomain.REQUEST)
+    assert caught.value.response_issue.value == "output_too_large"
+    assert receipts == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["connection", "invalid"])
 async def test_no_receipt_notification_before_validated_output(credentials, outcome):
     receipts = []
