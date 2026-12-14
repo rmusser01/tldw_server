@@ -15,7 +15,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
 
-from cachetools import LRUCache
+from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
@@ -714,7 +714,7 @@ def _retention_preview_ttl_seconds() -> int:
         return 900
 
 
-_preview_key_cache: LRUCache[bytes, bytes] = LRUCache(maxsize=1)
+_preview_key_cache: MutableMapping[bytes, bytes] = LRUCache(maxsize=1)
 _preview_key_lock = threading.Lock()
 
 
