@@ -326,10 +326,28 @@ class TestResponseQualityEndpoint:
 class TestBatchEvaluationEndpoint:
     """Integration tests for batch evaluation."""
 
+    @staticmethod
+    def _geval_batch(size: int) -> dict[str, Any]:
+        """The API expects one type per batch and flat arguments per item."""
+        return {
+            "evaluation_type": "geval",
+            "items": [
+                {
+                    "source_text": f"Ferry {index} leaves at noon.",
+                    "summary": f"Ferry {index} departs at noon.",
+                    "metrics": ["coherence"],
+                    "api_name": "openai",
+                    "model": "judge",
+                }
+                for index in range(size)
+            ],
+            "continue_on_error": True,
+        }
+
     @pytest.mark.asyncio
-    async def test_batch_evaluation_mixed_types(self, async_api_client, auth_headers):
-        """Test batch evaluation with different evaluation types."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=3)
+    async def test_batch_evaluation_returns_each_result(self, async_api_client, auth_headers):
+        """Each valid input must produce one completed evaluation."""
+        batch_data = self._geval_batch(size=3)
 
         response = await async_api_client.post(
             "/api/v1/evaluations/batch",
@@ -344,15 +362,15 @@ class TestBatchEvaluationEndpoint:
         assert "results" in result
         assert len(result["results"]) == len(batch_data["items"])
 
-        # Each result should have status
+        assert result["successful"] == len(batch_data["items"])
         for eval_result in result["results"]:
-            assert "status" in eval_result
-            assert "evaluation_id" in eval_result
+            assert eval_result["status"] == "completed"
+            assert eval_result["evaluation_id"]
 
     @pytest.mark.asyncio
     async def test_batch_evaluation_rate_limit_headers(self, async_api_client, auth_headers):
         """Headers X-RateLimit-* should be present on batch response."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=2)
+        batch_data = self._geval_batch(size=2)
         batch_data["parallel_workers"] = 1
         response = await async_api_client.post(
             "/api/v1/evaluations/batch",
@@ -378,7 +396,7 @@ class TestBatchEvaluationEndpoint:
     @pytest.mark.asyncio
     async def test_batch_parallel_processing(self, async_api_client, auth_headers):
         """Test that batch evaluations are processed in parallel."""
-        batch_data = SampleDataGenerator.generate_batch_evaluation_request(size=5)
+        batch_data = self._geval_batch(size=5)
         batch_data["parallel_workers"] = 3
 
         import time

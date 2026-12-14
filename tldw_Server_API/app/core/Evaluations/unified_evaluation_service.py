@@ -729,7 +729,8 @@ class UnifiedEvaluationService:
         data: dict[str, Any],
     ) -> None:
         """Send one completion for a stored result across direct, API, and batch calls."""
-        if not self.enable_webhooks or self.webhook_manager is None:
+        manager = self.webhook_manager
+        if not self.enable_webhooks or manager is None:
             return
 
         async def deliver() -> None:
@@ -737,7 +738,7 @@ class UnifiedEvaluationService:
                 owner = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(user_id) or user_id
                 if owner == "single_user":
                     owner = f"user_{DatabasePaths.get_single_user_id()}"
-                await self.webhook_manager.send_webhook(
+                await manager.send_webhook(
                     user_id=owner,
                     event=WebhookEvent.EVALUATION_COMPLETED,
                     evaluation_id=evaluation_id,
