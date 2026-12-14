@@ -1,4 +1,7 @@
 import asyncio
+import threading
+from contextlib import nullcontext
+from unittest.mock import Mock
 
 import pytest
 
@@ -66,4 +69,53 @@ async def test_system_message_lock_cache_entry_released_when_save_fails():
     )
 
     assert result is None
+    assert _system_lock_keys_for_loop(loop) == baseline
+
+
+@pytest.mark.asyncio
+async def test_cancelled_system_message_save_holds_lock_until_write_finishes():
+    """A retry must see the first transaction even when its waiter was cancelled."""
+    loop = asyncio.get_running_loop()
+    baseline = _system_lock_keys_for_loop(loop)
+    conversation_id = "conv-cancel-save"
+    writing = asyncio.Event()
+    finish = threading.Event()
+    stored = []
+
+    def add_message(payload):
+        loop.call_soon_threadsafe(writing.set)
+        if not finish.wait(timeout=5):
+            raise RuntimeError("write barrier timed out")
+        stored.append(payload["content"])
+        return "msg-1"
+
+    db = Mock(client_id="client", transaction=nullcontext, add_message=add_message)
+    db.get_conversation_by_id.return_value = {}
+    db.has_system_message_for_conversation.side_effect = lambda _: bool(stored)
+
+    def persist():
+        return chat_endpoint._persist_system_message_if_needed(
+            db=db,
+            conversation_id=conversation_id,
+            system_message="System prompt",
+            save_message_fn=chat_endpoint._save_message_turn_to_db,
+            loop=loop,
+        )
+
+    first = asyncio.create_task(persist())
+    try:
+        await asyncio.wait_for(writing.wait(), timeout=5)
+        first.cancel()
+        retry = asyncio.create_task(persist())
+        # Both requests run to their next suspension before the writer is released.
+        await asyncio.sleep(0)
+        lock_held = not first.done() and conversation_id in _system_lock_keys_for_loop(loop)
+    finally:
+        finish.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert await retry is None
+    assert lock_held
+    assert stored == ["System prompt"]
     assert _system_lock_keys_for_loop(loop) == baseline

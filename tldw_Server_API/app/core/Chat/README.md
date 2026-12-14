@@ -99,6 +99,8 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
       └─► Response to client (JSON or SSE)
 ```
 
+Cancellation during admission or non-streaming output checks propagates to the request owner and stops subsequent stages. A running message write may still commit. The request waits for its database worker to exit before releasing the conversation lock, so a retry can see the saved system message. Queued saves and conflict retries check for cancellation before starting another write.
+
 ---
 
 ## Provider & Resiliency Layer
