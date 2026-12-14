@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-TASK-16431 exercised a disposable enrolled operator in real Chromium. Password login reached the verification prompt but the MFA request returned 403 because the standalone UI dropped the backend CSRF pair. Preserve the supported double-submit flow with the backend checks enabled.
+TASK-16436 exercised a disposable enrolled operator in real Chromium. Password login reached the verification prompt but the MFA request returned 403 because the standalone UI dropped the backend CSRF pair. Preserve the supported double-submit flow with the backend checks enabled.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
