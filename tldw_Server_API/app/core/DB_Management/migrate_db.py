@@ -157,8 +157,8 @@ def rollback(db_path: str, target_version: int, migrations_dir: Optional[str] = 
         sys.exit(1)
 
 
-def verify(db_path: str, migrations_dir: Optional[str] = None):
-    """Verify migration integrity"""
+def verify(db_path: str, migrations_dir: Optional[str] = None) -> None:
+    """Print all integrity findings and exit with status 1 if any are present."""
     migrator = DatabaseMigrator(db_path, migrations_dir=migrations_dir)
     migrator.get_current_version(validate_catalog=True)
 
@@ -177,6 +177,7 @@ def verify(db_path: str, migrations_dir: Optional[str] = None):
             if "expected" in issue:
                 print(f"    Expected: {issue['expected']}")
                 print(f"    Actual: {issue['actual']}")
+        sys.exit(1)
 
 
 def main():
