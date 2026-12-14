@@ -1,12 +1,12 @@
-from io import BytesIO
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
+from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException, UploadFile
 
 from tldw_Server_API.app.api.v1.endpoints import reading
+
 
 pytestmark = pytest.mark.unit
 
@@ -294,6 +294,13 @@ async def test_import_reading_items_sanitizes_file_read_log(monkeypatch):
     logger_stub.error.assert_called_once_with("reading_import_read_failed")
 
 
+def _reading_upload() -> UploadFile:
+    """Give each enqueue test a fresh, seekable FastAPI upload."""
+    from io import BytesIO
+
+    return UploadFile(file=BytesIO(b"url,title\nhttps://example.test,Example"), filename="reading.csv")
+
+
 @pytest.mark.asyncio
 async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
     logger_stub = MagicMock()
@@ -316,7 +323,7 @@ async def test_import_reading_items_sanitizes_job_create_log(monkeypatch):
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.import_reading_items(
-            file=UploadFile(file=BytesIO(b"url,title\nhttps://example.test,Example"), filename="reading.csv"),
+            file=_reading_upload(),
             source="auto",
             merge_tags=True,
             current_user=SimpleNamespace(id=42),
@@ -350,7 +357,7 @@ async def test_import_reading_items_sanitizes_staged_cleanup_log(monkeypatch):
 
     with pytest.raises(HTTPException) as excinfo:
         await reading.import_reading_items(
-            file=UploadFile(file=BytesIO(b"url,title\nhttps://example.test,Example"), filename="reading.csv"),
+            file=_reading_upload(),
             source="auto",
             merge_tags=True,
             current_user=SimpleNamespace(id=42),
