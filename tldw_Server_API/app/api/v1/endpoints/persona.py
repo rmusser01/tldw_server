@@ -1459,14 +1459,7 @@ def _persona_profile_to_response(
 ) -> PersonaProfileResponse:
     raw_voice_defaults = profile.get("voice_defaults")
     raw_setup = profile.get("setup")
-    try:
-        voice_defaults = (
-            PersonaVoiceDefaults.model_validate(raw_voice_defaults)
-            if isinstance(raw_voice_defaults, dict)
-            else PersonaVoiceDefaults()
-        )
-    except Exception:
-        voice_defaults = PersonaVoiceDefaults()
+    voice_defaults = PersonaVoiceDefaults.from_stored(raw_voice_defaults)
     try:
         setup = (
             PersonaSetupState.model_validate(raw_setup)
