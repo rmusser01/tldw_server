@@ -86,6 +86,8 @@ Notes:
 
 Create and rename reserve a trimmed, case-insensitive name per owner. A conflicting request receives HTTP 409. Change a name with the top-level `name` field. PATCH merges custom metadata and ignores nested changes to `openai_id`, `owner`, `name`, `created_at`, `embedding_model` and `embedding_dimension`.
 
+For managed stores, PATCH and DELETE share one writer claim. A concurrent change returns HTTP 409. If deletion finishes while PATCH is reading provider metadata, PATCH returns HTTP 404. A delayed edit cannot recreate the deleted store.
+
 Duplicates retain source metadata and vector width. A conflicting explicit width returns HTTP 400 before allocation. A new copy or media import appears in the API after its final write succeeds. Keep store IDs opaque.
 
 Each owner's `vector_store_meta.db` is part of the durable data for both Chroma and pgvector. All workers must share it. Back it up with the vector data. See [ADR-329](../ADR/329-vector-store-publication.md) for upgrade and recovery considerations.
