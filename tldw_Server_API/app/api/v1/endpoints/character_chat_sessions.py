@@ -19,7 +19,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import lru_cache, partial
+from functools import cache, lru_cache, partial
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
 
@@ -2207,7 +2207,7 @@ def _convert_db_message_to_response(msg_data: dict[str, Any]) -> MessageResponse
 def _validate_chat_settings_payload(
     settings: dict[str, Any],
     *,
-    owner_user_id: str | None = None,
+    research_status: Callable[[str], str | None] | None = None,
     strip_invalid_deep_research: bool = False,
 ) -> dict[str, Any]:
     """Validate settings payload size, shape, and known enum fields."""
@@ -2278,7 +2278,7 @@ def _validate_chat_settings_payload(
 
     settings = _normalize_chat_settings_deep_research_fields(
         settings,
-        owner_user_id=owner_user_id,
+        research_status=research_status,
         strip_invalid_reference=strip_invalid_deep_research,
     )
 
@@ -2518,26 +2518,31 @@ def _build_canonical_research_attachment_url(run_id: str) -> str:
     return f"/research?run={run_id}"
 
 
-def _load_owned_research_attachment_run(
-    *,
-    owner_user_id: str,
-    run_id: str,
-) -> Any | None:
-    try:
-        db = ResearchSessionsDB.for_user(owner_user_id)
-        session = db.get_session(run_id)
-    except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
-        return None
-    if session is None or str(session.owner_user_id) != str(owner_user_id):
-        return None
-    return session
+def _owned_research_status_lookup(owner_user_id: str) -> Callable[[str], str | None]:
+    """Share one lazy store and only the owned run statuses for this settings request."""
+    db: ResearchSessionsDB | None = None
+
+    @cache
+    def lookup(run_id: str) -> str | None:
+        nonlocal db
+        try:
+            if db is None:
+                db = ResearchSessionsDB.for_user(owner_user_id)
+            session = db.get_session(run_id)
+        except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
+            return None
+        if session is None or str(session.owner_user_id) != owner_user_id:
+            return None
+        return str(session.status)
+
+    return lookup
 
 
 def _validate_deep_research_attachment(
     value: Any,
     *,
     detail_prefix: str,
-    owner_user_id: str | None = None,
+    research_status: Callable[[str], str | None] | None = None,
     strip_invalid_reference: bool = False,
 ) -> Optional[dict[str, Any]]:
     if value is None:
@@ -2744,12 +2749,9 @@ def _validate_deep_research_attachment(
     else:
         normalized["source_trust_summary"] = None
 
-    if owner_user_id is not None:
-        session = _load_owned_research_attachment_run(
-            owner_user_id=str(owner_user_id),
-            run_id=normalized["run_id"],
-        )
-        if session is None:
+    if research_status is not None:
+        run_status = research_status(normalized["run_id"])
+        if run_status is None:
             if strip_invalid_reference:
                 return None
             raise HTTPException(
@@ -2759,7 +2761,7 @@ def _validate_deep_research_attachment(
                     "Expected an owned completed deep research run"
                 ),
             )
-        if str(session.status) != "completed":
+        if run_status != "completed":
             if strip_invalid_reference:
                 return None
             raise HTTPException(
@@ -2777,7 +2779,7 @@ def _validate_deep_research_attachment(
 def _validate_deep_research_attachment_history(
     value: Any,
     *,
-    owner_user_id: str | None = None,
+    research_status: Callable[[str], str | None] | None = None,
     strip_invalid_reference: bool = False,
 ) -> Optional[list[dict[str, Any]]]:
     if value is None:
@@ -2800,7 +2802,7 @@ def _validate_deep_research_attachment_history(
         normalized_entry = _validate_deep_research_attachment(
             entry,
             detail_prefix=f"deepResearchAttachmentHistory[{index}]",
-            owner_user_id=owner_user_id,
+            research_status=research_status,
             strip_invalid_reference=strip_invalid_reference,
         )
         if normalized_entry is not None:
@@ -2811,7 +2813,7 @@ def _validate_deep_research_attachment_history(
 def _normalize_chat_settings_deep_research_fields(
     settings: dict[str, Any],
     *,
-    owner_user_id: str | None = None,
+    research_status: Callable[[str], str | None] | None = None,
     strip_invalid_reference: bool = False,
 ) -> dict[str, Any]:
     normalized = dict(settings)
@@ -2822,7 +2824,7 @@ def _normalize_chat_settings_deep_research_fields(
         _validate_deep_research_attachment(
             active_raw,
             detail_prefix="deepResearchAttachment",
-            owner_user_id=owner_user_id,
+            research_status=research_status,
             strip_invalid_reference=strip_invalid_reference,
         )
         if active_present
@@ -2842,7 +2844,7 @@ def _normalize_chat_settings_deep_research_fields(
         _validate_deep_research_attachment(
             pinned_raw,
             detail_prefix="deepResearchPinnedAttachment",
-            owner_user_id=owner_user_id,
+            research_status=research_status,
             strip_invalid_reference=strip_invalid_reference,
         )
         if pinned_present
@@ -2861,7 +2863,7 @@ def _normalize_chat_settings_deep_research_fields(
     history_entries = (
         _validate_deep_research_attachment_history(
             history_raw,
-            owner_user_id=owner_user_id,
+            research_status=research_status,
             strip_invalid_reference=strip_invalid_reference,
         )
         if history_present
@@ -8569,7 +8571,7 @@ def _get_chat_settings_sync(
 
         settings = _validate_chat_settings_payload(
             settings,
-            owner_user_id=str(current_user.id),
+            research_status=_owned_research_status_lookup(str(current_user.id)),
             strip_invalid_deep_research=True,
         )
 
@@ -8660,9 +8662,10 @@ def _update_chat_settings_sync(
                 detail=f"{sorted(reserved_keys)[0]} is reserved resume-contract state",
             )
 
+        research_status = _owned_research_status_lookup(str(current_user.id))
         incoming_settings = _validate_chat_settings_payload(
             payload.settings or {},
-            owner_user_id=str(current_user.id),
+            research_status=research_status,
         )
 
         with db.transaction() as conn:
@@ -8685,7 +8688,7 @@ def _update_chat_settings_sync(
             }
             merged_settings = _validate_chat_settings_payload(
                 _public_chat_settings(merged_settings),
-                owner_user_id=str(current_user.id),
+                research_status=research_status,
             )
             merged_settings.update(internal_settings)
 
