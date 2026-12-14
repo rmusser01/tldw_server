@@ -117,6 +117,23 @@ Debug checklist:
   - Fix-before-rerun: definition/policy/input failures; run preflight after the change.
 - If you need DB-level inspection, look at `workflow_step_attempts` before `workflow_events`; it is the canonical retry ledger.
 
+### Retry wrapper
+
+The `retry` adapter controls calls to one nested step. Its `max_attempts` includes the first call. For example, this configuration makes up to three calls and waits 125 ms, then 250 ms, between failures.
+
+```json
+{
+  "step": {"type": "prompt", "config": {"template": "Hello"}},
+  "max_attempts": 3,
+  "delay_ms": 125,
+  "backoff_multiplier": 2
+}
+```
+
+The wrapper reports `success: false` with `error` and `attempts` when retries run out or the error cannot be retried. A nonempty `retry_on_errors` list limits retries to matching substrings. Cancellation stops the wrapper.
+
+Stored flat configurations using `step_type` and `step_config` retain their additional retry count (`max_retries`) and capped backoff in seconds. The engine's step-level `retry` policy applies separately to execution of the wrapper.
+
 ## Idempotency
 
 - Provide `idempotency_key` in run requests to deduplicate repeated submissions.
