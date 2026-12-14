@@ -96,7 +96,7 @@ class SpeechChatRequest(BaseModel):
 
     session_id: Optional[str] = Field(
         default=None,
-        description="Optional chat session identifier. If omitted, a new session is created.",
+        description="Omit to start a new session. A missing or deleted session returns 404.",
     )
     input_audio: str = Field(
         ...,

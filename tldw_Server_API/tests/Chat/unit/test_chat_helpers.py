@@ -118,7 +118,7 @@ class MockDatabase:
     def get_messages_for_conversation(self, conv_id, limit, offset, order):
 
         if conv_id == "existing_conv":
-            return [
+            rows = [
                 {
                     "id": 1,
                     "sender": "user",
@@ -134,6 +134,9 @@ class MockDatabase:
                     "image_mime_type": None
                 }
             ]
+            if order == "DESC":
+                rows.reverse()
+            return rows[offset : offset + limit]
         return []
 
 
@@ -529,6 +532,24 @@ class TestLoadConversationHistory:
         )
 
         assert messages == []
+
+    async def test_recent_history_keeps_legacy_and_multi_image_order(self):
+        """Reverse the rows for the model without reversing attachments within a row."""
+        db = MockDatabase()
+        legacy = {"sender": "user", "image_data": b"a", "image_mime_type": "image/jpeg"}
+        recent = {
+            "sender": "user",
+            "images": [
+                {"image_data": memoryview(b"b"), "image_mime_type": "image/png"},
+                {"image_data": b"c", "image_mime_type": "image/webp"},
+            ],
+        }
+        with patch.object(db, "get_messages_for_conversation", return_value=[recent, legacy]):
+            history = await load_conversation_history(db, "existing_conv", None, limit=2)
+        assert [[part["image_url"]["url"] for part in row["content"]] for row in history] == [
+            ["data:image/jpeg;base64,YQ=="],
+            ["data:image/png;base64,Yg==", "data:image/webp;base64,Yw=="],
+        ]
 
     async def test_history_with_character_names(self):
         """Test history includes character names."""
