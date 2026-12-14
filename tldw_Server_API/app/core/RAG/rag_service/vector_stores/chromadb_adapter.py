@@ -249,9 +249,10 @@ class ChromaDBAdapter(VectorStoreAdapter):
             if not before:
                 return 0
             result = collection.delete(where=filter)
-            if isinstance(result, dict) and isinstance(result.get("deleted"), int):
-                return result["deleted"]
-            if result is not None and not (isinstance(result, dict) and result.get("deleted") is None):
+            deleted = result.get("deleted") if isinstance(result, dict) else None
+            if isinstance(deleted, int):
+                return deleted
+            if result is not None and (not isinstance(result, dict) or deleted is not None):
                 raise RuntimeError("Unexpected Chroma deletion result")
             remaining = collection.get(where=filter, include=[])["ids"]
             return len(before.difference(remaining))

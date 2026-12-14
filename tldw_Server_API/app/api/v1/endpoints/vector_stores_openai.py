@@ -1144,9 +1144,10 @@ async def _vector_page(
     if callable(list_fn):
         try:
             options = {"filter": where} if where is not None else {}
-            return await list_fn(
+            page: dict[str, Any] = await list_fn(
                 store_id, limit=limit, offset=offset, order_by=order_by, order_dir=order_dir, **options
             )
+            return page
         except (ValueError, KeyError, HTTPException):
             raise
         except _VECTORSTORE_NONCRITICAL_EXCEPTIONS:
