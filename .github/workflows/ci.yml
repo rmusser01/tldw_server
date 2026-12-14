@@ -903,6 +903,7 @@ jobs:
           - name: admin-monitoring
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_monitoring_*.py
+              tldw_Server_API/tests/Admin/test_admin_events_stream.py
               tldw_Server_API/tests/Admin/test_monitoring_*.py
           - name: admin-ops-dependencies
             paths: >-
@@ -2775,6 +2776,7 @@ jobs:
           - name: admin-monitoring
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_monitoring_*.py
+              tldw_Server_API/tests/Admin/test_admin_events_stream.py
               tldw_Server_API/tests/Admin/test_monitoring_*.py
           - name: admin-ops-dependencies
             paths: >-
@@ -4319,6 +4321,7 @@ jobs:
           - name: admin-monitoring
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_monitoring_*.py
+              tldw_Server_API/tests/Admin/test_admin_events_stream.py
               tldw_Server_API/tests/Admin/test_monitoring_*.py
           - name: admin-ops-dependencies
             paths: >-
