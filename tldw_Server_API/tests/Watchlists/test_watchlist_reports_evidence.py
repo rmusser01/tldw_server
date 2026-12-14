@@ -123,6 +123,8 @@ def test_report_evidence_snapshot_marks_ready_with_diverse_sources_and_alerts():
     assert snapshot["excluded_count"] == 1
     assert snapshot["alert_count"] == 1
     assert snapshot["critical_alert_count"] == 1
+    assert snapshot["included_items"][0]["run_id"] == 10
+    assert snapshot["included_items"][0]["job_id"] == 1
     assert snapshot["included_items"][0]["alerts"][0]["severity"] == "critical"
     assert snapshot["excluded_items"][0]["reason"] == "not_queued_for_report"
     assert WatchlistReportEvidenceSnapshot.model_validate(snapshot).readiness.state == "ready"

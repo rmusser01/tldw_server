@@ -145,3 +145,27 @@ def test_run_now_updates_last_and_next(client_user):
     assert r.status_code == 200
     det = r.json()
     assert set(det.get("stats", {}).keys()) >= {"items_found", "items_ingested"}
+
+
+def test_manual_monitor_disables_linked_schedule(client_user, monkeypatch):
+    """A manual monitor must stay unscheduled even after reactivation."""
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.services import workflows_scheduler
+
+    scheduler = Mock()
+    scheduler.create.return_value = "linked"
+    monkeypatch.setattr(workflows_scheduler, "get_workflows_scheduler", lambda: scheduler)
+    created = client_user.post("/api/v1/watchlists/jobs", json={
+        "name": "Manual switch", "scope": {"tags": ["research"]},
+        "schedule_expr": "0 8 * * *", "active": True,
+    })
+    assert created.status_code == 200, created.text
+    url = f"/api/v1/watchlists/jobs/{created.json()['id']}"
+    for patch in ({"schedule_expr": None}, {"active": True}):
+        scheduler.update.reset_mock()
+        response = client_user.patch(url, json=patch)
+        assert response.status_code == 200, response.text
+        assert response.json()["schedule_expr"] is None
+        assert response.json()["next_run_at"] is None
+        scheduler.update.assert_called_once_with("linked", {"enabled": False})
