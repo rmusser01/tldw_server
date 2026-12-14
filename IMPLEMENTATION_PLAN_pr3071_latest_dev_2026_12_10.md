@@ -122,3 +122,8 @@ PR #3071 Stage 11: integrated 394d76138b, preserving ADR-307 creation behavior, 
 **Goal**: Match the existing checkpoint conflict response on paused approvals, without changing the separate cancelled-resume bad request or the production API.
 **Tests**: Reproduce hosted job 151456626215, run the control lifecycle plus checkpoint replay tests, scoped lint and Bandit, normal preflight.
 **Status**: Complete locally. Both hosted attempts and local deepRed19 reproduced 409 vs 400. Exact 409 and checkpoint_approval_not_allowed required; cancelled resume remains 400. deepGreen19 12 passed/2 PostgreSQL skips, deepPg19 14 passed/zero skips on disposable official fixture, removed. Ruff and changed-range Black passed; Bandit reports test assertions only. Publication and successor checks pending. ADR required: no, test alignment only. Shared cap now 19, nine attempts already used; reserve final-head checks.
+
+## Notes browser coverage (TASK-15568.1)
+**Goal**: Exercise the visible notification rather than its live-region copy and open the dock by its current accessible name. No production behavior or timeout changes.
+**Tests**: R2-WRI-01 and R2-XS-01/03 against isolated services, then actual hosted E2E.
+**Status**: Complete locally. Job 151456626406 failed both cases. Both corrected test bodies passed against isolated real Chrome and API with existing profile sign-in (not the hosted auth fixture); nine page-object guard tests and ESLint passed. Hosted verification pending. ADR required: no, existing UI contract only.
