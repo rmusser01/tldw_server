@@ -9,8 +9,10 @@ activates a pack automatically and never stores global mutable pack rows.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -26,16 +28,16 @@ from tldw_Server_API.app.core.Persona.visual_service import (
     PersonaVisualService,
     PersonaVisualServiceError,
 )
-from tldw_Server_API.app.core.Persona.visual_starter_recipe_taxonomy import (
-    BUDDY_VISUAL_ANIMATION_OUTPUT_IDS,
-    BUDDY_VISUAL_EXPECTED_ASSET_GROUP_IDS,
-)
 from tldw_Server_API.app.core.Persona.visual_starter_fixtures import (
     DEFAULT_PERSONA_VISUAL_STARTER_PACK_ID,
     DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
     LEGACY_PERSONA_VISUAL_STARTER_PACK_ID,
     PersonaVisualStarterPack,
     PersonaVisualStarterProductionRecipe,
+)
+from tldw_Server_API.app.core.Persona.visual_starter_recipe_taxonomy import (
+    BUDDY_VISUAL_ANIMATION_OUTPUT_IDS,
+    BUDDY_VISUAL_EXPECTED_ASSET_GROUP_IDS,
 )
 from tldw_Server_API.app.core.Persona.visuals import (
     PersonaVisualManifestError,
@@ -70,6 +72,10 @@ class PersonaVisualStarterCatalogError(Exception):
         self.details = details or {}
 
 
+_BUNDLED_SUMMARIES: dict[str, dict[str, Any]] = {}
+_SUMMARY_LOCK = Lock()
+
+
 class PersonaVisualStarterCatalogService:
     """List bundled starter packs and copy them into user-owned draft packs."""
 
@@ -78,24 +84,23 @@ class PersonaVisualStarterCatalogService:
         db: CharactersRAGDB,
         *,
         visual_service: PersonaVisualService | None = None,
-        starter_packs: tuple[PersonaVisualStarterPack, ...] = DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
+        starter_packs: Sequence[PersonaVisualStarterPack] = DEFAULT_PERSONA_VISUAL_STARTER_PACKS,
     ) -> None:
         self._db = db
         self._visual_service = visual_service or PersonaVisualService(db)
-        self._starter_packs = self._index_starter_packs(starter_packs)
+        self._starter_packs = (
+            None if starter_packs is DEFAULT_PERSONA_VISUAL_STARTER_PACKS else self._index_starter_packs(starter_packs)
+        )
 
     def list_starter_packs(self) -> list[dict[str, Any]]:
         """Return safe summaries for all bundled starter packs."""
-        starter_packs = tuple(self._starter_packs.values())
-        for starter in starter_packs:
-            self._validate_starter_fixture(starter)
-        return [self._starter_summary(starter) for starter in starter_packs]
+        starters = DEFAULT_PERSONA_VISUAL_STARTER_PACKS if self._starter_packs is None else self._starter_packs.values()
+        return [deepcopy(self._validated_summary(starter)) for starter in starters]
 
     def get_starter_pack(self, starter_pack_id: str) -> dict[str, Any]:
         """Return one starter pack summary with a manifest preview."""
         starter = self._get_starter(starter_pack_id)
-        self._validate_starter_fixture(starter)
-        detail = self._starter_summary(starter)
+        detail = deepcopy(self._validated_summary(starter))
         detail["manifest"] = deepcopy(starter.manifest)
         detail["assets"] = []
         for asset in starter.assets:
@@ -155,7 +160,7 @@ class PersonaVisualStarterCatalogService:
                 details={"persona_id": persona_id_value},
             )
 
-        self._validate_starter_fixture(starter)
+        self._validated_summary(starter)
         title_value = str(title or "").strip() or starter.title
         target_pack = self._db.create_persona_visual_pack(
             persona_id=persona_id_value,
@@ -272,7 +277,7 @@ class PersonaVisualStarterCatalogService:
 
     @staticmethod
     def _index_starter_packs(
-        starter_packs: tuple[PersonaVisualStarterPack, ...],
+        starter_packs: Sequence[PersonaVisualStarterPack],
     ) -> dict[str, PersonaVisualStarterPack]:
         indexed: dict[str, PersonaVisualStarterPack] = {}
         for starter in starter_packs:
@@ -293,12 +298,12 @@ class PersonaVisualStarterCatalogService:
 
     def _get_starter(self, starter_pack_id: str) -> PersonaVisualStarterPack:
         starter_id = str(starter_pack_id or "").strip()
-        if (
-            starter_id == LEGACY_PERSONA_VISUAL_STARTER_PACK_ID
-            and starter_id not in self._starter_packs
+        if starter_id == LEGACY_PERSONA_VISUAL_STARTER_PACK_ID and (
+            self._starter_packs is None or starter_id not in self._starter_packs
         ):
             starter_id = DEFAULT_PERSONA_VISUAL_STARTER_PACK_ID
-        starter = self._starter_packs.get(starter_id)
+        packs = DEFAULT_PERSONA_VISUAL_STARTER_PACKS if self._starter_packs is None else self._starter_packs
+        starter = packs.get(starter_id)
         if starter is None:
             raise PersonaVisualStarterCatalogError(
                 "starter_pack_not_found",
@@ -307,59 +312,18 @@ class PersonaVisualStarterCatalogService:
             )
         return starter
 
-    @staticmethod
-    def _starter_summary(starter: PersonaVisualStarterPack) -> dict[str, Any]:
-        states = starter.manifest.get("states") if isinstance(starter.manifest, dict) else {}
-        complexity_tier = PersonaVisualStarterCatalogService._starter_metadata_text(
-            starter.complexity_tier,
-            field_name="complexity_tier",
-            starter_id=starter.id,
-        )
-        production_status = PersonaVisualStarterCatalogService._starter_metadata_text(
-            starter.production_status,
-            field_name="production_status",
-            starter_id=starter.id,
-        )
-        expected_asset_groups = PersonaVisualStarterCatalogService._starter_metadata_tuple(
-            starter.expected_asset_groups,
-            field_name="expected_asset_groups",
-            starter_id=starter.id,
-        )
-        animation_coverage_notes = PersonaVisualStarterCatalogService._starter_metadata_tuple(
-            starter.animation_coverage_notes,
-            field_name="animation_coverage_notes",
-            starter_id=starter.id,
-        )
-        neutral_anchor_required = PersonaVisualStarterCatalogService._starter_metadata_bool(
-            starter.neutral_anchor_required,
-            field_name="neutral_anchor_required",
-            starter_id=starter.id,
-        )
-        production_recipe = PersonaVisualStarterCatalogService._starter_production_recipe(
-            starter.production_recipe,
-            starter_id=starter.id,
-        )
-        return {
-            "id": starter.id,
-            "title": starter.title,
-            "description": starter.description,
-            "renderer_type": starter.renderer_type,
-            "manifest_version": int(starter.manifest.get("manifest_version", 1) or 1),
-            "states_offered": sorted(states) if isinstance(states, dict) else [],
-            "asset_count": len(starter.assets),
-            "total_bytes": sum(len(asset.content) for asset in starter.assets),
-            "tags": list(starter.tags),
-            "license_label": starter.license_label,
-            "complexity_tier": complexity_tier,
-            "production_status": production_status,
-            "neutral_anchor_required": neutral_anchor_required,
-            "expected_asset_groups": list(expected_asset_groups),
-            "animation_coverage_notes": list(animation_coverage_notes),
-            "production_recipe": production_recipe,
-        }
+    def _validated_summary(self, starter: PersonaVisualStarterPack) -> dict[str, Any]:
+        """Only server-owned defaults can reuse validation across requests."""
+        if self._starter_packs is not None:
+            return self._validate_starter_fixture(starter)
+        with _SUMMARY_LOCK:
+            if starter.id not in _BUNDLED_SUMMARIES:
+                _BUNDLED_SUMMARIES[starter.id] = self._validate_starter_fixture(starter)
+            return _BUNDLED_SUMMARIES[starter.id]
 
     @staticmethod
-    def _validate_starter_fixture(starter: PersonaVisualStarterPack) -> None:
+    def _validate_starter_fixture(starter: PersonaVisualStarterPack) -> dict[str, Any]:
+        """Build the summary directly from verified metadata and recipe fields."""
         renderer_type = str(starter.renderer_type or "").strip()
         capability = get_persona_visual_renderer_capability(renderer_type)
         if capability is None or not capability.can_activate:
@@ -536,6 +500,26 @@ class PersonaVisualStarterCatalogService:
                 str(exc),
                 details={"starter_pack_id": starter.id},
             ) from exc
+
+        states = starter.manifest.get("states")
+        return {
+            "id": starter.id,
+            "title": starter.title,
+            "description": starter.description,
+            "renderer_type": starter.renderer_type,
+            "manifest_version": int(starter.manifest.get("manifest_version", 1) or 1),
+            "states_offered": sorted(states) if isinstance(states, dict) else [],
+            "asset_count": len(starter.assets),
+            "total_bytes": sum(len(asset.content) for asset in starter.assets),
+            "tags": list(starter.tags),
+            "license_label": starter.license_label,
+            "complexity_tier": complexity_tier,
+            "production_status": production_status,
+            "neutral_anchor_required": neutral_anchor_required,
+            "expected_asset_groups": list(expected_asset_groups),
+            "animation_coverage_notes": list(animation_coverage_notes),
+            "production_recipe": production_recipe,
+        }
 
     @staticmethod
     def _starter_metadata_text(value: object, *, field_name: str, starter_id: str) -> str:
