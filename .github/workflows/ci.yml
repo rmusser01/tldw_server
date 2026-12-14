@@ -1226,6 +1226,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_memory*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_metric*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_model_management.py
+              tldw_Server_API/tests/Embeddings/test_local_model_identity.py
               tldw_Server_API/tests/Embeddings/test_embeddings_optional_deps_import.py
               tldw_Server_API/tests/Embeddings/test_embeddings_redis*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_rg_sync_helper.py
@@ -3051,6 +3052,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_memory*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_metric*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_model_management.py
+              tldw_Server_API/tests/Embeddings/test_local_model_identity.py
               tldw_Server_API/tests/Embeddings/test_embeddings_optional_deps_import.py
               tldw_Server_API/tests/Embeddings/test_embeddings_redis*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_rg_sync_helper.py
@@ -4595,6 +4597,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_memory*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_metric*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_model_management.py
+              tldw_Server_API/tests/Embeddings/test_local_model_identity.py
               tldw_Server_API/tests/Embeddings/test_embeddings_optional_deps_import.py
               tldw_Server_API/tests/Embeddings/test_embeddings_redis*.py
               tldw_Server_API/tests/Embeddings/test_embeddings_rg_sync_helper.py
