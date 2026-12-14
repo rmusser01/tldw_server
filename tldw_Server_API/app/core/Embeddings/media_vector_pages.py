@@ -50,7 +50,9 @@ def _limit(client: Any) -> int:
 def _get(collection: Any, where: dict[str, str], limit: int, *, offset: int = 0, sample: bool = False) -> dict:
     """Reject malformed responses instead of mistaking missing IDs for a verified empty page."""
     page = collection.get(where=where, include=["metadatas"] if sample else [], limit=limit, offset=offset)
-    ids = page.get("ids") if isinstance(page, dict) else None
+    if not isinstance(page, dict):
+        raise VectorUnavailable("Invalid vector page")
+    ids = page.get("ids")
     if not isinstance(ids, list) or len(ids) > limit or any(not isinstance(key, str) or not key for key in ids):
         raise VectorUnavailable("Invalid vector page")
     return page
