@@ -396,3 +396,27 @@ def test_name_collision_and_hidden_parent_fail_without_partial_projection(projec
     assert hidden.status == "failed"
     assert note_db.note_attachment_store.get(DATASET, OTHER_ATTACHMENT_ID) is None
     assert note_db.note_attachment_store.get(DATASET, hidden_id) is None
+
+
+@pytest.mark.integration
+def test_replaying_attachment_creation_after_deletion_preserves_product_and_receipts(projection) -> None:
+    note_db, store, materializer = projection
+    created, _ = _accept_and_apply(store, materializer, _envelope())
+    payload = _payload(
+        last_modified="2026-08-11T20:31:00+00:00",
+        deleted_at="2026-08-11T20:31:00+00:00",
+        reason="removed",
+    )
+    _, deleted = _accept_and_apply(
+        store, materializer, _envelope(revision=2, operation="tombstone", payload=payload, base=created)
+    )
+    assert deleted.status == "applied"
+    history = store.list_accepted_envelopes_for_replay(DATASET)
+    state = store.get_object_state(DATASET, "attachment.ref", ATTACHMENT_ID)
+    row = note_db.note_attachment_store.get(DATASET, ATTACHMENT_ID)
+    assert row is not None and row.deleted
+    for envelope in history:
+        assert materializer.apply(envelope, store=store).status == "applied"
+    assert store.list_accepted_envelopes_for_replay(DATASET) == history
+    assert store.get_object_state(DATASET, "attachment.ref", ATTACHMENT_ID) == state
+    assert note_db.note_attachment_store.get(DATASET, ATTACHMENT_ID) == row

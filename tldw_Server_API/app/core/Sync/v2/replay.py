@@ -119,7 +119,6 @@ class SyncReplayRepairer:
         """Replay accepted envelopes for selected domains in cursor order."""
 
         selected_domains = list(domains)
-        selected = set(selected_domains)
         accumulators: dict[SyncDomain, _DomainAccumulator] = {}
         cursor = since_cursor
         remaining = limit
@@ -137,14 +136,13 @@ class SyncReplayRepairer:
                 dataset_id,
                 since_cursor=cursor,
                 limit=page_limit,
+                domains=selected_domains,
             )
             if not page:
                 break
 
             for envelope in page:
                 cursor = max(cursor, envelope.server_cursor or cursor)
-                if envelope.domain not in selected:
-                    continue
                 if envelope.mutation_group_id:
                     group_id = envelope.mutation_group_id
                     if group_id in processed_groups:
@@ -193,13 +191,10 @@ class SyncReplayRepairer:
                 if remaining is not None and remaining <= 0:
                     break
 
-            next_cursor = max(
-                cursor,
-                max((item.server_cursor or cursor for item in page), default=cursor),
-            )
-            if next_cursor <= page_start_cursor:
+            # Expanding a group can exhaust the limit before the end of this
+            # page. Resume after processed members, including off-page siblings.
+            if cursor <= page_start_cursor:
                 break
-            cursor = next_cursor
 
         domain_results = [
             accumulators[domain].result()
