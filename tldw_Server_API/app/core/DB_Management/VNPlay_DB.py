@@ -2978,13 +2978,23 @@ class VNPlayRepository:
                     _json_dump(list(warnings or [])),
                 ),
             )
+            # Replaying through a live turn's input can repair a checkpoint.
+            # Only its terminal events should advance the accepted session base.
             conn.execute(
                 """
                 UPDATE vn_play_sessions
                 SET scene_version = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND owner_user_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM vn_play_turn_requests AS turn
+                      WHERE turn.id = vn_play_sessions.active_turn_request_id
+                        AND turn.session_id = vn_play_sessions.id
+                        AND turn.owner_user_id = vn_play_sessions.owner_user_id
+                        AND turn.status = 'model_calling'
+                        AND ? IN (turn.turn_started_event_id, turn.input_event_id)
+                  )
                 """,
-                (scene_version, session_id, owner_user_id),
+                (scene_version, session_id, owner_user_id, last_event_id),
             )
 
         state = self.get_scene_state(session_id)
