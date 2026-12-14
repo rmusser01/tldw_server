@@ -82,8 +82,14 @@ _RESOURCE_TABLES: dict[SyncDomain, tuple[str, str]] = {
 class NotesOrganizationSyncStore:
     """Project canonical Notes organization resources into one user's ChaCha DB."""
 
-    def __init__(self, db: CharactersRAGDB) -> None:
+    def __init__(self, db: CharactersRAGDB, *, workspace_tag: Mapping[str, object] | None = None) -> None:
         self._db = db
+        self._workspace_tag = workspace_tag
+
+    @property
+    def _sqlite_workspace_tag(self) -> bool:
+        """Only a verified owner-scoped capture may treat SQLite client IDs as device labels."""
+        return self._workspace_tag is not None and self._db.backend_type == BackendType.SQLITE
 
     @property
     def _owner_id(self) -> str:
@@ -154,13 +160,14 @@ class NotesOrganizationSyncStore:
         reject_merged_keyword: bool = False,
     ) -> Mapping[str, object] | None:
         table, _ = self._table(domain)
-        query = f"SELECT * FROM {table} WHERE sync_id = ? AND client_id = ?"  # nosec B608
+        query = f"SELECT * FROM {table} WHERE sync_id = ?"  # nosec B608
+        params = [sync_id]
+        if not (domain == "notes.keyword" and self._sqlite_workspace_tag):
+            query += " AND client_id = ?"
+            params.append(self._owner_id)
         if for_update and self._db.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        row = conn.execute(
-            query,
-            (sync_id, self._owner_id),
-        ).fetchone()
+        row = conn.execute(query, tuple(params)).fetchone()
         # Only a persisted redirect identifies a merge source. Canonical merge
         # can project a plain tombstone; its receipt does not identify a redirect.
         if (
@@ -328,11 +335,13 @@ class NotesOrganizationSyncStore:
                 ("conversation", "conversation_keywords", "conversation_id"),
             ):
                 subject_table = "notes" if subject_type == "note" else "conversations"
+                # Personal bootstrap cannot satisfy Workspace chat dependencies.
+                scope = " AND subject.scope_type = 'global'" if subject_type == "conversation" else ""
                 rows = conn.execute(
                     f"SELECT l.{subject_column} AS subject_id, k.sync_id AS keyword_sync_id "  # nosec B608
                     f"FROM {link_table} l JOIN {keyword_table} k ON k.id = l.keyword_id "
                     f"JOIN {subject_table} subject ON subject.id = l.{subject_column} "
-                    "WHERE k.client_id = ? AND subject.client_id = ?",
+                    f"WHERE k.client_id = ? AND subject.client_id = ?{scope}",
                     (self._owner_id, self._owner_id),
                 ).fetchall()
                 for row in rows:
@@ -691,10 +700,24 @@ class NotesOrganizationSyncStore:
                 conn,
                 domain,
                 object_id,
-                for_update=before is not None or after is not None,
+                for_update=before is not None or after is not None or self._workspace_tag is not None,
                 reject_merged_keyword=operation == "upsert",
             )
             existing = self._resource_from_row(conn, domain, row) if row else None
+            if self._workspace_tag is not None:
+                # Capture may create a missing keyword or witness an unchanged one, never restore or rename it.
+                if domain != "notes.keyword" or operation != "upsert":
+                    raise InputError("Invalid Workspace keyword operation")
+                # Legacy groups lack a version: only attest a live match, never insert.
+                legacy = "native_keyword_version" not in self._workspace_tag
+                expected = self._workspace_tag.get("native_keyword_version")
+                if existing is not None:
+                    version_changed = not legacy and existing.version != (1 if expected is None else expected)
+                    if existing.deleted or existing.name != normalized["keyword"] or version_changed:
+                        raise ConflictError("Workspace keyword changed before capture")
+                    return existing
+                if legacy or expected is not None:
+                    raise ConflictError("Workspace keyword disappeared before capture")
             if operation == "tombstone":
                 if existing is None:
                     raise InputError("Cannot tombstone an unknown organization resource")
@@ -1336,20 +1359,24 @@ class NotesOrganizationSyncStore:
             if domain == "notes.keyword_link":
                 subject_type = str(normalized["subject_type"])
                 subject_id = str(normalized["subject_id"])
-                if routing_metadata.get("source") == "workspace-auto-tag":
+                if self._workspace_tag is not None:
                     if subject_type != "conversation":
                         raise InputError("Workspace tagging requires a conversation")
                     self.require_workspace_tag_subject(conn, subject_id, routing_metadata)
                 subject_table = "notes" if subject_type == "note" else "conversations"
                 subject_query = (
                     f"SELECT id, deleted FROM {subject_table} "  # nosec B608
-                    "WHERE id = ? AND client_id = ?"
+                    "WHERE id = ?"
                 )
+                subject_params = (subject_id,)
+                if not self._sqlite_workspace_tag:
+                    subject_query += " AND client_id = ?"
+                    subject_params += (self._owner_id,)
                 if guarded and self._db.backend_type == BackendType.POSTGRESQL:
                     subject_query += " FOR UPDATE"
                 subject = conn.execute(
                     subject_query,
-                    (subject_id, self._owner_id),
+                    subject_params,
                 ).fetchone()
                 if not subject or (require_active and bool(subject["deleted"])):
                     raise InputError("Referenced keyword-link subject is missing or deleted")
@@ -1374,6 +1401,9 @@ class NotesOrganizationSyncStore:
                     "AND owner_keyword.client_id = ?)"
                 )
                 link_owner_params = (self._owner_id, self._owner_id)
+                if self._sqlite_workspace_tag:
+                    # Both identities were checked above under the same SQLite write lock.
+                    link_owner_sql, link_owner_params = "", ()
             elif domain == "notes.keyword_collection_link":
                 collection = self._resource_row_for_relationship(
                     conn,

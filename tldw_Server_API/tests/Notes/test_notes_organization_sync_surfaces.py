@@ -600,6 +600,102 @@ def test_workspace_auto_tag_adopts_existing_keyword_and_retires_local_link(tag_s
     assert {e.payload["keyword_sync_id"] for e in history if e.operation == "tombstone"} == {old_id}
 
 
+def test_workspace_tag_review_personal_bootstrap(tag_stack, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncDatabase
+    from tldw_Server_API.app.core.Sync.v2.store import SyncV2Store
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+    from tldw_Server_API.tests.Sync.notes_organization_test_support import ready_notes_service
+
+    db, _, service, cid = tag_stack
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+    personal = SyncV2Store(SyncDatabase(sqlite_path=tmp_path / "fresh-personal.sqlite"))
+    ready_notes_service(db, personal, "user-1")
+    dataset = personal.list_datasets_for_user("user-1")[0]
+    assert dataset.metadata["notes_organization_v1"]["state"] == "ready"
+    assert not personal.list_envelopes_after(dataset.dataset_id, 0, domains=["notes.keyword_link"], limit=100)
+
+
+@pytest.mark.parametrize("change", ["rename", "delete"])
+def test_workspace_tag_review_adoption_cannot_clobber_native_keyword(tag_stack, monkeypatch, change):
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, store, service, cid = tag_stack
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    kid = db.add_keyword("invoice")
+    version = db.get_keyword_by_id(kid)["version"]
+    append = store.insert_envelopes_atomic
+
+    def race(*args, **kwargs):
+        accepted = append(*args, **kwargs)
+        if change == "delete":
+            assert db.soft_delete_keyword(kid, version)
+        else:
+            db.rename_keyword(kid, "renamed", version)
+        return accepted
+
+    monkeypatch.setattr(store, "insert_envelopes_atomic", race)
+    for _ in range(2):
+        with pytest.raises(SyncStoreError, match="materialization_failed"):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+        assert not db.get_keyword_by_text("invoice")
+        if change == "rename":
+            assert db.get_keyword_by_text("renamed")["id"] == kid
+        assert not db.get_conversation_by_id(cid)["topic_last_tagged_message_id"]
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_workspace_tag_legacy_keyword_witness(tag_stack, monkeypatch, existing):
+    from tldw_Server_API.app.core.Sync.v2 import workspace_tag_capture
+
+    db, _, service, cid = tag_stack
+    workspace_tag_capture.enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    if existing:
+        db.add_keyword("invoice")
+        db.add_keyword("payment")
+    plan = workspace_tag_capture._plan
+
+    def legacy_plan(*args):
+        steps, desired = plan(*args)
+        return [
+            replace(step, routing_metadata={}) if step.domain == "notes.keyword" else step
+            for step in steps
+        ], desired
+
+    monkeypatch.setattr(workspace_tag_capture, "_plan", legacy_plan)
+    if existing:
+        assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+    else:
+        with pytest.raises(SyncStoreError, match="materialization_failed"):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False)
+        assert not db.get_keyword_by_text("invoice")
+        assert not db.get_conversation_by_id(cid)["topic_last_tagged_message_id"]
+
+
+def test_workspace_tag_review_sqlite_second_device(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
+
+    db, _, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    service.workspace_access_checker = lambda *_: True
+    db.workspace_store.upsert_workspace("billing", "Billing")
+    enroll_workspace_tags(service, user_id="user-1", workspace_id="billing")
+    writer = CharactersRAGDB(db.db_path_str, client_id="device-b", owner_user_id="user-1")
+    try:
+        cid = writer.add_conversation({"title": "Billing", "scope_type": "workspace", "workspace_id": "billing"})
+        writer.add_message({"conversation_id": cid, "sender": "user", "content": "invoice payment"})
+        writer.add_keyword("invoice")
+        assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+        assert len(writer.get_keywords_for_conversation(cid)) == 2
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.conversation_enrichment._extract_keywords", lambda *_: [])
+        assert auto_tag_conversation(db, cid, owner_user_id="user-1", force=True, trigger_clustering=False).updated
+        assert not writer.get_keywords_for_conversation(cid)
+    finally:
+        writer.close_all_connections()
+        db.close_all_connections()
+
+
 def test_workspace_auto_tag_profile_is_server_only(tag_stack):
     from tldw_Server_API.app.core.Sync.v2.workspace_tag_capture import enroll_workspace_tags
 

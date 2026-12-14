@@ -129,11 +129,13 @@ def _plan(
     if parent and (parent.deleted or parent.payload.get("source_incarnation_id") != chat["source_incarnation_id"]):
         raise SyncStoreError("workspace_tag_capture_parent_changed")
     previous = set(parent.payload["keyword_sync_ids"]) if parent else set()
-    current = {row["sync_id"]: row["keyword"] for row in db.get_keywords_for_conversation(cid)}
+    native = {row["sync_id"]: row for row in db.get_keywords_for_conversation(cid)}
+    current = {sid: row["keyword"] for sid, row in native.items()}
     desired: dict[str, str] = {}
     for name in keywords:
         existing = db.get_keyword_by_text(name)
         if existing:
+            native[existing["sync_id"]] = existing
             desired[existing["sync_id"]] = existing["keyword"]
         else:
             sid = NotesOrganizationCoordinator._create_sync_id("notes.keyword", f"{key}:keyword:{name}")
@@ -161,7 +163,15 @@ def _plan(
     for sid, name in sorted((current | desired).items()):
         head = store.get_current_head(key, "notes.keyword", sid)
         if head is None:
-            steps.append(ServerOriginMutationStep("notes.keyword", "upsert", sid, {"keyword": name}))
+            steps.append(
+                ServerOriginMutationStep(
+                    "notes.keyword",
+                    "upsert",
+                    sid,
+                    {"keyword": name},
+                    routing_metadata={"native_keyword_version": native[sid]["version"] if sid in native else None},
+                )
+            )
         elif head.deleted or head.payload.get("keyword") != name:
             raise SyncStoreError("workspace_tag_capture_keyword_changed")
 

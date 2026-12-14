@@ -31,6 +31,7 @@ from ..models import (
     SyncDomain,
     SyncEnvelope,
     SyncObjectState,
+    workspace_tags_ready,
 )
 from ..notes_organization import (
     NotesOrganizationValidationError,
@@ -194,7 +195,18 @@ class NotesOrganizationMaterializer:
             )
             validate_organization_object_id(envelope.domain, envelope.object_id, payload)
 
-            projection = NotesOrganizationSyncStore(self.note_db)
+            if envelope.device_id == "server-origin" and envelope.routing_metadata.get("source") == "workspace-auto-tag":
+                dataset = store.get_dataset(envelope.dataset_id)
+                if (
+                    dataset is None or not workspace_tags_ready(dataset)
+                    or dataset.owner_user_id != self.note_db.owner_user_id
+                    or (envelope.domain == "notes.keyword_link"
+                        and dataset.workspace_id != envelope.routing_metadata.get("workspace_id"))
+                ):
+                    raise InputError("Invalid Workspace tag projection")
+                projection = NotesOrganizationSyncStore(self.note_db, workspace_tag=envelope.routing_metadata)
+            else:
+                projection = NotesOrganizationSyncStore(self.note_db)
             before = guarded_mutation.before if guarded_mutation is not None else None
             if already_applied and before is not None:
                 guard_before = before

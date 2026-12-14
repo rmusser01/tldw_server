@@ -77,6 +77,14 @@ a missing watermark as proof that no links were written. Stop for reconciliation
 if the original chat or history has changed. No routes are enabled by this
 checkpoint. External SQL and old writers do not participate automatically.
 
+Personal organization bootstrap excludes Workspace conversation links. For
+adopted keyword parents, capture checks the native version and name under
+publication admission. Never restore a deleted keyword or reverse a rename
+to settle a pending group. Older unversioned steps can confirm an exact live
+match only. If missing or different, stop and reconcile the group. SQLite
+writer labels may differ within the verified owner's file; PostgreSQL checks
+the owner on the locked rows.
+
 ## Coordinated deployment and rollback
 
 1. Inventory every writer to the affected databases: HTTP/WebSocket servers,

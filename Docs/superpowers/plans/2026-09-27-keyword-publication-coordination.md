@@ -2047,6 +2047,19 @@ files on both trees (5,727 vs 5,735 test files); none of the added files
 is uncovered. These are baseline exceptions, not green repository-wide
 gates. No change to the shard baseline or ignore list.
 
+### Task 9 Integration Check (2026-12-14)
+
+The local verification above does not certify integration with current dev.
+Read-only merge previews at `e08bb26cf25` found 36 conflicting files against
+`651e415f89a` and 34 against draft #3020 (`332a95cd288`). The draft has
+eight commits outside this checkpoint. Do not force-push this branch over it.
+Reconcile separately against dev's conversation tagging journal
+(`9da41a8fef3`), native Sync selection and migration history (dev ADR-312),
+and renumber the branch-local ADR-121/122 references before publication.
+Retain the draft's clone, UI and message fences. Repeat native and SQLite
+acceptance on the resulting tree; the local shard guard still flags eight
+unrelated files. No release, route activation or merge is authorized here.
+
 ## Dependencies And Parallelism
 
 Execution is sequential across the shared production boundary: Task 1 -> Task 2
