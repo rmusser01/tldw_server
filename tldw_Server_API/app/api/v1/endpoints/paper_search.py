@@ -4,12 +4,9 @@
 import asyncio
 import json
 import math
-import os
 import re
 import sqlite3
-import tempfile
 from functools import partial
-from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -26,8 +23,6 @@ try:
     import aiohttp
 except ImportError:
     aiohttp = None
-
-import contextlib
 
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_and_quota
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
@@ -78,7 +73,13 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     MediaWriterLike,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
-from tldw_Server_API.app.core.exceptions import DownloadError, EgressPolicyError, NetworkError, RetryExhaustedError
+from tldw_Server_API.app.core.exceptions import (
+    DownloadError,
+    EgressPolicyError,
+    NetworkError,
+    ResponseTooLargeError,
+    RetryExhaustedError,
+)
 from tldw_Server_API.app.core.Third_Party import PMC_OA as PMC_OA
 from tldw_Server_API.app.core.Third_Party import PMC_OAI as PMC_OAI
 from tldw_Server_API.app.core.Third_Party import Arxiv as Arxiv
@@ -211,6 +212,20 @@ async def _arxiv_ingest_metadata(arxiv_id: str) -> tuple[dict[str, Any], str]:
     return metadata, metadata.get("pdf_url") or f"https://arxiv.org/pdf/{arxiv_id}.pdf"
 
 
+def _paper_pdf_limit_bytes() -> int:
+    """Apply the media PDF limit, capped at 50 MiB for in-request parsing."""
+    from tldw_Server_API.app.core.config import get_config_value
+
+    configured = get_config_value("Media-Processing", "max_pdf_file_size_mb", default="50")
+    try:
+        limit = float(configured or "50")
+    except ValueError:
+        limit = 50.0
+    if not math.isfinite(limit) or limit <= 0:
+        limit = 50.0
+    return max(1, int(min(limit, 50.0) * 1024 * 1024))
+
+
 async def _download_pdf_bytes(
     url: str,
     *,
@@ -218,53 +233,44 @@ async def _download_pdf_bytes(
     timeout: int = 60,
     enforce_pdf: bool = False,
 ) -> bytes:
-    """HEAD + atomic download to bytes using centralized http client.
-
-    - Performs a HEAD to validate content-type when available.
-    - Streams to a temp file via adownload with retries and atomic rename.
-    - Returns the downloaded file as bytes and removes the temp file.
-    """
-    # 1) Preflight using GET with Range: bytes=0-0 (prefer over HEAD)
+    """Bound the single asynchronous response, including a server that ignores ranges."""
+    limit = _paper_pdf_limit_bytes()
     try:
-        _hdrs = dict(headers or {})
-        _hdrs.setdefault("Range", "bytes=0-0")
-        r = await _http_client.afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
-        try:
-            ctype = (r.headers.get("content-type") or "").lower()
-        finally:
-            with contextlib.suppress(_PAPER_SEARCH_NONCRITICAL_EXCEPTIONS):
-                await r.aclose()
-        if ctype:
-            is_pdf = ("application/pdf" in ctype) or ctype.endswith("/pdf")
-            if enforce_pdf and not is_pdf:
-                raise HTTPException(status_code=415, detail=f"Expected application/pdf; got {ctype}")
-            if not is_pdf:
-                logger.warning(f"PDF download content-type not 'application/pdf': {ctype}; continuing")
-    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
-        # Preflight may fail; log and proceed to GET download
-        logger.debug(f"Preflight GET Range failed for {url}: {e}")
-
-    # 2) Stream download to a temp path, then read bytes
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-        dest_path = Path(tmp.name)
-    try:
-        await _http_client.adownload(
+        response = await _http_client.afetch(
+            method="GET",
             url=url,
-            dest=dest_path,
-            headers=headers or {},
+            headers=dict(headers or {}),
             timeout=timeout,
-            retry=_http_client.RetryPolicy(),
+            max_response_bytes=limit,
+            sensitive_observability=True,
         )
-        data = dest_path.read_bytes()
+    except ResponseTooLargeError as exc:
+        raise HTTPException(status_code=413, detail="Paper PDF exceeds size limit") from exc
+    except (NetworkError, RetryExhaustedError, EgressPolicyError) as exc:
+        raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL) from exc
+
+    try:
+        if response.status_code != 200:
+            raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)
+        declared = response.headers.get("content-length")
+        if declared is not None:
+            try:
+                size = int(declared)
+            except ValueError as exc:
+                raise HTTPException(status_code=502, detail="Invalid PDF length") from exc
+            if size > limit:
+                raise HTTPException(status_code=413, detail="Paper PDF exceeds size limit")
+        data: bytes = response.content
+        if len(data) > limit:
+            raise HTTPException(status_code=413, detail="Paper PDF exceeds size limit")
         if not data:
             raise HTTPException(status_code=502, detail="PDF download returned empty content")
+        mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if not data.startswith(b"%PDF-") or (enforce_pdf and mime and not mime.endswith("/pdf")):
+            raise HTTPException(status_code=415, detail="Expected a PDF document")
         return data
     finally:
-        try:
-            if dest_path.exists():
-                os.unlink(dest_path)
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            pass
+        await response.aclose()
 
 
 @router.get(
@@ -772,7 +778,6 @@ async def pmc_oa_query(
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
 
-import contextlib  # noqa: E402, F811
 import io  # noqa: E402
 
 from fastapi.responses import Response, StreamingResponse  # noqa: E402, F811
@@ -869,6 +874,7 @@ async def pmc_oa_ingest_pdf(
             kw_list = [k.strip() for k in keywords.split(',') if k.strip()]
 
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=filename or f"{pmcid}.pdf",
             parser=parser or "pymupdf4llm",
@@ -907,7 +913,7 @@ async def pmc_oa_ingest_pdf(
                 logger.warning(f"OAI-PMH enrichment failed: {_oai_ex}")
 
         # 4) Persist to DB
-        content_for_db = result.get('transcript') or result.get('content')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         analysis_for_db = result.get('summary') or result.get('analysis')
         metadata_for_db = result.get('metadata') or {}
 
@@ -945,40 +951,6 @@ async def pmc_oa_ingest_pdf(
                         safe_metadata_json = _json.dumps({"oai_dc": enriched_oai}, ensure_ascii=False)
                     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
                         safe_metadata_json = None
-                # Build plaintext chunks for chunk-level FTS if chunking enabled
-                chunks_for_sql = None
-                try:
-                    if perform_chunking:
-                        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                        _ck = _Chunker()
-                        _flat = _ck.chunk_text_hierarchical_flat(
-                            content_for_db,
-                            method=chunk_method or "sentences",
-                            max_size=chunk_size,
-                            overlap=chunk_overlap,
-                        )
-                        _kind_map = {
-                            'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                            'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                        }
-                        chunks_for_sql = []
-                        for _it in _flat:
-                            _md = _it.get('metadata') or {}
-                            _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                            _small = {}
-                            if _md.get('ancestry_titles'):
-                                _small['ancestry_titles'] = _md.get('ancestry_titles')
-                            if _md.get('section_path'):
-                                _small['section_path'] = _md.get('section_path')
-                            chunks_for_sql.append({
-                                'text': _it.get('text',''),
-                                'start_char': _md.get('start_offset'),
-                                'end_char': _md.get('end_offset'),
-                                'chunk_type': _ctype,
-                                'metadata': _small,
-                            })
-                except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                    chunks_for_sql = None
 
                 db_id, media_uuid, db_msg = await loop.run_in_executor(
                     None,
@@ -1066,6 +1038,7 @@ async def arxiv_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"{arxiv_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -1089,7 +1062,7 @@ async def arxiv_ingest(
         )
 
         # Persist with safe_metadata
-        content_for_db = result.get('transcript') or result.get('content')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
         from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
@@ -1107,40 +1080,6 @@ async def arxiv_ingest(
         title_for_db = meta.get('title') or arxiv_id
         author_for_db = meta.get('authors')
 
-        # Build plaintext chunks for chunk-level FTS if chunking enabled
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -1216,6 +1155,7 @@ async def eartharxiv_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"{osf_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -1237,7 +1177,7 @@ async def eartharxiv_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content') or result.get('text')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
 
@@ -1255,40 +1195,6 @@ async def eartharxiv_ingest(
         title_for_db = title_meta or osf_id
         author_for_db = None  # Not fetched in lightweight adapter
 
-        # Build plaintext chunks for chunk-level FTS if chunking enabled
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -1371,6 +1277,7 @@ async def pubmed_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=filename or f"PMC{pmcid}.pdf",
             parser=parser or "pymupdf4llm",
@@ -1392,7 +1299,7 @@ async def pubmed_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
         from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
@@ -1414,40 +1321,6 @@ async def pubmed_ingest(
         analysis_for_db = result.get('summary') or result.get('analysis')
         title_for_db = meta.get('title') or f"PMID {pmid}"
         author_for_db = sm.get('authors')
-        # Build plaintext chunks for chunk-level FTS if chunking enabled
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -1524,6 +1397,7 @@ async def s2_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"{paper_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -1545,7 +1419,7 @@ async def s2_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
         from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
@@ -1579,6 +1453,7 @@ async def s2_ingest(
                 transcription_model='Imported',
                 author=author_for_db,
                 overwrite=False,
+                chunks=chunks_for_sql,
                 chunk_options={"method": chunk_method or "sentences", "max_size": chunk_size, "overlap": chunk_overlap} if perform_chunking else None,
             )
         )
@@ -2304,7 +2179,6 @@ from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E
     FigsharePageSearchResponse,
     GenericPageSearchResponse,
     GenericPaper,
-    GenericSearchResponse,
     IacrConferenceResponse,
     IEEESearchRequestForm,
     IngestBatchRequest,
@@ -2864,7 +2738,7 @@ async def paper_search_wiley_by_doi(params: DOIRequestForm = Depends()):
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
 
-def _doi_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
+def _paper_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
     """Read character offsets from the PDF processor or its older chunk format."""
     meta = piece["metadata"] if isinstance(piece.get("metadata"), dict) else {}
     start = piece.get("start_char", meta.get("start_offset", meta.get("start_index")))
@@ -2874,9 +2748,9 @@ def _doi_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
     return None
 
 
-def _legacy_doi_text(pieces: list[dict[str, Any]]) -> str | None:
+def _legacy_paper_text(pieces: list[dict[str, Any]]) -> str | None:
     """Reconstruct an older chunk-only result, deduplicating known source spans."""
-    spans = [_doi_chunk_span(piece) for piece in pieces]
+    spans = [_paper_chunk_span(piece) for piece in pieces]
     if not any(spans):
         return "\n\n".join(piece["text"] for piece in pieces) or None
     parts = []
@@ -2897,7 +2771,7 @@ def _legacy_doi_text(pieces: list[dict[str, Any]]) -> str | None:
     return body
 
 
-def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | None, list[dict[str, Any]] | None]:
+def _paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | None, list[dict[str, Any]] | None]:
     """Keep the PDF body independent of its overlapping retrieval chunks."""
     if str(result.get("status", "")).lower() in {"error", "cancelled"}:
         return None, None
@@ -2916,7 +2790,7 @@ def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | N
         if isinstance(piece, dict) and isinstance(piece.get("text"), str) and piece["text"].strip()
     ]
     if body is None and not any(key in result for key in text_fields):
-        body = _legacy_doi_text(pieces)
+        body = _legacy_paper_text(pieces)
     if not body or not chunking or not pieces:
         return body, None
 
@@ -2926,7 +2800,7 @@ def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | N
     for piece in pieces:
         text = piece["text"]
         meta = piece["metadata"] if isinstance(piece.get("metadata"), dict) else {}
-        span = _doi_chunk_span(piece)
+        span = _paper_chunk_span(piece)
         # A generated heading or analyzed excerpt may have no literal source span.
         if span is not None and span[1] <= len(body) and body[span[0]:span[1]] == text:
             start, end = span
@@ -2992,6 +2866,7 @@ async def ingest_by_doi(
 
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"{doi.replace('/', '_')}.pdf",
             parser=parser or "pymupdf4llm",
@@ -3017,7 +2892,7 @@ async def ingest_by_doi(
             ocr_prompt_preset=ocr_prompt_preset,
         )
 
-        content_for_db, chunks_for_sql = await asyncio.to_thread(_doi_paper_document, result, perform_chunking)
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=422, detail="PDF processing returned no usable document text")
         analysis_for_db = result.get("summary") or result.get("analysis")
@@ -3078,6 +2953,7 @@ async def _parse_batch_pdf(
 
     await _check_batch_request_connected(request)
     result = await process_pdf_task(
+        hierarchical_chunks=True,
         file_bytes=file_bytes,
         filename=filename,
         parser=payload.parser or "pymupdf4llm",
@@ -3120,54 +2996,6 @@ def _batch_chunk_options(payload: IngestBatchRequest) -> Optional[dict[str, Any]
     }
 
 
-def _build_batch_chunks_for_sql(
-    content_for_db: Optional[str],
-    payload: IngestBatchRequest,
-) -> Optional[list[dict[str, Any]]]:
-    if not (payload.perform_chunking and content_for_db):
-        return None
-    try:
-        from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-
-        _ck = _Chunker()
-        _flat = _ck.chunk_text_hierarchical_flat(
-            content_for_db,
-            method=payload.chunk_method or "sentences",
-            max_size=payload.chunk_size,
-            overlap=payload.chunk_overlap,
-        )
-        _kind_map = {
-            "paragraph": "text",
-            "list_unordered": "list",
-            "list_ordered": "list",
-            "code_fence": "code",
-            "table_md": "table",
-            "header_line": "heading",
-            "header_atx": "heading",
-        }
-        chunks_for_sql = []
-        for _it in _flat:
-            _md = _it.get("metadata") or {}
-            _ctype = _kind_map.get(str(_md.get("paragraph_kind") or "").lower(), "text")
-            _small = {}
-            if _md.get("ancestry_titles"):
-                _small["ancestry_titles"] = _md.get("ancestry_titles")
-            if _md.get("section_path"):
-                _small["section_path"] = _md.get("section_path")
-            chunks_for_sql.append(
-                {
-                    "text": _it.get("text", ""),
-                    "start_char": _md.get("start_offset"),
-                    "end_char": _md.get("end_offset"),
-                    "chunk_type": _ctype,
-                    "metadata": _small,
-                }
-            )
-        return chunks_for_sql
-    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-        return None
-
-
 async def _process_batch_ingest_item(
     it: dict,
     payload: IngestBatchRequest,
@@ -3198,34 +3026,33 @@ async def _process_batch_ingest_item(
                 author=author,
                 keywords=kw_list,
             )
-            content_for_db = result.get("transcript") or result.get("content") or result.get("text")
+            content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, payload.perform_chunking)
+            if not content_for_db:
+                raise HTTPException(status_code=422, detail="PDF processing returned no usable document text")
             analysis_for_db = result.get("summary") or result.get("analysis")
             meta = result.get("metadata") or {}
             title_for_db = title or meta.get("title") or (doi or arxiv_id or pmcid or "Document")
             author_for_db = author or meta.get("author")
-            chunks_for_sql = _build_batch_chunks_for_sql(content_for_db, payload)
             smj = json.dumps(
                 {"provider": "batch", "doi": doi, "pdf_url": pdf_url, "pmcid": pmcid, "arxiv_id": arxiv_id},
                 ensure_ascii=False,
             )
-            media_id, media_uuid, _msg = await loop.run_in_executor(
-                None,
-                lambda: _ingest_paper_search_media(
-                    media_db=db,
-                    url=f"{('doi:' + doi) if doi else ('arxiv:' + arxiv_id) if arxiv_id else ('pmcid:' + pmcid) if pmcid else (pdf_url or 'unknown')}",
-                    title=title_for_db,
-                    media_type="pdf",
-                    content=content_for_db,
-                    keywords=kw_list or [],
-                    prompt=payload.custom_prompt,
-                    analysis_content=analysis_for_db,
-                    safe_metadata=smj,
-                    transcription_model="Imported",
-                    author=author_for_db,
-                    overwrite=False,
-                    chunk_options=chunk_options,
-                    chunks=chunks_for_sql,
-                ),
+            media_id, media_uuid, _msg = await asyncio.to_thread(
+                _ingest_paper_search_media,
+                media_db=db,
+                url=f"{('doi:' + doi) if doi else ('arxiv:' + arxiv_id) if arxiv_id else ('pmcid:' + pmcid) if pmcid else (pdf_url or 'unknown')}",
+                title=title_for_db,
+                media_type="pdf",
+                content=content_for_db,
+                keywords=kw_list or [],
+                prompt=payload.custom_prompt,
+                analysis_content=analysis_for_db,
+                safe_metadata=smj,
+                transcription_model="Imported",
+                author=author_for_db,
+                overwrite=False,
+                chunk_options=chunk_options,
+                chunks=chunks_for_sql,
             )
             return IngestBatchResultItem(
                 doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id,
@@ -3251,31 +3078,30 @@ async def _process_batch_ingest_item(
                 author=author,
                 keywords=kw_list,
             )
-            content_for_db = result.get("transcript") or result.get("content") or result.get("text")
+            content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, payload.perform_chunking)
+            if not content_for_db:
+                raise HTTPException(status_code=422, detail="PDF processing returned no usable document text")
             analysis_for_db = result.get("summary") or result.get("analysis")
             meta = result.get("metadata") or {}
             title_for_db = title or meta.get("title") or pmcid_norm
             author_for_db = author or meta.get("author")
-            chunks_for_sql = _build_batch_chunks_for_sql(content_for_db, payload)
             smj = json.dumps({"provider": "batch", "pmcid": pmcid_norm}, ensure_ascii=False)
-            media_id, media_uuid, _msg = await loop.run_in_executor(
-                None,
-                lambda: _ingest_paper_search_media(
-                    media_db=db,
-                    url=f"pmcid:{pmcid_norm}",
-                    title=title_for_db,
-                    media_type="pdf",
-                    content=content_for_db,
-                    keywords=kw_list or [],
-                    prompt=payload.custom_prompt,
-                    analysis_content=analysis_for_db,
-                    safe_metadata=smj,
-                    transcription_model="Imported",
-                    author=author_for_db,
-                    overwrite=False,
-                    chunk_options=chunk_options,
-                    chunks=chunks_for_sql,
-                ),
+            media_id, media_uuid, _msg = await asyncio.to_thread(
+                _ingest_paper_search_media,
+                media_db=db,
+                url=f"pmcid:{pmcid_norm}",
+                title=title_for_db,
+                media_type="pdf",
+                content=content_for_db,
+                keywords=kw_list or [],
+                prompt=payload.custom_prompt,
+                analysis_content=analysis_for_db,
+                safe_metadata=smj,
+                transcription_model="Imported",
+                author=author_for_db,
+                overwrite=False,
+                chunk_options=chunk_options,
+                chunks=chunks_for_sql,
             )
             return IngestBatchResultItem(pmcid=pmcid_norm, success=True, media_id=media_id, media_uuid=media_uuid)
 
@@ -3292,31 +3118,30 @@ async def _process_batch_ingest_item(
                 author=author,
                 keywords=kw_list,
             )
-            content_for_db = result.get("transcript") or result.get("content") or result.get("text")
+            content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, payload.perform_chunking)
+            if not content_for_db:
+                raise HTTPException(status_code=422, detail="PDF processing returned no usable document text")
             analysis_for_db = result.get("summary") or result.get("analysis")
             meta_res = result.get("metadata") or {}
             title_for_db = title or meta.get("title") or meta_res.get("title") or arxiv_id
             author_for_db = author or meta_res.get("author") or meta.get("authors")
-            chunks_for_sql = _build_batch_chunks_for_sql(content_for_db, payload)
             smj = json.dumps({"provider": "batch", "arxiv_id": arxiv_id, "pdf_url": pdf_guess}, ensure_ascii=False)
-            media_id, media_uuid, _msg = await loop.run_in_executor(
-                None,
-                lambda: _ingest_paper_search_media(
-                    media_db=db,
-                    url=f"arxiv:{arxiv_id}",
-                    title=title_for_db,
-                    media_type="pdf",
-                    content=content_for_db,
-                    keywords=kw_list or [],
-                    prompt=payload.custom_prompt,
-                    analysis_content=analysis_for_db,
-                    safe_metadata=smj,
-                    transcription_model="Imported",
-                    author=author_for_db,
-                    overwrite=False,
-                    chunk_options=chunk_options,
-                    chunks=chunks_for_sql,
-                ),
+            media_id, media_uuid, _msg = await asyncio.to_thread(
+                _ingest_paper_search_media,
+                media_db=db,
+                url=f"arxiv:{arxiv_id}",
+                title=title_for_db,
+                media_type="pdf",
+                content=content_for_db,
+                keywords=kw_list or [],
+                prompt=payload.custom_prompt,
+                analysis_content=analysis_for_db,
+                safe_metadata=smj,
+                transcription_model="Imported",
+                author=author_for_db,
+                overwrite=False,
+                chunk_options=chunk_options,
+                chunks=chunks_for_sql,
             )
             return IngestBatchResultItem(arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)
 
@@ -3343,7 +3168,7 @@ async def _process_batch_ingest_item(
             author=author,
             keywords=kw_list,
         )
-        content_for_db, chunks_for_sql = await asyncio.to_thread(_doi_paper_document, result, payload.perform_chunking)
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, payload.perform_chunking)
         if not content_for_db:
             return IngestBatchResultItem(
                 doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id,
@@ -3354,24 +3179,22 @@ async def _process_batch_ingest_item(
         smj = {"provider": "batch", "doi": doi, "pdf_url": pdf_url}
         title_for_db = title or meta.get("title") or doi or (pdf_url.split("/")[-1] if pdf_url else "Document")
         author_for_db = author or meta.get("author") or None
-        media_id, media_uuid, _msg = await loop.run_in_executor(
-            None,
-            lambda: _ingest_paper_search_media(
-                media_db=db,
-                url=f"doi:{doi}" if doi else pdf_url,
-                title=title_for_db,
-                media_type="pdf",
-                content=content_for_db,
-                keywords=kw_list,
-                prompt=payload.custom_prompt,
-                analysis_content=analysis_for_db,
-                safe_metadata=smj,
-                transcription_model="Imported",
-                author=author_for_db,
-                overwrite=False,
-                chunk_options=chunk_options,
-                chunks=chunks_for_sql,
-            ),
+        media_id, media_uuid, _msg = await asyncio.to_thread(
+            _ingest_paper_search_media,
+            media_db=db,
+            url=f"doi:{doi}" if doi else pdf_url,
+            title=title_for_db,
+            media_type="pdf",
+            content=content_for_db,
+            keywords=kw_list,
+            prompt=payload.custom_prompt,
+            analysis_content=analysis_for_db,
+            safe_metadata=smj,
+            transcription_model="Imported",
+            author=author_for_db,
+            overwrite=False,
+            chunk_options=chunk_options,
+            chunks=chunks_for_sql,
         )
         return IngestBatchResultItem(
             doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id,
@@ -3396,6 +3219,11 @@ async def _process_batch_ingest_item(
     "/ingest/batch",
     response_model=IngestBatchResponse,
     summary="Batch ingest PDFs by pdf_url, DOI (OA), PMCID, or arXiv ID",
+    description=(
+        "Submit 1–25 papers. A direct PDF URL may include a DOI for provenance. "
+        "For larger sets use POST /api/v1/media/ingest/jobs with resolved PDF URLs or files, "
+        "then resume tracking with GET /api/v1/media/ingest/jobs?batch_id=…"
+    ),
     tags=["paper-search"],
 )
 async def ingest_batch(
@@ -3856,24 +3684,23 @@ async def osf_ingest(
 ):
     loop = asyncio.get_running_loop()
     try:
-        # Resolve primary file download URL
-        pdf_url, perr = await loop.run_in_executor(None, OSF.get_primary_file_download_url, osf_id)
+        meta, perr = await loop.run_in_executor(None, OSF.get_preprint_for_ingest, osf_id)
         if perr:
             _handle_provider_error(perr)
+        if not meta:
+            raise HTTPException(status_code=404, detail="OSF preprint not found")
+        pdf_url = meta.get("pdf_url")
         if not pdf_url:
-            raise HTTPException(status_code=404, detail="No primary file download URL found for this preprint")  # noqa: TRY301
-
+            raise HTTPException(status_code=404, detail="No primary file download URL found for this preprint")
         content = await _download_pdf_bytes(pdf_url)
-
-        # Fetch minimal metadata for title/doi if possible
-        meta, _ = await loop.run_in_executor(None, OSF.get_preprint_by_id, osf_id)
-        title = (meta or {}).get("title") if isinstance(meta, dict) else None
-        doi = (meta or {}).get("doi") if isinstance(meta, dict) else None
+        title = meta.get("title")
+        doi = meta.get("doi")
 
         # Process PDF
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"{osf_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -3896,7 +3723,7 @@ async def osf_ingest(
             ocr_prompt_preset=ocr_prompt_preset,
         )
 
-        content_for_db = result.get('transcript') or result.get('content')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
 
@@ -3915,40 +3742,6 @@ async def osf_ingest(
         except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
             smj = None
 
-        # Optional chunk capture for SQL
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         # Persist
         media_id, media_uuid, msg = await loop.run_in_executor(
@@ -4201,13 +3994,6 @@ async def zenodo_ingest(
         title_meta = item.get('title')
         doi_meta = item.get('doi')
         pdf_url = item.get('pdf_url')
-        # Fallback: inspect raw record to find a PDF if not present
-        if not pdf_url:
-            raw, raw_err = await loop.run_in_executor(None, Zenodo.get_record_raw, record_id)
-            if raw_err:
-                _handle_provider_error(raw_err)
-            if raw and isinstance(raw, dict):
-                pdf_url = Zenodo.extract_pdf_from_raw(raw)
         if not pdf_url:
             raise HTTPException(status_code=404, detail="No PDF link found for this Zenodo record")  # noqa: TRY301
 
@@ -4218,6 +4004,7 @@ async def zenodo_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"zenodo_{record_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -4239,7 +4026,7 @@ async def zenodo_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content') or result.get('text')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
 
@@ -4257,40 +4044,6 @@ async def zenodo_ingest(
         title_for_db = title_meta or f"Zenodo {record_id}"
         author_for_db = None
 
-        # 4) Optional: Build chunks for chunk-level FTS
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -4508,6 +4261,7 @@ async def figshare_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"figshare_{article_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -4529,7 +4283,7 @@ async def figshare_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content') or result.get('text')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
 
@@ -4547,40 +4301,6 @@ async def figshare_ingest(
         title_for_db = title_meta or f"Figshare {article_id}"
         author_for_db = None
 
-        # 4) Optional chunk objects
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -4665,6 +4385,7 @@ async def figshare_ingest_by_doi(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"figshare_{article_id}.pdf",
             parser=parser or "pymupdf4llm",
@@ -4686,7 +4407,7 @@ async def figshare_ingest_by_doi(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content') or result.get('text')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
 
@@ -4704,39 +4425,6 @@ async def figshare_ingest_by_doi(
         title_for_db = title_meta or f"Figshare {article_id}"
         author_for_db = None
 
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -4918,6 +4606,7 @@ async def hal_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"hal_{docid}.pdf",
             parser=parser or "pymupdf4llm",
@@ -4939,7 +4628,7 @@ async def hal_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content') or result.get('text')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
 
@@ -4957,39 +4646,6 @@ async def hal_ingest(
         title_for_db = title_meta or f"HAL {docid}"
         author_for_db = (raw_item or {}).get("authors")
 
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -5078,6 +4734,7 @@ async def vixra_ingest(
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf_task
         kw_list = [k.strip() for k in (keywords or '').split(',') if k.strip()] if keywords else None
         result = await process_pdf_task(
+            hierarchical_chunks=True,
             file_bytes=content,
             filename=f"vixra_{vid}.pdf",
             parser=parser or "pymupdf4llm",
@@ -5099,7 +4756,7 @@ async def vixra_ingest(
             ocr_output_format=ocr_output_format,
             ocr_prompt_preset=ocr_prompt_preset,
         )
-        content_for_db = result.get('transcript') or result.get('content') or result.get('text')
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_paper_document, result, perform_chunking)
         if not content_for_db:
             raise HTTPException(status_code=500, detail="Processing did not produce content")  # noqa: TRY301
         from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
@@ -5115,39 +4772,6 @@ async def vixra_ingest(
         title_for_db = item.get('title') or vid
         author_for_db = None
 
-        chunks_for_sql = None
-        try:
-            if perform_chunking:
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,

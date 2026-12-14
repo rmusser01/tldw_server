@@ -4,7 +4,6 @@ import asyncio
 import json
 import sqlite3
 from contextlib import closing
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -17,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.media_database import Media
 from tldw_Server_API.app.core.DB_Management.media_db.repositories import MediaRepository
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, RetryExhaustedError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib as pdf
-from tldw_Server_API.app.core.Third_Party import Arxiv, PMC_OA, Unpaywall
+from tldw_Server_API.app.core.Third_Party import PMC_OA, Arxiv, Unpaywall
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -34,14 +33,10 @@ SOURCES = [
 
 
 def _serve_downloads(monkeypatch, fetch):
-    async def preflight(**kwargs):
-        return SimpleNamespace(headers={"content-type": "application/pdf"}, aclose=lambda: asyncio.sleep(0))
+    async def download(*, url, **kwargs):
+        return httpx.Response(200, headers={"content-type": "application/pdf"}, content=fetch(url, **kwargs))
 
-    async def download(*, url, dest, **kwargs):
-        dest.write_bytes(fetch(url, **kwargs))
-
-    monkeypatch.setattr(http_client, "afetch", preflight)
-    monkeypatch.setattr(http_client, "adownload", download)
+    monkeypatch.setattr(http_client, "afetch", download)
 
 
 @pytest.fixture
@@ -64,7 +59,7 @@ def mounted_store(media_store, monkeypatch):
     async def process(*, file_bytes, **kwargs):
         return {"status": "Warning", "text": file_bytes.decode()}
 
-    _serve_downloads(monkeypatch, lambda url, **kwargs: url.encode())
+    _serve_downloads(monkeypatch, lambda url, **kwargs: b"%PDF-" + url.encode())
     monkeypatch.setattr(pdf, "process_pdf_task", process)
     return media_store
 
@@ -130,7 +125,7 @@ async def test_download_and_resolution_errors_are_safe(paper_search_app, mounted
     def fetch(url, **kwargs):
         if url == PRIVATE_DETAIL:
             raise HTTPException(429, PRIVATE_DETAIL)
-        return url.encode()
+        return b"%PDF-" + url.encode()
 
     _serve_downloads(monkeypatch, fetch)
     monkeypatch.setattr(Unpaywall, "resolve_oa_pdf", lambda _: (None, PRIVATE_DETAIL))
@@ -177,7 +172,7 @@ async def test_native_pdf_parser_commits_only_readable_papers(paper_search_app, 
 
     def fetch(url, **kwargs):
         if url == PRIVATE_DETAIL:
-            return b"the upstream response was not a PDF"
+            return b"%PDF-1.7\ninvalid document"
         with pymupdf.open() as document:
             document.new_page().insert_text((50, 50), "PDF body for " + url.rsplit("/", 1)[-1])
             return document.tobytes()
@@ -191,38 +186,36 @@ async def test_native_pdf_parser_commits_only_readable_papers(paper_search_app, 
     assert "PDF body for last.pdf" in bodies[1]  # nosec B101
 
 
-@pytest.mark.parametrize("failure", ["preflight-timeout", "download-404", "retry-exhausted", "policy-denied"])
+@pytest.mark.parametrize("failure", ["download-timeout", "download-404", "retry-exhausted", "policy-denied"])
 async def test_shared_transport_failures_are_local_to_the_paper(
     paper_search_app, shared_transport_store, monkeypatch, failure
 ):
     real_afetch = http_client.afetch
 
-    def read_range(request):
-        if request.url.path == "/middle.pdf" and failure == "preflight-timeout":
-            raise httpx.ReadTimeout("Synthetic preflight timeout", request=request)
-        return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=b"p")
-
     def read_body(request):
-        if request.url.path == "/middle.pdf" and failure == "download-404":
-            return httpx.Response(404)
-        return httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=request.url.path.encode())
+        if request.url.path == "/middle.pdf":
+            if failure == "download-timeout":
+                raise httpx.ReadTimeout("Synthetic download timeout", request=request)
+            if failure == "download-404":
+                return httpx.Response(404)
+        return httpx.Response(
+            200, headers={"Content-Type": "application/pdf"}, stream=httpx.ByteStream(b"%PDF-" + request.url.path.encode())
+        )
 
-    async with AsyncClient(transport=httpx.MockTransport(read_range)) as probes:
-        async def preflight(**kwargs):
+    async with AsyncClient(transport=httpx.MockTransport(read_body)) as downloads:
+        async def fetch(**kwargs):
             if "/middle.pdf" in kwargs["url"]:
                 if failure == "policy-denied":
                     raise EgressPolicyError(PRIVATE_DETAIL)
                 if failure == "retry-exhausted":
                     raise RetryExhaustedError(PRIVATE_DETAIL)
-            return await real_afetch(**kwargs, client=probes, retry=http_client.RetryPolicy(attempts=1))
+            return await real_afetch(**kwargs, client=downloads, retry=http_client.RetryPolicy(attempts=1))
 
-        monkeypatch.setattr(http_client, "afetch", preflight)
-        with httpx.Client(transport=httpx.MockTransport(read_body)) as downloads:
-            monkeypatch.setattr(http_client, "_get_httpx_client", lambda **kwargs: downloads)
-            # Both clients use local MockTransport. A numeric origin keeps DNS out of the test.
-            items = [{"pdf_url": f"https://93.184.216.34/{title}.pdf", "title": title} for title in ("first", "middle", "last")]
-            items[1]["pdf_url"] += "?token=private-query-value"
-            assert_mixed(await post(paper_search_app, items), shared_transport_store)
+        monkeypatch.setattr(http_client, "afetch", fetch)
+        # Numeric origin keeps DNS out of the test.
+        items = [{"pdf_url": f"https://93.184.216.34/{title}.pdf", "title": title} for title in ("first", "middle", "last")]
+        items[1]["pdf_url"] += "?token=private-query-value"
+        assert_mixed(await post(paper_search_app, items), shared_transport_store)
 
 
 async def test_empty_doi_extraction_omits_the_resolved_url(paper_search_app, mounted_store, monkeypatch):

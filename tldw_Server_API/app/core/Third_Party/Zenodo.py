@@ -54,22 +54,6 @@ def _join_authors(meta: dict[str, Any]) -> str | None:
         return None
 
 
-def _pick_pdf_url(rec: dict[str, Any]) -> str | None:
-    try:
-        files = rec.get("files") or []
-        # New API variants may nest under rec["files"][i]["links"]["self"]
-        for f in files:
-            key = (f or {}).get("key") or (f or {}).get("filename") or ""
-            mimetype = (f or {}).get("mimetype") or (f or {}).get("type") or ""
-            links = (f or {}).get("links") or {}
-            href = links.get("self") or links.get("download")
-            if (key and key.lower().endswith(".pdf")) or (mimetype and "pdf" in mimetype.lower()):
-                return href or None
-        return None
-    except _ZENODO_PARSE_EXCEPTIONS:
-        return None
-
-
 def _record_dois(record: dict[str, Any]) -> list[str]:
     """Collect version and concept identifiers from the supported Zenodo envelopes."""
     meta = record.get("metadata") or {}
@@ -88,7 +72,7 @@ def _normalize_record(rec: dict[str, Any]) -> dict[str, Any]:
     doi = next(iter(_record_dois(rec)), None)
     title = meta.get("title") or rec.get("title") or ""
     url = (rec.get("links") or {}).get("html") or (f"https://doi.org/{doi}" if doi else None)
-    pdf_url = _pick_pdf_url(rec)
+    pdf_url = extract_pdf_from_raw(rec)
     return {
         "id": str(rec.get("id") or rec.get("record_id") or ""),
         "title": title,

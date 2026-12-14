@@ -1248,8 +1248,19 @@ def process_pdf(
 
             logging.info(f"Attempting chunking for {filename} with options: {chunk_options}")
             try:
-                from tldw_Server_API.app.core.Chunking import improved_chunking_process
-                processed_chunks = improved_chunking_process(content, chunk_options)
+                if chunk_options.get("hierarchical_chunks"):
+                    from tldw_Server_API.app.core.Chunking.chunker import Chunker
+
+                    processed_chunks = Chunker().chunk_text_hierarchical_flat(
+                        content,
+                        method=chunk_options.get("method") or "sentences",
+                        max_size=chunk_options.get("max_size"),
+                        overlap=chunk_options.get("overlap"),
+                    )
+                else:
+                    from tldw_Server_API.app.core.Chunking import improved_chunking_process
+
+                    processed_chunks = improved_chunking_process(content, chunk_options)
 
                 if not processed_chunks:
                      logging.warning(f"Chunking produced no chunks for {filename}. Using full text as one chunk.")
@@ -1609,10 +1620,13 @@ async def process_pdf_task(
     vlm_backend: Optional[str] = None,
     vlm_detect_tables_only: bool = True,
     vlm_max_pages: Optional[int] = None,
+    *,
+    hierarchical_chunks: bool = False,
 ) -> dict[str, Any]:
     """
     Async wrapper task to process a single PDF (provided as bytes)
     using the core `process_pdf` function. Returns its result dictionary.
+    Set hierarchical_chunks for paper ingestion to analyze and persist the same sections.
     *No DB interaction.*
     """
     try:
@@ -1627,6 +1641,10 @@ async def process_pdf_task(
                 'overlap': chunk_overlap
                 # Add other chunk params if needed by process_pdf's chunk_options
             }
+
+            if hierarchical_chunks:
+                # Paper analysis and persistence share these same source spans.
+                chunk_options_dict["hierarchical_chunks"] = True
 
         # Call the synchronous core processing function
         # process_pdf now handles the byte input correctly by creating a temp file
