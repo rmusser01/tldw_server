@@ -717,7 +717,7 @@ Without it the answer is 401 with code `mfa_required`, with a wrong one 401 `mfa
 
 **A lost authenticator.** Use a backup code. Without one, an administrator unlocks the account if it is locked (`POST /admin/users/{user_id}/security-unlock`) and turns two-factor authentication off (`POST /admin/users/{user_id}/mfa/disable`), or an operator runs `python -m tldw_Server_API.app.core.AuthNZ.reset_admin_password --username U --new-password P --disable-mfa` on the server.
 
-**Signing in with a password.** With two-factor authentication on, `POST /auth/login` answers 202 with a challenge (`session_token`, `mfa_required`, `expires_in`) and no session; `POST /auth/mfa/login` takes the token and the code. When the server cannot read whether the account has two-factor authentication on, `POST /auth/login` answers 503 `{"detail": "Sign-in is temporarily unavailable"}` and signs nobody in.
+**Signing in with a password.** With two-factor authentication on, `POST /auth/login` answers 202 with a challenge (`session_token`, `mfa_required`, `expires_in`) and no session; `POST /auth/mfa/login` takes the token and the code. When the server cannot read whether the account has two-factor authentication on, `POST /auth/login` answers 503 `{"detail": "Sign-in is temporarily unavailable"}` and signs nobody in. SSO sign-in (`GET /api/v1/auth/federation/{provider_slug}/callback`) to an account with two-factor authentication on answers the same 202 challenge, finished at `POST /auth/mfa/login`, and answers 503 `{"detail": "Sign-in is temporarily unavailable"}` when that status cannot be read.
 
 ## Error Handling
 
