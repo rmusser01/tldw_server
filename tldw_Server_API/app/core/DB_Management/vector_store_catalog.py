@@ -1,0 +1,122 @@
+"""Serialize name claims in the existing per-user vector store registry."""
+
+import json
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from typing import Any
+
+from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
+
+
+class NameConflict(Exception):
+    """Another store owns the name, or the same store is already being changed."""
+
+
+@contextmanager
+def _writer(uid: str) -> Iterator[sqlite3.Connection]:
+    """Keep provider calls outside the SQLite writer transaction."""
+    with closing(meta._connect(uid)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
+def needs_discovery(uid: str) -> bool:
+    """Upgrade legacy registries without modifying any vector tables."""
+    meta.init_meta_db(uid)
+    with closing(meta._connect(uid)) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS store_claims (id TEXT PRIMARY KEY, name_lower TEXT UNIQUE NOT NULL)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS store_details "
+            "(id TEXT PRIMARY KEY REFERENCES vector_stores(id) ON DELETE CASCADE, metadata TEXT NOT NULL)"
+        )
+        # Legacy registry connections intentionally run with foreign_keys disabled.
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS store_details_cleanup AFTER DELETE ON vector_stores "
+            "BEGIN DELETE FROM store_details WHERE id=old.id; END"
+        )
+        conn.execute("CREATE TABLE IF NOT EXISTS store_migrations (version INTEGER PRIMARY KEY)")
+        return conn.execute("SELECT 1 FROM store_migrations WHERE version=1").fetchone() is None
+
+
+def finish_discovery(uid: str, legacy: list[tuple[str, str, int]]) -> None:
+    """Import names once. A competing initializer may already have finished."""
+    with _writer(uid) as conn:
+        if conn.execute("SELECT 1 FROM store_migrations WHERE version=1").fetchone():
+            return
+        conn.executemany(
+            "INSERT OR IGNORE INTO vector_stores (id,name,name_lower,created_at,updated_at) VALUES (?,?,?,?,?)",
+            [(sid, name, name.strip().lower(), ts, ts) for sid, name, ts in legacy],
+        )
+        conn.execute("INSERT INTO store_migrations VALUES (1)")
+
+
+def reserve_store(uid: str, sid: str, name: str, *, creating: bool) -> None:
+    """Retain the original name during rename until the new name is published."""
+    key = name.strip().lower()
+    with _writer(uid) as conn:
+        row = conn.execute("SELECT id FROM vector_stores WHERE name_lower=?", (key,)).fetchone()
+        if row and (creating or row[0] != sid):
+            raise NameConflict
+        if creating and conn.execute("SELECT 1 FROM vector_stores WHERE id=?", (sid,)).fetchone():
+            raise NameConflict
+        try:
+            conn.execute("INSERT INTO store_claims VALUES (?,?)", (sid, key))
+        except sqlite3.IntegrityError as exc:
+            raise NameConflict from exc
+
+
+def release_store(uid: str, sid: str) -> None:
+    """Release a failed operation's claim without disturbing published rows."""
+    with _writer(uid) as conn:
+        conn.execute("DELETE FROM store_claims WHERE id=?", (sid,))
+
+
+def publish_store(uid: str, sid: str, metadata: dict[str, Any]) -> None:
+    """Atomically replace the projection and convert a pending claim into a live name."""
+    name = metadata["name"]
+    key = name.strip().lower()
+    with _writer(uid) as conn:
+        claim = conn.execute("DELETE FROM store_claims WHERE id=? AND name_lower=?", (sid, key))
+        if claim.rowcount != 1:
+            raise RuntimeError("Missing vector store claim")
+        conn.execute(
+            "INSERT INTO vector_stores (id,name,name_lower,created_at,updated_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_lower=excluded.name_lower,"
+            "updated_at=excluded.updated_at",
+            (sid, name, key, metadata["created_at"], int(time.time())),
+        )
+        conn.execute(
+            "INSERT INTO store_details VALUES (?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata",
+            (sid, json.dumps(metadata)),
+        )
+
+
+def details(uid: str, sid: str) -> dict[str, Any] | None:
+    """Return a single published snapshot, including older name-only registrations."""
+    with closing(meta._connect(uid)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_details'").fetchone():
+            return None
+        row = conn.execute(
+            "SELECT s.name, s.created_at, d.metadata FROM vector_stores s "
+            "LEFT JOIN store_details d ON d.id=s.id WHERE s.id=?",
+            (sid,),
+        ).fetchone()
+    if not row:
+        return None
+    if row[2] is None:
+        return {"name": row[0], "created_at": row[1]}
+    return dict(json.loads(row[2]))
+
+
+def list_details(uid: str) -> dict[str, dict[str, Any]]:
+    """Fetch all live projections in one read for the list endpoint."""
+    with closing(meta._connect(uid)) as conn:
+        return {
+            sid: json.loads(data) if data else {"name": name, "created_at": created}
+            for sid, name, created, data in conn.execute(
+                "SELECT s.id, s.name, s.created_at, d.metadata FROM vector_stores s "
+                "LEFT JOIN store_details d ON d.id=s.id ORDER BY s.created_at DESC"
+            )
+        }

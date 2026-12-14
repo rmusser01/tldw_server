@@ -1,0 +1,278 @@
+"""Exercise publication across independent connections to one owner's registry."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as api
+from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+USER = SimpleNamespace(id=7)
+
+
+class Provider:
+    """Small persistent provider with one record per page and controllable I/O."""
+
+    def __init__(self):
+        self.collections = {"legacy": {"name": "Source", "embedding_model": "model", "tag": "keep"}}
+        self.records = {"legacy": ["a", "b", "c"]}
+        self.config = SimpleNamespace(embedding_dim=2)
+        self.manager = self
+        self.scans = self.reads = self.creates = 0
+        self.fail = None
+        self.pause = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def initialize(self):
+        pass
+
+    async def list_collections(self):
+        self.scans += 1
+        return list(self.collections)
+
+    async def get_collection_stats(self, name):
+        self.reads += 1
+        return {"metadata": self.collections[name].copy(), "dimension": 2, "count": len(self.records[name])}
+
+    def get_or_create_collection(self, name):
+        def modify(*, metadata):
+            self.collections[name] = metadata.copy()
+
+        return SimpleNamespace(modify=modify)
+
+    async def create_collection(self, name, metadata):
+        self.creates += 1
+        self.collections[name] = metadata.copy()
+        self.records[name] = []
+        if self.fail == "create":
+            raise RuntimeError("failed after provisioning")
+        if self.fail == "wait":
+            self.pause.set()
+            await self.resume.wait()
+
+    async def delete_collection(self, name):
+        if self.fail == "cleanup":
+            raise RuntimeError("provider unavailable")
+        del self.collections[name]
+        del self.records[name]
+
+    async def list_vectors_with_embeddings_paginated(self, name, limit, offset, where):
+        if offset == 1:
+            if self.fail in ("read", "cleanup"):
+                raise RuntimeError("page failed")
+            if self.fail == "short":
+                return {"items": [], "total": 3}
+            if self.fail == "pause":
+                self.pause.set()
+                await self.resume.wait()
+        ids = self.records[name]
+        return {"items": [{"id": key, "vector": [1, 2]} for key in ids[offset : offset + 1]], "total": len(ids)}
+
+    async def upsert_vectors(self, name, *, ids, **kwargs):
+        self.records[name].extend(ids)
+
+
+@pytest.fixture
+def provider(monkeypatch, tmp_path):
+    adapter = Provider()
+    monkeypatch.setattr(meta, "_db_path", lambda uid: tmp_path / f"{uid}.db")
+    monkeypatch.setattr(api, "_adapter_for_user", lambda *_: adapter)
+    monkeypatch.setattr(api._auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
+    return adapter
+
+
+async def create(name):
+    return await api.create_vector_store(api.VectorStoreCreate(name=name, dimensions=2), USER)
+
+
+async def copy(dim=None):
+    return await api.duplicate_vector_store("legacy", api.DuplicateStoreRequest(new_name="Copy", dimensions=dim), USER)
+
+
+async def test_discover_once_and_use_index_on_warm_create_and_rename(provider):
+    with pytest.raises(HTTPException) as error:
+        await create(" SOURCE ")
+    assert error.value.status_code == 409
+    for index in range(30):
+        await create(f"name{index}")
+    provider.reads = 0
+    dest = await create("mine")
+    await api.update_vector_store(dest.id, api.VectorStoreUpdate(name="New"), USER)
+    assert (provider.scans, provider.reads) <= (1, 2)
+    assert meta.find_store_by_name("7", "new")["id"] == dest.id
+
+
+@pytest.mark.parametrize("rename", [True, False])
+async def test_first_claim_blocks_competing_worker_before_provisioning(provider, rename):
+    provider.fail = "wait"
+    first = asyncio.create_task(create("Taken"))
+    await asyncio.wait_for(provider.pause.wait(), timeout=3)
+    try:
+        with pytest.raises(HTTPException) as error:
+            if rename:
+                await api.update_vector_store("legacy", api.VectorStoreUpdate(name=" TAKEN "), USER)
+            else:
+                await create(" taken ")
+        assert error.value.status_code == 409
+        assert provider.creates == 1
+    finally:
+        provider.resume.set()
+        await first
+
+
+async def test_partly_provisioned_store_can_retry(provider):
+    provider.fail = "create"
+    with pytest.raises((RuntimeError, HTTPException)):
+        await create("Retry")
+    assert list(provider.collections) == ["legacy"]
+    provider.fail = None
+    await create("retry")
+
+
+@pytest.mark.parametrize("failure", ["read", "cleanup", "short", "pause"])
+async def test_page_two_abort_hides_destination_and_allows_retry(provider, failure):
+    provider.fail = failure
+    if failure == "pause":
+        job = asyncio.create_task(copy())
+        await asyncio.wait_for(provider.pause.wait(), timeout=3)
+        try:
+            (dest,) = set(provider.collections) - {"legacy"}
+            assert [row["id"] for row in (await api.list_vector_stores(USER))["data"]] == ["legacy"]
+            with pytest.raises(HTTPException) as error:
+                await api.get_vector_store(dest, USER)
+            assert error.value.status_code == 404
+        finally:
+            job.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await job
+    else:
+        with pytest.raises(HTTPException):
+            await copy()
+    assert [row["id"] for row in (await api.list_vector_stores(USER))["data"]] == ["legacy"]
+    provider.fail = None
+    result = await copy()
+    dest = result["destination_id"]
+    assert provider.records[dest] == provider.records["legacy"]
+    assert result["upserted"] == result["estimated_total"] == 3
+    assert provider.collections[dest]["tag"] == "keep"
+
+
+async def test_incompatible_width_rejected_before_provisioning(provider):
+    with pytest.raises(HTTPException) as error:
+        await copy(4)
+    assert error.value.status_code == 400
+    assert provider.creates == 0
+
+
+async def test_empty_copy_preserves_declared_geometry(provider):
+    provider.records["legacy"] = []
+    provider.collections["legacy"]["embedding_dimension"] = 16
+    result = await copy()
+    assert provider.collections[result["destination_id"]]["embedding_dimension"] == 16
+
+
+async def test_patch_protects_identity_and_keeps_custom_metadata(provider):
+    dest = await create("mine")
+    changed = dict.fromkeys(
+        ["owner", "name", "openai_id", "created_at", "embedding_dimension", "embedding_model"], "wrong"
+    )
+    changed["tag"] = "updated"
+    patched = await api.update_vector_store(dest.id, api.VectorStoreUpdate(metadata=changed), USER)
+    assert patched.metadata == {**dest.metadata, "tag": "updated"}
+    assert (await api.get_vector_store(dest.id, USER))["metadata"] == patched.metadata
+
+
+async def test_registry_survives_adapter_restart_without_chroma(provider, monkeypatch):
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
+
+    async def query(sql, params=None):
+        if "pg_attribute" in sql:
+            assert params[0].startswith("vs_u7_")
+            return [(8,)]
+        if "COUNT" in sql:
+            return [(0,)]
+        if "pg_tables" in sql:
+            return [("vs_u7_old",)]
+        pytest.fail(sql)
+
+    async def noop(*args, **kwargs):
+        return None
+
+    def fresh_adapter(user, width):
+        adapter = PGVectorAdapter(
+            VectorStoreConfig(
+                store_type=VectorStoreType.PGVECTOR, connection_params={}, user_id="7", embedding_dim=width
+            )
+        )
+        adapter.initialize = noop
+        adapter._query = query
+        adapter.create_collection = noop
+        return adapter
+
+    monkeypatch.setattr(api, "_adapter_for_user", fresh_adapter)
+    dest = await api.create_vector_store(api.VectorStoreCreate(name="mine", dimensions=8, metadata={"a": 1}), USER)
+    api._STORE_DIMENSIONS.pop(dest.id, None)
+    assert (await api.get_vector_store("old", USER))["dimensions"] == 8
+    patched = await api.update_vector_store(dest.id, api.VectorStoreUpdate(name="new", metadata={"b": 2}), USER)
+    assert patched.dimensions == 8
+    for obj in (
+        await api.get_vector_store(dest.id, USER),
+        next(r for r in (await api.list_vector_stores(USER))["data"] if r["id"] == dest.id),
+    ):
+        assert obj["metadata"] == {**dest.metadata, "b": 2, "name": "new"}
+        assert (obj["created_at"], obj["dimensions"]) == (dest.created_at, 8)
+
+
+async def test_two_workers_compete_before_provider_io(provider):
+    """Separate threads and event loops cannot both win even before a collection exists."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    await create("Warm")
+    gate = threading.Barrier(2)
+
+    def worker(name):
+        gate.wait(timeout=5)
+        try:
+            return asyncio.run(create(name)).id
+        except HTTPException as exc:
+            return exc.status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(worker, ["Claim", " CLAIM "]))
+    assert results.count(409) == 1
+    assert provider.creates == 2
+    assert meta.find_store_by_name("7", "claim")["id"] in results
+
+
+async def test_delete_removes_published_details_and_releases_name(provider):
+    dest = await create("mine")
+    await api.delete_vector_store(dest.id, USER)
+    with pytest.raises(HTTPException) as error:
+        await api.get_vector_store(dest.id, USER)
+    assert error.value.status_code == 404
+    assert (await create("mine")).id != dest.id
+
+
+@pytest.mark.parametrize("issue", ["wrong_width", "changing_total"])
+async def test_inconsistent_source_cannot_publish(provider, monkeypatch, issue):
+    read = provider.list_vectors_with_embeddings_paginated
+
+    async def bad_page(name, limit, offset, where):
+        page = await read(name, limit, offset, where)
+        if offset == 1:
+            if issue == "wrong_width":
+                page["items"][0]["vector"] = [1]
+            else:
+                page["total"] = 2
+        return page
+
+    monkeypatch.setattr(provider, "list_vectors_with_embeddings_paginated", bad_page)
+    with pytest.raises(HTTPException):
+        await copy()
+    assert list(provider.collections) == ["legacy"]
+    assert meta.find_store_by_name("7", "copy") is None
