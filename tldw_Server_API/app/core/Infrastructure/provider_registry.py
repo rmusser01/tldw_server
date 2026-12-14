@@ -499,7 +499,8 @@ class ProviderRegistryBase(Generic[AdapterT]):
     async def get_adapter_async(self, name: str | None) -> AdapterT | None:
         """
         Async variant of `get_adapter` for wrappers that require async
-        initialization during materialization.
+        initialization during materialization. Check live enablement before
+        serving a cached adapter and again after awaiting initialization.
         """
         provider_key = self.resolve_provider_name(name)
         if not provider_key:
@@ -509,7 +510,8 @@ class ProviderRegistryBase(Generic[AdapterT]):
             record = self._providers.get(provider_key)
             if record is None:
                 return None
-            if not record.enabled:
+            if not self._is_effectively_enabled_locked(provider_key, record):
+                self._invalidate_provider_state_locked(provider_key)
                 return None
             if self._has_active_failure_locked(provider_key):
                 return None
@@ -556,6 +558,9 @@ class ProviderRegistryBase(Generic[AdapterT]):
                     current is not record
                     or current.generation != generation
                 ):
+                    stale = True
+                elif not self._is_effectively_enabled_locked(provider_key, current):
+                    self._invalidate_provider_state_locked(provider_key)
                     stale = True
                 else:
                     self._adapter_cache[provider_key] = adapter

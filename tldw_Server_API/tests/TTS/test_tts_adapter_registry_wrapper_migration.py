@@ -1091,3 +1091,19 @@ async def test_registry_close_all_sanitizes_resource_manager_failure_logs(monkey
     assert all("unregister leaked" not in message for message in logged_messages)
     assert all("cleanup leaked" not in message for message in logged_messages)
     assert all("RuntimeError" in message for message in logged_messages)
+
+
+@pytest.mark.asyncio
+async def test_live_tts_disable_evicts_an_available_adapter() -> None:
+    """The wrapper must honor a live config change without a separate status query."""
+    config = {"mock_enabled": True}
+    registry = TTSAdapterRegistry(config=config, include_defaults=False)
+    registry.register_adapter(TTSProvider.MOCK, _MockAdapterV1)
+    first = await registry.get_adapter(TTSProvider.MOCK)
+    assert isinstance(first, _MockAdapterV1)
+    config["mock_enabled"] = False
+    assert await registry.get_adapter(TTSProvider.MOCK) is None
+    config["mock_enabled"] = True
+    replacement = await registry.get_adapter(TTSProvider.MOCK)
+    assert isinstance(replacement, _MockAdapterV1)
+    assert replacement is not first
