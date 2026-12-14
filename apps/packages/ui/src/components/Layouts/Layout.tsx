@@ -38,16 +38,15 @@ import { useChatSidebar } from "@/hooks/useFeatureFlags"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { ChatSidebar } from "@/components/Common/ChatSidebar"
 import { isMainChatRoute } from "./header-action-policy"
-import { useSidebarDrawerKind } from "./useSidebarDrawerKind"
 import { PageAssistLoader } from "@/components/Common/PageAssistLoader"
 import { useMobile } from "@/hooks/useMediaQuery"
+import { useSidebarDrawerKind } from "./useSidebarDrawerKind"
 import { setSettingsReturnTo } from "@/utils/settings-return"
 import { requestQuickIngestOpen } from "@/utils/quick-ingest-open"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { useSetting } from "@/hooks/useSetting"
 import { CHAT_BACKGROUND_IMAGE_SETTING } from "@/services/settings/ui-settings"
 import { useStoreMessageOption } from "@/store/option"
-import { usePromptPaletteCommands } from "@/components/Option/Prompt/usePromptPaletteCommands"
 import { CommandPaletteHost } from "@/components/Common/CommandPaletteHost"
 import { openModelSelector } from "@/utils/model-selector-events"
 import { PageHelpModalHost } from "@/components/Common/PageHelpModalHost"
@@ -144,6 +143,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const isMobile = useMobile()
   useServerOnline()
   const location = useLocation()
+  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
   const sidebarRouteKey = JSON.stringify([
     location.key,
     location.pathname,
@@ -156,7 +156,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
   const pendingSidebarOpenRef = React.useRef<string | null>(null)
   const [chatBackgroundImage] = useSetting(CHAT_BACKGROUND_IMAGE_SETTING)
   const isChatScreen = location.pathname === "/chat"
-  const drawerKind = useSidebarDrawerKind(location.pathname, showChatSidebar, isMobile, setSidebarOpen)
   const shouldRenderChatSidebar =
     showChatSidebar &&
     shellSidebarEnabled &&
@@ -271,8 +270,6 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
     requestQuickIngestOpen()
   }
 
-  const promptPaletteCommands = usePromptPaletteCommands()
-
   const commandPaletteProps = {
     onNewChat: clearChat,
     onToggleRag: () => setChatMode(chatMode === "rag" ? "normal" : "rag"),
@@ -280,8 +277,7 @@ const OptionLayoutInner: React.FC<OptionLayoutProps> = ({
     onIngestPage: handleIngestPage,
     // The composer's model picker when /chat is open, else chat settings (AX-01).
     onSwitchModel: hideHeader ? undefined : () => openModelSelector() || setOpenModelSettings(true),
-    onToggleSidebar: shellSidebarEnabled ? toggleSidebar : undefined,
-    additionalCommands: promptPaletteCommands
+    onToggleSidebar: shellSidebarEnabled ? toggleSidebar : undefined
   }
 
   // Quick Chat Helper toggle

@@ -75,10 +75,6 @@ const capabilityProbe = vi.hoisted(() => ({
     onSwitchModel?: () => void;
     additionalCommands?: unknown[];
   } | null,
-  promptCommands: [{ id: 'prompt-probe', label: 'Prompt probe' }] as Array<{
-    id: string;
-    label: string;
-  }>,
 }));
 
 const connectionState = vi.hoisted(() => ({
@@ -452,10 +448,6 @@ vi.mock('@/components/Common/CommandPaletteHost', () => ({
     capabilityProbe.paletteProps = commandPaletteProps;
     return null;
   },
-}));
-
-vi.mock('@/components/Option/Prompt/usePromptPaletteCommands', () => ({
-  usePromptPaletteCommands: () => capabilityProbe.promptCommands,
 }));
 
 vi.mock('@/components/Common/TutorialRunner', () => ({
@@ -1402,7 +1394,7 @@ describe('WebLayout /chat scroll contract', () => {
     expect(layoutUiState.value.setChatSidebarCollapsed).not.toHaveBeenCalledWith(true);
   });
 
-  it('uses h-dvh on viewport-constrained /chat, wires prompt palette commands, and dispatches model settings on /chat', () => {
+  it('uses h-dvh on viewport-constrained /chat, leaves prompt commands to the palette host, and dispatches model settings on /chat', () => {
     const onOpenModelSettings = vi.fn();
     window.addEventListener('tldw:open-model-settings', onOpenModelSettings);
     try {
@@ -1418,9 +1410,7 @@ describe('WebLayout /chat scroll contract', () => {
           <div>Chat route</div>
         </OptionLayout>
       );
-      expect(capabilityProbe.paletteProps?.additionalCommands).toEqual(
-        capabilityProbe.promptCommands
-      );
+      expect(capabilityProbe.paletteProps?.additionalCommands).toBeUndefined();
       capabilityProbe.paletteProps?.onSwitchModel?.();
       expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
 
