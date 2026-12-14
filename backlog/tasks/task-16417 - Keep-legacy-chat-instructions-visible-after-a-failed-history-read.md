@@ -42,6 +42,7 @@ After #4492 landed, integrate 797dcf3928 while preserving the shared image provi
 The merged tree passed the same 413 tests at the standard 4 GiB worker limit and passed the full frontend non-incremental typecheck. ESLint on the resolved form matched all 71 pre-existing warnings without errors. No changed Python versus dev for Bandit.
 Reconcile the Chat model selector after #4590 landed. Preserve the live announcement hook and the accessible footer reason ID. The resolved selector matches the earlier queue trial.
 After integrating dev 1578556beb the selector matches the independent trial. All 420 tests in 23 suites passed at the standard 4 GiB heap, including model readiness, keyboard navigation and role-play. Full frontend typecheck passed. Selector ESLint matched the existing single warning and zero errors. No Python changes relative to dev for Bandit.
+After #4821 landed, GitHub reported a conflict on #5048. Integrated dev 50e7cf9158 using both common ancestors and confirmed the same tree in both merge directions. All 2,913 tests across all 95 changed UI suites passed at the 4 GiB worker limit. The full non-incremental frontend typecheck passed. The seven overlapping files have the same 41 ESLint warnings as dev and zero errors. No Python changes relative to dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
