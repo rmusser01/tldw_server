@@ -7,6 +7,7 @@ Production-ready media management module with full MCP compliance.
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import contextlib
 import hashlib
 import ipaddress
@@ -34,6 +35,7 @@ from ....DB_Management.media_db.api import (
     get_media_by_id,
     get_media_transcripts,
     get_unvectorized_anchor_index_for_offset,
+    get_unvectorized_anchor_indices_for_offsets,
     get_unvectorized_chunk_index_by_uuid,
     get_unvectorized_chunks_in_range,
     has_unvectorized_chunks,
@@ -603,9 +605,22 @@ class MediaModule(BaseModule):
         if not text:
             return ""
         length = max(50, min(length, 2000))
-        t = " ".join(text.split())
         if not query:
-            return t[:length]
+            # Expand only the normalized prefix, even when a document has millions of words.
+            prefix: list[str] = []
+            pending_space = False
+            for char in text:
+                if char.isspace():
+                    pending_space = bool(prefix)
+                    continue
+                if pending_space:
+                    prefix.append(" ")
+                    pending_space = False
+                prefix.append(char)
+                if len(prefix) >= length:
+                    break
+            return "".join(prefix)[:length]
+        t = " ".join(text.split())
         try:
             idx = t.lower().find(query.lower())
             if idx == -1:
@@ -768,35 +783,21 @@ class MediaModule(BaseModule):
             results = results[:limit]
         scores = self._normalize_scores(results)
         out = []
+        locations: dict[int, tuple[int, int]] = {}
+        needle = query.lower() if query else ""
         for i, r in enumerate(results):
             mid = r.get("id")
             content = r.get("content") or ""
-            # Compute an approximate offset of query within content as a location hint
             approx_offset = None
             try:
-                idx = content.lower().find(query.lower()) if query else -1
+                idx = content.lower().find(needle) if needle else -1
                 if idx >= 0:
                     approx_offset = idx
+                    if isinstance(mid, (int, str)):
+                        locations[i] = (int(mid), idx)
             except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS:
-                approx_offset = None
-            # Try to map to prechunked chunk_index when available
-            loc_hint = None
-            try:
-                if approx_offset is not None and isinstance(mid, (int, str)):
-                    mid_int = int(mid)
-                    if has_unvectorized_chunks(dbi, mid_int):
-                        cidx = get_unvectorized_anchor_index_for_offset(
-                            dbi,
-                            mid_int,
-                            int(approx_offset),
-                        )
-                        if cidx is not None:
-                            loc_hint = {"chunk_index": cidx}
-            except DatabaseError as exc:
-                logger.debug("Chunk anchor lookup failed for media {}: {}", mid, exc)
-                loc_hint = None
-            except _MEDIA_MODULE_NONCRITICAL_EXCEPTIONS:
-                loc_hint = None
+                # A non-numeric adapter ID still has a useful text offset.
+                pass
             out.append({
                 "id": mid,
                 "source": "media",
@@ -811,14 +812,101 @@ class MediaModule(BaseModule):
                 "tags": None,
                 "media_type": r.get("type"),
                 "url": r.get("url"),
-                "loc": (loc_hint if loc_hint is not None else ({"approx_offset": approx_offset} if approx_offset is not None else None)),
+                "loc": {"approx_offset": approx_offset} if approx_offset is not None else None,
             })
+        if locations:
+            try:
+                anchors = get_unvectorized_anchor_indices_for_offsets(dbi, list(locations.values()))
+                for row_index, pair in locations.items():
+                    if (index := anchors.get(pair)) is not None:
+                        out[row_index]["loc"] = {"chunk_index": index}
+            except (DatabaseError, *_MEDIA_MODULE_NONCRITICAL_EXCEPTIONS) as exc:
+                logger.debug("Chunk anchor lookup failed for search page: {}", exc)
         return {
             "results": out,
             "has_more": (offset + len(results)) < total,
             "next_offset": (offset + len(results)) if (offset + len(results)) < total else None,
             "total_estimated": total,
         }
+
+    @staticmethod
+    def _chunk_window_bounds(
+        anchor: int,
+        radius: int,
+        budget: int | None,
+        chars_per_token: int,
+        length_at: collections.abc.Callable[[int], int | None],
+    ) -> tuple[int, int]:
+        """Expand left first at each distance, keeping the anchor even if over budget."""
+        low, high = max(0, anchor - radius), anchor + radius
+        if budget is None or not radius:
+            return low, high
+
+        def cost(index: int) -> int | None:
+            length = length_at(index)
+            if length is None:
+                return None
+            return max(1, (length + chars_per_token - 1) // chars_per_token)
+
+        remaining = budget - (cost(anchor) or 1)
+        left = right = anchor
+        while remaining > 0 and (left > low or right < high):
+            if left > low:
+                size = cost(left - 1)
+                if size is None or size > remaining:
+                    # Remaining tokens can only decrease. Never retry a blocked side.
+                    low = left
+                else:
+                    remaining -= size
+                    left -= 1
+            if right < high and remaining:
+                size = cost(right + 1)
+                if size is None or size > remaining:
+                    high = right
+                else:
+                    remaining -= size
+                    right += 1
+        return left, right
+
+    def _stored_chunk_window(
+        self,
+        dbi: MediaDbLike,
+        media_id: int,
+        anchor: int,
+        radius: int,
+        budget: int | None,
+        chars_per_token: int,
+    ) -> tuple[str, str | None] | None:
+        """Read a fixed window once, or expand a token-limited window in disjoint blocks."""
+        chunks: dict[int, dict[str, Any]] = {}
+
+        def load(start: int, end: int) -> None:
+            for row in get_unvectorized_chunks_in_range(dbi, media_id, start, end):
+                chunks.setdefault(row["chunk_index"], row)
+
+        block = 64
+        initial = radius if budget is None else min(radius, block)
+        start, end = max(0, anchor - initial), anchor + initial
+        load(start, end)
+        if anchor not in chunks:
+            return None
+
+        def length_at(index: int) -> int | None:
+            nonlocal start, end
+            if index < start:
+                start = max(0, anchor - radius, index - block + 1)
+                load(start, index)
+            elif index > end:
+                end = min(anchor + radius, index + block - 1)
+                load(index, end)
+            if index not in chunks:
+                return None
+            return len(chunks[index].get("chunk_text") or "")
+
+        left, right = self._chunk_window_bounds(anchor, radius, budget, chars_per_token, length_at)
+        # Fixed windows can contain gaps. Iterate only the rows that exist.
+        body = "\n\n".join(chunks[i].get("chunk_text") or "" for i in sorted(chunks) if left <= i <= right)
+        return body, chunks[anchor].get("uuid")
 
     async def _media_get_normalized(self, media_id: int, retrieval: Optional[dict[str, Any]] = None, context: Any | None = None) -> dict[str, Any]:
         return await asyncio.to_thread(
@@ -840,7 +928,6 @@ class MediaModule(BaseModule):
         chunk_size_tokens = int(retrieval.get("chunk_size_tokens", 1000 if max_tokens else 500))
         if chunk_size_tokens <= 0:
             raise ValueError("chunk_size_tokens must be a positive integer")
-        sibling_window = int(retrieval.get("sibling_window", 1))
         loc = retrieval.get("loc") or {}
         # Session defaults
         try:
@@ -883,27 +970,21 @@ class MediaModule(BaseModule):
             body = content
             return {"meta": item, "content": body, "attachments": None}
 
-        # Helper for on-the-fly chunking
-        def _chunkify(text: str, size_chars: int) -> list[str]:
-            if size_chars <= 0:
-                size_chars = 1000 * cpt
-            chunks = []
-            i = 0
-            n = len(text)
-            while i < n:
-                chunks.append(text[i:i+size_chars])
-                i += size_chars
-            return chunks
-
-        def _estimate_tokens(chars: int) -> int:
-            return max(1, (chars + cpt - 1) // cpt)
-
         # If chunking modes requested:
         if mode in {"chunk", "chunk_with_siblings", "auto"}:
             if mode == "auto" and max_tokens:
                 mode = "chunk_with_siblings"
             elif mode == "auto":
                 mode = "snippet"
+
+            budget = int(max_tokens) if max_tokens else None
+            # With a budget but no explicit window, expand as far as the budget permits.
+            # Every chunk costs at least one token, including the anchor.
+            radius = int(retrieval.get("sibling_window", budget - 1 if budget else 1))
+            if budget is not None:
+                radius = min(radius, budget - 1)
+            if mode == "chunk":
+                radius = 0
 
             # Prefer prechunked retrieval when available
             prefer_prechunked = bool(retrieval.get("prefer_prechunked", True))
@@ -937,68 +1018,10 @@ class MediaModule(BaseModule):
                         if anchor_index is None:
                             anchor_index = 0
 
-                        anchor_list = get_unvectorized_chunks_in_range(
-                            dbi,
-                            media_id,
-                            anchor_index,
-                            anchor_index,
-                        )
-                        if anchor_list:
-                            anchor_chunk = anchor_list[0]
-                            anchor_uuid = anchor_chunk.get("uuid") or anchor_uuid
-
-                            if mode == "chunk":
-                                body = anchor_chunk.get("chunk_text") or ""
-                                item["loc"] = {"chunk_index": anchor_index, "chunk_uuid": anchor_uuid}
-                                return {"meta": item, "content": body, "attachments": None}
-
-                            # chunk_with_siblings budgeted expansion
-                            budget_tokens = int(max_tokens) if max_tokens else None
-                            selected_indexes: list[int] = [anchor_index]
-                            selected_texts: dict[int, str] = {anchor_index: anchor_chunk.get("chunk_text") or ""}
-                            if budget_tokens is None:
-                                for d in range(1, max(1, sibling_window) + 1):
-                                    li = anchor_index - d
-                                    ri = anchor_index + d
-                                    if li >= 0:
-                                        left_chunks = get_unvectorized_chunks_in_range(dbi, media_id, li, li)
-                                        if left_chunks:
-                                            selected_indexes.insert(0, li)
-                                            selected_texts[li] = left_chunks[0].get("chunk_text") or ""
-                                    right_chunks = get_unvectorized_chunks_in_range(dbi, media_id, ri, ri)
-                                    if right_chunks:
-                                        selected_indexes.append(ri)
-                                        selected_texts[ri] = right_chunks[0].get("chunk_text") or ""
-                            else:
-                                current_tokens = _estimate_tokens(len(selected_texts[anchor_index]))
-                                left = anchor_index - 1
-                                right = anchor_index + 1
-                                while True:
-                                    progressed = False
-                                    if left >= 0:
-                                        lc = get_unvectorized_chunks_in_range(dbi, media_id, left, left)
-                                        if lc:
-                                            t_add = _estimate_tokens(len(lc[0].get("chunk_text") or ""))
-                                            if current_tokens + t_add <= budget_tokens:
-                                                selected_indexes.insert(0, left)
-                                                selected_texts[left] = lc[0].get("chunk_text") or ""
-                                                current_tokens += t_add
-                                                left -= 1
-                                                progressed = True
-                                    rc = get_unvectorized_chunks_in_range(dbi, media_id, right, right)
-                                    if rc:
-                                        t_add = _estimate_tokens(len(rc[0].get("chunk_text") or ""))
-                                        if current_tokens + t_add <= budget_tokens:
-                                            selected_indexes.append(right)
-                                            selected_texts[right] = rc[0].get("chunk_text") or ""
-                                            current_tokens += t_add
-                                            right += 1
-                                            progressed = True
-                                    if not progressed:
-                                        break
-
-                            body = "\n\n".join([selected_texts[i] for i in selected_indexes])
-                            item["loc"] = {"chunk_index": anchor_index, "chunk_uuid": anchor_uuid}
+                        window = self._stored_chunk_window(dbi, media_id, anchor_index, radius, budget, cpt)
+                        if window is not None:
+                            body, chunk_uuid = window
+                            item["loc"] = {"chunk_index": anchor_index, "chunk_uuid": chunk_uuid or anchor_uuid}
                             return {"meta": item, "content": body, "attachments": None}
                 except DatabaseError as exc:
                     logger.debug("Prechunked retrieval failed for media {}: {}", media_id, exc)
@@ -1008,63 +1031,28 @@ class MediaModule(BaseModule):
             # chunk_index loc hint or uuid/offset lookup) before the DB call
             # that raised DatabaseError.
             size_chars = max(1, chunk_size_tokens * cpt)
-            chunks = _chunkify(content, size_chars)
-            if not chunks:
-                body = self._make_snippet(content, None, snippet_length)
-                return {"meta": item, "content": body, "attachments": None}
+            count = (len(content) + size_chars - 1) // size_chars
+            if not count:
+                return {"meta": item, "content": "", "attachments": None}
+            if anchor_index is None:
+                anchor_index = (approx_offset or 0) // size_chars
+            anchor_index = max(0, min(count - 1, anchor_index))
 
-            if anchor_index is not None:
-                # Clamp the previously-resolved index to the on-the-fly chunk list bounds.
-                anchor_index = max(0, min(len(chunks) - 1, anchor_index))
-            elif approx_offset is not None:
-                anchor_index = max(0, min(len(chunks) - 1, approx_offset // size_chars))
-            else:
-                anchor_index = 0
+            def length_at(index: int) -> int | None:
+                if index >= count:
+                    return None
+                return min(size_chars, len(content) - index * size_chars)
 
-            if mode == "chunk":
-                body = chunks[anchor_index]
-                item["loc"] = {"chunk_index": anchor_index, "approx_offset": anchor_index * size_chars}
-                return {"meta": item, "content": body, "attachments": None}
-
-            budget_tokens = int(max_tokens) if max_tokens else None
-            sel = [anchor_index]
-            if budget_tokens is None:
-                for d in range(1, max(1, sibling_window) + 1):
-                    if anchor_index - d >= 0:
-                        sel.insert(0, anchor_index - d)
-                    if anchor_index + d < len(chunks):
-                        sel.append(anchor_index + d)
-            else:
-                current_tokens = _estimate_tokens(len(chunks[anchor_index]))
-                left = anchor_index - 1
-                right = anchor_index + 1
-                while True:
-                    progressed = False
-                    if left >= 0:
-                        t_add = _estimate_tokens(len(chunks[left]))
-                        if current_tokens + t_add <= budget_tokens:
-                            sel.insert(0, left)
-                            current_tokens += t_add
-                            left -= 1
-                            progressed = True
-                    if right < len(chunks):
-                        t_add = _estimate_tokens(len(chunks[right]))
-                        if current_tokens + t_add <= budget_tokens:
-                            sel.append(right)
-                            current_tokens += t_add
-                            right += 1
-                            progressed = True
-                    if not progressed:
-                        break
-
-            selected_chunks = [chunks[i] for i in sel]
-            body = "\n\n".join(selected_chunks)
+            left, right = self._chunk_window_bounds(anchor_index, radius, budget, cpt, length_at)
+            body = "\n\n".join(
+                content[index * size_chars : (index + 1) * size_chars]
+                for index in range(left, min(right + 1, count))
+            )
             item["loc"] = {"chunk_index": anchor_index, "approx_offset": anchor_index * size_chars}
             return {"meta": item, "content": body, "attachments": None}
 
         # Default snippet mode
-        body = self._make_snippet(content, None, snippet_length)
-        return {"meta": item, "content": body, "attachments": None}
+        return {"meta": item, "content": item["snippet"], "attachments": None}
 
     async def _search_media(
         self,
