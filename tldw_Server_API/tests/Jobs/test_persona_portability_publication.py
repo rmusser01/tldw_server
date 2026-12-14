@@ -88,3 +88,36 @@ async def test_commit_submission_reuses_the_same_operation_and_job(
         assert left.job_id == right.job_id != first.job_id
     finally:
         db.close_connection()
+
+
+def test_accepted_preview_survives_lost_response_and_unavailable_lookup(tmp_path: Path) -> None:
+    """A temporary receipt outage must leave the accepted worker's inputs recoverable."""
+    from tldw_Server_API.app.core.Persona.visual_jobs import create_visual_pack_import_preview_job
+
+    archive = tmp_path / "pack.zip"
+    archive.write_bytes(b"accepted upload")
+    jobs = JobManager(db_path=tmp_path / "jobs.db", backend="sqlite")
+    accepted = {}
+
+    def lose_response(**submission):
+        accepted.update(jobs.create_job(**submission))
+        raise ConnectionError("response lost")
+
+    def unavailable(**kwargs):
+        raise ConnectionError("lookup unavailable")
+
+    publisher = SimpleNamespace(create_job=lose_response, get_job_or_archived_by_idempotency_key=unavailable)
+    db = CharactersRAGDB(tmp_path / "domain.db", client_id="1")
+    try:
+        repo = PersonaVisualPortabilityRepository.initialized(db)
+        with pytest.raises(ConnectionError, match="lookup unavailable"):
+            create_visual_pack_import_preview_job(
+                publisher, repo=repo, user_id="1", preview_id="preview", archive_path=str(archive), request_id="retry"
+            )
+        payload = jobs.get_job(int(accepted["id"]), owner_user_id="1")["payload"]
+        assert archive.read_bytes() == b"accepted upload"
+        bound = repo.bind_portability_job(payload["portability_job_id"], str(accepted["id"]), owner_user_id="1")
+        assert bound["preview_id"] == "preview"
+        assert repo.get_import_preview("preview", owner_user_id="1")["job_id"] == str(accepted["id"])
+    finally:
+        db.close_connection()

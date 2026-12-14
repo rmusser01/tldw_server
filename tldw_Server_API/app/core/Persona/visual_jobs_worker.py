@@ -357,6 +357,7 @@ class PersonaVisualPortabilityWorker:
 
         job_id = str(preview.get("job_id") or (job or {}).get("id") or "")
         operation_id = _payload_text(payload, "portability_job_id", default="")
+        portability_job: dict[str, Any] | None
         if operation_id:
             operation = self._repo.get_portability_job(operation_id, owner_user_id=user_id)
             if not operation or operation["operation"] != "import_preview" or operation["preview_id"] != preview_id:

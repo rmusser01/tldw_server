@@ -351,22 +351,21 @@ def _publish_portability_job(
         if current is not None and not current["job_id"].startswith("pending:"):
             return current
         lookup = getattr(jobs_manager, "get_job_or_archived_by_idempotency_key", None)
-        job = None
-        try:
-            if lookup:
-                job = lookup(
-                    idempotency_key=key,
-                    domain=submission["domain"],
-                    queue=submission["queue"],
-                    job_type=submission["job_type"],
-                    owner_user_id=owner,
-                )
-        finally:
-            if not job and is_preview and repo.discard_unpublished_preview(operation_id, owner_user_id=owner):
-                Path(payload["archive_path"]).unlink(missing_ok=True)
-        if not job:
+        # Only a successful lookup can establish that the worker has no
+        # receipt. Leave the reservation and archive intact during an outage.
+        if lookup is None:
             raise
-
+        job = lookup(
+            idempotency_key=key,
+            domain=submission["domain"],
+            queue=submission["queue"],
+            job_type=submission["job_type"],
+            owner_user_id=owner,
+        )
+        if job is None:
+            if is_preview and repo.discard_unpublished_preview(operation_id, owner_user_id=owner):
+                Path(payload["archive_path"]).unlink(missing_ok=True)
+            raise
     # After acceptance the worker owns the archive. If this process stops
     # before binding, either worker dispatch or replay performs the same bind.
     return repo.bind_portability_job(operation_id, str(job["id"]), owner_user_id=owner)

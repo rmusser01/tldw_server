@@ -1,4 +1,4 @@
-# ADR-325: Register Persona visual portability before publishing to Jobs
+# ADR-328: Register Persona visual portability before publishing to Jobs
 
 **Status:** Proposed
 **Date:** 2026-12-14
@@ -19,7 +19,7 @@ An immediately dispatched export or import can reach a different process before 
 2. In one short SQLite transaction, reuse or create a portability row at the `publishing` stage. For a new preview, insert its archive reference in that same transaction. The temporary Jobs reference is `pending:<operation UUID>`.
 3. After commit, submit the stable operation ID in the job payload. Bind the Jobs ID and any preview reference together. Attaching the same ID again preserves worker progress. Legacy jobs without the new identity continue to use their existing numeric association.
 4. If the Jobs response is lost, check the worker's binding and the exact Jobs receipt. A repeated export or commit can finish an interrupted publication with the original request. A worker can finish the binding itself if the publisher stops after acceptance.
-5. Close the upload and remove an incomplete archive on failure or cancellation. If admission fails, remove staging only after withdrawing an unbound preview or rolling back its creation. Once a worker binds a preview, the normal lifecycle, including explicit deletion, owns the archive.
+5. Close the upload and remove an incomplete archive on failure or cancellation. If admission fails, remove staging only after withdrawing an unbound preview or rolling back its creation. If the receipt lookup itself fails, keep the reservation and upload available to a worker until acceptance can be determined. Once a worker binds a preview, the normal lifecycle, including explicit deletion, owns the archive.
 
 ## Alternatives considered
 

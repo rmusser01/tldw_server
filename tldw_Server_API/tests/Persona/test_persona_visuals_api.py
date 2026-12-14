@@ -557,6 +557,10 @@ class FakeJobManager:
             self.jobs_by_idempotency_key[idempotency_key] = job
         return job
 
+    def get_job_or_archived_by_idempotency_key(self, *, idempotency_key: str, **kwargs):
+        """Return the fake queue receipt when admission succeeded."""
+        return self.jobs_by_idempotency_key.get(idempotency_key)
+
     def get_job(self, job_id: int):
         return self.jobs_by_id.get(int(job_id))
 
