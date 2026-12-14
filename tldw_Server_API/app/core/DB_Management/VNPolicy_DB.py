@@ -533,6 +533,26 @@ class VNPolicyProfileStore:
                 database = await self._database_identity(self.db_pool, conn)
             self._ready_database = database
 
+    async def list_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """Read all enabled policy and generation IDs and names in one snapshot, without definitions."""
+        await self.initialize()
+        if self.db_pool is None:
+            raise RuntimeError("VN profile store initialization did not provide a database pool")
+        rows = await self.db_pool.fetchall("""
+            SELECT 'policy' AS kind, profile_id, display_name, builtin
+            FROM vn_policy_profiles WHERE disabled = FALSE
+            UNION ALL
+            SELECT 'generation' AS kind, profile_id, display_name, builtin
+            FROM vn_generation_profiles WHERE disabled = FALSE
+            ORDER BY builtin DESC, profile_id ASC
+            """)
+        policy: list[tuple[str, str]] = []
+        generation: list[tuple[str, str]] = []
+        for row in rows:
+            profiles = policy if row["kind"] == "policy" else generation
+            profiles.append((row["profile_id"], row["display_name"]))
+        return policy, generation
+
     async def list_policy_profiles(
         self,
         *,
