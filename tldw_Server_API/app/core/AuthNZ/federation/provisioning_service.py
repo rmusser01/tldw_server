@@ -389,8 +389,8 @@ class FederationProvisioningService:
             )
             return result.org_membership.changed
         if add:
-            result = await orgs.add_team_member_on_connection(team_id=int(ref), role="member", **common)
-            return bool(result) and not result.get("error")
+            team_result = await orgs.add_team_member_on_connection(team_id=int(ref), role="member", **common)
+            return bool(team_result) and not team_result.get("error")
         if kind == "team":
             removal = await orgs.remove_team_member_on_connection(team_id=int(ref), **common)
         else:
