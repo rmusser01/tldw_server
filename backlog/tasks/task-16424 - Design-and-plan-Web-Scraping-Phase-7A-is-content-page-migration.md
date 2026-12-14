@@ -1,5 +1,5 @@
 ---
-id: TASK-16185
+id: TASK-16424
 title: Design and plan Web Scraping Phase 7A is_content_page migration
 status: Done
 labels:
@@ -26,6 +26,7 @@ Document the behavior-preserving filter move and test-first sequence only. No ru
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR required: no. Docs/ADR/105-web-scraping-crawl-and-process-local-job-ownership.md remains unchanged. Spec: Docs/superpowers/specs/2026-12-11-web-scraping-phase-7a-content-page-design.md. Plan: Docs/superpowers/plans/2026-12-11-web-scraping-phase-7a-content-page.md.
 Reviewed against c347e1c797. Verified links, paths, snippet syntax, verbatim helper and 16 URL cases plus one exception against the original function. New ownership assertion fails as intended. Full regression suite deferred to implementation. Bandit not applicable: documentation only.
+Renumbered from TASK-16185 during Phase 7A publication because dev assigned that ID to a different task.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

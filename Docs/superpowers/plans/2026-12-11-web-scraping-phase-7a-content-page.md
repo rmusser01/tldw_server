@@ -10,11 +10,11 @@
 
 **ADR check:** ADR required: no. [ADR-105](../../ADR/105-web-scraping-crawl-and-process-local-job-ownership.md) remains unchanged; this preserves the injected filter contract.
 
-[Reviewed design](../specs/2026-12-11-web-scraping-phase-7a-content-page-design.md) | TASK-16185 covers planning only. TASK-16343 completed both checkpoints. Final scoped suite: 362 passed. Independent reviews passed after isolating tenant policy in the Watchlists test.
+[Reviewed design](../specs/2026-12-11-web-scraping-phase-7a-content-page-design.md) | TASK-16424 covers planning only. TASK-16425 completed both checkpoints. Final scoped suite: 362 passed. Independent reviews passed after isolating tenant policy in the Watchlists test.
 
 ---
 
-### Execution checkpoints (TASK-16343)
+### Execution checkpoints (TASK-16425)
 
 Use two sequential implementers. Checkpoint A owns Tasks 1 and 2 together;
 checkpoint B owns Task 3. The controller records the immutable baseline
@@ -31,11 +31,11 @@ by rule and code, not line. Record baseline failures separately.
 
 ### Task 1: Freeze legacy behavior before editing production
 
-- [x] Start from current dev plus the approved docs. Search backlog-py for `is_content_page` and find or create a separate implementation task linked to TASK-16185 before editing. Record its ID as `TASK`. Activate the project venv. From the repository root define:
+- [x] Start from current dev plus the approved docs. Search backlog-py for `is_content_page` and find or create a separate implementation task linked to TASK-16424 before editing. Record its ID as `TASK`. Activate the project venv. From the repository root define:
 
 ```bash
 BASE=75863214e0
-TASK=TASK-16343
+TASK=TASK-16425
 W=tldw_Server_API/app/core/Web_Scraping
 T=tldw_Server_API/tests/Web_Scraping
 F=$T/test_phase7a_content_page.py

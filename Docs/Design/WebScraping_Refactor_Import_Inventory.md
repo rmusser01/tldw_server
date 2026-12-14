@@ -168,7 +168,7 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 
 | Path | Line | Import |
 | --- | ---: | --- |
-| `tldw_Server_API/app/core/Watchlists/fetchers.py` | 414 | `tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping.EnhancedWebScraper` |
+| `tldw_Server_API/app/core/Watchlists/fetchers.py` | 416 | `tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping.EnhancedWebScraper` |
 | `tldw_Server_API/app/core/Web_Scraping/Article_Extractor_Lib.py` | 67 | `tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping.RateLimiter` |
 | `tldw_Server_API/app/services/enhanced_web_scraping_service.py` | 53 | `tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping.EnhancedWebScraper` |
 | `tldw_Server_API/app/services/enhanced_web_scraping_service.py` | 53 | `tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping.JobPriority` |
@@ -378,7 +378,7 @@ Machine-readable inventory: `Docs/Design/web_scraping_refactor_import_inventory.
 | Path | Line | Import |
 | --- | ---: | --- |
 | `tldw_Server_API/app/core/Collections/reading_importers.py` | 19 | `tldw_Server_API.app.core.Web_Scraping.url_utils.normalize_for_crawl` |
-| `tldw_Server_API/app/core/Collections/reading_service.py` | 44 | `tldw_Server_API.app.core.Web_Scraping.url_utils.normalize_for_crawl` |
+| `tldw_Server_API/app/core/Collections/reading_service.py` | 45 | `tldw_Server_API.app.core.Web_Scraping.url_utils.normalize_for_crawl` |
 | `tldw_Server_API/app/core/DB_Management/media_db/dedupe_urls.py` | 73 | `tldw_Server_API.app.core.Web_Scraping.url_utils.normalize_for_crawl` |
 | `tldw_Server_API/app/core/Web_Scraping/crawl/discovery.py` | 11 | `tldw_Server_API.app.core.Web_Scraping.url_utils` |
 | `tldw_Server_API/app/core/Web_Scraping/enhanced_web_scraping.py` | 121 | `tldw_Server_API.app.core.Web_Scraping.url_utils.normalize_for_crawl` |
