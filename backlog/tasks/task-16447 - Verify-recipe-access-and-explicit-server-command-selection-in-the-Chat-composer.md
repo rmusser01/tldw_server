@@ -30,6 +30,7 @@ Reproduced the incorrect selection and missing dispatch separately. Updated the 
 Freed TASK-16434 for PR #5073. Verified the command repair against 47 queued branches in an isolated combined run. All 1594 tests in the expanded 76 UI suites passed. Publish after #5065 lands.
 The queued Web Scraping work in #5103 allocated TASK-16438 before this follow-up could be published. The local Chat repair now uses TASK-16444. Publication remains contingent on #5065 landing.
 The backend CI work in #5125 allocated TASK-16444 before this follow-up could be published. The local Chat repair now uses TASK-16447. Publication remains contingent on #5065 landing.
+Follow-up to merged #5065. Rebased on dev 938ad3d84e with identical range-diff. All 636 tests passed across 25 shared UI suites, including one request for /time UTC and separate confirmation for unknown commands. ESLint found zero errors or warnings in the three touched TypeScript files. React ref and icon prop warnings remain in the test harness. Existing behavior restored, no docs or architecture rule changed. No Python changes for Bandit. No native extension or live provider run.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -40,10 +41,10 @@ The composer passes through a listed server command only when no local handler e
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
