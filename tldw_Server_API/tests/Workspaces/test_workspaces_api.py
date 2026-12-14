@@ -1348,6 +1348,8 @@ def test_workspace_capabilities_and_context_include_file_inventory_summary(
     tmp_path,
     monkeypatch,
 ):
+    from tldw_Server_API.app.core.Workspaces.file_inventory_ignore import build_inventory_ignore_policy
+
     allowed = tmp_path / "allowed-project-roots"
     project = allowed / "public-project"
     project.mkdir(parents=True)
@@ -1371,7 +1373,7 @@ def test_workspace_capabilities_and_context_include_file_inventory_summary(
         "ws-root",
         str(root["root_id"]),
         int(root["version"]),
-        "policy-fingerprint",
+        build_inventory_ignore_policy().fingerprint,
         requested_by="test-user",
     )
     db.workspace_store.complete_workspace_file_inventory_scan(

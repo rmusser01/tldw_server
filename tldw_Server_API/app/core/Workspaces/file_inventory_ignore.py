@@ -2,12 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+import os
+import stat
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import Any, Literal
 
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import bounded_inventory_diagnostics
+from tldw_Server_API.app.core.Workspaces.root_binding_service import (
+    ResolvedWorkspaceInventoryRoot,
+    SandboxInventoryMountResolver,
+    resolve_workspace_root_for_inventory_scan,
+)
 
 MAX_GITIGNORE_BYTES = 64 * 1024
 IGNORE_POLICY_VERSION = "workspace-file-inventory-ignore-v1"
@@ -109,6 +117,80 @@ def build_inventory_ignore_policy(
     )
 
 
+def resolve_inventory_ignore_policy(
+    root: Mapping[str, Any],
+    *,
+    allowed_roots: Sequence[Path | str] | None = None,
+    sandbox_mount_resolver: SandboxInventoryMountResolver | None = None,
+) -> tuple[ResolvedWorkspaceInventoryRoot, InventoryIgnorePolicy]:
+    """Read only the approved root's policy, never paths from Jobs or metadata."""
+    resolution = resolve_workspace_root_for_inventory_scan(
+        root=root, allowed_roots=allowed_roots, sandbox_mount_resolver=sandbox_mount_resolver
+    )
+    diagnostics = []
+    patterns: list[str] = []
+    texts: list[tuple[str, str]] = []
+    if not resolution.ok or resolution.local_path is None:
+        diagnostics.append(_diagnostic("inventory_root_unavailable", "workspace", "Inventory root unavailable."))
+    else:
+        metadata = root.get("metadata_json") or {}
+        try:
+            if isinstance(metadata, str):
+                if len(metadata) > MAX_GITIGNORE_BYTES or len(metadata.encode()) > MAX_GITIGNORE_BYTES:
+                    raise ValueError("Workspace policy metadata exceeded 64 KiB.")
+                metadata = json.loads(metadata)
+            configured = metadata.get("ignore_patterns", []) if isinstance(metadata, dict) else []
+            if isinstance(configured, list) and all(isinstance(value, str) for value in configured):
+                patterns = configured
+            else:
+                raise ValueError("Expected ignore patterns.")
+        except (ValueError, TypeError):
+            diagnostics.append(
+                _diagnostic("invalid_workspace_patterns", "workspace", "Invalid workspace ignore patterns.")
+            )
+        try:
+            text = _read_root_gitignore(resolution.local_path)
+        except OSError:
+            diagnostics.append(_diagnostic("ignore_file_unreadable", ".gitignore", "Cannot read the root ignore file."))
+        except UnicodeDecodeError:
+            diagnostics.append(
+                _diagnostic("malformed_gitignore_pattern", ".gitignore", "Invalid UTF-8 in ignore file.")
+            )
+        except OverflowError:
+            diagnostics.append(_diagnostic("ignore_file_too_large", ".gitignore", "Ignore file exceeded 64 KiB."))
+        else:
+            texts.append((".gitignore", text))
+
+    policy = build_inventory_ignore_policy(workspace_patterns=patterns, gitignore_texts=texts)
+    if not diagnostics and not policy.diagnostics:
+        return resolution, policy
+    # A skipped or malformed policy must not reuse a successful builtins-only scan.
+    bounded = tuple(bounded_inventory_diagnostics([*diagnostics, *policy.diagnostics]))
+    key = json.dumps([policy.fingerprint, bounded], sort_keys=True).encode()
+    return resolution, InventoryIgnorePolicy(policy.rules, bounded, hashlib.sha256(key).hexdigest())
+
+
+def _read_root_gitignore(directory: Path) -> str:
+    """Read at most 64 KiB plus one byte and refuse links and special files."""
+    path = directory / ".gitignore"
+    try:
+        expected = path.lstat()
+    except FileNotFoundError:
+        return ""
+    if not stat.S_ISREG(expected.st_mode):
+        raise OSError("Not a regular ignore file")
+    if expected.st_size > MAX_GITIGNORE_BYTES:
+        raise OverflowError
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not os.path.samestat(expected, os.fstat(stream.fileno())):
+            raise OSError("Ignore file changed while opening")
+        data = stream.read(MAX_GITIGNORE_BYTES + 1)
+    if len(data) > MAX_GITIGNORE_BYTES:
+        raise OverflowError
+    return data.decode("utf-8")
+
+
 def should_ignore_inventory_path(
     relative_path: str,
     *,
@@ -176,7 +258,7 @@ def _parse_ignore_pattern(
             _diagnostic(
                 "unsupported_gitignore_pattern",
                 path_hint,
-                f"Ignore pattern '{stripped}' uses unsupported syntax and will be treated conservatively.",
+                "Ignore pattern uses unsupported syntax and will be treated conservatively.",
             )
         )
 
@@ -309,5 +391,6 @@ __all__ = [
     "InventoryIgnoreRule",
     "MAX_GITIGNORE_BYTES",
     "build_inventory_ignore_policy",
+    "resolve_inventory_ignore_policy",
     "should_ignore_inventory_path",
 ]

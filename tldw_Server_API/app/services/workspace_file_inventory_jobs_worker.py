@@ -4,18 +4,20 @@ import asyncio
 import contextlib
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
-from tldw_Server_API.app.core.Workspaces.file_inventory_ignore import build_inventory_ignore_policy
+from tldw_Server_API.app.core.Workspaces.file_inventory_ignore import resolve_inventory_ignore_policy
 from tldw_Server_API.app.core.Workspaces.file_inventory_jobs import (
     WORKSPACE_FILE_INVENTORY_JOB_TYPE,
     WORKSPACE_JOBS_DOMAIN,
@@ -26,10 +28,7 @@ from tldw_Server_API.app.core.Workspaces.file_inventory_scanner import (
     InventoryScanBounds,
     scan_workspace_file_inventory,
 )
-from tldw_Server_API.app.core.Workspaces.root_binding_service import (
-    SandboxInventoryMountResolver,
-    resolve_workspace_root_for_inventory_scan,
-)
+from tldw_Server_API.app.core.Workspaces.root_binding_service import SandboxInventoryMountResolver
 
 
 class WorkspaceFileInventoryJobError(RuntimeError):
@@ -66,7 +65,20 @@ async def handle_workspace_file_inventory_job(
             worker_db,
             allowed_roots,
             sandbox_mount_resolver,
+            job,
         )
+    except ConflictError:
+        # A replaced root can cascade-delete the scan. A newer acquisition
+        # also owns its own failure transition. Neither may be updated here.
+        return {
+            "scan_id": payload["scan_id"],
+            "state": "failed",
+            "counts": normalize_inventory_counts({}),
+            "diagnostics": [
+                {"code": "inventory_scan_superseded", "message": "The inventory scan is no longer current."}
+            ],
+            "items_written": 0,
+        }
     finally:
         if loaded_db:
             _close_worker_database(worker_db)
@@ -77,6 +89,7 @@ def _handle_workspace_file_inventory_job_sync(
     db: Any,
     allowed_roots: Sequence[Path | str] | None,
     sandbox_mount_resolver: SandboxInventoryMountResolver | None,
+    job: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     workspace_id = str(payload["workspace_id"])
     root_id = str(payload["root_id"])
@@ -84,82 +97,67 @@ def _handle_workspace_file_inventory_job_sync(
     root_version = int(payload["root_version"])
     policy_fingerprint = str(payload["ignore_policy_fingerprint"])
 
-    root = db.workspace_store.get_workspace_primary_root(workspace_id)
-    if root is None or str(root.get("root_id") or "") != root_id:
-        return _complete_failed_scan(
-            db,
-            scan_id=scan_id,
-            code="workspace_project_root_missing",
-            message="Workspace project root was not found.",
-        )
-    if int(root.get("version") or 0) != root_version:
-        return _complete_failed_scan(
-            db,
-            scan_id=scan_id,
-            code="root_version_mismatch",
-            message="Workspace project root changed before scan started.",
-        )
+    store = db.workspace_store
+    claimed = store.mark_workspace_file_inventory_scanning(scan_id, payload=payload, job=job)
+    if claimed["state"] != "scanning":
+        return _inventory_result(claimed, items_written=0)
 
-    resolution = resolve_workspace_root_for_inventory_scan(
-        root=root,
-        allowed_roots=allowed_roots,
-        sandbox_mount_resolver=sandbox_mount_resolver,
-    )
-    if not resolution.ok or resolution.local_path is None:
-        return _complete_failed_scan(
-            db,
-            scan_id=scan_id,
-            code=resolution.failure_code or "workspace_project_root_unavailable",
-            message=resolution.message or "Workspace project root is unavailable.",
+    def failed(code: str, message: str) -> dict[str, Any]:
+        completed = store.complete_workspace_file_inventory_scan(
+            scan_id, "failed", {}, [{"code": code, "message": message}], expected_version=claimed["version"]
         )
+        return _inventory_result(completed, items_written=0)
 
-    db.workspace_store.mark_workspace_file_inventory_scanning(scan_id)
     try:
-        policy = build_inventory_ignore_policy()
-        if policy.fingerprint != policy_fingerprint:
-            return _complete_failed_scan(
-                db,
-                scan_id=scan_id,
-                code="ignore_policy_fingerprint_mismatch",
-                message="Workspace file inventory ignore policy changed before scan started.",
+        root = store.get_workspace_primary_root(workspace_id)
+        if root is None or root["root_id"] != root_id or root["version"] != root_version:
+            return failed("root_version_mismatch", "Workspace project root changed before scan started.")
+        resolution, policy = resolve_inventory_ignore_policy(
+            root=root, allowed_roots=allowed_roots, sandbox_mount_resolver=sandbox_mount_resolver
+        )
+        if not resolution.ok or resolution.local_path is None:
+            return failed(
+                resolution.failure_code or "workspace_project_root_unavailable",
+                resolution.message or "Workspace project root is unavailable.",
             )
+        if policy.fingerprint != policy_fingerprint:
+            return failed("ignore_policy_fingerprint_mismatch", "Inventory ignore policy changed before scan started.")
 
-        scan_result = scan_workspace_file_inventory(
-            resolution.local_path,
-            policy=policy,
-            bounds=InventoryScanBounds(),
+        scan_result = scan_workspace_file_inventory(resolution.local_path, policy=policy, bounds=InventoryScanBounds())
+        latest, latest_policy = resolve_inventory_ignore_policy(
+            root=root, allowed_roots=allowed_roots, sandbox_mount_resolver=sandbox_mount_resolver
         )
-        state = "current" if scan_result.coverage_complete else "partial"
-        items_written = db.workspace_store.replace_workspace_file_inventory_items(
-            workspace_id,
-            root_id,
+        if latest.local_path != resolution.local_path or latest_policy.fingerprint != policy_fingerprint:
+            return failed("ignore_policy_fingerprint_mismatch", "Inventory root or policy changed during the scan.")
+        completed = store.complete_workspace_file_inventory_scan(
             scan_id,
-            list(scan_result.items),
-            scan_coverage_complete=scan_result.coverage_complete,
-        )
-        completed = db.workspace_store.complete_workspace_file_inventory_scan(
-            scan_id,
-            state,
+            "current" if scan_result.coverage_complete else "partial",
             scan_result.counts,
-            list(scan_result.diagnostics),
+            scan_result.diagnostics,
             root_snapshot_token=resolution.root_snapshot_token,
+            items=scan_result.items,
+            expected_version=claimed["version"],
         )
-        return {
-            "scan_id": scan_id,
-            "state": completed["state"],
-            "counts": scan_result.counts,
-            "diagnostics": list(scan_result.diagnostics),
-            "items_written": items_written,
-            "ignore_policy_fingerprint": policy_fingerprint,
-        }
-    except Exception:
+        return _inventory_result(
+            completed, items_written=len(scan_result.items) if completed["state"] != "failed" else 0
+        )
+    except ConflictError:
+        raise
+    except Exception:  # noqa: BLE001 - retain a sanitized failure on the owned attempt.
         logger.warning(f"Workspace file inventory scan failed for scan_id={scan_id}")
-        return _complete_failed_scan(
-            db,
-            scan_id=scan_id,
-            code="workspace_file_inventory_job_failed",
-            message="Workspace file inventory scan failed.",
-        )
+        return failed("workspace_file_inventory_job_failed", "Workspace file inventory scan failed.")
+
+
+def _inventory_result(scan: dict[str, Any], *, items_written: int) -> dict[str, Any]:
+    """Return durable values even for a replay or rejected publication."""
+    return {
+        "scan_id": scan["scan_id"],
+        "state": scan["state"],
+        "counts": json.loads(scan["counts_json"]),
+        "diagnostics": json.loads(scan["diagnostics_json"]),
+        "items_written": items_written,
+        "ignore_policy_fingerprint": scan["ignore_policy_fingerprint"],
+    }
 
 
 def _validate_job_payload(job: dict[str, Any]) -> dict[str, Any]:
@@ -209,24 +207,6 @@ def _coerce_payload(value: Any) -> dict[str, Any]:
         retryable=False,
         failure_code="invalid_job_payload",
     )
-
-
-def _complete_failed_scan(db: Any, *, scan_id: str, code: str, message: str) -> dict[str, Any]:
-    diagnostics = [{"code": code, "message": message}]
-    completed = db.workspace_store.complete_workspace_file_inventory_scan(
-        scan_id,
-        "failed",
-        normalize_inventory_counts({}),
-        diagnostics,
-        root_snapshot_token=None,
-    )
-    return {
-        "scan_id": scan_id,
-        "state": completed["state"],
-        "counts": normalize_inventory_counts({}),
-        "diagnostics": diagnostics,
-        "items_written": 0,
-    }
 
 
 async def _get_database_for_job(job: dict[str, Any]) -> Any:
