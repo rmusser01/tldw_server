@@ -16,7 +16,7 @@ from tldw_Server_API.app.services import admin_system_service
 async def activity(db, **params):
     app = FastAPI()
     app.include_router(admin_system.router, prefix="/api/v1/admin")
-    app.dependency_overrides[admin_system.get_db_transaction] = lambda: db
+    app.dependency_overrides[admin_system.get_db_read_transaction] = lambda: db
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/v1/admin/activity", params=params)
     assert response.status_code == 200

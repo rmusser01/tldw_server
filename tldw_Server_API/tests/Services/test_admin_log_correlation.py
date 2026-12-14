@@ -45,7 +45,7 @@ async def test_audit_request_search_reaches_scoped_regex_matches_across_pages(mo
         await admin_users_service._insert_user_deactivation_audit(
             db, is_pg=False, actor_id=1, target_user_id=8, reason="fixture", source_request_id="audit-run",
         )
-        app.dependency_overrides[admin_system.get_db_transaction] = lambda: db
+        app.dependency_overrides[admin_system.get_db_read_transaction] = lambda: db
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
             audit = (await client.get("/admin/audit-log", params={"org_id": 41})).json()
             request_id = audit["entries"][0]["request_id"]

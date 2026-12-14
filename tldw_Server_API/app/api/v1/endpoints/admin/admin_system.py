@@ -7,6 +7,7 @@ from fastapi.responses import PlainTextResponse
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
+    get_db_read_transaction,
     get_db_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
@@ -105,7 +106,7 @@ async def get_dependencies_uptime_history(
 @router.get("/security/key-age-stats")
 async def get_key_age_stats(
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> dict:
     """Get API key age distribution without per-user fan-out."""
     return await admin_system_service.get_key_age_stats(db)
@@ -113,7 +114,7 @@ async def get_key_age_stats(
 
 @router.get("/stats", response_model=SystemStatsResponse)
 async def get_system_stats(
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> SystemStatsResponse:
     return await admin_system_service.get_system_stats(db)
 
@@ -124,7 +125,7 @@ async def get_dashboard_activity(
     granularity: Literal["hour", "day", "auto"] = Query(
         "auto", description="Hourly (24 buckets per day) or daily. Auto uses hours for a single day."
     ),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> ActivitySummaryResponse:
     """Return retained request counts and distinct users creating sessions per UTC bucket."""
     return await admin_system_service.get_dashboard_activity(days, db, granularity)
@@ -144,7 +145,7 @@ async def get_audit_log(
     offset: int = Query(0, ge=0),
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> AuditLogResponse:
     return await admin_system_service.get_audit_log(
         user_id=user_id,
@@ -188,7 +189,7 @@ async def export_audit_log(
     format: str = Query("csv", pattern="^(csv|json)$"),
     filename: str | None = Query(None, description="Optional filename for Content-Disposition"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> Response:
     content, media_type, default_filename = await admin_system_service.export_audit_log(
         user_id=user_id,
@@ -251,7 +252,7 @@ async def list_system_logs(
 async def get_error_breakdown(
     hours: int = Query(24, ge=1, le=168, description="Lookback period in hours"),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> ErrorBreakdownResponse:
     """Aggregate recent errors from audit log grouped by action and status code."""
     return await admin_system_service.get_error_breakdown(

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
-    get_db_transaction,
+    get_db_read_transaction,
 )
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     RouterAnalyticsAccessResponse,
@@ -67,7 +67,7 @@ RouterAnalyticsQueryDep = Annotated[
 async def get_router_analytics_status(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsStatusResponse:
     return await admin_router_analytics_service.get_router_analytics_status(
         principal=principal,
@@ -85,7 +85,7 @@ async def get_router_analytics_status(
 async def get_router_analytics_status_breakdowns(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsBreakdownsResponse:
     return await admin_router_analytics_service.get_router_analytics_status_breakdowns(
         principal=principal,
@@ -103,7 +103,7 @@ async def get_router_analytics_status_breakdowns(
 async def get_router_analytics_quota(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsQuotaResponse:
     return await admin_router_analytics_service.get_router_analytics_quota(
         principal=principal,
@@ -121,7 +121,7 @@ async def get_router_analytics_quota(
 async def get_router_analytics_providers(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsProvidersResponse:
     return await admin_router_analytics_service.get_router_analytics_providers(
         principal=principal,
@@ -139,7 +139,7 @@ async def get_router_analytics_providers(
 async def get_router_analytics_access(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsAccessResponse:
     return await admin_router_analytics_service.get_router_analytics_access(
         principal=principal,
@@ -157,7 +157,7 @@ async def get_router_analytics_access(
 async def get_router_analytics_network(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsNetworkResponse:
     return await admin_router_analytics_service.get_router_analytics_network(
         principal=principal,
@@ -175,7 +175,7 @@ async def get_router_analytics_network(
 async def get_router_analytics_models(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsModelsResponse:
     return await admin_router_analytics_service.get_router_analytics_models(
         principal=principal,
@@ -193,7 +193,7 @@ async def get_router_analytics_models(
 async def get_router_analytics_conversations(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsConversationsResponse:
     return await admin_router_analytics_service.get_router_analytics_conversations(
         principal=principal,
@@ -211,7 +211,7 @@ async def get_router_analytics_conversations(
 async def get_router_analytics_log(
     query: RouterAnalyticsQueryDep,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsLogResponse:
     return await admin_router_analytics_service.get_router_analytics_log(
         principal=principal,
@@ -229,7 +229,7 @@ async def get_router_analytics_log(
 async def get_router_analytics_meta(
     org_id: int | None = Query(None, ge=1),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_db_read_transaction),
 ) -> RouterAnalyticsMetaResponse:
     return await admin_router_analytics_service.get_router_analytics_meta(
         principal=principal,
