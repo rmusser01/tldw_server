@@ -137,7 +137,7 @@ async def test_ten_pdf_excerpts_share_one_parse_and_filtered_tree(database, read
         commit=True,
     )
     storage = _pdf_storage_stub(content)
-    monkeypatch.setattr(navigation._Storage, "get_storage_backend", lambda: storage)
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
     parse = _count_calls(navigation._extract_pdf_outline)
     monkeypatch.setattr(navigation, "_extract_pdf_outline", parse)
     base = f"/api/v1/media/{ident}/navigation"

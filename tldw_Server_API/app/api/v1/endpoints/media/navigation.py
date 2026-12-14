@@ -15,16 +15,11 @@ from typing import Any, Protocol
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.utils.cache as _cache
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.media.document_outline import (
-    MAX_OUTLINE_FILE_SIZE,
-    _check_pymupdf_available,
-    _extract_pdf_outline,
-)
-from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
-    MEDIA_NAVIGATION_ROUTE_POLICY,
-)
+from tldw_Server_API.app.api.v1.endpoints.media.document_outline import MAX_OUTLINE_FILE_SIZE as MAX_OUTLINE_FILE_SIZE
+from tldw_Server_API.app.api.v1.endpoints.media.document_outline import _extract_pdf_outline
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationContentQueryParams,
     MediaNavigationContentResponse,
@@ -34,23 +29,30 @@ from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationStats,
     MediaNavigationTarget,
 )
+from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
+    MEDIA_NAVIGATION_ROUTE_POLICY,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
-    get_latest_transcription,
     get_latest_transcript_row,
+    get_latest_transcription,
     get_navigation_source_revision,
     list_chunk_metadata,
     list_document_structure_headings,
     lookup_section_by_heading,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.section_paths import chunk_section_path
 from tldw_Server_API.app.core.DB_Management.media_db.section_paths import (
-    chunk_section_path,
     normalize_section_path as _normalize_section_path,
 )
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-import tldw_Server_API.app.api.v1.utils.cache as _cache
-import tldw_Server_API.app.core.Storage as _Storage
+from tldw_Server_API.app.services.media_pdf_original import (
+    OriginalLookupError,
+    OriginalTooLarge,
+    load_pdf_original,
+)
+from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -687,35 +689,18 @@ async def _extract_pdf_outline_nodes(
         return []
 
     try:
-        file_record = db.get_media_file(media_id, "original")
-    except Exception:
+        pdf_file = await load_pdf_original(db, media_id, media)
+    except OriginalLookupError:
         logger.warning("Navigation source pdf_outline failed to fetch file record")
         return []
-
-    if not file_record:
+    except OriginalTooLarge:
+        logger.debug("Navigation source pdf_outline skipped due to file size")
         return []
-
-    storage_path = file_record.get("storage_path")
-    mime_type = str(file_record.get("mime_type") or "").lower()
-    is_pdf_mime = mime_type == "application/pdf"
-    is_pdf_extension = str(storage_path or "").lower().endswith(".pdf")
-    if not storage_path or (not is_pdf_mime and not is_pdf_extension):
-        return []
-
-    storage = _Storage.get_storage_backend()
-    try:
-        if not await storage.exists(storage_path):
-            return []
-        try:
-            file_size = await storage.get_size(storage_path)
-            if file_size > MAX_OUTLINE_FILE_SIZE:
-                logger.debug("Navigation source pdf_outline skipped due to file size")
-                return []
-        except FileNotFoundError:
-            return []
-        pdf_file = await storage.retrieve(storage_path)
     except StorageError:
         logger.warning("Navigation source pdf_outline storage access failed")
+        return []
+
+    if pdf_file is None:
         return []
 
     try:
