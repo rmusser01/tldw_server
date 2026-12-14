@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -13,7 +14,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import notifications
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_CONTROL, NOTIFICATIONS_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -523,3 +524,10 @@ def test_disabled_incomplete_and_foreign_snooze_links_do_not_own_an_inbox_slot(s
         source = _source(store)
         store.set_user_notification_snooze_task(source.id, task_id, dismiss=True)
     assert service.list_snoozed_notifications() == ([], {}, 0)  # nosec B101
+
+
+def test_missing_snooze_count_is_a_database_error(store, monkeypatch):
+    """An absent aggregate must not look like an empty inbox."""
+    monkeypatch.setattr(store.backend, "execute", lambda *args, **kwargs: SimpleNamespace(first=None))
+    with pytest.raises(DatabaseError, match="Missing notification snooze count"):
+        store.count_notification_snoozes(title_prefix="Reminder", connection=None)
