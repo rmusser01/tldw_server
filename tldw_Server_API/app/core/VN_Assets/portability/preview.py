@@ -11,7 +11,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
 from tldw_Server_API.app.core.VN_Assets.portability.archive import (
     normalize_member_name,
-    validate_archive_members,
+    open_validated_archive,
 )
 from tldw_Server_API.app.core.VN_Assets.portability.conflicts import (
     build_update_existing_plan,
@@ -26,7 +26,7 @@ from tldw_Server_API.app.core.VN_Assets.portability.constants import (
 )
 from tldw_Server_API.app.core.VN_Assets.portability.fingerprints import (
     canonical_payload_fingerprint,
-    sha256_file,
+    sha256_bytes,
     sha256_stream,
 )
 from tldw_Server_API.app.core.VN_Assets.portability.relationships import ordered_slots, validate_item_parents
@@ -45,41 +45,59 @@ class VNPackImportPreviewer:
         owner_user_id: int,
         progress: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
+        preview, _ = self.validate_archive(archive_path=archive_path, owner_user_id=owner_user_id, progress=progress)
+        return preview
+
+    def validate_archive(
+        self,
+        *,
+        archive_path: Path,
+        owner_user_id: int,
+        expected_archive_sha256: str | None = None,
+        progress: Callable[[str, dict[str, Any]], None] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return a fresh preview and the validated records for this phase only."""
         archive_path = Path(archive_path)
         self._progress(progress, "validating_archive", {"archive_path": str(archive_path)})
-        validate_archive_members(archive_path)
-        archive_sha256 = sha256_file(archive_path)
+        with archive_path.open("rb") as source:
+            # Reject a stale commit before parsing a potentially invalid replacement.
+            if expected_archive_sha256 is not None:
+                archive_sha256 = sha256_stream(source)
+                if archive_sha256 != expected_archive_sha256:
+                    raise ValueError("import_archive_checksum_changed")
+            with open_validated_archive(source) as (archive, members):
+                if expected_archive_sha256 is None:
+                    source.seek(0)
+                    archive_sha256 = sha256_stream(source)
+                reader = _ValidationReader(archive, members)
+                manifest = _require_mapping(reader.read_json(MANIFEST_PATH), MANIFEST_PATH)
+                if manifest.get("schema_version") != VNPACK_SCHEMA_VERSION:
+                    raise ValueError("unsupported_vnpack_schema")
 
-        with zipfile.ZipFile(archive_path, "r") as archive:
-            members = _archive_members_by_normalized_name(archive)
-            manifest = _read_required_json(archive, members, MANIFEST_PATH)
-            _require_mapping(manifest, MANIFEST_PATH)
-            if manifest.get("schema_version") != VNPACK_SCHEMA_VERSION:
-                raise ValueError("unsupported_vnpack_schema")
+                checksums = _require_mapping(reader.read_json(CHECKSUMS_PATH), CHECKSUMS_PATH)
+                self._progress(progress, "validating_checksums", {"member_count": len(reader.members)})
+                reader.validate_checksums(checksums)
 
-            checksums = _read_required_json(archive, members, CHECKSUMS_PATH)
-            _require_mapping(checksums, CHECKSUMS_PATH)
-            self._progress(progress, "validating_checksums", {"member_count": len(members)})
-            _validate_checksums(archive, members, checksums)
+                pack_payload = reader.read_json("metadata/pack.json")
+                slots_payload = reader.read_json("metadata/slots.json")
+                items_payload = reader.read_json("metadata/items.json")
+                character_payload = (
+                    reader.read_json("metadata/character.json") if "metadata/character.json" in reader.members else None
+                )
 
-            pack_payload = _read_required_json(archive, members, "metadata/pack.json")
-            slots_payload = _read_required_json(archive, members, "metadata/slots.json")
-            items_payload = _read_required_json(archive, members, "metadata/items.json")
-            character_payload = _read_optional_json(archive, members, "metadata/character.json")
+                pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
+                slots = _section_list(slots_payload, key="slots", path="metadata/slots.json")
+                items = _section_list(items_payload, key="items", path="metadata/items.json")
+                character = (
+                    _section_record(character_payload, key="character", path="metadata/character.json")
+                    if character_payload is not None
+                    else None
+                )
 
-            pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
-            slots = _section_list(slots_payload, key="slots", path="metadata/slots.json")
-            items = _section_list(items_payload, key="items", path="metadata/items.json")
-            character = (
-                _section_record(character_payload, key="character", path="metadata/character.json")
-                if character_payload is not None
-                else None
-            )
-
-            self._progress(progress, "validating_assets", {"item_count": len(items)})
-            ordered_slots(slots)
-            validate_item_parents(slots, items, source_pack_id=pack.get("source_pack_id"))
-            asset_summary = _validate_items_and_assets(archive, members, slots=slots, items=items)
+                self._progress(progress, "validating_assets", {"item_count": len(items)})
+                import_slots = ordered_slots(slots)
+                validate_item_parents(slots, items, source_pack_id=pack.get("source_pack_id"))
+                asset_summary = _validate_items_and_assets(reader, slots=slots, items=items)
 
         bundle_summary = _bundle_summary(
             manifest=manifest,
@@ -138,7 +156,7 @@ class VNPackImportPreviewer:
             "missing_asset_items": asset_summary["missing_asset_items"],
         }
         self._progress(progress, "completed", {"archive_sha256": archive_sha256})
-        return {
+        preview = {
             "status": "completed",
             "archive_sha256": archive_sha256,
             "canonical_payload_fingerprint": preview_fingerprint,
@@ -151,6 +169,15 @@ class VNPackImportPreviewer:
             "required_choices": required_choices,
         }
 
+        return preview, {
+            "members": members,
+            "manifest": manifest,
+            "pack": pack,
+            "slots": import_slots,
+            "items": items,
+            "character": character,
+        }
+
     def _progress(
         self,
         progress: Callable[[str, dict[str, Any]], None] | None,
@@ -161,36 +188,55 @@ class VNPackImportPreviewer:
             progress(stage, payload)
 
 
-def _archive_members_by_normalized_name(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
-    members: dict[str, zipfile.ZipInfo] = {}
-    for info in archive.infolist():
-        members[normalize_member_name(getattr(info, "orig_filename", info.filename))] = info
-    return members
+class _ValidationReader:
+    """Keep member digests local to one open archive, never caching asset bytes."""
+
+    _SECTIONS = {"metadata/pack.json", "metadata/slots.json", "metadata/items.json", "metadata/character.json"}
+
+    def __init__(self, archive: zipfile.ZipFile, members: Mapping[str, zipfile.ZipInfo]) -> None:
+        self.archive = archive
+        self.members = members
+        self._digests: dict[str, str] = {}
+        self._sections: dict[str, Any] = {}
+
+    def read_json(self, path: str) -> Any:
+        """Reuse sections decoded during checksum verification."""
+        if path in self._sections:
+            return self._sections.pop(path)
+        data = self.archive.read(self.members[path])
+        self._digests[path] = sha256_bytes(data)
+        return _decode_json(data, path)
+
+    def digest(self, path: str) -> str:
+        """Stream even repeated or item-only asset declarations at most once."""
+        if path not in self._digests:
+            with self.archive.open(self.members[path]) as stream:
+                self._digests[path] = sha256_stream(stream)
+        return self._digests[path]
+
+    def validate_checksums(self, checksums: Mapping[str, Any]) -> None:
+        """Check each declaration, sharing the member digest with item validation."""
+        for raw_path, expected in sorted(checksums.items()):
+            path = normalize_member_name(str(raw_path))
+            if path == CHECKSUMS_PATH:
+                continue
+            if path not in self.members:
+                raise ValueError(f"checksum_member_missing: {path}")
+            if not isinstance(expected, str) or len(expected) != 64:
+                raise ValueError(f"checksum_malformed: {path}")
+            data = None
+            if path in self._SECTIONS and path not in self._digests:
+                data = self.archive.read(self.members[path])
+                self._digests[path] = sha256_bytes(data)
+            if self.digest(path) != expected:
+                raise ValueError(f"checksum_mismatch: {path}")
+            if data is not None:
+                self._sections[path] = _decode_json(data, path)
 
 
-def _read_required_json(
-    archive: zipfile.ZipFile,
-    members: Mapping[str, zipfile.ZipInfo],
-    path: str,
-) -> Any:
-    if path not in members:
-        raise ValueError(f"missing_required_archive_member: {path}")
-    return _read_json(archive, members[path], path=path)
-
-
-def _read_optional_json(
-    archive: zipfile.ZipFile,
-    members: Mapping[str, zipfile.ZipInfo],
-    path: str,
-) -> Any:
-    if path not in members:
-        return None
-    return _read_json(archive, members[path], path=path)
-
-
-def _read_json(archive: zipfile.ZipFile, info: zipfile.ZipInfo, *, path: str) -> Any:
+def _decode_json(data: bytes, path: str) -> Any:
     try:
-        return json.loads(archive.read(info).decode("utf-8"))
+        return json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"malformed_metadata: {path}") from exc
 
@@ -218,28 +264,8 @@ def _section_list(value: Any, *, key: str, path: str) -> list[dict[str, Any]]:
     return records
 
 
-def _validate_checksums(
-    archive: zipfile.ZipFile,
-    members: Mapping[str, zipfile.ZipInfo],
-    checksums: Mapping[str, Any],
-) -> None:
-    for path, expected in sorted(checksums.items()):
-        normalized_path = normalize_member_name(str(path))
-        if normalized_path == CHECKSUMS_PATH:
-            continue
-        if normalized_path not in members:
-            raise ValueError(f"checksum_member_missing: {normalized_path}")
-        if not isinstance(expected, str) or len(expected) != 64:
-            raise ValueError(f"checksum_malformed: {normalized_path}")
-        with archive.open(members[normalized_path]) as stream:
-            actual = sha256_stream(stream)
-        if actual != expected:
-            raise ValueError(f"checksum_mismatch: {normalized_path}")
-
-
 def _validate_items_and_assets(
-    archive: zipfile.ZipFile,
-    members: Mapping[str, zipfile.ZipInfo],
+    reader: _ValidationReader,
     *,
     slots: list[dict[str, Any]],
     items: list[dict[str, Any]],
@@ -258,14 +284,13 @@ def _validate_items_and_assets(
             if not asset_path:
                 raise ValueError("missing_asset_file")
             normalized_path = normalize_member_name(str(asset_path))
-            if normalized_path not in members:
+            if normalized_path not in reader.members:
                 raise ValueError(f"missing_asset_file: {normalized_path}")
+            item["asset_path"] = normalized_path
             asset_sha256 = item.get("asset_sha256")
-            asset_info = members[normalized_path]
-            if asset_sha256:
-                with archive.open(asset_info) as stream:
-                    if sha256_stream(stream) != str(asset_sha256):
-                        raise ValueError(f"asset_checksum_mismatch: {normalized_path}")
+            asset_info = reader.members[normalized_path]
+            if asset_sha256 and reader.digest(normalized_path) != str(asset_sha256):
+                raise ValueError(f"asset_checksum_mismatch: {normalized_path}")
             present_asset_items += 1
             present_asset_bytes += int(asset_info.file_size)
         else:
