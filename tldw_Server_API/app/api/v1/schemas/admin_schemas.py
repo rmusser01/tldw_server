@@ -794,6 +794,12 @@ class RateLimitSummaryResponse(BaseModel):
     period: str = "24h"
     top_throttled_entities: list[RateLimitThrottledEntity]
     policy_headroom: list[RateLimitPolicyHeadroom]
+    metrics_status: Literal["complete", "partial", "unavailable"] = Field(
+        default="unavailable", description="Coverage of the requested window on this worker."
+    )
+    incomplete_metrics: list[str] = Field(
+        default_factory=list, description="Counters with gaps in the retained window."
+    )
 
     model_config = ConfigDict(from_attributes=True)
 

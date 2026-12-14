@@ -29,6 +29,25 @@ See also: [ADR-056](../ADR/056-resource-governor-safety-net.md) for why the Reso
 
 **Usage quotas versus rate limits.** A 402, a 413 storage quota refusal (per-user or shared pool), or a "daily quota" 429 comes from a usage quota, not from the Resource Governor's rate limits. Usage quotas are off unless `USAGE_QUOTAS_ENABLED` is on; see the Usage Quotas section of `Env_Vars.md`.
 
+## Reading the admin throttle summary
+
+`GET /api/v1/admin/rate-limits/summary?hours=1` reports Resource Governor denials
+observed by the serving worker in the previous hour. The lookback accepts 1–168
+hours and defaults to 24. The report counts each denied category once. It excludes
+unrelated rate limiters, including the separate cumulative MCP counters.
+With `RG_METRICS_ENTITY_LABEL=1`, the optional hashed entity breakdown ranks
+the top 20 entities without adding those observations to the total.
+
+Check `metrics_status` before interpreting a zero. A `complete` response covers
+the requested window on this worker. A `partial` response names counters with
+incomplete coverage in `incomplete_metrics`. This can happen after startup,
+a reset, a ring buffer eviction or a series limit. Each counter retains its own
+history. Policy `utilization_pct` is the percentage of retained decisions marked
+denied, so it can differ from the ratio of the separately retained counters.
+A policy with no retained decisions shows zero for this field. If the denial
+counter is missing or the registry fails, `unavailable` means that the empty
+lists and zero total are placeholders.
+
 ## If you use the DB policy store
 
 With `RG_POLICY_STORE=db`, policies come from the AuthNZ DB store (the `rg_policies` table) and the YAML supplies only `route_map`. Editing a policy's limits in `resource_governor_policies.yaml` then changes nothing until you either edit the stored policy or re-seed the store from the YAML with `python -m tldw_Server_API.app.core.Resource_Governance.seed_db_from_yaml --all` (without `--all` it seeds only the policies `route_map` references). Wherever the table above says "edit the policy in the YAML", DB-store users should edit or re-seed the store instead.

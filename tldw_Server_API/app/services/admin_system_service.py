@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -925,129 +926,100 @@ async def get_rate_limit_summary(
     *,
     hours: int = 24,
 ) -> RateLimitSummaryResponse:
-    """Aggregate rate-limit denial metrics from the metrics registry.
+    """Read this worker's retained Resource Governor activity off the event loop."""
+    return await asyncio.to_thread(_rate_limit_summary, hours)
 
-    Uses the in-memory Prometheus-style counters (rg_denials_total,
-    rg_denials_by_entity_total) already maintained by the Resource Governor.
-    """
-    total_throttle_events = 0
-    entity_rejections: dict[str, dict[str, Any]] = {}
-    policy_stats: dict[str, dict[str, Any]] = {}
 
+def _rate_limit_summary(hours: int) -> RateLimitSummaryResponse:
+    """Count denials once and use the optional hashed series only for ranking."""
+    end = datetime.now(timezone.utc).timestamp()
+    denials = "rg_denials_total"
+    decisions = "rg_decisions_total"
+    entities = "rg_denials_by_entity_total"
     try:
-        reg = get_metrics_registry()
-        # Try to get denial metrics from the registry
-        for metric_name in ("rg_denials_total", "rg_denials_by_entity_total", "mcp_rate_limit_hits_total"):
-            try:
-                samples = reg.get_samples(metric_name)
-            except (AttributeError, KeyError, TypeError):
-                samples = []
-
-            if not samples:
-                continue
-
-            for sample in samples:
-                labels = {}
-                value = 0
-                if isinstance(sample, dict):
-                    labels = sample.get("labels", {})
-                    value = int(sample.get("value", 0))
-                elif hasattr(sample, "labels"):
-                    labels = getattr(sample, "labels", {})
-                    value = int(getattr(sample, "value", 0))
-                elif isinstance(sample, (list, tuple)) and len(sample) >= 2:
-                    labels = sample[0] if isinstance(sample[0], dict) else {}
-                    value = int(sample[1]) if len(sample) > 1 else 0
-
-                if value <= 0:
-                    continue
-
-                total_throttle_events += value
-
-                # Track by entity
-                entity = (
-                    labels.get("entity")
-                    or labels.get("scope", "unknown")
-                )
-                if entity not in entity_rejections:
-                    entity_rejections[entity] = {"rejections": 0, "last_rejected_at": None}
-                entity_rejections[entity]["rejections"] += value
-
-                # Track by policy
-                policy_id = labels.get("policy_id", "unknown")
-                if policy_id not in policy_stats:
-                    policy_stats[policy_id] = {
-                        "resource_type": labels.get("category"),
-                        "scope": labels.get("scope"),
-                        "total_denials": 0,
-                        "total_decisions": 0,
-                    }
-                policy_stats[policy_id]["total_denials"] += value
-
-        # Also try to get total decisions for utilization calculation
-        for metric_name in ("rg_decisions_total",):
-            try:
-                samples = reg.get_samples(metric_name)
-            except (AttributeError, KeyError, TypeError):
-                samples = []
-
-            if not samples:
-                continue
-
-            for sample in samples:
-                labels = {}
-                value = 0
-                if isinstance(sample, dict):
-                    labels = sample.get("labels", {})
-                    value = int(sample.get("value", 0))
-                elif hasattr(sample, "labels"):
-                    labels = getattr(sample, "labels", {})
-                    value = int(getattr(sample, "value", 0))
-                elif isinstance(sample, (list, tuple)) and len(sample) >= 2:
-                    labels = sample[0] if isinstance(sample[0], dict) else {}
-                    value = int(sample[1]) if len(sample) > 1 else 0
-
-                if value <= 0:
-                    continue
-
-                policy_id = labels.get("policy_id", "unknown")
-                if policy_id in policy_stats:
-                    policy_stats[policy_id]["total_decisions"] += value
-
-    except Exception as exc:
-        logger.warning("Rate limit summary metrics collection failed: {}", exc)
-
-    # Build top throttled entities
-    sorted_entities = sorted(entity_rejections.items(), key=lambda x: x[1]["rejections"], reverse=True)
-    top_throttled = [
-        RateLimitThrottledEntity(
-            entity=entity,
-            rejections=data["rejections"],
-            last_rejected_at=data.get("last_rejected_at"),
+        windows = get_metrics_registry().get_counter_window(
+            (denials, decisions, entities), start=end - hours * 3600, end=end
         )
-        for entity, data in sorted_entities[:20]
-    ]
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        logger.warning("Rate limit summary metrics collection failed: {}", exc)
+        windows = {}
 
-    # Build policy headroom
+    if denials not in windows:
+        return RateLimitSummaryResponse(
+            total_throttle_events=0,
+            period=f"{hours}h",
+            top_throttled_entities=[],
+            policy_headroom=[],
+            metrics_status="unavailable",
+        )
+
+    incomplete = {name for name, window in windows.items() if not window.complete}
+    if decisions not in windows:
+        incomplete.add(decisions)
+
+    policy_counts: Counter[str] = Counter()
+    details: dict[str, tuple[str | None, str | None]] = {}
+    for sample in windows[denials].samples:
+        if sample.value <= 0:
+            continue
+        policy = sample.labels.get("policy_id") or "unknown"
+        policy_counts[policy] += int(sample.value)
+        category, scope = sample.labels.get("category"), sample.labels.get("scope")
+        previous = details.get(policy, (category, scope))
+        details[policy] = (
+            category if previous[0] == category else None,
+            scope if previous[1] == scope else None,
+        )
+
+    # The decision ring can roll over before the denial ring. Compute the
+    # fraction from the same population of decisions in both numerator and denominator.
+    decision_counts: Counter[str] = Counter()
+    denied_decisions: Counter[str] = Counter()
+    if decisions in windows:
+        for sample in windows[decisions].samples:
+            policy = sample.labels.get("policy_id") or "unknown"
+            decision_counts[policy] += int(sample.value)
+            if sample.labels.get("result") == "deny":
+                denied_decisions[policy] += int(sample.value)
+
     headroom = []
-    for pid, stats in sorted(policy_stats.items(), key=lambda x: x[1]["total_denials"], reverse=True):
-        total_decisions = stats["total_decisions"]
-        total_denials = stats["total_denials"]
-        utilization = (total_denials / total_decisions * 100.0) if total_decisions > 0 else 0.0
-        headroom.append(RateLimitPolicyHeadroom(
-            policy_id=pid,
-            resource_type=stats.get("resource_type"),
-            scope=stats.get("scope"),
-            total_decisions=total_decisions,
-            total_denials=total_denials,
-            utilization_pct=round(utilization, 2),
-        ))
+    for policy, count in policy_counts.most_common(20):
+        category, scope = details[policy]
+        total = decision_counts[policy]
+        headroom.append(
+            RateLimitPolicyHeadroom(
+                policy_id=policy,
+                resource_type=category,
+                scope=scope,
+                total_decisions=total,
+                total_denials=count,
+                utilization_pct=round(100 * denied_decisions[policy] / total, 2) if total else 0.0,
+            )
+        )
+
+    rejections: Counter[str] = Counter()
+    latest: dict[str, float] = {}
+    if entities in windows:
+        for sample in windows[entities].samples:
+            entity = sample.labels.get("entity")
+            if entity and sample.value > 0:
+                rejections[entity] += int(sample.value)
+                latest[entity] = max(latest.get(entity, sample.timestamp), sample.timestamp)
 
     return RateLimitSummaryResponse(
-        total_throttle_events=total_throttle_events,
+        total_throttle_events=sum(policy_counts.values()),
         period=f"{hours}h",
-        top_throttled_entities=top_throttled,
-        policy_headroom=headroom[:20],
+        metrics_status="partial" if incomplete else "complete",
+        incomplete_metrics=sorted(incomplete),
+        top_throttled_entities=[
+            RateLimitThrottledEntity(
+                entity=entity,
+                rejections=count,
+                last_rejected_at=datetime.fromtimestamp(latest[entity], timezone.utc).isoformat(),
+            )
+            for entity, count in rejections.most_common(20)
+        ],
+        policy_headroom=headroom,
     )
 
 

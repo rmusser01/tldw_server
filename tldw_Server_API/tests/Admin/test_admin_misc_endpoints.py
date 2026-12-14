@@ -577,72 +577,137 @@ class TestErrorBreakdown:
 
 
 class TestRateLimitSummary:
-    """Test rate limit summary aggregation at the service level."""
+    """Read dated Resource Governor counters through the real registry."""
 
-    def test_rate_limit_summary_no_metrics(self, monkeypatch):
-        """When metrics registry has no denial samples, result is zeroed."""
+    @pytest.fixture
+    def registry(self, monkeypatch):
+        from tldw_Server_API.app.core.Metrics import metrics_manager
+        from tldw_Server_API.app.core.Resource_Governance import metrics_rg
+        from tldw_Server_API.app.services import admin_system_service as svc
 
-        async def _test():
-            from tldw_Server_API.app.services import admin_system_service as svc
+        monkeypatch.setenv("RG_METRICS_ENTITY_LABEL", "1")
+        monkeypatch.setenv("METRICS_RING_BUFFER_MAXLEN_OR_UNBOUNDED", "4")
+        monkeypatch.setenv("METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC", "4")
+        registry = metrics_manager.MetricsRegistry()
+        monkeypatch.setattr(svc, "get_metrics_registry", lambda: registry)
+        monkeypatch.setattr(metrics_rg, "get_metrics_registry", lambda: registry)
+        monkeypatch.setattr(metrics_rg, "_RG_METRICS_REGISTERED", False)
+        with monkeypatch.context() as clock:
+            # Establish a full day of history without changing the process clock.
+            clock.setattr(metrics_manager, "time", mock.Mock(time=lambda: 1.0))
+            metrics_rg.ensure_rg_metrics_registered()
+        return registry
 
-            mock_registry = mock.MagicMock()
-            mock_registry.get_samples = mock.MagicMock(return_value=[])
-            monkeypatch.setattr(svc, "get_metrics_registry", lambda: mock_registry)
+    @pytest.mark.asyncio
+    async def test_rate_limit_summary_no_metrics(self, registry):
+        from tldw_Server_API.app.services import admin_system_service as svc
 
-            result = await svc.get_rate_limit_summary(hours=24)
-            assert result.total_throttle_events == 0
-            assert result.top_throttled_entities == []
-            assert result.policy_headroom == []
+        result = await svc.get_rate_limit_summary(hours=24)
+        assert result.total_throttle_events == 0
+        assert result.top_throttled_entities == []
+        assert result.policy_headroom == []
+        assert result.metrics_status == "complete"
+        assert not registry.values
 
-        _run(_test())
+    def test_rate_limit_summary_with_samples(self, registry):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
 
-    def test_rate_limit_summary_with_samples(self, monkeypatch):
-        """Samples are aggregated into throttled entities."""
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_system
 
-        async def _test():
-            from tldw_Server_API.app.services import admin_system_service as svc
+        app = FastAPI()
+        app.include_router(admin_system.router, prefix="/api/v1/admin")
+        url = "/api/v1/admin/rate-limits/summary"
+        now = datetime.now(timezone.utc).timestamp()
+        labels = {"category": "requests", "scope": "user", "policy_id": "chat"}
+        for age, count, entity in [(5400, 8, "h1"), (120, 2, "h2"), (60, 1, "h1"), (-60, 4, "h3")]:
+            for name, extra in [
+                ("rg_denials_total", {"reason": "limit"}),
+                ("rg_denials_by_entity_total", {"reason": "limit", "entity": entity}),
+                ("rg_decisions_total", {"backend": "memory", "result": "deny"}),
+            ]:
+                registry.increment(name, count, {**labels, **extra})
+                registry.values[name][-1].timestamp = now - age
+        before = registry.get_cumulative_counter_total("rg_denials_total")
+        with TestClient(app) as client:
+            recent = client.get(url, params={"hours": 1})
+            earlier = client.get(url, params={"hours": 2})
+            assert client.get(url, params={"hours": 1}).json() == recent.json()
+        assert recent.status_code == earlier.status_code == 200
+        report = recent.json()
+        assert report["total_throttle_events"] == 3
+        assert report["period"] == "1h"
+        assert earlier.json()["total_throttle_events"] == 11
+        assert [(r["entity"], r["rejections"]) for r in report["top_throttled_entities"]] == [("h2", 2), ("h1", 1)]
+        assert (
+            report["top_throttled_entities"][0]["last_rejected_at"]
+            == datetime.fromtimestamp(now - 120, timezone.utc).isoformat()
+        )
+        assert report["policy_headroom"] == [
+            {
+                "policy_id": "chat",
+                "scope": "user",
+                "resource_type": "requests",
+                "total_decisions": 3,
+                "total_denials": 3,
+                "utilization_pct": 100.0,
+            }
+        ]
+        assert registry.get_cumulative_counter_total("rg_denials_total") == before == 15
 
-            samples = [
-                {"labels": {"entity": "user:42", "policy_id": "pol1", "category": "api", "scope": "user"}, "value": 10},
-                {"labels": {"entity": "user:42", "policy_id": "pol1", "category": "api", "scope": "user"}, "value": 5},
-                {"labels": {"entity": "ip:10.0.0.1", "policy_id": "pol2", "category": "mcp", "scope": "ip"}, "value": 3},
-            ]
+    @pytest.mark.asyncio
+    async def test_denials_without_entity_labels(self, registry):
+        from tldw_Server_API.app.services import admin_system_service as svc
 
-            mock_registry = mock.MagicMock()
+        for result, count in [("allow", 3), ("deny", 1)]:
+            registry.increment("rg_decisions_total", count, {"policy_id": "p", "result": result})
+        registry.increment("rg_denials_total", 1, {"policy_id": "p", "scope": "user"})
+        summary = await svc.get_rate_limit_summary(hours=1)
+        assert summary.total_throttle_events == 1
+        assert summary.top_throttled_entities == []
+        assert summary.policy_headroom[0].utilization_pct == 25.0
 
-            def _get_samples(name):
-                if name in ("rg_denials_total", "rg_denials_by_entity_total", "mcp_rate_limit_hits_total"):
-                    return samples
-                return []
+    @pytest.mark.asyncio
+    async def test_utilization_uses_retained_decisions_when_rings_diverge(self, registry):
+        from tldw_Server_API.app.services import admin_system_service as svc
 
-            mock_registry.get_samples = _get_samples
-            monkeypatch.setattr(svc, "get_metrics_registry", lambda: mock_registry)
+        for result in ("deny", "allow", "deny", "allow", "allow"):
+            registry.increment("rg_decisions_total", 1, {"policy_id": "p", "result": result})
+            if result == "deny":
+                registry.increment("rg_denials_total", 1, {"policy_id": "p"})
+        report = await svc.get_rate_limit_summary(hours=1)
+        assert report.incomplete_metrics == ["rg_decisions_total"]
+        policy = report.policy_headroom[0]
+        assert (policy.total_decisions, policy.total_denials, policy.utilization_pct) == (4, 2, 25.0)
 
-            result = await svc.get_rate_limit_summary(hours=24)
-            # Each metric name iterates the same samples -> 3 metrics * 18 per batch
-            # But the exact total depends on how many metric names match
-            assert result.total_throttle_events > 0
-            assert len(result.top_throttled_entities) > 0
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("vary_labels", [False, True], ids=["eviction", "series_cap"])
+    async def test_partial_history(self, registry, vary_labels):
+        from tldw_Server_API.app.services import admin_system_service as svc
 
-            # Entities are sorted by rejections descending
-            entities = result.top_throttled_entities
-            if len(entities) > 1:
-                assert entities[0].rejections >= entities[1].rejections
+        for i in range(5):
+            registry.increment("rg_denials_total", 1, {"policy_id": str(i) if vary_labels else "p"})
+        result = await svc.get_rate_limit_summary(hours=1)
+        assert result.total_throttle_events == 4
+        assert result.metrics_status == "partial"
+        assert result.incomplete_metrics == ["rg_denials_total"]
+        registry.reset()
+        after = await svc.get_rate_limit_summary(hours=1)
+        assert after.metrics_status == "partial"
+        assert after.total_throttle_events == 0
 
-        _run(_test())
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("missing", [True, False], ids=["unregistered", "failed"])
+    async def test_rate_limit_summary_handles_registry_error(self, monkeypatch, missing):
+        from tldw_Server_API.app.core.Metrics.metrics_manager import MetricsRegistry
+        from tldw_Server_API.app.services import admin_system_service as svc
 
-    def test_rate_limit_summary_handles_registry_error(self, monkeypatch):
-        """If the registry raises, summary degrades gracefully to zeros."""
+        def unavailable():
+            if missing:
+                return MetricsRegistry()
+            raise RuntimeError("registry unavailable")
 
-        async def _test():
-            from tldw_Server_API.app.services import admin_system_service as svc
-
-            def _raise_error():
-                raise RuntimeError("registry unavailable")
-
-            monkeypatch.setattr(svc, "get_metrics_registry", _raise_error)
-
-            result = await svc.get_rate_limit_summary(hours=24)
-            assert result.total_throttle_events == 0
-
-        _run(_test())
+        monkeypatch.setattr(svc, "get_metrics_registry", unavailable)
+        result = await svc.get_rate_limit_summary(hours=24)
+        assert result.metrics_status == "unavailable"
+        assert result.total_throttle_events == 0
