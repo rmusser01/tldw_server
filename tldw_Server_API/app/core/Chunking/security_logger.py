@@ -66,7 +66,8 @@ def _bounded_details(details: dict[str, Any]) -> dict[str, Any]:
             return value
         return "[omitted]"
 
-    return snapshot(details)
+    bounded: dict[str, Any] = snapshot(details)
+    return bounded
 
 
 def _open_security_file(path: Path) -> Logger:
