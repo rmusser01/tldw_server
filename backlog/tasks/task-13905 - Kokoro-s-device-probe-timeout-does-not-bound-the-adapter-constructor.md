@@ -21,6 +21,7 @@ KokoroAdapter.__init__ (core/TTS/adapters/kokoro_adapter.py:222-232 on dev e06ee
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-14 PR reconciliation: No open PR fixes the Kokoro constructor timeout. #4921 touches streaming only. Stage 1 is independent. Plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md. ADR check: ADR required: no. ADR path: Docs/ADR/011-audio-api-semantics.md. Existing Audio API and in-process ownership contracts stay unchanged. Planning only; offline baseline: 77 passed. Bandit not applicable to documentation.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
