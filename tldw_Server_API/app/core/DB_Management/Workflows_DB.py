@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from loguru import logger
@@ -1955,9 +1955,10 @@ class WorkflowsDatabase:
         if applied_version < self._CURRENT_SCHEMA_VERSION:
             self._set_sqlite_schema_version(self._CURRENT_SCHEMA_VERSION)
 
-        with self._conn:
+        # Only SQLite enters _create_schema. PostgreSQL bootstraps separately.
+        with cast(sqlite3.Connection, self._conn) as conn:
             for statement in audio_indexes(postgres=False):
-                self._conn.execute(statement)
+                conn.execute(statement)
 
     # ---------- Definitions ----------
 
