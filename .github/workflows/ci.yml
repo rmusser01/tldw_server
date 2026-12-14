@@ -2069,6 +2069,7 @@ jobs:
           - name: platform-sandbox-state-store
             paths: >-
               tldw_Server_API/tests/sandbox/test_acp_*.py
+              tldw_Server_API/tests/sandbox/test_atomic_admission.py
               tldw_Server_API/tests/sandbox/test_cross_*.py
               tldw_Server_API/tests/sandbox/test_execution_*.py
               tldw_Server_API/tests/sandbox/test_feature_*.py
@@ -3809,6 +3810,7 @@ jobs:
           - name: platform-sandbox-state-store
             paths: >-
               tldw_Server_API/tests/sandbox/test_acp_*.py
+              tldw_Server_API/tests/sandbox/test_atomic_admission.py
               tldw_Server_API/tests/sandbox/test_cross_*.py
               tldw_Server_API/tests/sandbox/test_execution_*.py
               tldw_Server_API/tests/sandbox/test_feature_*.py
@@ -5347,6 +5349,7 @@ jobs:
           - name: platform-sandbox-state-store
             paths: >-
               tldw_Server_API/tests/sandbox/test_acp_*.py
+              tldw_Server_API/tests/sandbox/test_atomic_admission.py
               tldw_Server_API/tests/sandbox/test_cross_*.py
               tldw_Server_API/tests/sandbox/test_execution_*.py
               tldw_Server_API/tests/sandbox/test_feature_*.py
