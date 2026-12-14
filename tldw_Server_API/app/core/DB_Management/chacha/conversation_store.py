@@ -1745,6 +1745,27 @@ class ConversationStore:
         ).fetchall()
         return {row["cluster_id"]: int(row["size"]) for row in rows}
 
+    def clear_empty_cluster_sizes(self, cluster_ids: Sequence[str]) -> int:
+        """Reset only stale counts, preserving titles, centroids and other clients' live clusters."""
+        if not cluster_ids:
+            return 0
+        updated = 0
+        now = self._ctx.utc_now_iso()
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            for start in range(0, len(cluster_ids), 500):
+                chunk = cluster_ids[start : start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                # Metadata is keyed by cluster alone. Recheck all clients at write time.
+                cursor = conn.execute(
+                    "UPDATE conversation_clusters SET size = 0, updated_at = ? "
+                    f"WHERE size <> 0 AND cluster_id IN ({placeholders}) "  # nosec B608 - placeholders only
+                    "AND cluster_id NOT IN (SELECT cluster_id FROM conversations "
+                    "WHERE deleted = FALSE AND cluster_id IS NOT NULL)",
+                    (now, *chunk),
+                )
+                updated += int(cursor.rowcount or 0)
+        return updated
+
     def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM conversation_clusters WHERE cluster_id = ?"
         try:
