@@ -1879,7 +1879,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             test_mode = bool(getattr(app_settings, "TEST_MODE", False))
         except _SANDBOX_NONCRITICAL_EXCEPTIONS:
             test_mode = False
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
             test_mode = test_mode or is_test_mode()
         try:
             allow_untracked = is_truthy(os.getenv("SANDBOX_WS_ALLOW_UNTRACKED_RUNS", ""))
@@ -1943,7 +1943,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
             return  # noqa: B012
 
     run_status = None
-    with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
         run_status = _sandbox_default.sandbox_service.get_run(run_id)
     ws_quota_token, ws_quota_reason = _sandbox_ws_try_acquire_quota(
         user_id=int(user_id),
@@ -1952,7 +1952,7 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         session_id=(getattr(run_status, "session_id", None) if run_status is not None else None),
     )
     if ws_quota_token is None:
-        with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
             _Metrics.increment_counter(
                 "sandbox_ws_quota_rejections_total",
                 labels={"component": "sandbox", "reason": str(ws_quota_reason or "quota_exceeded")},
@@ -1998,11 +1998,11 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         # Release every reservation before awaiting teardown. A cancelled
         # handshake can be interrupted again at the very next await.
         for task in tasks:
-            with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         try:
             if hub is not None and q is not None:
-                with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
                     hub.unsubscribe(run_id, q)
         finally:
             _sandbox_ws_release_quota(ws_quota_token)
@@ -2010,13 +2010,13 @@ async def stream_run_logs(websocket: WebSocket, run_id: str) -> None:
         deadline = _ws_shutdown_deadline_s()
         for task in tasks:
             if not task.done():
-                with contextlib.suppress(asyncio.CancelledError, _SANDBOX_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(asyncio.CancelledError, *_SANDBOX_NONCRITICAL_EXCEPTIONS):
                     await asyncio.wait_for(task, timeout=deadline)
         if stream is not None:
-            with contextlib.suppress(_SANDBOX_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_NONCRITICAL_EXCEPTIONS):
                 await stream.stop()
         if accepted:
-            with contextlib.suppress(WebSocketDisconnect, _SANDBOX_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(WebSocketDisconnect, *_SANDBOX_NONCRITICAL_EXCEPTIONS):
                 await websocket.close()
 
 
