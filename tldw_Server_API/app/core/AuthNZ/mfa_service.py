@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 _DB_POOL_NOT_INITIALIZED = "MFAService database pool not initialized"
 
@@ -604,10 +605,11 @@ _mfa_service: Optional[MFAService] = None
 
 
 def get_mfa_service() -> MFAService:
-    """Get MFA service singleton instance"""
+    """Get the MFA service, rebuilt when the AuthNZ database pool has been replaced."""
     global _mfa_service
-    if not _mfa_service:
-        _mfa_service = MFAService()
+    current = app_services().db_pool
+    if _mfa_service is None or (current is not None and _mfa_service.db_pool is not current):
+        _mfa_service = MFAService(db_pool=current)
     return _mfa_service
 
 

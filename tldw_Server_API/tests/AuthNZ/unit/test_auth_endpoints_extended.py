@@ -738,7 +738,6 @@ async def test_login_success_resets_client_and_account_lockout_buckets(monkeypat
     monkeypatch.setattr("tldw_Server_API.app.services.auth_service.fetch_user_by_login_identifier", _user)
     monkeypatch.setattr("tldw_Server_API.app.services.auth_service.update_user_last_login", _noop)
     monkeypatch.setattr(auth, "get_or_create_audit_service_for_user_id", _fake_audit_service)
-    monkeypatch.setattr(auth, "_is_mfa_backend_supported", _noop)
     request = Request({
         "type": "http", "method": "POST", "path": "/api/v1/auth/login", "headers": [],
         "client": ("203.0.113.9", 1234), "scheme": "http", "query_string": b"",
@@ -946,11 +945,8 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
 
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
 
-    async def _fake_mfa_supported() -> bool:
-        return True
-
     class _StubMFA:
-        async def get_user_mfa_status(self, user_id: int):
+        async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
             return {"enabled": True}
 
     async def _fake_fetch_user(db, identifier: str):
@@ -996,7 +992,6 @@ async def test_login_returns_mfa_challenge_when_enabled(monkeypatch):
     async def _fake_get_auth_governor():
         return _StubGov()
 
-    monkeypatch.setattr(auth, "_is_mfa_backend_supported", _fake_mfa_supported)
     monkeypatch.setattr(auth, "_get_mfa_service", lambda: _StubMFA())
     monkeypatch.setattr("tldw_Server_API.app.services.auth_service.fetch_user_by_login_identifier", _fake_fetch_user)
     monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.auth_governor.get_auth_governor", _fake_get_auth_governor)
@@ -1112,7 +1107,7 @@ def _patch_mfa_login(monkeypatch):
         }
 
     class _StubMFA:
-        async def get_user_mfa_status(self, user_id: int):
+        async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
             return {"enabled": True}
 
         async def get_user_totp_secret(self, user_id: int):
@@ -1334,7 +1329,7 @@ async def test_setup_mfa_accepts_dict_current_user(monkeypatch):
         return True
 
     class _StubMFA:
-        async def get_user_mfa_status(self, user_id: int):
+        async def get_user_mfa_status(self, user_id: int, *, strict: bool = False):
             return {"enabled": False}
 
         def generate_secret(self) -> str:
@@ -1985,3 +1980,20 @@ async def test_login_rejects_single_user_mode_for_enterprise_admin_ui(monkeypatc
 
     assert exc.value.status_code == 403
     assert "enterprise admin ui" in exc.value.detail.lower()
+
+
+@pytest.mark.asyncio
+async def test_mfa_routes_answer_503_when_the_mfa_store_cannot_be_reached(monkeypatch):
+    monkeypatch.setenv("AUTH_MODE", "multi_user")
+    reset_settings()
+
+    import tldw_Server_API.app.api.v1.endpoints.auth as auth
+
+    class _Unreachable:
+        async def initialize(self):
+            raise OSError("database is down")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.mfa_service.get_mfa_service", lambda: _Unreachable())
+    with pytest.raises(HTTPException) as exc:
+        await auth._ensure_mfa_available()
+    assert (exc.value.status_code, exc.value.detail) == (503, "Two-factor authentication is temporarily unavailable")
