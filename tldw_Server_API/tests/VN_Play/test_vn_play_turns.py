@@ -856,7 +856,9 @@ async def test_story_custom_action_remains_non_branching(
 
 
 @pytest.mark.asyncio
-async def test_story_choice_disappearing_after_validation_fails_before_model(
+@pytest.mark.parametrize("replacement", [[], [{"id": "open"}, {"id": "open"}]], ids=["missing", "ambiguous"])
+async def test_story_choice_changed_after_validation_fails_before_model(
+    replacement: list[dict[str, str]],
     chacha_db: CharactersRAGDB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -875,7 +877,7 @@ async def test_story_choice_disappearing_after_validation_fails_before_model(
                 session_id=session.id,
                 owner_user_id=42,
                 last_event_id=state["last_event_id"],
-                visible_choices=[],
+                visible_choices=replacement,
                 scene_version=state["scene_version"],
             )
         return acquired
