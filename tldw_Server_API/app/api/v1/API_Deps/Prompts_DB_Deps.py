@@ -138,7 +138,7 @@ def _enqueue_prompts_db_close(
     *,
     reason: str,
 ) -> None:
-    if not _ensure_pending_close_worker():
+    if not _ensure_pending_close_worker() or _pending_close_queue is None:
         _close_prompts_db_instance_sync(cache_key, db_instance, reason=reason)
         return
     try:
@@ -220,8 +220,10 @@ async def stop_prompts_pending_close_worker(*, expected_task: asyncio.Task | Non
         return
     if task is not None and not task.done():
         if not _pending_close_stopping:
-            _pending_close_stopping = True
+            if _pending_close_queue is None:
+                raise RuntimeError("Active prompt close worker has no queue")
             _pending_close_queue.put_nowait(None)
+            _pending_close_stopping = True
             task.add_done_callback(_release_close_worker)
         await asyncio.shield(task)
     else:
