@@ -167,7 +167,12 @@ def build_custom_system_prompt(
                 for marker, field in _TOKEN_FIELD_MAP.items()
             }
             values.update({"{{char}}": resolved_char, "{{user}}": resolved_user})
-            rendered = _TEMPLATE_TOKENS.sub(lambda match, fields=values: fields[match.group()], template)
+
+            def replace_token(match: re.Match[str], fields: dict[str, str] = values) -> str:
+                """Insert the field literally so token text in a name stays intact."""
+                return fields[match.group()]
+
+            rendered = _TEMPLATE_TOKENS.sub(replace_token, template)
         else:
             rendered = template.replace("{{char}}", resolved_char).replace("{{user}}", resolved_user)
             for marker, field in _TOKEN_FIELD_MAP.items():
