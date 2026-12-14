@@ -606,7 +606,7 @@ class VoiceManager:
     @staticmethod
     def _recordings(processed: Path, only: Optional[str] = None) -> dict[str, Path]:
         """Discover both plain and provider-prefixed files without decoding audio."""
-        files = {}
+        files: dict[str, Path] = {}
         if not processed.is_dir():
             return files
         for path in processed.iterdir():

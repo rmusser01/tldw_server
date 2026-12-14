@@ -66,7 +66,7 @@ def read_metadata(path: Path) -> VoiceReferenceMetadata | None:
         content = path.read_bytes()
     except FileNotFoundError:
         return None
-    metadata = VoiceReferenceMetadata.model_validate_json(content)
+    metadata: VoiceReferenceMetadata = VoiceReferenceMetadata.model_validate_json(content)
     if metadata.voice_id != path.stem:
         raise ValueError("Voice metadata ID mismatch")
     if not metadata.matches_audio(path):
