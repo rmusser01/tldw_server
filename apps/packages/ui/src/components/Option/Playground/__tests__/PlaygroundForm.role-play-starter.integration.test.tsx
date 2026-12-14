@@ -1180,7 +1180,10 @@ vi.mock("@/hooks/useSelectedAssistant", () => ({
       if (acknowledged === false) return false
       if (options.isCurrent?.() === false) return false
       publishSelection(next)
-      return true
+      // The real writer re-checks its caller after publishing, once its async storage
+      // write settles; by then the page has rendered the new selection.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return options.isCurrent?.() !== false
     }
     return [
       selectedAssistant,
@@ -4019,6 +4022,8 @@ describe("PlaygroundForm role-play starter", () => {
         )
         expect(nativeSetupFixture.tools).toBe(retainedTools)
         if (retirement === "foreign model") {
+          // The real store re-renders the Form on that model change; this fixture's store does not.
+          view.rerender(<PlaygroundForm droppedFiles={[]} />)
           // The user's newer choice owns the Form's automatic scope projection.
           // No old command may alter either original scoped or global settings.
           expect(store.getState().activeSettingsScope).toBe("openai:gpt-4.1")
@@ -7770,6 +7775,8 @@ describe("Character & scene through the real form", () => {
         serverChatId: savedChatId,
         characterId: "ada"
       })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
     } finally {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
       list.mockImplementation(listed!)
@@ -7809,6 +7816,8 @@ describe("Character & scene through the real form", () => {
         serverChatId: savedChatId,
         characterId: "ada"
       })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
     } finally {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
       list.mockImplementation(listed!)
