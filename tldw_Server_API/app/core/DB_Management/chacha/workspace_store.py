@@ -1438,7 +1438,7 @@ class WorkspaceStore:
     def _workspace_message_deletion_page(self, workspace_id: str, conversation_id: str) -> list[Any]:
         """Read a bounded page of optimistic delete keys without loading message or image bodies."""
         with self._ctx.transaction() as conn:
-            return conn.execute(
+            rows: list[Any] = conn.execute(
                 """
                 SELECT m.id, m.version
                   FROM messages m JOIN conversations c ON c.id = m.conversation_id
@@ -1449,6 +1449,7 @@ class WorkspaceStore:
                 """,
                 (workspace_id, conversation_id),
             ).fetchall()
+            return rows
 
     def _workspace_protection_owners(self) -> tuple[str, str, str]:
         """Bind the native markers, startup receipts and fork operations to their respective owners."""
