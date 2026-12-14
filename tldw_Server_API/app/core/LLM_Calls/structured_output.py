@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.exceptions import (
     StructuredOutputSchemaError,
 )
 
+
 @dataclass(frozen=True)
 class StructuredOutputOptions:
     """Configuration for structured-output parsing and item extraction.
@@ -33,13 +34,15 @@ class StructuredOutputOptions:
         parse_mode: Parsing mode. ``"lenient"`` (default) enables recovery
             heuristics; ``"strict"`` minimizes candidate rewriting/probing.
         strip_think_tags: Whether lenient candidate building strips
-            ``<think>...</think>`` segments before JSON parsing attempts.
+            completed ``<think>...</think>`` regions outside JSON strings before
+            fence and fragment recovery. Intact JSON is tried unchanged first.
         wrapper_key: Preferred container key expected to hold extracted item
             lists when normalizing object payloads.
         allow_top_level_list: Whether a top-level list is accepted without
             requiring ``wrapper_key`` wrapping.
         max_fragments: Maximum number of balanced JSON fragments to probe from
-            free-form text in lenient mode.
+            free-form text in lenient mode. Completed containers count in
+            opening order, including children of incomplete parents.
 
     Notes:
         ``strict`` behavior is derived from ``parse_mode`` via the ``strict``
@@ -63,159 +66,106 @@ class StructuredOutputOptions:
         return str(self.parse_mode or "lenient").strip().lower() == "strict"
 
 
+# Skip whole JSON strings, including escaped quotes. Consume escape pairs even
+# outside strings so an unterminated string cannot restart at each escaped quote.
+_THINK_TOKENS = re.compile(r'\\["\\]|"(?:[^"\\\x00-\x1f]|\\.)*"|</?think>', re.IGNORECASE)
+
+
 def _strip_think_tags(text: str) -> str:
-    """Remove `<think>...</think>` spans and surrounding whitespace."""
-    if not text:
-        return ""
+    """Remove completed reasoning regions, preserving literal tags and unclosed text."""
+    if "<" not in text:
+        return text
+    depth = cursor = start = 0
+    visible: list[str] = []
+    for token in _THINK_TOKENS.finditer(text):
+        if text[token.start()] != "<":
+            continue
+        if text[token.start() + 1] != "/":
+            if not depth:
+                start = token.start()
+            depth += 1
+        elif depth:
+            depth -= 1
+            if not depth:
+                visible.append(text[cursor:start])
+                cursor = token.end()
+    if not cursor:
+        return text
+    visible.append(text[cursor:])
+    return "".join(visible).strip()
 
-    opening = "<think>"
-    closing = "</think>"
-    lowered = text.lower()
+
+def _extract_fenced_blocks(text: str) -> Iterator[str]:
+    """Yield triple-backtick fenced blocks in source order."""
     cursor = 0
-    fragments: list[str] = []
-
-    while True:
-        start = lowered.find(opening, cursor)
-        if start < 0:
-            fragments.append(text[cursor:])
-            break
-
-        fragments.append(text[cursor:start])
-        end = lowered.find(closing, start + len(opening))
-        if end < 0:
-            fragments.append(text[start:])
-            break
-
-        cursor = end + len(closing)
-        while cursor < len(text) and text[cursor].isspace():
-            cursor += 1
-
-    return "".join(fragments).strip()
-
-
-def _extract_fenced_blocks(text: str) -> list[str]:
-    """Extract triple-backtick fenced blocks without regex backtracking."""
-    if not text:
-        return []
-
-    blocks: list[str] = []
-    cursor = 0
-
     while True:
         start = text.find("```", cursor)
         if start < 0:
-            break
+            return
         end = text.find("```", start + 3)
         if end < 0:
-            break
-
+            return
         payload = text[start + 3 : end]
-        if payload.lower().startswith("json") and (len(payload) == 4 or payload[4].isspace()):
+        if payload[:4].lower() == "json" and (len(payload) == 4 or payload[4].isspace()):
             payload = payload[4:]
-        blocks.append(payload.lstrip())
+        yield payload.strip()
         cursor = end + 3
 
-    return blocks
 
+def _extract_balanced_json_fragments(text: str, *, max_fragments: int) -> Iterator[str]:
+    """Match delimiters once, then probe completed containers in opening order.
 
-def _extract_balanced_json_fragments(
-    text: str,
-    *,
-    max_fragments: int,
-) -> list[str]:
-    """Extract up to `max_fragments` balanced JSON object/array slices from text.
-
-    This is a tolerant scanner used in lenient mode. It tracks braces/brackets and
-    JSON string boundaries so braces inside string literals do not terminate a
-    fragment early.
+    A broken or unfinished parent does not consume a slot or hide complete
+    children. Delay slicing until a fragment is requested, even for deep input.
     """
-
-    fragments: list[str] = []
-    if not text:
-        return fragments
-
     pairs = {"{": "}", "[": "]"}
-    starts = [idx for idx, ch in enumerate(text) if ch in pairs]
-    for start in starts:
-        stack: list[str] = []
-        in_string = False
-        escaped = False
-        for idx in range(start, len(text)):
-            ch = text[idx]
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif ch == "\\":
-                    escaped = True
-                elif ch == '"':
-                    in_string = False
-                continue
-            if ch == '"':
-                in_string = True
-                continue
-            if ch in pairs:
-                stack.append(pairs[ch])
-                continue
-            if ch in {"}", "]"}:
-                if not stack or stack[-1] != ch:
-                    break
-                stack.pop()
-                if not stack:
-                    fragment = text[start : idx + 1].strip()
-                    if fragment:
-                        fragments.append(fragment)
-                    break
-        if len(fragments) >= max_fragments:
-            break
-    return fragments
+    stack: list[tuple[int, str]] = []
+    ends: dict[int, int] = {}
+    in_string = escaped = False
+    for idx, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch in '"\r\n':
+                in_string = False
+        elif ch == '"' and stack:
+            in_string = True
+        elif ch in pairs:
+            ends[idx] = 0
+            stack.append((idx, pairs[ch]))
+        elif ch in "}]" and stack:
+            start, expected = stack.pop()
+            if expected == ch:
+                ends[start] = idx + 1
+            else:
+                stack.clear()
+
+    for start, end in ends.items():
+        if end:
+            yield text[start:end]
+            max_fragments -= 1
+            if max_fragments <= 0:
+                return
 
 
-def _build_parse_candidates(text: str, *, options: StructuredOutputOptions) -> list[str]:
-    """Build ordered, de-duplicated JSON candidates from model output text.
+def _build_parse_candidates(text: str, *, options: StructuredOutputOptions) -> Iterator[str]:
+    """Try intact JSON first in stripping mode, then recover only from visible text.
 
-    Candidate order is intentional:
-    1. JSON fenced blocks.
-    2. Raw full text.
-    3. In lenient mode only: balanced JSON fragments from raw text.
-
-    For each candidate, lenient mode may also try a think-tag-stripped version.
+    Strict and explicit no-strip modes retain their original fence-first order.
     """
-
-    raw = text.strip()
-    if not raw:
-        return []
-
-    candidates: list[str] = []
-    seen: set[str] = set()
-
-    def _push(candidate: str | None) -> None:
-        if not candidate:
-            return
-        value = candidate.strip()
-        if not value or value in seen:
-            return
-        seen.add(value)
-        candidates.append(value)
-
-    for block in _extract_fenced_blocks(raw):
-        _push(block)
-        if options.strip_think_tags and not options.strict:
-            _push(_strip_think_tags(block))
-
-    _push(raw)
-    if options.strip_think_tags and not options.strict:
-        _push(_strip_think_tags(raw))
-
+    strip = options.strip_think_tags and not options.strict
+    if strip:
+        yield text
+    visible = _strip_think_tags(text) if strip else text
+    if not visible:
+        return
+    yield from _extract_fenced_blocks(visible)
+    if not strip or visible != text:
+        yield visible
     if not options.strict:
-        for fragment in _extract_balanced_json_fragments(
-            raw,
-            max_fragments=max(1, int(options.max_fragments)),
-        ):
-            _push(fragment)
-            if options.strip_think_tags:
-                _push(_strip_think_tags(fragment))
-
-    return candidates
+        yield from _extract_balanced_json_fragments(visible, max_fragments=max(1, int(options.max_fragments)))
 
 
 def parse_structured_output(
@@ -247,14 +197,12 @@ def parse_structured_output(
         raise StructuredOutputNoPayloadError("Model output was empty or whitespace-only.")
 
     candidates = _build_parse_candidates(text, options=resolved)
-    if not candidates:
-        raise StructuredOutputNoPayloadError("No candidate JSON payload found.")
 
     last_error: Exception | None = None
     for candidate in candidates:
         try:
             return json.loads(candidate)
-        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        except (RecursionError, TypeError, ValueError) as exc:
             last_error = exc
 
     raise StructuredOutputNoPayloadError(f"Unable to parse JSON payload: {last_error}")
