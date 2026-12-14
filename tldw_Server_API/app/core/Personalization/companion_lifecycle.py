@@ -7,12 +7,12 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Personalization.companion_derivations import refresh_companion_knowledge_cards
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
 
+_REFLECTION_CLEANUP_BATCH_SIZE = 250
 
 COMPANION_LIFECYCLE_SCOPES = frozenset(
     {
@@ -54,7 +54,7 @@ def _resolve_collections_db(
     """Return the provided collections DB or open the default DB for the user."""
     if collections_db is not None:
         return collections_db
-    return CollectionsDatabase.for_user(user_id=user_id)
+    return CollectionsDatabase.for_user(user_id=resolve_existing_companion_storage_user_id(user_id))
 
 
 def _empty_counts() -> dict[str, int]:
@@ -84,14 +84,20 @@ def purge_companion_scope(
     if normalized_scope == "knowledge":
         deleted_counts["knowledge"] = db.delete_companion_knowledge_cards(normalized_user_id)
     elif normalized_scope == "reflections":
-        reflection_ids, deleted = db.delete_companion_reflection_activity_events(normalized_user_id)
-        deleted_counts["reflections"] = deleted
+        reflection_ids = db.list_companion_reflection_activity_ids(normalized_user_id)
         if reflection_ids:
             cdb = _resolve_collections_db(normalized_user_id, collections_db)
-            deleted_counts["notifications"] = cdb.delete_user_notifications_by_link(
-                link_type="companion_reflection",
-                link_ids=reflection_ids,
-            )
+            for start in range(0, len(reflection_ids), _REFLECTION_CLEANUP_BATCH_SIZE):
+                batch = reflection_ids[start : start + _REFLECTION_CLEANUP_BATCH_SIZE]
+                # Delivery takes this same lock first. A failed batch retains its
+                # source IDs even if Collections has already committed the delete.
+                with db.transaction(immediate=True) as conn:
+                    notifications = cdb.delete_user_notifications_by_link(
+                        link_type="companion_reflection", link_ids=batch
+                    )
+                    reflections = db.delete_companion_reflection_activity_events(conn, normalized_user_id, batch)
+                deleted_counts["notifications"] += notifications
+                deleted_counts["reflections"] += reflections
     elif normalized_scope == "derived_goals":
         deleted_counts["derived_goals"] = db.delete_companion_goals_by_origin_kind(
             normalized_user_id,

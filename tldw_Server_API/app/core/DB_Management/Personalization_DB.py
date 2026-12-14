@@ -1239,35 +1239,48 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
-    def delete_companion_reflection_activity_events(self, user_id: str) -> tuple[list[str], int]:
-        """Delete persisted reflection activity rows and return their ids."""
-        with self._lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT id
-                    FROM companion_activity_events
-                    WHERE user_id = ?
-                      AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
-                    """,
-                    (str(user_id),),
-                ).fetchall()
-                reflection_ids = [str(row["id"]) for row in rows]
-                if not reflection_ids:
-                    return [], 0
-                cur = conn.execute(
-                    """
-                    DELETE FROM companion_activity_events
-                    WHERE user_id = ?
-                      AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
-                    """,
-                    (str(user_id),),
-                )
-                conn.commit()
-                return reflection_ids, int(cur.rowcount or 0)
-            finally:
-                conn.close()
+    @staticmethod
+    def get_companion_reflection_metadata(
+        conn: sqlite3.Connection, user_id: str, reflection_id: str
+    ) -> dict[str, Any] | None:
+        """Read the exact committed slot on the caller's delivery transaction."""
+        row = conn.execute(
+            """
+            SELECT metadata_json FROM companion_activity_events
+            WHERE user_id = ? AND id = ?
+              AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+            """,
+            (str(user_id), reflection_id),
+        ).fetchone()
+        return None if row is None else json.loads(row["metadata_json"] or "{}")
+
+    def list_companion_reflection_activity_ids(self, user_id: str) -> list[str]:
+        """Capture the owner's reflection IDs before starting cross-store cleanup."""
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM companion_activity_events
+                WHERE user_id = ?
+                  AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+                """,
+                (str(user_id),),
+            )
+            return [str(row["id"]) for row in rows]
+
+    @staticmethod
+    def delete_companion_reflection_activity_events(
+        conn: sqlite3.Connection, user_id: str, reflection_ids: list[str]
+    ) -> int:
+        """Delete only captured owner reflections whose linked notifications were cleared."""
+        cursor = conn.executemany(
+            """
+            DELETE FROM companion_activity_events
+            WHERE user_id = ? AND id = ?
+              AND (event_type = 'companion_reflection_generated' OR source_type = 'companion_reflection')
+            """,
+            ((str(user_id), reflection_id) for reflection_id in reflection_ids),
+        )
+        return cursor.rowcount
 
     def upsert_companion_knowledge_card(
         self,
