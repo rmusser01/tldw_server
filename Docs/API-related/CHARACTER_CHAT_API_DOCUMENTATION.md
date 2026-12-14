@@ -949,7 +949,11 @@ Import a character from various formats including V3.
 **Endpoint:** `POST /api/v1/characters/import`
 
 **Request:** Multipart form data
-- `character_file`: Character card file (supports PNG, WEBP, JSON, MD formats)
+- Upload a PNG, WebP, JPEG, JSON, YAML, Markdown or plain text card in `character_file`.
+
+The character importer accepts files up to and including `MAX_CHARACTER_IMPORT_SIZE_MB` (10 MiB by default).
+It returns HTTP 413 for a larger file, even when the upload size is missing or understated. The handler reads
+at most one byte beyond the limit to detect overflow. Empty uploads return HTTP 400.
 
 **Response:** `201 Created`
 ```json
