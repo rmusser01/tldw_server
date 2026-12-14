@@ -1,5 +1,5 @@
 ---
-id: TASK-16440
+id: TASK-16442
 title: Keep Ready export reviews valid when omitted sections move
 status: Done
 labels:
@@ -26,6 +26,7 @@ Ignore omitted section positions and order-only renumbering when comparing Ready
 ADR assessment: ADR-157 governs section audio and Ready exports. No new ADR needed for a review comparison fix. Plan: reproduce through API, narrow the digest, verify in two browser sessions.
 The new omitted-order API regression initially returned 409 instead of 202. The fix compares ordered included inputs and sorted omissions while retaining the admission revision on the job. Updated Docs/Audio_Studio.md and Docs/Design/2026-12-10-audio-studio-audiomass-fork.md under ADR-157. The Ready export API and worker suites passed 42 tests including SQLite and PostgreSQL. Ruff lint, changed-block format checks, git diff --check and Bandit passed.
 All 42 targeted tests ran with no skips or blockers.
+Replaces TASK-16440 on #5100 because #5103 first committed a different task under that ID at b813b34515. No code change. The combined verification with #5099 passed 33 checks, with no new Ruff or Bandit findings.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
