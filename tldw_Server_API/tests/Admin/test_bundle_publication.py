@@ -258,6 +258,20 @@ def listing_reads(monkeypatch):
     return reads
 
 
+async def test_fresh_app_services_rebuild_bundle_inventory(sources, listing_reads) -> None:
+    """A fresh service container must not use another container's cached metadata."""
+    from tldw_Server_API.tests._plugins.app_services_fixtures import fresh_app_services
+
+    record = bundles.create_bundle(datasets=["media"], user_id=17)
+    listing_reads.clear()
+    async with fresh_app_services():
+        for _ in range(2):
+            page, total = bundles.list_bundles(user_id=17, limit=1)
+            assert total == 1 and page[0].bundle_id == record.bundle_id  # nosec B101
+    bundles.list_bundles(user_id=17, limit=1)
+    assert listing_reads == [record.bundle_id]  # nosec B101
+
+
 @pytest.mark.parametrize("sidecars", [True, False])
 def test_published_bundles_are_indexed_before_the_first_page(sources, listing_reads, sidecars):
     records = [
