@@ -2423,9 +2423,7 @@ class ChatbookService:
             manifest.total_evaluations = len(manifest.content_items)
 
             output_path = self._resolve_export_path(cont_name, timestamp)
-            await asyncio.to_thread(self._create_zip_archive, work_dir, output_path, manifest)
-
-            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
         except (_CHATBOOK_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, BackendDatabaseError)) as e:
@@ -2852,12 +2850,7 @@ class ChatbookService:
                 manifest.file_inventory = await asyncio.to_thread(build_file_inventory, work_dir)
 
             output_path = self._resolve_export_path(name, timestamp)
-            await asyncio.to_thread(self._create_zip_archive, work_dir, output_path, manifest)
-
-            # Store file path in job record (will be retrieved by job_id)
-            # No direct filename access for security
-
-            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             return True, "Chatbook created successfully", str(output_path)
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
@@ -10187,6 +10180,25 @@ class ChatbookService:
 
             f.write("\n## License\n\n")
             f.write(manifest.license or "See individual content files for licensing information.")
+
+    async def _finish_export_archive(
+        self, work_dir: Path, output_path: Path, manifest: ChatbookManifest, purge_epoch: str | None
+    ) -> None:
+        """Keep the spool alive until the ZIP writer and export receipt work have stopped."""
+        from ..DB_Management import notes_purge_exports
+        from ..LLM_Calls.bounded_daemon import await_owned_worker
+
+        try:
+            await await_owned_worker(asyncio.to_thread(self._create_zip_archive, work_dir, output_path, manifest))
+            await await_owned_worker(
+                asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            )
+        except asyncio.CancelledError:
+            try:
+                await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
+            except OSError as exc:
+                logger.warning("Cancelled Chatbook export cleanup failed ({})", type(exc).__name__)
+            raise
 
     @staticmethod
     def _rewind_last_member(archive: zipfile.ZipFile, name: str) -> None:

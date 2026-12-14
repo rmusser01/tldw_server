@@ -1,16 +1,21 @@
 """Exercise actual Chatbook compression, size accounting and restore compatibility."""
 
+import asyncio
 import hashlib
 import json
+import threading
 import zipfile
 from collections import Counter
 from pathlib import Path
+from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ChatbookManifest, ChatbookVersion, ContentType
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
 from tldw_Server_API.app.core.Chatbooks.chatbook_validators import ChatbookValidator
+from tldw_Server_API.app.core.DB_Management import notes_purge_exports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -105,3 +110,59 @@ async def test_size_field_grows_across_decimal_boundary(stores, tmp_path):
     manifest.description = "a" * (10_000 - output.stat().st_size)
     source._create_zip_archive(work, output, manifest)
     assert manifest.total_size_bytes == output.stat().st_size == 10_001
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.parametrize("phase", ["write", "receipt"])
+async def test_cancelled_archive_drains_writer_before_cleanup(stores, monkeypatch, continuation, phase):
+    """Cancellation must neither race the active writer nor leave an unregistered archive."""
+    source, _ = stores
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    observed = []
+
+    def pause(resource: Path) -> bool:
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(10):
+            raise TimeoutError("Test writer was not released")
+        return resource.exists()
+
+    write = source._create_zip_archive
+    finish = notes_purge_exports.finish_export
+
+    def pause_writer(work, output, manifest):
+        write(work, output, manifest)
+        if phase == "write":
+            observed.append((pause(work), output))
+
+    def pause_receipt(db, output, epoch):
+        observed.append((pause(output), output))
+        finish(db, output, epoch)
+
+    monkeypatch.setattr(source, "_create_zip_archive", pause_writer)
+    if phase == "receipt":
+        monkeypatch.setattr(notes_purge_exports, "finish_export", pause_receipt)
+    if continuation:
+        source._evaluations_db = MagicMock()
+        source._evaluations_db.list_runs.return_value = ([], False)
+        export = source.continue_chatbook_export(
+            export_id="archive",
+            continuations=[{"evaluation_id": "eval_1", "continuation_token": uuid4().hex}],
+        )
+    else:
+        export = _export(source, "Export cancellation")
+    task = asyncio.create_task(export)
+    try:
+        await asyncio.wait_for(started.wait(), timeout=10)
+        task.cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(observed) == 1
+    live, output = observed[0]
+    assert live
+    assert not output.exists()
