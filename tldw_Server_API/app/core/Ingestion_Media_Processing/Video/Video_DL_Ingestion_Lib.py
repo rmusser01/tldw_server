@@ -1344,6 +1344,7 @@ def process_single_video(
     VibeVoice-ASR) and ignored elsewhere.
     """
     # --- Initialize result with the ORIGINAL input reference ---
+    processing_warnings: list[str] = []
     processing_result = {
         "status": "Pending",
         "input_ref": video_input,  # Store the original URL or path here
@@ -1356,7 +1357,7 @@ def process_single_video(
         "analysis": None, # Corresponds to 'summary'
         "analysis_details": {},
         "error": None,
-        "warnings": [],
+        "warnings": processing_warnings,
         "kept_video_path": None,
     }
     local_file_path_for_transcription = None
@@ -1498,7 +1499,7 @@ def process_single_video(
                     )
                     # Add warning only if storage failed and warn_msg defined
                     logging.warning(warn_msg)
-                    processing_result["warnings"].append(warn_msg)
+                    processing_warnings.append(warn_msg)
 
         # 2. Perform Transcription using the LOCAL file path
         logging.info(f"Calling perform_transcription with LOCAL path: {local_file_path_for_transcription}")
@@ -1562,7 +1563,7 @@ def process_single_video(
              except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
                  warn_msg = f"Failed to remove intermediate audio file: {intermediate_wav_path} ({e})"
                  logging.warning(warn_msg)
-                 processing_result["warnings"].append(warn_msg)
+                 processing_warnings.append(warn_msg)
 
         # 3. Format Transcript (Content)
         # Possibly strip timestamps based on flag
@@ -1588,7 +1589,7 @@ def process_single_video(
         if not transcription_text:
              warn_msg = "Transcription resulted in empty text content."
              logging.warning(warn_msg)
-             processing_result["warnings"].append(warn_msg)
+             processing_warnings.append(warn_msg)
 
         # 4. Analysis (Chunking & Summarization) if requested and content exists
         analysis_text = None
@@ -1621,7 +1622,7 @@ def process_single_video(
                     if not chunked_texts_list:
                          warn_msg = "Chunking yielded no chunks. Analysis will use full text."
                          logging.warning(warn_msg)
-                         processing_result["warnings"].append(warn_msg)
+                         processing_warnings.append(warn_msg)
                          analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt, raise_on_error=True)
 
                     else:
@@ -1638,7 +1639,7 @@ def process_single_video(
                                  except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as chunk_summ_err:
                                       warn_msg = f"Summarization failed for chunk {i}: {summary_failure_code(chunk_summ_err)}"
                                       logging.warning(warn_msg)
-                                      processing_result["warnings"].append(warn_msg)
+                                      processing_warnings.append(warn_msg)
 
 
                          if chunk_summaries:
@@ -1653,28 +1654,28 @@ def process_single_video(
                                  except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as rec_summ_err:
                                      warn_msg = f"Recursive summarization failed: {summary_failure_code(rec_summ_err)}"
                                      logging.warning(warn_msg)
-                                     processing_result["warnings"].append(warn_msg)
+                                     processing_warnings.append(warn_msg)
                                      analysis_text = combined_chunk_summaries # Fallback
                              else:
                                  analysis_text = "\n\n---\n\n".join(chunk_summaries) # Simple join
                          else:
                               warn_msg = "Analysis: Chunk summarization yielded no results."
                               logging.warning(warn_msg)
-                              processing_result["warnings"].append(warn_msg)
+                              processing_warnings.append(warn_msg)
 
                 except (SummaryProviderError, LLMPolicyRefusal) as exc:
-                    processing_result["warnings"].append(f"Summarization failed: {summary_failure_code(exc)}")
+                    processing_warnings.append(f"Summarization failed: {summary_failure_code(exc)}")
                 except _VIDEO_NONCRITICAL_EXCEPTIONS as chunk_err:
                     warn_msg = f"Chunking process failed: {chunk_err}. Analysis will use full text."
                     logging.opt(exception=True).warning(warn_msg)
-                    processing_result["warnings"].append(warn_msg)
+                    processing_warnings.append(warn_msg)
                     # Fallback: Summarize original text if chunking fails
                     try:
                         analysis_text = analyze(api_name, text_to_analyze, custom_prompt, None, system_message=system_prompt, raise_on_error=True)
                     except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as summ_err:
                          warn_msg = f"Summarization failed after chunking error: {summary_failure_code(summ_err)}"
                          logging.warning(warn_msg)
-                         processing_result["warnings"].append(warn_msg)
+                         processing_warnings.append(warn_msg)
 
             else: # No chunking requested
                  logger.info(f"Performing single-pass analysis for {local_file_path_for_transcription}")
@@ -1683,13 +1684,13 @@ def process_single_video(
                  except (SummaryProviderError, *_VIDEO_NONCRITICAL_EXCEPTIONS) as summ_err:
                      warn_msg = f"Summarization failed: {summary_failure_code(summ_err)}"
                      logging.warning(warn_msg)
-                     processing_result["warnings"].append(warn_msg)
+                     processing_warnings.append(warn_msg)
 
             processing_result["analysis"] = analysis_text # Store final analysis/summary
             if not analysis_text:
                  warn_msg = "Analysis was performed but resulted in empty content."
                  logging.warning(warn_msg)
-                 processing_result["warnings"].append(warn_msg)
+                 processing_warnings.append(warn_msg)
             else:
                  logger.info("Analysis completed.")
 
@@ -1706,7 +1707,7 @@ def process_single_video(
         # Downgrade to Warning if any warnings were recorded.
         if processing_result["error"]: # Should have returned earlier if error was fatal
              processing_result["status"] = "Error"
-        elif processing_result["warnings"]:
+        elif processing_warnings:
             processing_result["status"] = "Warning"
         else:
             processing_result["status"] = "Success"
