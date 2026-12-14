@@ -308,6 +308,8 @@ Visual directive event behavior:
 - `visual_directive_applied`: appended when the directive resolves to an approved manifest item; replay uses this to restore background, depth, and sprite state.
 - `visual_directive_rejected`: appended when the directive cannot be resolved safely. The event payload includes `code=visual_directive_rejected`, `reason`, the original directive context, and `scene_version`.
 
+The WebUI adds pointer parallax only when an approved uploaded or estimated depth map names the visible background and both decoded images have matching dimensions. White pixels move furthest. Touch devices, reduced motion, missing WebGL 2 support, unreadable textures and images over 4096 pixels on either axis fall back to the static background. The effect never moves sprites, text or choices.
+
 Custom frontends should prefer `scene_state.background`, `scene_state.depth`, and `scene_state.active_sprites` from VN Play responses instead of calling VN asset-pack internals directly for runtime rendering.
 
 ## Branch Navigation
