@@ -326,6 +326,7 @@ describe("NotesManagerPage stage 23 responsive mobile layout", () => {
       target: { value: Array.from({ length: 24 }, (_, index) => "## Section " + index).join("\n\n") },
     })
     const body = screen.getByTestId("notes-editor-body")
+    fireEvent.click(await screen.findByTestId("notes-inspector-toggle"))
     const rail = await screen.findByTestId("notes-inspector-rail")
     expect(body).toContainElement(editor)
     expect(body).not.toContainElement(rail)

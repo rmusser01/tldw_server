@@ -5,6 +5,9 @@ import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { resolveServicePromptScope, subscribeToServicePromptConfigChanges } from "@/services/service-prompts"
 import { useWorkspaceStore, type WorkspaceChatSession, type WorkspaceChatSessionQualification } from "@/store/workspace"
 import { buildWorkspaceChatSessionKey } from "@/store/workspace-chat-session-key"
+import { useStoreMessageOption } from "@/store/option"
+import { freshChatDraftAddress } from "@/utils/chat-draft-address"
+import { captureChatDraftLoad } from "./chat-draft-transition"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { CHAT_ROUTE_REPLACEMENT_EVENT, normalizeCharacterChatSessionId } from "@/utils/character-chat-mode-intent"
 
@@ -117,6 +120,12 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
     chat.setHistory([])
     chat.setHistoryId(null, { preserveServerChatId: true })
     chat.setServerChatId(null)
+    const workspaceId = latest.current.workspaceId?.trim()
+    if (workspaceId) {
+      useStoreMessageOption.getState().setChatDraftAddress(
+        freshChatDraftAddress(chat.temporaryChat, { type: "workspace", workspaceId })
+      )
+    }
     chat.setStreaming(false)
     chat.setIsProcessing(false)
     chat.setIsLoading(false)
@@ -213,6 +222,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
       setRestoreError(null)
       try {
         let receipt: HistoryLoadReceipt | undefined
+        const acceptDraft = captureChatDraftLoad("switch")
         const loading = controller.loadConversation({ ...target, temporary: false,
           scope: { type: "workspace", workspaceId: owned.qualification.workspaceId }, isCurrent: loadIsCurrent
         }, reference, result => { receipt = result })
@@ -221,7 +231,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
         const current = controller.getCurrent()
         if (!isCurrent() || !loaded || (undoFence && !undoFence())) return false
         if (!receipt || current.owner !== receipt.owner || current.view !== receipt.view ||
-          !qualifiedReference(controller, target, owned.qualification)) return "failed"
+          !qualifiedReference(controller, target, owned.qualification) || !acceptDraft(receipt)) return "failed"
         latest.current.chat.setHistoryId(target.historyId, { preserveServerChatId: true })
         latest.current.chat.setServerChatId(target.serverChatId)
         completed = true
@@ -347,6 +357,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
           controller.reset()
           capturedOwnerKey = qualification.ownerKey
           let receipt: HistoryLoadReceipt | undefined
+          const acceptDraft = captureChatDraftLoad("switch")
           const loaded = await controller.loadConversation({
             serverChatId: target.serverChatId, temporary, scope: { type: "workspace", workspaceId }, isCurrent
           }, target.reference, result => { receipt = result })
@@ -357,6 +368,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
             !receipt.owner.validate_lease() || receipt.owner.conversation_id !== target.serverChatId ||
             receipt.owner.scope?.type !== "workspace" || receipt.owner.scope.workspaceId !== workspaceId ||
             serverChatMirrorOwnerKey({ requestScope: receipt.owner.request_scope }) !== qualification.ownerKey) return
+          if (!acceptDraft(receipt)) return
           const savedReference = stored?.checkpoint?.historySelectionReference
           const currentReference = controller.getReference()
           if (savedReference && currentReference &&
@@ -382,6 +394,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
         const reference = stored.checkpoint!.historySelectionReference
         if (reference) {
           let receipt: HistoryLoadReceipt | undefined
+          const acceptDraft = captureChatDraftLoad("switch")
           const loaded = await controller.loadConversation({
             historyId: stored.historyId, serverChatId: stored.serverChatId,
             temporary, scope: { type: "workspace", workspaceId }, isCurrent
@@ -392,6 +405,7 @@ export function useWorkspaceChatCheckpoint(options: CheckpointOptions) {
             current.capture?.status !== "captured" ||
             (receipt.owner.kind === "native" && (!receipt.owner.validate_lease() ||
               serverChatMirrorOwnerKey({ requestScope: receipt.owner.request_scope }) !== qualification.ownerKey))) return
+          if (!acceptDraft(receipt)) return
           latest.current.chat.setHistoryId(stored.historyId, { preserveServerChatId: true })
           latest.current.chat.setServerChatId(stored.serverChatId)
         }

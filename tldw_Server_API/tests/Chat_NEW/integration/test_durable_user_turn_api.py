@@ -6,10 +6,11 @@ from uuid import uuid4
 import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.core.Chat import chat_service, command_router
+from tldw_Server_API.app.core.Chat import command_router, tool_auto_exec
 from tldw_Server_API.app.core.Chat.tool_auto_exec import ToolExecutionBatchResult, ToolExecutionRecord
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.LLM_Calls import gateway
 
 
 @pytest.fixture
@@ -163,7 +164,7 @@ def slash_guard_boundaries(monkeypatch):
     monkeypatch.setattr(command_router, "async_dispatch_command", forbidden_dispatch)
     # Readiness is the first macro storage operation, before service construction.
     monkeypatch.setattr(ChatMacroRepository, "ensure_ready", forbidden)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", forbidden)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", forbidden)
 
 
 @pytest.mark.integration
@@ -296,9 +297,9 @@ def test_nonstream_tool_auto_continuation_preserves_turn_parent(
             ],
         )
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **_kwargs: initial)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", continue_chat)
-    monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", execute_tool)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", lambda **_kwargs: initial)
+    monkeypatch.setattr(gateway, "perform_chat_api_call_async", continue_chat)
+    monkeypatch.setattr(tool_auto_exec, "execute_assistant_tool_calls", execute_tool)
     body = {
         "model": "gpt-4o-mini",
         "conversation_id": cid,
@@ -347,7 +348,7 @@ def test_empty_provider_failure_then_retry_keeps_committed_user(
         text = "" if len(calls) == 1 else "Recovered answer"
         return {"choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]}
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", provider)
     client.app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     body = {
         "model": "gpt-4o-mini",

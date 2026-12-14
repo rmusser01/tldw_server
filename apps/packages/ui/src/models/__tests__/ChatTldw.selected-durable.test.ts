@@ -13,10 +13,6 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {
   initialize: async () => undefined, getConfig: async () => null,
   streamChatCompletion: (...args: unknown[]) => calls.stream(...args)
 } }))
-vi.mock("@/services/tldw", async () => {
-  const { TldwChatService } = await import("@/services/tldw/TldwChat")
-  return { tldwChat: new TldwChatService() }
-})
 import { ChatTldw } from "../ChatTldw"
 
 const inputId = "12345678-1234-4321-8123-123456789abc"
@@ -56,6 +52,21 @@ beforeEach(() => {
   resetServerChatSaveStatus()
 })
 describe("selected durable model transport", () => {
+  it.each([
+    ["llama.cpp", "llama/qwen-local", "qwen-local"],
+    ["llama.cpp", "llama.cpp/team/model:Q4", "team/model:Q4"],
+    ["ollama", "ollama/gemma:4b", "gemma:4b"],
+    ["llama.cpp", "other/team-model", "other/team-model"],
+    ["openrouter", "anthropic/claude", "anthropic/claude"]
+  ])("binds the durable request to the resolved %s model for %s", (apiProvider, selected, expected) => {
+    const chat = model({ model: "tldw:" + selected, apiProvider })
+    const request = prepare(chat)
+    expect(request).toMatchObject({ api_provider: apiProvider, model: expected })
+    expect(request.tldw_turn.history_v1).toMatchObject({
+      selection: { request_context_digest: historyDurableRequestDigest({ ...request, model: expected }) }
+    })
+  })
+
   it("builds an exact bare durable body with explicit provider/model/stream/save and original text", () => {
     const chat = model({ originalUserMessage: "  Original\n" })
     expect(chat.prepareSelectedDurableRequest, "selected durable prepare feature is missing").toBeTypeOf("function")

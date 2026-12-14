@@ -82,6 +82,7 @@ vi.mock("@/components/Option/Playground/ChatModelSelectorDropdown", () => ({ Cha
 vi.mock("@/components/Common/Playground/Message", () => ({ PlaygroundMessage: () => null }))
 
 import { HistorySelectionProvider, useHistorySelectionContext, type HistorySelectionController } from "../useHistorySelection"
+import { captureActorSceneSend } from "../actor-scene-source"
 import { useWorkspaceChatCheckpoint, WorkspaceChatRouteSearchContext } from "../useWorkspaceChatCheckpoint"
 import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
@@ -275,6 +276,39 @@ describe("qualified workspace checkpoint handoff", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Clear chat" }))
   }
+
+  it("can capture the first workspace send on a cold start and retires it on workspace switch", async () => {
+    useStoreMessageOption.setState({ chatDraftAddress: null })
+    mount()
+    await waitFor(() => expect(checkpointFence!()()).toBe(true))
+    const first = captureActorSceneSend(controller)
+    expect(first?.isCurrent()).toBe(true)
+    expect(useStoreMessageOption.getState().chatDraftAddress).toMatchObject({
+      kind: "fresh", scope: { type: "workspace", workspaceId: "workspace-A" }, temporary: false
+    })
+    changeWorkspace("B")
+    await waitFor(() => expect(checkpointFence!()()).toBe(true))
+    expect(first?.isCurrent()).toBe(false)
+    expect(captureActorSceneSend(controller)?.isCurrent()).toBe(true)
+  })
+
+  it("targets the verified conversation after restore and a fresh workspace after Clear", async () => {
+    useStoreMessageOption.setState({ chatDraftAddress: null })
+    seed()
+    mount()
+    await waitFor(() => expect(draft().value).toBe("Draft A"))
+    const restored = captureActorSceneSend(controller)
+    expect(restored?.isCurrent()).toBe(true)
+    expect(useStoreMessageOption.getState().chatDraftAddress).toMatchObject({
+      kind: "native", id: "chat-A", scope: { type: "workspace", workspaceId: "workspace-A" }
+    })
+    act(() => { checkpointClear!() })
+    expect(restored?.isCurrent()).toBe(false)
+    expect(captureActorSceneSend(controller)?.isCurrent()).toBe(true)
+    expect(useStoreMessageOption.getState().chatDraftAddress).toMatchObject({
+      kind: "fresh", scope: { type: "workspace", workspaceId: "workspace-A" }
+    })
+  })
 
   it("MR3 native clear retires H1 and persists an empty qualified checkpoint", async () => {
     seed()

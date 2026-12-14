@@ -104,7 +104,6 @@ describe("notification rotation through actual storage and WebUI transport", () 
   const mount = () => render(
     <NotificationLifecycleProvider><Probe /></NotificationLifecycleProvider>
   )
-  const bootstrapReads = ["/api/v1/notifications", "/api/v1/notifications/unread-count"]
   const expectState = (state: string) => waitFor(() =>
     expect(screen.getByTestId("lifecycle")).toHaveTextContent(state)
   )
@@ -194,14 +193,23 @@ describe("notification rotation through actual storage and WebUI transport", () 
     expect(bearer(requests.at(-1)?.init)).toBe(`Bearer ${rotated.accessToken}`)
   })
 
-  it.each(["same-tab", "cross-tab"] as const)("keeps permission denial terminal after %s rotation", async (channel) => {
-    cursorStatus = 403
+  it.each([
+    ["same-tab", "cursor"],
+    ["cross-tab", "cursor"],
+    ["same-tab", "count"],
+    ["cross-tab", "count"]
+  ] as const)("keeps permission denial terminal after %s rotation at the %s read", async (channel, deniedRead) => {
+    if (deniedRead === "cursor") cursorStatus = 403
+    else unreadStatus = 403
     mount()
     await expectState("unavailable")
     await act(async () => rotate(channel))
     expect(screen.getByTestId("lifecycle")).toHaveTextContent("unavailable")
-    // The cursor read, then the denied count (#4270); nothing after it.
-    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(bootstrapReads)
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(
+      deniedRead === "cursor"
+        ? ["/api/v1/notifications"]
+        : ["/api/v1/notifications", "/api/v1/notifications/unread-count"]
+    )
   })
 
   it("does not recover auth-required for another target's rotation", async () => {
@@ -214,8 +222,7 @@ describe("notification rotation through actual storage and WebUI transport", () 
       sourceRefreshToken: original.refreshToken, ...rotated
     }))
     expect(screen.getByTestId("lifecycle")).toHaveTextContent("auth-required")
-    // The cursor read, then the denied count (#4270); nothing after it.
-    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(bootstrapReads)
+    expect(requests.map(({ url }) => new URL(url).pathname)).toEqual(["/api/v1/notifications"])
   })
 
   it("withholds an invalidated effective pair even when legacy bearer stores remain", async () => {

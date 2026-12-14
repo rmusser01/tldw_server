@@ -183,6 +183,22 @@ def test_absent_provenance_ack_keeps_capability_gate(active, sync_service, metho
 
 
 @pytest.mark.parametrize("method", ["put", "patch"])
+@pytest.mark.parametrize("original", [_original, _absent_original])
+def test_replayed_ack_refuses_incompatible_projected_version(active, method, original, monkeypatch):
+    """Exercise the ACK check separately from the earlier first-link write guard."""
+    path, headers, body, accepted = original(active, method)
+    load_note = endpoint.NotesOrganizationCoordinator._load_note_response
+
+    def incompatible_projection(*args, **kwargs):
+        return {**load_note(*args, **kwargs), "version": accepted.json()["version"] + 1}
+
+    monkeypatch.setattr(endpoint.NotesOrganizationCoordinator, "_load_note_response", incompatible_projection)
+    denied = getattr(active, method)(path, headers=headers, json=body)
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["detail"]["error_code"] == "notes_provenance_projection_incomplete"
+
+
+@pytest.mark.parametrize("method", ["put", "patch"])
 def test_absent_provenance_ack_refuses_incompatible_parent_version(active, chacha_db, method):
     path, _, _, accepted = _absent_original(active, method)
     chacha_db.update_note(accepted.json()["id"], {"content": "Local version moved"}, expected_version=2)
@@ -192,7 +208,8 @@ def test_absent_provenance_ack_refuses_incompatible_parent_version(active, chach
         json={"content": "Must not acknowledge mismatched version", "keywords": ["Version control"]},
     )
     assert denied.status_code == 409, denied.text
-    assert "notes_provenance_projection_incomplete" in denied.text
+    assert denied.json()["detail"] == "The Note changed or requires first-link review"
+    assert chacha_db.get_note_by_id(accepted.json()["id"])["content"] == "Local version moved"
 
 
 @pytest.mark.parametrize("method", ["put", "patch"])
@@ -339,7 +356,8 @@ def test_omitted_provenance_ack_refuses_incompatible_parent_version(active, chac
         json={"content": "Must not acknowledge mismatched version", "keywords": ["Version control"]},
     )
     assert denied.status_code == 409, denied.text
-    assert "notes_provenance_projection_incomplete" in denied.text
+    assert denied.json()["detail"] == "The Note changed or requires first-link review"
+    assert chacha_db.get_note_by_id(accepted.json()["id"])["content"] == "Local version moved"
 
 
 @pytest.mark.parametrize("method", ["put", "patch"])

@@ -1486,6 +1486,7 @@ describe("saved normal Chat pipeline with autosave", () => {
         name: "Distinctive media 42 evidence",
         type: "text",
         mode: "rag",
+        verification_status: "unverified",
         url: "https://sources.test/media-42-evidence",
         pageContent: "Evidence",
         metadata: {
@@ -1832,17 +1833,39 @@ describe("saved normal Chat pipeline with autosave", () => {
     view.unmount()
   })
 
-  it("rejects a multi-attachment user before changing the active draft or local mirror", async () => {
+  it("loads both user images into the transcript and conversation history", async () => {
+    mocks.withLoader = true
+    const images = ["data:image/png;base64,aW1hZ2U=", "data:image/png;base64,b3RoZXI="]
+    mocks.serverRows.set("chat-multi-image", [
+      { id: "multi-image-user", role: "user", content: "Two images", images }
+    ])
+    useStoreMessageOption.setState({ serverChatId: "chat-multi-image", serverChatMetaLoaded: false })
+    const view = renderWorkspace(false, true)
+    await waitFor(() => expect(view.result.current.state.serverChatLoadState).toBe("loaded"))
+    expect(view.result.current.state.messages).toMatchObject([
+      { serverMessageId: "multi-image-user", message: "Two images", images }
+    ])
+    expect(view.result.current.state.history).toMatchObject([
+      { role: "user", content: "Two images", image: images[0], images }
+    ])
+    view.unmount()
+  })
+
+  it("rejects oversized image history before changing the active draft or local mirror", async () => {
     mocks.withLoader = true
     seedLocalDraft()
     const original = useStoreMessageOption.getState()
     const messages = original.messages
     const history = original.history
-    mocks.serverRows.set("chat-multi-image", [{ id: "multi-image-user", role: "user", content: "Two images", images: ["data:image/png;base64,aW1hZ2U=", "data:image/png;base64,b3RoZXI="] }])
-    useStoreMessageOption.setState({ serverChatId: "chat-multi-image", serverChatMetaLoaded: false })
+    // Each attachment fits individually, but together they exceed the 64 MiB history limit.
+    const image = "data:image/png;base64," + "A".repeat(32 * 1024 * 1024)
+    mocks.serverRows.set("chat-oversized", [
+      { id: "large-image-user", role: "user", content: "Two images", images: [image, image] }
+    ])
+    useStoreMessageOption.setState({ serverChatId: "chat-oversized", serverChatMetaLoaded: false })
     const view = renderWorkspace(false, true)
     await waitFor(() => expect(view.result.current.state.serverChatLoadState).toBe("failed"))
-    expect(view.result.current.state.serverChatLoadError).toMatch(/multiple.*image|one image/i)
+    expect(view.result.current.state.serverChatLoadError).toMatch(/image history limit/i)
     expect(view.result.current.state.messages).toEqual(messages)
     expect(view.result.current.state.history).toEqual(history)
     expect(mocks.ensureHistory).not.toHaveBeenCalled()
