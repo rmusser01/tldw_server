@@ -268,3 +268,50 @@ def test_derive_companion_knowledge_cards_emits_multiple_card_families(companion
     assert "stale_followup" in card_types
     assert "source_focus" in card_types
     assert "active_goal_signal" in card_types
+
+
+def _insert_reflections(db: PersonalizationDB, *, user_id: str) -> None:
+    for cadence in ("daily", "weekly"):
+        db.insert_companion_activity_event(
+            user_id=user_id,
+            event_type="companion_reflection_generated",
+            source_type="companion_reflection",
+            source_id=cadence,
+            surface="jobs.companion",
+            dedupe_key=cadence,
+            tags=["alpha", "generated"],
+            provenance={"capture_mode": "explicit"} if cadence == "daily" else {},
+            metadata={"cadence": cadence},
+        )
+
+
+def test_generated_or_unverified_events_cannot_create_explicit_signals(tmp_path):
+    db = PersonalizationDB.for_path(tmp_path / "generated.db")
+    _insert_reflections(db, user_id="alice")
+    for mode in ("implicit", "legacy"):
+        db.insert_companion_activity_event(
+            user_id="alice",
+            event_type="note_updated",
+            source_type="note",
+            source_id=mode,
+            surface="notes",
+            dedupe_key=mode,
+            tags=["alpha"],
+            provenance={} if mode == "legacy" else {"capture_mode": mode},
+        )
+    assert derive_companion_knowledge_cards(db, user_id="alice") == []
+    history, total = db.list_companion_activity_events("alice", limit=2)
+    assert (len(history), total) == (2, 4)
+
+
+def test_reflections_cannot_displace_or_refresh_explicit_activity(tmp_path):
+    db = PersonalizationDB.for_path(tmp_path / "signals.db")
+    now = datetime(2026, 3, 31, tzinfo=timezone.utc)
+    for index, tag in enumerate(("alpha", "alpha", "beta"), start=1):
+        _insert_event(db, user_id="alice", event_type="reading.saved", source_id=str(index), tags=[tag], title=tag)
+        _set_event_created_at(db, user_id="alice", source_id=str(index), created_at=now.replace(day=index))
+    before = derive_companion_knowledge_cards(db, user_id="alice", limit=3, now=now)
+    assert any("2026-03-02" in card["summary"] for card in before)
+    _insert_reflections(db, user_id="alice")
+    assert derive_companion_knowledge_cards(db, user_id="alice", limit=3, now=now) == before
+    assert derive_companion_knowledge_cards(db, user_id="alice", now=now) == before

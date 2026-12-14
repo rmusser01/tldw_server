@@ -10,7 +10,12 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
-from tldw_Server_API.app.core.Personalization.companion_relevance import rank_companion_candidates
+from tldw_Server_API.app.core.Personalization.companion_relevance import (
+    MAX_ACTIVITY_CANDIDATES,
+    MAX_CARD_CANDIDATES,
+    MAX_GOAL_CANDIDATES,
+    rank_companion_candidates,
+)
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
     resolve_existing_companion_storage_user_id,
 )
@@ -41,15 +46,6 @@ def _normalize_snippet(value: Any, *, max_chars: int = _MAX_COMPANION_CONTEXT_IT
 def _humanize_event_type(value: Any) -> str:
     parts = [part for part in str(value or "").strip().split("_") if part]
     return " ".join(parts)
-
-
-def _is_explicit_activity(event: dict[str, Any]) -> bool:
-    if str(event.get("source_type") or "").strip().lower() == "companion_reflection":
-        return False
-    provenance = event.get("provenance")
-    if not isinstance(provenance, dict):
-        return False
-    return str(provenance.get("capture_mode") or "").strip().lower() == "explicit"
 
 
 def _format_card_line(card: dict[str, Any]) -> str:
@@ -155,18 +151,9 @@ def _load_ranked_companion_candidates(
             "mode": "recent_fallback",
         }
 
-    cards = personalization_db.list_companion_knowledge_cards(user_id, status="active")
-    activity_rows, _ = personalization_db.list_companion_activity_events(
-        user_id,
-        limit=max(20, max_activities * 4),
-        offset=0,
-    )
-    explicit_activity_rows = [event for event in activity_rows if _is_explicit_activity(event)]
-    goals = [
-        goal
-        for goal in personalization_db.list_companion_goals(user_id)
-        if str(goal.get("status") or "").strip().lower() in {"active", "paused"}
-    ]
+    cards = personalization_db.list_companion_knowledge_cards(user_id, status="active", limit=MAX_CARD_CANDIDATES)
+    explicit_activity_rows = personalization_db.list_explicit_companion_activity(user_id, limit=MAX_ACTIVITY_CANDIDATES)
+    goals = personalization_db.list_companion_context_goals(user_id, limit=MAX_GOAL_CANDIDATES)
     return rank_companion_candidates(
         query=query,
         cards=cards,
