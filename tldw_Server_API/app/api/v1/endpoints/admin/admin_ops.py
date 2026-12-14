@@ -826,14 +826,15 @@ def _active_group_mrr_cents(group: dict[str, Any]) -> int:
         monthly = int(round(float(group["price_usd_monthly"]) * 100))
     except (ValueError, TypeError):
         monthly = 0
-    yearly = group["yearly_count"]
+    subscriptions: int = group["subscription_count"]
+    yearly: int = group["yearly_count"]
     annual_share = monthly
     if yearly and group["price_usd_yearly"] is not None:
         try:
             annual_share = int(round(float(group["price_usd_yearly"]) * 100)) // 12
         except (ValueError, TypeError):
             annual_share = monthly
-    return (group["subscription_count"] - yearly) * monthly + yearly * annual_share
+    return (subscriptions - yearly) * monthly + yearly * annual_share
 
 
 @router.get("/billing/analytics")
