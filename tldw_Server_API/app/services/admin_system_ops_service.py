@@ -734,7 +734,8 @@ def get_maintenance_state(*, strict: bool = False) -> dict[str, Any]:
     try:
         metadata = path.lstat()
     except FileNotFoundError:
-        return _default_store()["maintenance"]
+        defaults: dict[str, Any] = _default_store()["maintenance"]
+        return defaults
     except OSError:
         raise SystemOpsStoreUnavailable("System ops store unavailable") from None
     version = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_size)
