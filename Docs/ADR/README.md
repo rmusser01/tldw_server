@@ -226,3 +226,4 @@ Use the [historical task-reference reconciliation](inventory/2026-09-25-adr-task
 The proposed decision on dataset snapshots for evaluation recipes is [ADR-133](133-evaluation-recipe-dataset-snapshots.md).
 
 The proposed setup model asset publication and forced-refresh decision is [ADR-296](296-setup-model-asset-publication.md).
+| [ADR-328](328-workflow-step-schedules.md) | Proposed | Persist finite workflow steps and retire the last confirmed occurrence. |

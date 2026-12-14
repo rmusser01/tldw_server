@@ -163,13 +163,65 @@ def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigg
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
 
+def _stored_trigger(spec: str, zone: str | None) -> RecurringCronTrigger:
+    """Reconstruct bounded workflow steps without changing the public cron parser."""
+    if not spec.startswith("{"):
+        return schedule_cron_trigger(spec, zone)
+    timing = json.loads(spec)
+    if "once" in timing:
+        due = datetime.fromisoformat(timing["once"])
+        return RecurringCronTrigger(second="*", start_date=due, end_date=due, timezone=dt.timezone.utc)
+    trigger = schedule_cron_trigger(timing["cron"], zone)
+    for field in ("start_date", "end_date"):
+        if timing.get(field):
+            setattr(trigger, field, datetime.fromisoformat(timing[field]))
+    return trigger
+
+
+def workflow_step_timing(
+    schedule: str | None, zone: str, delay: int | None, start: str | None, end: str | None
+) -> tuple[str, datetime, str | None]:
+    """Resolve relative timing once and persist the first due time with the definition."""
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(zone)
+    now = datetime.now(dt.timezone.utc)
+
+    def instant(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=tz)
+        return parsed.astimezone(dt.timezone.utc)
+
+    lower = instant(start) if start else None
+    upper = instant(end) if end else None
+    if delay is not None or (schedule and len(schedule.split()) != 5):
+        due = now + dt.timedelta(seconds=delay) if delay is not None else instant(str(schedule))
+        if due.microsecond:
+            due = due.replace(microsecond=0) + dt.timedelta(seconds=1)
+        if due <= now or (lower and due < lower) or (upper and due > upper):
+            raise InvalidScheduleTiming("One-time schedule outside its delivery window")
+        return json.dumps({"once": due.isoformat()}), due, None
+    if not schedule or schedule.startswith("{"):
+        raise InvalidScheduleTiming("Missing schedule")
+    spec = schedule
+    if lower or upper:
+        spec = json.dumps(
+            {"cron": schedule, "start_date": lower and lower.isoformat(), "end_date": upper and upper.isoformat()}
+        )
+    due = _stored_trigger(spec, zone).get_next_fire_time(None, now)
+    if due is None:
+        raise InvalidScheduleTiming("No future occurrence")
+    return spec, due, schedule
+
+
 def _next_run_iso(schedule: WorkflowSchedule, scheduler: AsyncIOScheduler | None = None) -> str | None:
     """Use the registered fire time, including jitter, or estimate for a direct run."""
     try:
         job = scheduler.get_job(schedule.id) if scheduler is not None else None
         if job is not None:
             return job.next_run_time.isoformat() if job.next_run_time else None
-        trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
+        trigger = _stored_trigger(schedule.cron, schedule.timezone or None)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
@@ -579,7 +631,7 @@ class _WFRecurringScheduler:
             return
         try:
             try:
-                trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
+                trigger = _stored_trigger(schedule.cron, schedule.timezone or None)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -702,6 +754,12 @@ class _WFRecurringScheduler:
         # already missed their grace period. Persist UTC for cross-store CAS.
         if due is not None and due < now - dt.timedelta(seconds=misfire_grace_time):
             due = trigger.get_next_fire_time(None, now - dt.timedelta(seconds=misfire_grace_time))
+        if due is None and trigger.end_date is not None:
+            # All remaining instants missed their grace period during downtime.
+            # A concurrent edit or dispatch can invalidate this view.
+            if db.retire_expired_schedule(schedule) and job is not None:
+                self._aps.remove_job(schedule.id)
+            return
         if due is not None:
             restored = trigger.nominal_time(due).isoformat()
             if cursor != restored and not db.advance_dispatch_cursor(schedule, cursor, restored):
@@ -738,7 +796,7 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set next_run_at for {schedule.id}: {e}")
 
-    def _confirm_cron_batch(self, job, expected: datetime, following: datetime) -> None:
+    def _confirm_cron_batch(self, job, expected: datetime, following: datetime | None) -> None:
         """Bridge synchronous APS callbacks (including max-instance skips) to the lease check."""
         if self._draining_confirmations:
             return
@@ -755,7 +813,7 @@ class _WFRecurringScheduler:
                 if schedule and self._cron_definition(schedule) == expected_cron:
                     db.confirm_dispatch_batch(
                         schedule, expected.astimezone(dt.timezone.utc).isoformat(),
-                        following.astimezone(dt.timezone.utc).isoformat(),
+                        following.astimezone(dt.timezone.utc).isoformat() if following is not None else None,
                     )
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                 logger.exception("Workflow cron confirmation failed for {}", schedule_id)
@@ -1001,7 +1059,28 @@ class _WFRecurringScheduler:
         if self._changes_during_scan is not None:
             self._changes_during_scan.add(schedule_id)
 
-    def create(self, *, tenant_id: str, user_id: str, workflow_id: int | None, name: str | None, cron: str, timezone: str | None, inputs: dict[str, Any], run_mode: str, validation_mode: str, enabled: bool, concurrency_mode: str = "skip", misfire_grace_sec: int = 300, coalesce: bool = True, require_online: bool = False, acp_config_json: str | None = None, schedule_id: str | None = None, managed_watchlist_job_id: int | None = None) -> str:
+    def create(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        workflow_id: int | None,
+        name: str | None,
+        cron: str,
+        timezone: str | None,
+        inputs: dict[str, Any],
+        run_mode: str,
+        validation_mode: str,
+        enabled: bool,
+        concurrency_mode: str = "skip",
+        misfire_grace_sec: int = 300,
+        coalesce: bool = True,
+        require_online: bool = False,
+        acp_config_json: str | None = None,
+        schedule_id: str | None = None,
+        managed_watchlist_job_id: int | None = None,
+        next_run_at: str | None = None,
+    ) -> str:
         sid = schedule_id or uuid4().hex
         db = self._get_db(int(user_id))
         db.create_schedule(
@@ -1022,10 +1101,13 @@ class _WFRecurringScheduler:
             coalesce=bool(coalesce),
             acp_config_json=acp_config_json,
             managed_watchlist_job_id=managed_watchlist_job_id,
+            next_run_at=next_run_at,
         )
         self._note_schedule_change(sid)
         s = db.get_schedule(sid)
-        if s and s.enabled:
+        if s is None:
+            raise RuntimeError("Schedule unavailable after creation")
+        if s.enabled:
             if s.acp_config_json:
                 self._add_acp_job(s, int(user_id))
             else:
@@ -1047,7 +1129,7 @@ class _WFRecurringScheduler:
         stored_zone = s.timezone or None  # Older rows can store an empty default.
         timezone = update.get("timezone", stored_zone)
         if "cron" in update or "timezone" in update or update.get("enabled") is True:
-            schedule_cron_trigger(cron, timezone)
+            _stored_trigger(cron, timezone)
         if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None, "dispatch_cursor": None}

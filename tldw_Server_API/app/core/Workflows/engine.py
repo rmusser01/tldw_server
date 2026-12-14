@@ -2044,6 +2044,8 @@ class WorkflowEngine:
         if step_run_id:
             ctx["step_run_id"] = step_run_id
         ctx["is_cancelled"] = lambda: self.db.is_cancel_requested(run_id)
+        if step_type == "schedule_workflow":
+            ctx.update(user_id=run.user_id, tenant_id=run.tenant_id, get_scheduled_definition=self.db.get_definition)
         ctx["heartbeat"] = lambda: None  # Engine-level heartbeat already updated per attempt
         if step_run_id:
             ctx["record_subprocess"] = lambda pid=None, pgid=None, workdir=None, stdout_path=None, stderr_path=None: self.db.update_step_subprocess(

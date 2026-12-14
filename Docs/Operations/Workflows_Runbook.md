@@ -84,6 +84,12 @@ Operational guidance for running, migrating, backing up, and troubleshooting the
 - Watchlist-backed schedules must land on `watchlist_run` in the `watchlists` queue; other schedules use `workflow_run` in the `workflows` queue.
 - `run_adhoc` requires the same `workflows` scope as saved-definition runs.
 
+## Scheduling a saved workflow from a step
+
+Use a saved numeric `workflow_id` owned by the run’s user and tenant. Set exactly one timing option. The `schedule` field accepts a five-field cron expression or a future ISO timestamp. The legacy `cron` field accepts a cron expression. A positive `delay_seconds` requests one execution rounded up to the next whole second. The IANA `timezone` defaults to UTC and applies to local timestamps. Optional `start_date` and `end_date` bound the window.
+
+A successful step returns the stored schedule ID. With `enabled: false` the definition is saved without a timer. After an interrupted write, check the owner’s schedules before resubmitting. Separate submissions create independent schedules. Upgrade all timer workers before enabling finite steps as described in [ADR-328](../ADR/328-workflow-step-schedules.md).
+
 ## Authoring Checks
 
 - Use `POST /api/v1/workflows/preflight` before rollout, after definition edits, and before retrying a failed run from a changed workflow revision.
