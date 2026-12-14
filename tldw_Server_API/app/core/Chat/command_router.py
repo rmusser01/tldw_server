@@ -950,7 +950,7 @@ register_command(
 
 
 # --- Test seam helpers ---
-def get_weather_client(ctx: CommandContext | None = None):
+def get_weather_client(ctx: CommandContext | None = None) -> weather_providers.WeatherClient:
     """Thin wrapper to allow tests to monkeypatch the weather client at the router level.
 
     Tests expect to patch command_router.get_weather_client; delegate to the
