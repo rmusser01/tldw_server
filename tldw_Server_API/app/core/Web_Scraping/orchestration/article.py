@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Security.egress import public_url_policy_scope
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Web_Scraping import preflight as preflight_facade
 from tldw_Server_API.app.core.Web_Scraping.content import convert_html_to_markdown
+from tldw_Server_API.app.core.Web_Scraping.content.formatting import convert_extracted_html
 from tldw_Server_API.app.core.Web_Scraping.extraction import extract_article_with_pipeline
 from tldw_Server_API.app.core.Web_Scraping.handlers import resolve_handler
 from tldw_Server_API.app.core.Web_Scraping.observability import sanitized_host
@@ -643,8 +644,8 @@ async def _extract(
         if dependencies.parent is not None:
             dependencies.parent.check()
         dependencies.acquired(html, url, final_url or url)
-    if copied.get("extraction_successful") and handler is None and copied.get("content"):
-        copied["content"] = dependencies.convert_content(str(copied["content"]))
+    if handler is None:
+        convert_extracted_html(copied, dependencies.convert_content)
     return copied
 
 

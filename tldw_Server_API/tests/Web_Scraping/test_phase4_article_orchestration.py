@@ -115,6 +115,7 @@ def _article(*, successful: bool = True, content: str = "article body") -> dict[
         "author": "Author",
         "date": "2026-08-12",
         "content": content if successful else "",
+        "content_type": "text/html",
         "extraction_successful": successful,
         **({} if successful else {"error": "No content extracted"}),
     }

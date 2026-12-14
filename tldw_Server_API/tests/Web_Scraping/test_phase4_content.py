@@ -39,7 +39,7 @@ _METADATA_CASE_NAMES = (
 _HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
 _CONTENT_IMPORT_ALLOWLIST = {
     "__init__.py": {".formatting", ".metadata"},
-    "formatting.py": {"bs4", "loguru"},
+    "formatting.py": {"bs4", "collections.abc", "loguru"},
     "metadata.py": {"datetime", "hashlib", "json", "typing"},
 }
 _ISOLATION_BLOCKED_MODULES = (

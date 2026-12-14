@@ -68,6 +68,7 @@ from tldw_Server_API.app.core.Web_Scraping.browser_transport import (
     resolve_browser_transport_decision,
 )
 from tldw_Server_API.app.core.Web_Scraping.content import convert_html_to_markdown
+from tldw_Server_API.app.core.Web_Scraping.content.formatting import convert_extracted_html
 from tldw_Server_API.app.core.Web_Scraping.extraction import extract_article_with_pipeline
 from tldw_Server_API.app.core.Web_Scraping.extraction_async import run_extraction_in_thread
 from tldw_Server_API.app.core.Web_Scraping.filters import (
@@ -1008,8 +1009,8 @@ class EnhancedWebScraper:
             cluster_settings=cluster_settings,
             allow_llm_extraction=allow_llm_extraction,
         )
-        if postprocess_markdown and data.get("extraction_successful") and data.get("content"):
-            data["content"] = convert_html_to_markdown(data["content"])
+        if postprocess_markdown:
+            convert_extracted_html(data, convert_html_to_markdown)
         data.setdefault("method", method_label)
         return data
 
