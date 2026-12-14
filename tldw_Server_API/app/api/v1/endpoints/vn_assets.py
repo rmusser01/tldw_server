@@ -2046,6 +2046,8 @@ async def upload_item(
     slot_id: int = Form(...),
     file: UploadFile = File(...),
     variant_index: int = Form(0),
+    parent_item_id: int | None = Form(None, gt=0),
+    sprite_cutout: bool = Form(False),
     idempotency_key: str | None = Form(None, min_length=1, max_length=160),
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetItemResponse:
@@ -2067,6 +2069,8 @@ async def upload_item(
             "pack_id": pack_id,
             "slot_id": slot_id,
             "variant_index": variant_index,
+            **({"parent_item_id": parent_item_id} if parent_item_id is not None else {}),
+            **({"sprite_cutout": True} if sprite_cutout else {}),
         },
         file_sha256=hashlib.sha256(image_bytes).hexdigest(),
         file_size=len(image_bytes),
@@ -2092,6 +2096,8 @@ async def upload_item(
             image_bytes=image_bytes,
             mime_type=mime_type,
             variant_index=variant_index,
+            parent_item_id=parent_item_id,
+            sprite_cutout=sprite_cutout,
         )
     except ValueError as exc:
         _release_idempotency_claim(

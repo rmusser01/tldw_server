@@ -428,6 +428,14 @@ Manifest export includes approved items only:
 }
 ```
 
+### Sprite cutouts and depth uploads
+
+The review board offers **Create cutout** on sprite items. It saves a separate PNG draft for inspection. For an opaque sprite, use a flat background with matching corners. The processor removes only border-connected pixels within 24 levels of the top-left color in each RGB channel. A sprite with transparency keeps its existing alpha. The processor trims transparent margins, records the source rectangle in pixels as `crop_box` and sets `trim_status` to `processed`. Inspect fine details before approval. Complex backgrounds need an externally prepared transparent image.
+
+On an approved background with a dependent depth slot, use **Upload depth** to attach a same-size map. White represents near objects and black represents distant ones. Review the map separately. If several maps are approved, mark the intended one preferred. Automatic depth generation pins the approved parent in the generation recipe. Explicit generation uses the sole approved background or a unique preferred one in the dependency slot. Without an unambiguous parent, generated drafts stay unattached and outside the runtime manifest. Prompted images remain experimental.
+
+Both actions use multipart `POST /packs/{pack_id}/items/upload` with `slot_id`, `file`, `variant_index` and `idempotency_key`. Set `sprite_cutout=true` for a sprite or send `parent_item_id` for a depth slot. The parent must be an approved background from the same pack and match the slot dependency. Use a new key when changing either option. Processing accepts single-frame PNG, JPEG and WebP images up to 4,194,304 pixels for cutouts and 16,777,216 pixels for maps. The ordinary upload byte limit also applies.
+
 Single and bulk approval validate each selected item's generated-file registration and check that its stored file is available. A bulk approval updates every selected item in one transaction. If a checked file reference changes before review is written, the API returns `409` with `vn_asset_approval_asset_changed` and the affected item ID. Refresh the item before retrying.
 
 The manifest endpoint validates the approved assets it would return. Readiness checks the same file references and requires every required slot to have an asset in the manifest. A depth companion needs an approved background in the same pack. Any declared parent slot ID and key must match that background. Width and height must agree when both images record them. Older packs can still use an approved parent item link without slot dependencies or dimensions.

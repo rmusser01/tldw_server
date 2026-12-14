@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes
 from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
 from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
 from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
+from tldw_Server_API.app.core.VN_Assets.derived import depth_size
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSET_ENQUEUE_BATCH_JOB_TYPE,
     VN_ASSET_GENERATE_VARIANT_JOB_TYPE,
@@ -383,6 +384,8 @@ class VNAssetGenerationWorker:
                     validate_authority=(lambda: self._require_current_job_lease(job, user_id=user_id)) if job else None,
                     item_fields={
                         "pack_id": pack_id,
+                        "parent_item_id": recipe.get("parent_item_id"),
+                        "depth_kind": "prompted" if recipe.get("parent_item_id") else None,
                         "generation_job_id": _job_id(job),
                         "source_prompt_snapshot": {
                             key: recipe[key] for key in (
@@ -1307,6 +1310,9 @@ class VNAssetGenerationWorker:
                     batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
                 )
 
+        if recipe.get("parent_item_id"):
+            width, height = await asyncio.to_thread(depth_size, image.content, width, height)
+
         prompt_snapshot = {
             "prompt": recipe["prompt"],
             "negative_prompt": recipe["negative_prompt"],
@@ -1925,6 +1931,7 @@ def authored_variant_recipe(
         "sampler": _first_text(extra_params.pop("sampler", None)),
         "extra_params": extra_params,
         "seed": slot["seeds"][variant_index],
+        **({"parent_item_id": slot["parent_item_id"]} if slot.get("parent_item_id") else {}),
         "labels": dict(slot["labels"]),
         "asset_type": slot["asset_type"], "slot_key": slot["slot_key"],
         "primary_character_id": recipe["primary_character_id"],

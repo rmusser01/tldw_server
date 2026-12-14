@@ -74,7 +74,9 @@ def build_manifest(
         parent = backgrounds.get(item.parent_item_id)
         if parent is not None and _matches_background(item, slot, parent, slot_by_id[parent.slot_id]):
             valid_depth_ids.add(item.id)
-            approved_depth_by_parent_item_id[parent.id] = item
+            current = approved_depth_by_parent_item_id.get(parent.id)
+            if current is None or item.preferred or not current.preferred:
+                approved_depth_by_parent_item_id[parent.id] = item
     depth_slots_by_parent_slot_id = {
         slot.depends_on_slot_id
         for slot in slot_list

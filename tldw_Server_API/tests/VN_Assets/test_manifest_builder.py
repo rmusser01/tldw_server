@@ -256,3 +256,14 @@ def test_manifest_keeps_legacy_depth_without_dimensions_or_slot_dependency() -> 
 
     assert assets["backgrounds"][0]["depth_companion_item_id"] == 3
     assert assets["depth_companions"][0]["parent_item_id"] == 2
+
+
+def test_preferred_depth_wins_over_later_prompted_candidate() -> None:
+    """An approved preferred depth map must survive another variant's approval."""
+    background = _item(2, "approved", slot_id=20)
+    chosen = replace(_item(3, "approved", slot_id=21), parent_item_id=2, depth_kind="uploaded", preferred=True)
+    other = replace(chosen, id=4, preferred=False, depth_kind="prompted")
+    assets = build_manifest(
+        pack=_pack(), slots=[_background_slot(), _depth_slot()], items=[background, chosen, other],
+    )["assets"]
+    assert assets["backgrounds"][0]["depth_companion_item_id"] == chosen.id
