@@ -1631,6 +1631,7 @@ class PromptStudioDatabase:
         is_generated: bool = False,
         signature_id: Optional[int] = None,
         client_id: Optional[str] = None,
+        limit: int | None = None,
     ) -> dict[str, Any]:
         return TestCasesRepository(self._impl).create(
             project_id,
@@ -1644,6 +1645,7 @@ class PromptStudioDatabase:
             is_generated=is_generated,
             signature_id=signature_id,
             client_id=client_id,
+            limit=limit,
         )
 
     def create_reviewed_case(self, project_id: int, case: dict[str, Any], capture: dict[str, Any],
@@ -1704,9 +1706,10 @@ class PromptStudioDatabase:
         *,
         signature_id: Optional[int] = None,
         client_id: Optional[str] = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         return TestCasesRepository(self._impl).create_bulk(
-            project_id, test_cases, signature_id=signature_id, client_id=client_id
+            project_id, test_cases, signature_id=signature_id, client_id=client_id, limit=limit
         )
 
     def search_test_cases(self, project_id: int, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
@@ -1714,6 +1717,10 @@ class PromptStudioDatabase:
 
     def get_test_cases_by_signature(self, signature_id: int) -> list[dict[str, Any]]:
         return TestCasesRepository(self._impl).get_by_signature(signature_id)
+
+    def count_test_cases(self, project_id: int) -> int:
+        """Count active project cases without materializing full statistics."""
+        return TestCasesRepository(self._impl).count(project_id)
 
     def get_test_case_stats(self, project_id: int) -> dict[str, Any]:
         return TestCasesRepository(self._impl).stats(project_id)

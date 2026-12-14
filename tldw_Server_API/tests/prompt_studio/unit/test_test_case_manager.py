@@ -129,6 +129,7 @@ class TestTestCaseManager:
             is_golden=False,
             signature_id=None,
             client_id=manager.client_id,
+            limit=None,
         )
         assert test_case["name"] == "New Test"
 
@@ -635,14 +636,14 @@ class TestErrorHandling:
                 expected_outputs={}
             )
 
-    @pytest.mark.skip(reason="import_test_cases method not yet implemented")
     def test_json_parsing_error(self, manager):
-        """Test handling JSON parsing errors."""
-        invalid_json = "not valid json"
+        """Invalid input produces a parse error before any case is written."""
+        from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io import TestCaseIO
 
-        # TODO: Implement import_test_cases method
-        with pytest.raises(InputError):
-            manager.import_test_cases(project_id=1, json_data=invalid_json)
+        imported, errors = TestCaseIO(manager).import_from_json(project_id=1, json_data="not valid json")
+        assert imported == 0  # nosec B101
+        assert len(errors) == 1 and errors[0].startswith("Invalid JSON")  # nosec B101
+        manager.db.create_test_case.assert_not_called()
 
     def test_validation_error(self, manager):
 
