@@ -114,7 +114,7 @@ async def test_list_user_profiles_includes_canonical_page_pagination(monkeypatch
             return None
 
     async def _empty_candidates(**_kwargs):
-        return []
+        return [], 0
 
     async def _db_pool():
         return object()
@@ -125,7 +125,7 @@ async def test_list_user_profiles_includes_canonical_page_pagination(monkeypatch
     async def _repo_from_pool():
         return object()
 
-    monkeypatch.setattr(profiles_service, "_load_bulk_user_candidates", _empty_candidates)
+    monkeypatch.setattr(profiles_service, "_load_profile_targets", _empty_candidates)
     monkeypatch.setattr(profiles_service, "get_db_pool", _db_pool)
     monkeypatch.setattr(profiles_service, "get_api_key_manager", _api_key_manager)
     monkeypatch.setattr(profiles_service, "UserProfileService", _ProfileService)
@@ -177,7 +177,7 @@ async def test_profile_batch_telemetry_log_omits_raw_exception(monkeypatch: pyte
             return _FailingRegistry()
 
     async def _empty_candidates(**_kwargs):
-        return []
+        return [], 0
 
     async def _db_pool():
         return object()
@@ -188,7 +188,7 @@ async def test_profile_batch_telemetry_log_omits_raw_exception(monkeypatch: pyte
     async def _repo_from_pool():
         return object()
 
-    monkeypatch.setattr(profiles_service, "_load_bulk_user_candidates", _empty_candidates)
+    monkeypatch.setattr(profiles_service, "_load_profile_targets", _empty_candidates)
     monkeypatch.setattr(profiles_service, "get_db_pool", _db_pool)
     monkeypatch.setattr(profiles_service, "get_api_key_manager", _api_key_manager)
     monkeypatch.setattr(profiles_service, "UserProfileService", _ProfileService)
