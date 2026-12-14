@@ -21,6 +21,7 @@ import { extractStreamTransportInterruption, extractTokenFromChunk } from "@/uti
 import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import { readChunkFinishReason } from "@/utils/output-limit-reply"
 import type { ChatRequestDebugMetadata } from "@/services/tldw/chat-request-debug"
+import { normalizeProviderAvailabilityKey } from "@/services/tldw/model-provider-availability"
 import { prepareChatCompletionRequest } from "@/services/tldw/TldwChat"
 import type { ChatCompletionRequest } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
@@ -136,6 +137,15 @@ export class ChatTldw {
     }
     // Normalize model id: drop internal prefix like "tldw:" so server receives provider/model
     this.model = String(options.model || "").replace(/^tldw:/, "")
+    // Bind the digest to the same bare local model the gateway will execute.
+    // A different prefix can be part of a model repository name.
+    if (options.tldwTurn && (options.apiProvider === "llama.cpp" || options.apiProvider === "ollama")) {
+      const slash = this.model.indexOf("/")
+      if (slash > 0 && slash < this.model.length - 1 &&
+          normalizeProviderAvailabilityKey(this.model.slice(0, slash)) === normalizeProviderAvailabilityKey(options.apiProvider)) {
+        this.model = this.model.slice(slash + 1)
+      }
+    }
     this.routing = options.routing
     this.temperature =
       options.temperature ?? CHAT_REQUEST_SAMPLING_FALLBACKS.temperature

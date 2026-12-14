@@ -246,9 +246,9 @@ def test_workspace_content_reads_reject_stale_expected_user(
     try:
         with (
             patch.object(
-                workspace_preview_db,
+                workspace_preview_db.workspace_store,
                 "get_workspace",
-                wraps=workspace_preview_db.get_workspace,
+                wraps=workspace_preview_db.workspace_store.get_workspace,
             ) as workspace_read,
             TestClient(workspace_preview_app) as client,
         ):
@@ -276,10 +276,10 @@ def test_workspace_content_reads_accept_current_or_unasserted_user(
     suffix: str,
     expected_user_id: str | None,
 ):
-    workspace_preview_db.add_workspace_artifact(
+    workspace_preview_db.workspace_store.add_workspace_artifact(
         "ws-preview", {"id": "draft", "title": "Workspace draft", "artifact_type": "summary"},
     )
-    workspace_preview_db.add_workspace_note(
+    workspace_preview_db.workspace_store.add_workspace_note(
         "ws-preview", {"title": "Workspace note", "content": "Evidence to review"},
     )
     _install_overrides(workspace_preview_app, workspace_preview_db, _media_db())
@@ -322,21 +322,21 @@ def test_workspace_artifact_writes_validate_expected_user(
     method: str,
     expected_user_id: str | None,
 ):
-    db = workspace_preview_db
+    store = workspace_preview_db.workspace_store
     workspace_id = "ws-preview"
     path = f"/api/v1/workspaces/{workspace_id}/artifacts"
     create = {"id": "draft", "artifact_type": "summary", "title": "Original draft"}
     if method == "PUT":
-        artifact = db.add_workspace_artifact(workspace_id, create)
+        artifact = store.add_workspace_artifact(workspace_id, create)
         path += "/draft"
         body = {"title": "Updated draft", "version": artifact["version"]}
     else:
         body = create
-    before = db.list_workspace_artifacts(workspace_id)
+    before = store.list_workspace_artifacts(workspace_id)
     headers = {"X-TLDW-Expected-User-ID": expected_user_id} if expected_user_id is not None else {}
-    _install_overrides(workspace_preview_app, db, None)
+    _install_overrides(workspace_preview_app, workspace_preview_db, None)
     try:
-        with patch.object(db, "get_workspace", wraps=db.get_workspace) as workspace_read:
+        with patch.object(store, "get_workspace", wraps=store.get_workspace) as workspace_read:
             with TestClient(workspace_preview_app) as client:
                 response = client.request(method, path, json=body, headers=headers)
         if expected_user_id == "2":
@@ -344,10 +344,10 @@ def test_workspace_artifact_writes_validate_expected_user(
             assert response.headers["cache-control"] == "no-store"
             assert response.json()["detail"]["code"] == "request_config_scope_changed"
             workspace_read.assert_not_called()
-            assert db.list_workspace_artifacts(workspace_id) == before
+            assert store.list_workspace_artifacts(workspace_id) == before
         else:
             assert response.status_code == (201 if method == "POST" else 200), response.text
-            [saved] = db.list_workspace_artifacts(workspace_id)
+            [saved] = store.list_workspace_artifacts(workspace_id)
             assert saved["title"] == body["title"]
     finally:
         _clear_overrides(workspace_preview_app)

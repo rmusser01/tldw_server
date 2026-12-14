@@ -14,10 +14,6 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     streamChatCompletion: (...args: unknown[]) => mocks.streamChatCompletion(...args)
   }
 }))
-vi.mock("@/services/tldw", async () => {
-  const { TldwChatService } = await import("@/services/tldw/TldwChat")
-  return { tldwChat: new TldwChatService() }
-})
 
 import { ChatTldw } from "../ChatTldw"
 

@@ -40,13 +40,9 @@ vi.mock("@/services/tldw/TldwApiClient", () => {
     }
   } }
 })
-vi.mock("@/services/tldw", async () => {
-  const { tldwChat } = await import("@/services/tldw/TldwChat")
-  return {
-    tldwChat,
-    tldwModels: { getModel: async () => ({ id: "gemma", provider: "ollama", capabilities: [] }) }
-  }
-})
+vi.mock("@/services/tldw/TldwModels", () => ({
+  tldwModels: { getModel: async () => ({ id: "gemma", provider: "ollama", capabilities: [] }) }
+}))
 
 const turnId = "12409645-7bce-4cba-b03b-bc4b0b27cc68"
 const requestScope: ServicePromptRequestScope = {

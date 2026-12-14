@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.Chat.history_selection import resolve_history_sele
 from tldw_Server_API.app.core.Chat.history_selection_schemas import HistoryAdmissionReferenceV1
 from tldw_Server_API.app.core.Chat.history_wire import selected_durable_request_digest
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.LLM_Calls import gateway
 from tldw_Server_API.app.core.Moderation import moderation_service
 from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.Usage import quota_checks, usage_tracker
@@ -592,7 +593,7 @@ def test_monthly_token_admission_excludes_persistence_only_sources(selected_api,
 
     monkeypatch.setattr(quota_checks, "user_quota", allowance)
     monkeypatch.setattr(quota_checks, "llm_tokens_this_month", unused_month)
-    provider = chat_service.perform_chat_api_call
+    provider = gateway.perform_chat_api_call
     calls = []
 
     def record(*args, **kwargs):
@@ -603,7 +604,7 @@ def test_monthly_token_admission_excludes_persistence_only_sources(selected_api,
         calls.append(True)
         return provider(*args, **kwargs)
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", record)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", record)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text
     assert calls == [True]
@@ -646,14 +647,14 @@ def test_finite_token_admission_charges_inference_not_receipts(
         reservations.clear()
     limiter = ConversationRateLimiter(RateLimitConfig(per_user_tokens_per_minute=3000, burst_multiplier=1.0))
     monkeypatch.setattr(rate_limiter, "_rate_limiter", limiter)
-    provider = chat_service.perform_chat_api_call
+    provider = gateway.perform_chat_api_call
     calls = []
 
     def record(*args, **kwargs):
         calls.append(True)
         return provider(*args, **kwargs)
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", record)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", record)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     if gate == "rg":
         assert len(reservations) == 1
@@ -726,7 +727,7 @@ def test_full_persistence_envelope_still_obeys_request_size_limit(selected_api, 
         calls.append(True)
         raise AssertionError("Size refusal must precede provider dispatch")
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", unexpected_provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", unexpected_provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 413, response.text
     assert calls == []
@@ -768,7 +769,7 @@ def test_rejected_projection_records_consumed_tokens_before_next_quota_check(
             "usage": {"prompt_tokens": 750000, "completion_tokens": 250000, "total_tokens": 1000000},
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", provider)
     rejected = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert rejected.status_code == 409, rejected.text
     assert rejected.json()["detail"]["code"] == "unsupported_history_result_projection"
@@ -861,7 +862,7 @@ def test_receipt_is_server_owned_verified_atomic_result(
             ],
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text
     events = frames(response, stream)
@@ -903,7 +904,7 @@ def test_selected_stream_receipt_keeps_provider_terminal_meaning(selected_api, m
     if scenario == "token-limit":
         frames_before_done.append('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n')
     monkeypatch.setattr(
-        chat_service, "perform_chat_api_call", lambda *args, **kwargs: iter([*frames_before_done, "data: [DONE]\n\n"])
+        gateway, "perform_chat_api_call", lambda *args, **kwargs: iter([*frames_before_done, "data: [DONE]\n\n"])
     )
 
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
@@ -930,7 +931,7 @@ def test_selected_stream_validates_unsupported_projection_after_done(selected_ap
     done = "data: [DONE]\n\n"
     malformed = 'data: {"choices":[{"delta":{"role":"user","content":"invalid"}}]}\n\n'
     tail = [done + malformed] if same_chunk else [done, malformed]
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda *args, **kwargs: iter([prefix, *tail]))
+    monkeypatch.setattr(gateway, "perform_chat_api_call", lambda *args, **kwargs: iter([prefix, *tail]))
 
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
 
@@ -1010,7 +1011,7 @@ def test_raw_string_result_returns_verified_receipt_without_resettling(
     uid = body["tldw_turn"]["user_message_id"]
     expected_text = raw_text if redacted_text is None else redacted_text
     monkeypatch.setenv("CHAT_FORCE_NORMALIZE_STRING_RESPONSES", str(normalize).lower())
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda *args, **kwargs: raw_text)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", lambda *args, **kwargs: raw_text)
     settle = db.message_store.settle_history_admission
     settled_ids = []
 
@@ -1095,7 +1096,7 @@ def test_nonselected_raw_string_response_keeps_normalization_opt_in(selected_api
     body.pop("tldw_turn")
     body["save_to_db"] = False
     monkeypatch.setenv("CHAT_FORCE_NORMALIZE_STRING_RESPONSES", "false")
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda *args, **kwargs: "legacy raw answer")
+    monkeypatch.setattr(gateway, "perform_chat_api_call", lambda *args, **kwargs: "legacy raw answer")
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text
     assert response.json() == "legacy raw answer"
@@ -1123,7 +1124,7 @@ def test_raw_digest_mismatch_rejects_before_any_write(selected_api, monkeypatch,
         raise AssertionError("mismatched digest must not reach admission/provider")
 
     monkeypatch.setattr(db.message_store, "append_selected_history_input", forbidden)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", forbidden)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", forbidden)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "request_context_digest_mismatch"
@@ -1146,7 +1147,7 @@ def test_resolved_inference_cannot_rewrite_finalized_wire(selected_api, monkeypa
         raise AssertionError("rewritten inference must not reach admission/provider")
 
     monkeypatch.setattr(db.message_store, "append_selected_history_input", forbidden)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", forbidden)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", forbidden)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "resolved_inference_mismatch"
@@ -1160,18 +1161,14 @@ def unsupported_owner_capability(selected_api, monkeypatch, guard):
         db = selected_api[1]
         monkeypatch.setattr(db, "history_skills_may_be_visible", lambda: True)
     elif guard == "sync":
-        from tldw_Server_API.app.core.Sync.v2 import factory
+        from tldw_Server_API.app.api.v1.endpoints import character_messages
 
         owner_id = str(selected_api[1].client_id)
-        service = SimpleNamespace(store=SimpleNamespace(
-            list_datasets_for_user=lambda user_id: [
-                SimpleNamespace(scope_type="personal", metadata={
-                    "default_personal": True, "client_family": "chatbook",
-                }),
-            ] if user_id == owner_id else [],
-        ))
-        monkeypatch.setattr(factory, "sync_v2_storage_exists_for_user", lambda user_id: user_id == owner_id)
-        monkeypatch.setattr(factory, "sync_v2_service_for_user", lambda _user_id: service)
+        monkeypatch.setattr(
+            character_messages,
+            "get_active_server_origin_sync_service_for_user",
+            lambda user_id: object() if user_id == owner_id else None,
+        )
 
 
 @pytest.mark.parametrize("guard", ["tools", "legacy", "top-level", "sync", "skills"])
@@ -1190,7 +1187,7 @@ def test_unsupported_combinations_stay_closed_before_admission(selected_api, mon
         raise AssertionError("unsupported combinations cannot dispatch or append")
 
     monkeypatch.setattr(db.message_store, "append_selected_history_input", forbidden)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", forbidden)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", forbidden)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == (409 if guard in {"skills", "sync"} else 422), response.text
     if guard in {"skills", "sync"}:
@@ -1205,7 +1202,7 @@ def test_unsupported_combinations_stay_closed_before_admission(selected_api, mon
 def test_accepted_reference_retry_uses_fresh_attempt_digest_without_second_user(selected_api, monkeypatch, stream):
     client, db, cid, headers = selected_api
     initial = body_for(client, cid, headers, stream)
-    provider = chat_service.perform_chat_api_call
+    provider = gateway.perform_chat_api_call
     observed_messages = []
 
     def record(*args, **kwargs):
@@ -1213,7 +1210,7 @@ def test_accepted_reference_retry_uses_fresh_attempt_digest_without_second_user(
         observed_messages.append(deepcopy(messages))
         return provider(*args, **kwargs)
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", record)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", record)
     first = client.post("/api/v1/chat/completions", headers=headers, json=initial)
     assert first.status_code == 200, first.text
     first_result = next(
@@ -1285,13 +1282,13 @@ def test_transformative_input_moderation_rejects_before_selected_admission(selec
     )
     monkeypatch.setattr(moderation_service, "get_moderation_service", lambda: moderation)
     calls = []
-    provider = chat_service.perform_chat_api_call
+    provider = gateway.perform_chat_api_call
 
     def record(*args, **kwargs):
         calls.append(True)
         return provider(*args, **kwargs)
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", record)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", record)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == "selected_durable_input_transformation"
@@ -1342,7 +1339,7 @@ def test_raw_provider_projection_rejects_before_result_authority(selected_api, m
             "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     if stream:
         assert response.status_code == 200, response.text
@@ -1396,7 +1393,7 @@ def test_raw_byte_validation_fences_partial_result_authority(selected_api, monke
 
     with monkeypatch.context() as provider:
         provider.setattr(
-            chat_service,
+            gateway,
             "perform_chat_api_call",
             lambda *args, **kwargs: asynchronous_stream() if asynchronous else synchronous_stream(),
         )
@@ -1493,7 +1490,7 @@ def test_completed_sse_consumption_is_accounted_once_even_if_settlement_fails(
             ]
         )
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text
     events = frames(response, True)
@@ -1565,7 +1562,7 @@ def test_completed_stream_billing_has_one_owner_even_before_preflight_returns(
             "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(gateway, "perform_chat_api_call", provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text
     events = frames(response, stream)
