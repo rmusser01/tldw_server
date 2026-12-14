@@ -29,6 +29,7 @@ def _summarize(messages, *, offset=0):
             }
         },
         prompt_messages=messages,
+        persist_summary=True,
         offset=offset,
         primary_character_name="Ari",
         participant_aliases=set(),

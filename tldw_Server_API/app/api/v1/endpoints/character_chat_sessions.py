@@ -4225,12 +4225,14 @@ def _apply_auto_summary_to_prompt_messages(
     settings_row: Any,
     prompt_messages: list[dict[str, Any]],
     *,
+    persist_summary: bool,
     offset: int,
     primary_character_name: str,
     participant_aliases: set[str],
     char_name: str,
     user_name: str,
 ) -> tuple[list[dict[str, Any]], str]:
+    """Assemble a fresh summary for previews and completions, saving only on request."""
     if offset != 0 or not prompt_messages:
         return prompt_messages, ""
     settings = _extract_settings(settings_row)
@@ -4268,6 +4270,9 @@ def _apply_auto_summary_to_prompt_messages(
     summarized_messages = [
         message for index, message in enumerate(prompt_messages) if index not in summarized_positions
     ]
+    if not persist_summary:
+        return summarized_messages, summary_content
+
     first_id_raw = older_messages[min(summarized_positions)].get("id")
     last_id_raw = older_messages[max(summarized_positions)].get("id")
     source_from_id = str(first_id_raw).strip() if first_id_raw is not None else ""
@@ -5920,6 +5925,7 @@ async def prepare_chat_completion(
             chat_id=chat_id,
             settings_row=settings_row,
             prompt_messages=paginated,
+            persist_summary=True,
             offset=offset,
             primary_character_name=primary_character_name or "",
             participant_aliases=participant_aliases,
@@ -6481,6 +6487,7 @@ async def prompt_assembly_preview(
             chat_id=chat_id,
             settings_row=settings_row,
             prompt_messages=paginated,
+            persist_summary=False,
             offset=body.offset,
             primary_character_name=primary_character_name,
             participant_aliases=participant_aliases,
@@ -7116,6 +7123,7 @@ async def character_chat_completion(
             chat_id=chat_id,
             settings_row=settings_row,
             prompt_messages=paginated,
+            persist_summary=True,
             offset=offset,
             primary_character_name=primary_character_name or "",
             participant_aliases=participant_aliases,
