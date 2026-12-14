@@ -9111,7 +9111,7 @@ class SyncDatabase:
                 if self.backend_type == BackendType.POSTGRESQL and "\x00" in parent:
                     continue
                 parents[row["object_id"]] = parent
-        deleted_parents = set()
+        deleted_parents: set[str] = set()
         parent_ids = sorted(set(parents.values()))
         # A page can contain 1,000 parents; stay below legacy SQLite bind limits.
         for offset in range(0, len(parent_ids), 500):
