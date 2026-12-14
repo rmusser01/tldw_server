@@ -244,3 +244,48 @@ async def test_legacy_concat_failure_cleans_staging_and_preserves_existing_file(
         assert await step == {"concatenated": False, "error": "audio_concat_error"}
     assert set(root.iterdir()) == before
     assert output.read_bytes() == b"published"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("slow", [False, True])
+async def test_workflow_cancellation_preserves_published_audio(sources, monkeypatch, slow):
+    """A workflow cancellation can arrive during encoding or just before publication."""
+    root = sources[0].parent
+    output = root / "previous.mp3"
+    output.write_bytes(b"published")
+    started = asyncio.Event()
+    finished = asyncio.Event()
+    cancelled = False
+
+    async def encode(cmd, **kwargs):
+        nonlocal cancelled
+        Path(cmd[-1]).write_bytes(b"replacement")
+        cancelled = True
+        started.set()
+        try:
+            if slow:
+                await asyncio.Event().wait()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(processing, "run_checked_async", encode)
+    step = processing.run_audio_concat_adapter(
+        {"output_path": str(output), "format": "mp3"},
+        {"prev": {"paths": [str(p) for p in sources]}, "is_cancelled": lambda: cancelled},
+    )
+    result = await asyncio.wait_for(step, timeout=2)
+    assert started.is_set() and finished.is_set()
+    assert result == {"__status__": "cancelled"}
+    assert output.read_bytes() == b"published"
+    assert not list(root.glob(".encoding-*"))
+
+
+@pytest.mark.unit
+async def test_unavailable_config_model_stops_before_encoding(sources, monkeypatch):
+    """Report missing catalog configuration like any other invalid processing options."""
+    runner = AsyncMock()
+    monkeypatch.setattr(processing, "run_checked_async", runner)
+    monkeypatch.setattr(registry, "get_spec", lambda name: None)
+    result = await processing.run_audio_concat_adapter({"files": [p.as_uri() for p in sources]}, {})
+    assert result == {"error": "audio_concat_error", "concatenated": False}
+    runner.assert_not_called()

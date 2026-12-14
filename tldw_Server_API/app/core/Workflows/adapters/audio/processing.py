@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import mimetypes
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -143,6 +145,8 @@ def _command_options(
     """Validate the worker's raw dictionary before interpolating numeric filter arguments."""
     fmt = output.suffix[1:].lower()
     spec = registry.get_spec(f"audio_{step}")
+    if spec is None or spec.config_model is None:
+        raise ValueError("Audio configuration model is unavailable")
     raw = dict(config, output_format=fmt)
     if len(inputs) > 1:
         raw["files"] = [str(p) for p in inputs]
@@ -153,7 +157,7 @@ def _command_options(
     # Exclude unset defaults so a legacy start value wins over the catalog's default start_ms.
     options = spec.config_model.model_validate(raw).model_dump(exclude_unset=True)
     flags = ["-vn"]
-    result = {}
+    result: dict[str, Any] = {}
     if step in {"mix", "concat"}:
         graph = _track_filter(step, len(inputs), options)
         flags.extend(["-filter_complex", graph + "[audio]", "-map", "[audio]"])
@@ -192,9 +196,33 @@ def _command_options(
     return flags, result
 
 
+async def _encode(cmd: list[str], timeout: int, cancelled: Callable[[], bool] | None) -> bool:
+    """Join the encoder before discarding a cancelled run's staging directory."""
+    command = run_checked_async(cmd, timeout=timeout, discard_output=True)
+    if cancelled is None:
+        await command
+        return True
+
+    encoding = asyncio.create_task(command)
+    try:
+        while not encoding.done():
+            await asyncio.wait({encoding}, timeout=0.25)
+            # The engine checks cancellation in the workflow database.
+            if await asyncio.to_thread(cancelled):
+                return False
+        await encoding
+        return True
+    finally:
+        if not encoding.done():
+            encoding.cancel()
+        await asyncio.gather(encoding, return_exceptions=True)
+
+
 async def _process(step: str, success_key: str, config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Own the command and its partial output until it completes or is reaped."""
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    check = context.get("is_cancelled")
+    cancelled = check if callable(check) else None
+    if cancelled is not None and await asyncio.to_thread(cancelled):
         return {"__status__": "cancelled"}
 
     multi = step in {"mix", "concat"}
@@ -219,7 +247,8 @@ async def _process(step: str, success_key: str, config: dict[str, Any], context:
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output.parent, prefix=".encoding-") as staging:
             partial = Path(staging) / output.name
-            await run_checked_async([*cmd, *flags, str(partial)], timeout=timeout, discard_output=True)
+            if not await _encode([*cmd, *flags, str(partial)], timeout, cancelled):
+                return {"__status__": "cancelled"}
             partial.replace(output)
 
         if callable(context.get("add_artifact")) and (step in {"normalize", "concat"} or config.get("save_artifact")):
