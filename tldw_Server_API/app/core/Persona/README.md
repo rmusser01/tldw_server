@@ -187,6 +187,17 @@ Important invariants:
 See `Docs/Code_Documentation/Persona_Visual_Packs.md` for the full visual-pack
 contract and Codex Pet import notes.
 
+### Native visual pack imports
+
+Non-strict exports can describe missing files. Preview lists those files for
+review. If a sprite frame requires missing bytes, the preview blocks commit
+before a target pack is created. Unreferenced files with missing bytes are
+skipped during import and remain visible in the preview only.
+
+Preview and commit each check the complete target persona inventory for matching
+titles and verify the archive independently. Within one verification pass, the
+checksum ledger and asset metadata share a digest for each normalized member.
+
 ## Security and Privacy Boundaries
 
 - All HTTP routes require `get_request_user`; the WebSocket stream authenticates

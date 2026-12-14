@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Persona.visual_portability.preview import (
     _read_required_json,
     _section_list,
     _section_record,
+    iter_target_packs,
 )
 from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
 from tldw_Server_API.app.core.Persona.visuals import (
@@ -93,7 +94,8 @@ class PersonaVisualPackImporter:
         archive_path = Path(str(preview.get("archive_path") or ""))
         self._validate_preview_ready(preview=preview, archive_path=archive_path)
         self._progress(progress, "revalidating_preview", {"preview_id": str(preview_id)})
-        target_packs = self.db.list_persona_visual_packs(
+        target_packs = iter_target_packs(
+            self.db,
             persona_id=target_persona_id,
             user_id=self.user_id,
         )
