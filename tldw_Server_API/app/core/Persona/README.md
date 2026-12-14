@@ -168,6 +168,14 @@ Keep these layers distinct. In particular, exemplars guide output style and
 boundaries; they do not grant tool authority. Policy and RBAC remain the
 authority for capability use.
 
+## Live speech output
+
+Persona Live requests streaming audio when the prepared provider supports it.
+Each reply is limited to the smaller of `PERSONA_TTS_MAX_TOTAL_BYTES` and
+`PERSONA_TTS_CHUNK_SIZE_BYTES` × `PERSONA_TTS_MAX_CHUNKS`. If more audio is
+available, the client receives a `TTS_OUTPUT_TRUNCATED` warning before the
+paired `tts_audio` headers and binary frames. The complete text remains available.
+
 ## Visual Packs and Buddy Runtime
 
 Persona Visual Packs are attached to Personas and remain user-owned. The

@@ -2657,23 +2657,40 @@ def _get_persona_wake_no_command_timeout_s() -> float:
         return 30.0
 
 
-async def _prepare_persona_live_tts(voice_runtime: dict[str, Any], *, user_id: int | None = None, auth_request: Any = None) -> None:
-    """Validate the authenticated Live speech selection before recording begins."""
+async def _prepare_persona_live_tts(
+    voice_runtime: dict[str, Any], *, user_id: int | None = None, auth_request: Any = None
+) -> bool:
+    """Validate the selected voice and report its streaming capability."""
     from tldw_Server_API.app.core.Persona.live_tts import prepare_persona_speech
 
-    await prepare_persona_speech(voice_runtime, user_id=user_id, auth_request=auth_request)
+    return await prepare_persona_speech(voice_runtime, user_id=user_id, auth_request=auth_request)
 
 
 async def _generate_persona_live_tts_audio(
-    text: str, *, provider: str | None, voice: str | None, model: str | None = None,
-    response_format: str = "mp3", user_id: int | None = None, auth_request: Any = None,
+    text: str,
+    *,
+    provider: str | None,
+    voice: str | None,
+    model: str | None = None,
+    response_format: str = "mp3",
+    user_id: int | None = None,
+    auth_request: Any = None,
+    stream: bool = False,
+    max_bytes: int | None = None,
 ) -> tuple[bytes, str]:
     """Return Live audio bytes and format through the selected authenticated provider."""
     from tldw_Server_API.app.core.Persona.live_tts import generate_persona_speech
 
     return await generate_persona_speech(
-        text, provider=provider, model=model, voice=voice,
-        response_format=response_format, user_id=user_id, auth_request=auth_request,
+        text,
+        provider=provider,
+        model=model,
+        voice=voice,
+        response_format=response_format,
+        user_id=user_id,
+        auth_request=auth_request,
+        stream=stream,
+        max_bytes=max_bytes,
     )
 
 
