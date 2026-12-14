@@ -3463,7 +3463,7 @@ def _resolve_chat_turn_context(
     rotate = turn_taking_mode == "round_robin" and not directed_applied
     check_greeting = bool(settings) and settings.get("greetingEnabled") is not False
     character_greeting = check_greeting and len(participants) > 1 and _normalize_greeting_scope(settings) == "character"
-    prior_replies = []
+    prior_replies: list[dict[str, str]] = []
     if rotate or check_greeting:
         senders = (
             db.message_store.iter_latest_senders(conversation["id"])
@@ -3471,6 +3471,8 @@ def _resolve_chat_turn_context(
             else (message.get("sender") for message in reversed(history_messages))
         )
         for sender in senders:
+            if not isinstance(sender, str):
+                continue
             if _map_sender_to_role_with_participants(sender, primary_name, participant_aliases) != "assistant":
                 continue
             if rotate and not prior_replies:
