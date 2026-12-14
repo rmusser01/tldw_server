@@ -37,6 +37,8 @@ class DummyWebSocket:
         self.closed: bool = False
         self.close_code: Optional[int] = None
         self.close_calls: List[int] = []
+        self.text_finished = asyncio.Event()
+        self.text_finished.set()
 
     async def accept(self, subprotocol: Optional[str] = None) -> None:
         """Mark the WebSocket as accepted."""
@@ -46,12 +48,15 @@ class DummyWebSocket:
     async def receive_json(self) -> Dict[str, Any]:
         """Return the next queued JSON message, or raise when exhausted."""
         if not self._messages:
+            # Scripted clients stay connected until their last text turn finishes.
+            await asyncio.wait_for(self.text_finished.wait(), timeout=5)
             from fastapi import WebSocketDisconnect
             raise WebSocketDisconnect(code=1000)
         msg = self._messages.pop(0)
-        if isinstance(msg, str):
-            return json.loads(msg)
-        return msg
+        frame = json.loads(msg)
+        if frame.get("type") == "text":
+            self.text_finished.clear()
+        return frame
 
     async def send_bytes(self, data: bytes) -> None:
         """Record bytes sent over the WebSocket."""
@@ -60,6 +65,8 @@ class DummyWebSocket:
     async def send_json(self, payload: Dict[str, Any]) -> None:
         """Record JSON payloads sent over the WebSocket."""
         self.sent_json.append(payload)
+        if payload.get("state") == "idle":
+            self.text_finished.set()
 
     async def close(self, code: int = 1000, reason: Optional[str] = None) -> None:
         """Record the close code and mark the WebSocket as closed."""
@@ -354,7 +361,7 @@ def test_mounted_unsupported_model_is_recoverable(pcm_socket):
     ws.send_json({"type": "config", "stt_model": "not-a-speech-model"})
     _send_pcm(ws, bytes(4))
     ws.send_json({"type": "commit"})
-    ws.send_json({"type": "cancel"})
+    # Wait for the validation outcome without racing it against cancellation.
     events = []
     while (event := ws.receive_json()).get("state") != "idle":
         events.append(event)
