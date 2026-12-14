@@ -265,8 +265,8 @@ def _normalize_user_embedding_config(raw_config: Any) -> dict[str, Any]:
     return normalized
 
 
-def _uses_stub(config: dict[str, Any]) -> bool:
-    """Apply the same explicit backend selection to writers and maintenance."""
+def _use_in_memory(config: dict[str, Any]) -> bool:
+    """Use the same explicit in-memory settings for existing reads and new writes."""
     return (
         is_truthy(str(config.get("use_in_memory_stub", "")).strip())
         or str(config.get("backend", "persistent")).lower() == "stub"
@@ -406,7 +406,7 @@ class ChromaDBManager:
                 logger.error(f"User '{self.user_id}': client_factory failed: {e}", exc_info=True)
                 raise RuntimeError(f"Chroma client factory failed: {e}") from e
         else:
-            use_stub = _uses_stub(chroma_client_settings_config)
+            use_stub = _use_in_memory(chroma_client_settings_config)
             allow_stub_fallback = is_truthy(str(chroma_client_settings_config.get("allow_stub_fallback", "")).strip())
 
             if use_stub:
@@ -2127,7 +2127,7 @@ class ChromaDBManager:
         base = user_embedding_config["USER_DB_BASE_DIR"]
         path = DatabasePaths.resolve_user_chroma_directory(user_id, base_dir_override=base)
         config = user_embedding_config.get("chroma_client_settings", {})
-        if _uses_stub(config):
+        if _use_in_memory(config):
             with _TEST_STUB_CLIENTS_LOCK:
                 if f"{user_id}::{base}" not in _TEST_STUB_CLIENTS:
                     return None
@@ -2318,6 +2318,20 @@ class _InMemoryCollection:
                 self._meta.pop(id_, None)
         return None
 
+    @staticmethod
+    def _matches_where(metadata: dict[str, Any], where: dict[str, Any] | None) -> bool:
+        """Evaluate equality, conjunction and membership in the local test collection."""
+        for key, value in (where or {}).items():
+            if key == "$and":
+                if not all(_InMemoryCollection._matches_where(metadata, clause) for clause in value):
+                    return False
+            elif isinstance(value, dict) and "$in" in value:
+                if metadata.get(key) not in value["$in"]:
+                    return False
+            elif metadata.get(key) != value:
+                return False
+        return True
+
     def get(self, ids: Optional[list[str]] = None, where: Optional[dict[str, Any]] = None, limit: Optional[int] = None, offset: Optional[int] = None, include: Optional[list[str]] = None) -> dict[str, Any]:
         self._ensure_active()
         # Mirror Chroma's default behavior: include documents and metadatas when include is not specified
@@ -2326,12 +2340,7 @@ class _InMemoryCollection:
         keys = []
         keys = [k for k in ids if k in self._docs] if ids else list(self._docs.keys())
         if where:
-            def match(m: dict[str, Any]) -> bool:
-                return all(
-                    m.get(k) in v["$in"] if isinstance(v, dict) and "$in" in v else m.get(k) == v
-                    for k, v in where.items()
-                )
-            keys = [k for k in keys if match(self._meta.get(k, {}))]
+            keys = [k for k in keys if self._matches_where(self._meta.get(k, {}), where)]
         if offset is not None and offset > 0:
             try:
                 keys = keys[offset:]

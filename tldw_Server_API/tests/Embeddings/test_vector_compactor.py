@@ -39,7 +39,11 @@ def _media():
 
 def _add(db, name, owner=71):
     mid, *_ = db.add_media_with_keywords(
-        title=name, url=f"urn:compact:{name}", media_type="document", content=name, owner_user_id=owner,
+        title=name,
+        url=f"urn:compact:{name}",
+        media_type="document",
+        content=name,
+        owner_user_id=owner,
     )
     return mid
 
@@ -62,8 +66,13 @@ async def _store(mid):
     (directory / "chunks.json").write_text(json.dumps(chunks), encoding="utf-8")
     (directory / "embeddings.json").write_text("[[1.0, 0.0]]", encoding="utf-8")
     result = await jobs_worker._handle_storage_job(
-        {"uuid": job}, {"media_generation": 1}, media_id=mid, user_id=_OWNER,
-        embedding_model="fixture", embedding_provider="local", root_uuid=None,
+        {"uuid": job},
+        {"media_generation": 1},
+        media_id=mid,
+        user_id=_OWNER,
+        embedding_model="fixture",
+        embedding_provider="local",
+        root_uuid=None,
     )
     assert result["embedding_count"] == 1
 
@@ -289,3 +298,25 @@ async def test_recheck_tombstone_after_waiting_for_storage(monkeypatch):
         assert await vc.compact_once(_OWNER) == 0
         assert responses == [[mid], []]
         assert shared.count() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stub", ["0", "1"], ids=["native", "memory"])
+async def test_shared_collection_intersects_membership_with_scope(monkeypatch, stub):
+    """Keep a matching ID in a different scope and an unrelated ID out of the result."""
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", stub)
+    with closing(_manager()) as manager:
+        assert manager.is_persistent == (stub == "0")
+        shared = manager.get_or_create_collection(_SHARED)
+        shared.upsert(
+            ids=["target", "other-scope", "other-id"],
+            documents=["first", "second", "third"],
+            embeddings=[[1.0, 0.0]] * 3,
+            metadatas=[
+                {"media_id": "1", "scope": "a"},
+                {"media_id": "2", "scope": "b"},
+                {"media_id": "3", "scope": "a"},
+            ],
+        )
+        where = {"$and": [{"media_id": {"$in": ["1", "2"]}}, {"scope": "a"}]}
+        assert shared.get(where=where)["ids"] == ["target"]
