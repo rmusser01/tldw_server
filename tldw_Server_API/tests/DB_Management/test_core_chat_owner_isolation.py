@@ -200,3 +200,46 @@ def test_foreign_owner_cannot_regenerate_selected_question(chats):
             owner_client_id=BOB, owner_key=owner_key,
         )
     assert chats.alice.get_message_by_id("foreign-alternative") is None  # nosec B101 # pytest contract assertion
+
+
+@pytest.mark.asyncio
+async def test_message_search_total_is_independent_of_offset(chats):
+    """The count and page must agree even beyond the last eligible hit."""
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints import character_messages
+
+    db = chats.alice
+    other = db.add_conversation({"title": "Another chat", "client_id": ALICE})
+
+    def insert(chat_id, index):
+        return db.add_message(
+            {"conversation_id": chat_id, "sender": "user", "content": f"orbit {index}", "client_id": ALICE}
+        )
+
+    expected = {insert(chats.conversation, i) for i in range(6)}
+    insert(other, 6)
+    deleted = insert(chats.conversation, 7)
+    assert db.soft_delete_message(deleted, expected_version=1)
+
+    app = FastAPI()
+    app.include_router(character_messages.router)
+    app.dependency_overrides[character_messages.get_chacha_db_for_user] = lambda: db
+    app.dependency_overrides[character_messages.get_request_user] = lambda: SimpleNamespace(id=int(ALICE))
+    transport = httpx.ASGITransport(app=app)
+    seen = set()
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for offset in (0, 2, 4, 8):
+            response = await client.get(
+                f"/chats/{chats.conversation}/messages/search",
+                params={"query": "orbit", "limit": 2, "offset": offset},
+            )
+            assert response.status_code == 200, response.text
+            page = response.json()
+            assert page["total"] == page["pagination"]["total"] == 6
+            assert page["pagination"]["has_more"] is (offset < 4)
+            assert page["pagination"]["next_offset"] == (offset + 2 if offset < 4 else None)
+            assert len(page["messages"]) == (2 if offset < 6 else 0)
+            seen.update(item["id"] for item in page["messages"])
+    assert seen == expected
