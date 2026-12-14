@@ -3216,6 +3216,12 @@ async def persist_rag_context(
         scope = _resolve_conversation_scope(scope_type, workspace_id)
         _verify_message_ownership(db, message_id, current_user, scope)
 
+        if request_body.message_id != message_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Body message_id must match the path message_id",
+            )
+
         # Convert RagContext to dict for storage
         rag_context_dict = request_body.rag_context.model_dump(exclude_none=True)
 

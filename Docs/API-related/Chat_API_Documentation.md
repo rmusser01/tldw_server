@@ -314,6 +314,13 @@ A stream's usage (the provider's token counts for the whole request) arrives on 
 - Stored content includes text and validated/decoded images. Invalid images are saved as placeholders to preserve turn continuity.
 - Persistence guard: When `save_to_db=true` but no valid character/chat context is present (e.g., missing `character_id`/`conversation_id`), the server safely disables persistence for that request and returns a normal response. A warning is logged; no partial/invalid writes occur.
 
+### Saving RAG context
+
+For `POST /api/v1/chat/messages/{message_id}/rag-context`, send the same `message_id` in the path and JSON body.
+If the IDs differ, the server returns HTTP 400 and leaves both messages unchanged. For a workspace conversation,
+include `scope_type=workspace` and its `workspace_id`. The server preserves a supplied `rag_context.timestamp`
+and adds the current UTC time when it is omitted.
+
 ### Persistence Behavior
 
 | Setting / Source                          | Value / Example                 | Effect / Notes                                        | Precedence |
