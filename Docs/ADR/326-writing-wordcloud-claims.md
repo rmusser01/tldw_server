@@ -1,4 +1,4 @@
-# ADR-324: Claim writing wordclouds per owner and recover on resubmission
+# ADR-326: Claim writing wordclouds per owner and recover on resubmission
 
 **Status:** Proposed
 **Date:** 2026-12-14

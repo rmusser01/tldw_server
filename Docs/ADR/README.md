@@ -206,7 +206,7 @@ The proposed persona robustness recipe contract covers admission, trace identity
 | [ADR-317](317-native-prompt-library-exchange.md) | Accepted | Personal Prompt Library sync, recipe compatibility and native transaction ownership. |
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 
-The proposed decision on retrying and isolating Writing wordclouds is [ADR-324](324-writing-wordcloud-claims.md).
+The proposed decision on retrying and isolating Writing wordclouds is [ADR-326](326-writing-wordcloud-claims.md).
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 
