@@ -276,13 +276,16 @@ def test_response_failure_releases_its_completed_file(database, export_folder, m
         if kind == "keywords"
         else prompts.export_prompts_api(kind, None, True, True, True, True, True, "Basic Template", db)
     )
+    # The session-scoped sync Playwright fixture may own this thread's event loop.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        response = executor.submit(asyncio.run, route)
     if error is OSError:
         with pytest.raises(prompts.HTTPException) as caught:
-            asyncio.run(route)
+            response.result()
         assert caught.value.status_code == 500
     else:
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(route)
+            response.result()
     assert list(export_folder.iterdir()) == [other]
 
 
