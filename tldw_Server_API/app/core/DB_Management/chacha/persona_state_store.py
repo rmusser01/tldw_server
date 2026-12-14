@@ -3966,6 +3966,27 @@ class PersonaStateStore:
         )
         return self._persona_visual_candidate_row_to_dict(cursor.fetchone())
 
+    def get_generated_candidate_for_job(
+        self, *, user_id: str, persona_id: str, pack_id: str, job_id: str
+    ) -> dict[str, Any] | None:
+        """Include pre-existing random candidate IDs and candidates already reviewed."""
+        if not job_id:
+            return None
+        active = False if self.backend_type == BackendType.POSTGRESQL else 0
+        cursor = self.execute_query(
+            """
+            SELECT c.* FROM persona_visual_candidates c
+            JOIN persona_visual_packs p ON p.id = c.pack_id
+                AND p.user_id = c.user_id AND p.persona_id = c.persona_id
+            WHERE c.user_id = ? AND c.persona_id = ? AND c.pack_id = ?
+              AND c.job_id = ? AND c.deleted = ? AND p.deleted = ?
+            ORDER BY c.created_at, c.id LIMIT 1
+            """,
+            (user_id, persona_id, pack_id, job_id, active, active),
+            read_only=True,
+        )
+        return self._persona_visual_candidate_row_to_dict(cursor.fetchone())
+
     def list_persona_visual_candidates(
         self,
         *,

@@ -598,8 +598,10 @@ async def test_persona_visual_import_preview_worker_persists_target_conflicts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", ["none", "preview", "job"])
 async def test_persona_visual_import_commit_worker_creates_pack_and_remaps_assets(
     db_instance: CharactersRAGDB,
+    interrupt: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -660,23 +662,46 @@ async def test_persona_visual_import_commit_worker_creates_pack_and_remaps_asset
     )
     worker = PersonaVisualPortabilityWorker(db=db_instance, repo=repo)
 
-    result = await worker.handle_job_async(
-        {
-            "id": "job-commit-1",
-            "job_type": PERSONA_VISUAL_PACK_IMPORT_COMMIT_JOB_TYPE,
-            "owner_user_id": "user-1",
-            "payload": {
-                "user_id": "user-1",
-                "preview_id": str(preview["id"]),
-                "portability_job_id": str(portability_job["id"]),
-                "request_id": "req-commit",
-                "target_persona_id": persona_id,
-                "trust_mode": "untrusted_import",
-                "target_mode": "create_new",
-                "conflict_choice_explicit": True,
-            },
-        }
-    )
+    job = {
+        "id": "job-commit-1",
+        "job_type": PERSONA_VISUAL_PACK_IMPORT_COMMIT_JOB_TYPE,
+        "owner_user_id": "user-1",
+        "payload": {
+            "user_id": "user-1",
+            "preview_id": str(preview["id"]),
+            "portability_job_id": str(portability_job["id"]),
+            "request_id": "req-commit",
+            "target_persona_id": persona_id,
+            "trust_mode": "untrusted_import",
+            "target_mode": "create_new",
+            "conflict_choice_explicit": True,
+        },
+    }
+    if interrupt != "none":
+        method = "update_import_preview" if interrupt == "preview" else "update_portability_job"
+        original = getattr(repo, method)
+
+        def fail_final_write(key: str, fields: dict[str, Any], **kwargs: Any) -> Any:
+            if fields.get("status") in {"completed", "imported"}:
+                raise RuntimeError("interrupted final write")
+            return original(key, fields, **kwargs)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(repo, method, fail_final_write)
+            with pytest.raises(RuntimeError, match="interrupted final write"):
+                await worker.handle_job_async(job)
+        stored = repo.get_portability_job(str(portability_job["id"]), owner_user_id="user-1")
+        assert stored and stored["pack_id"]
+        if interrupt == "job":
+            assert repo.get_import_preview(str(preview["id"]), owner_user_id="user-1")["status"] == "imported"
+        export_result.archive_path.unlink()
+
+    result = await PersonaVisualPortabilityWorker(db=db_instance, repo=repo).handle_job_async(job)
+    if interrupt != "none":
+        assert result["pack_id"] == stored["pack_id"]
+    replay = await worker.handle_job_async(job)
+    assert replay == result
+    assert len(db_instance.list_persona_visual_packs(persona_id=persona_id, user_id="user-1")) == 2
 
     updated_job = repo.get_portability_job(str(portability_job["id"]), owner_user_id="user-1")
     imported_pack = db_instance.get_persona_visual_pack(
@@ -700,6 +725,23 @@ async def test_persona_visual_import_commit_worker_creates_pack_and_remaps_asset
     assert updated_job["status"] == "completed"
     assert updated_job["stage"] == "completed"
     assert updated_job["pack_id"] == imported_pack["id"]
+
+    if interrupt == "none":
+        # Before receipts, the post-commit callback wrote progress ahead of the final status.
+        repo.update_portability_job(
+            "job-commit-1",
+            {
+                "status": "processing",
+                "stage": "completed",
+                "pack_id": None,
+                "progress": {"pack_id": result["pack_id"], "asset_count": 1},
+            },
+            owner_user_id="user-1",
+        )
+        recovered = await worker.handle_job_async(job)
+        assert recovered["pack_id"] == result["pack_id"]
+        assert recovered["created_records"] == result["created_records"]
+        assert repo.get_portability_job(str(portability_job["id"]), owner_user_id="user-1")["status"] == "completed"
 
 
 @pytest.mark.asyncio
