@@ -1574,6 +1574,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_cards_fts_bootstrap.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_default_provider.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_completion_turn.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
@@ -1621,6 +1622,8 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_completion_turns.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_provider_responsiveness.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
             paths: >-
@@ -3378,6 +3381,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_cards_fts_bootstrap.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_default_provider.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_completion_turn.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
@@ -3426,6 +3430,8 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_completion_turns.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_provider_responsiveness.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
             paths: >-
@@ -4922,6 +4928,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_cards_fts_bootstrap.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_default_provider.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_completion_turn.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
@@ -4970,6 +4977,8 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_completion_turns.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_provider_responsiveness.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
             paths: >-
