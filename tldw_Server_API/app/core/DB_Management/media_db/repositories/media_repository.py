@@ -22,6 +22,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.collections import (
     load_collections_database_cls,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_file_ops import soft_delete_media_files_for_media
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_lifecycle_ops import _mark_active_media_deleted
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
@@ -197,31 +199,21 @@ class MediaRepository:
         """Retire only an image created by this failed upload, without inference hooks."""
         db = self.session
         with db.transaction() as conn:
-            row = db._fetchone_with_connection(
-                conn,
-                "SELECT uuid, version FROM Media WHERE id = ? AND url = ? AND type = 'image' "
-                "AND content = '' AND deleted = 0 AND system_operation_id IS NULL "
-                "AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?",
-                (media_id, creation_url, str(owner_user_id)),
+            now = db._get_current_utc_timestamp_str()
+            row = _mark_active_media_deleted(
+                db, conn, media_id, now, failed_image=(creation_url, owner_user_id)
             )
             if row is None:
                 return
-            now = db._get_current_utc_timestamp_str()
             version = int(row["version"]) + 1
-            deleted = True if db.backend_type == BackendType.POSTGRESQL else 1
-            db._execute_with_connection(
-                conn,
-                "UPDATE Media SET deleted = ?, last_modified = ?, version = ? WHERE id = ?",
-                (deleted, now, version, media_id),
-            )
-            db.soft_delete_media_files_for_media(media_id)
+            soft_delete_media_files_for_media(db, media_id)
             db._log_sync_event(
                 conn,
                 "Media",
                 row["uuid"],
                 "delete",
                 version,
-                {"deleted": deleted, "last_modified": now, "version": version},
+                {"deleted": 1, "last_modified": now, "version": version},
             )
 
     @track_email_persistence

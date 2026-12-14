@@ -645,3 +645,66 @@ def test_document_content_still_has_text_index(upload_db, monkeypatch):
     )
     matches = upload_db.execute_query("SELECT rowid FROM media_fts WHERE media_fts MATCH ?", ("Zebra",)).fetchall()
     assert [row["rowid"] for row in matches] == [media_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["store", "read", "db"])
+async def test_failed_postgres_upload_retires_only_its_new_image(pg_restricted_backend, storage, monkeypatch, failure):
+    """PostgreSQL cleanup must respect row visibility and preserve earlier originals."""
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.image_upload import persist_original_image
+
+    with scoped_context(user_id=321, org_ids=[], team_ids=[], is_admin=False):
+        db = create_media_database(db_path=":memory:", client_id="321", backend=pg_restricted_backend)
+        try:
+            async def save(color):
+                return await persist_original_image(
+                    user_id="321",
+                    filename="source.png",
+                    data=image_bytes(color),
+                    mime_type="image/png",
+                    media_db=db,
+                    storage=storage,
+                    limits=ImageLimits(3 * 1024 * 1024, 16_000_000, frozenset({"image/png"})),
+                )
+
+            original = await save("red")
+            before = dict(storage.objects)
+            with monkeypatch.context() as failing:
+                if failure == "db":
+                    def refuse(*args, **kwargs):
+                        raise RuntimeError("registration failed")
+
+                    failing.setattr(db, "insert_media_file", refuse)
+                else:
+                    failing.setattr(storage, f"fail_{failure}", True)
+                with pytest.raises(ImageSearchError, match="storage unavailable"):
+                    await save("blue")
+            assert storage.objects == before
+            assert await save("red") == original
+            # A stranded row would make this retry look like an unfinished duplicate.
+            assert (await save("blue"))[0] != original[0]
+        finally:
+            db.close_connection()
+
+
+def test_failed_upload_cleanup_requires_both_creator_url_and_owner(upload_db):
+    """A different upload or owner cannot compensate a pending original."""
+    from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+
+    repo = MediaRepository(upload_db)
+    url = "local://image/creator"
+    media_id, _, _ = repo.add_media_with_keywords(
+        url=url,
+        title="pending",
+        media_type="image",
+        content="",
+        source_hash=hashlib.sha256(image_bytes()).hexdigest(),
+        owner_user_id=321,
+        chunks=[],
+    )
+    for candidate, owner in ((url, 999), ("local://image/other", 321)):
+        repo.compensate_original_image_creation(media_id=media_id, creation_url=candidate, owner_user_id=owner)
+        assert upload_db.get_media_by_id(media_id) is not None
+    repo.compensate_original_image_creation(media_id=media_id, creation_url=url, owner_user_id=321)
+    assert upload_db.get_media_by_id(media_id) is None
