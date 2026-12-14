@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any, cast
 
 from loguru import logger
@@ -67,17 +68,22 @@ def compute_paragraph_spans(
     if pos < len(text):
         offsets.append((pos, len(text), text[pos : len(text)]))
 
+    search_rule: Callable[[SearchRule, str], bool]
     try:
         from ..regex_safety import safe_search
+
+        search_rule = safe_search
     except _CHUNKER_NONCRITICAL_EXCEPTIONS:
         # Even without the convenience wrapper, only invoke the prepared rule.
-        def safe_search(pattern: SearchRule, text: str) -> bool:
+        def prepared_search(pattern: SearchRule, text: str) -> bool:
             return pattern.search(text)
+
+        search_rule = prepared_search
 
     def match_template(s: str) -> str | None:
         for kind, pat in template_patterns:
             try:
-                if safe_search(pat, s):
+                if search_rule(pat, s):
                     return kind
             except _CHUNKER_NONCRITICAL_EXCEPTIONS:
                 continue

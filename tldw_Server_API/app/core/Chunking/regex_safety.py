@@ -196,9 +196,12 @@ def safe_sub(pattern: re.Pattern[str], replacement: str, text: str) -> str:
     try:
         timeout = _timeout_seconds()
         matcher = _matcher(pattern, timeout)
+        result: str
         if timeout is None:
-            return matcher.sub(replacement, text)
-        return matcher.sub(replacement, text, timeout=timeout)
+            result = matcher.sub(replacement, text)
+        else:
+            result = matcher.sub(replacement, text, timeout=timeout)
+        return result
     except _REGEX_SAFETY_NONCRITICAL_EXCEPTIONS:
         logger.warning("Chunk template substitution failed or timed out, skipping rule")
         return text
