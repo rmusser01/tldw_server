@@ -43,7 +43,7 @@ def list_benchmarks(ctx, detailed, output_format):
     registry = get_registry()
     benchmarks = registry.list_benchmarks()
 
-    if not benchmarks:
+    if not benchmarks and output_format != 'json':
         print_warning("No benchmarks registered")
         return
 
