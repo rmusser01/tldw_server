@@ -9,7 +9,9 @@ from dataclasses import replace
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import evaluation_rate_limit_config_repo as db
+from tldw_Server_API.app.core.DB_Management import migration_tools
 from tldw_Server_API.app.core.DB_Management.evaluation_rate_limit_config_schema import migrate_config_generations
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations.user_rate_limiter import UserRateLimiter
 
 pytestmark = pytest.mark.unit
@@ -22,6 +24,21 @@ def repo(tmp_path):
     path = str(tmp_path / "limits.db")
     UserRateLimiter(path)
     return db.RateLimitConfigRepository(path)
+
+
+def test_migration_copies_grants_but_not_sqlite_reservations(tmp_path):
+    path = str(tmp_path / "evaluations.db")
+    EvaluationsDatabase.initialize_sqlite_schema(path)
+    store = db.RateLimitConfigRepository(path)
+    store.apply("7", store.reserve("7"), PAID)
+    with closing(sqlite3.connect(path)) as source:
+        source.row_factory = sqlite3.Row
+        tables = migration_tools._evaluation_source_tables(source, None)
+        assert "user_rate_limits" in tables
+        assert "user_rate_limit_config_generations" not in tables
+        source.execute("CREATE TABLE unknown_config (id INTEGER PRIMARY KEY)")
+        with pytest.raises(ValueError, match="unknown_config"):
+            migration_tools._evaluation_source_tables(source, None)
 
 
 def test_legacy_backfill_and_read_only_fast_path(repo):

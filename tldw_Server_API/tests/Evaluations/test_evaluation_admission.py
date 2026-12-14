@@ -118,6 +118,7 @@ async def test_expiry_reader_respects_concurrent_renewal(limiter, monkeypatch):
 
 
 async def test_old_inflight_read_cannot_republish_after_upgrade(limiter, monkeypatch):
+    assert (await limiter._get_user_config("7")).tier is UserTier.FREE
     read_finished = asyncio.Event()
     release_reader = asyncio.Event()
     run_db = limiter._gateway.read
@@ -137,7 +138,8 @@ async def test_old_inflight_read_cannot_republish_after_upgrade(limiter, monkeyp
         assert await limiter.upgrade_user_tier(7, UserTier.PREMIUM)
     finally:
         release_reader.set()
-        await first
+        snapshot = await first
+    assert snapshot.tier is UserTier.FREE
     assert (await limiter.get_usage_summary("7"))["tier"] == "premium"
 
 
