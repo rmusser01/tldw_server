@@ -69,7 +69,7 @@ def _process_code_item(item: ProcessItem, form: ProcessCodeForm) -> dict[str, An
 
     filename = item.local_path.name
     language = _code_utils.detect_code_language(filename)
-    chunks = []
+    chunks: list[dict[str, Any]] = []
     if form.perform_chunking:
         try:
             chunks, warning = _code_utils.chunk_code(
