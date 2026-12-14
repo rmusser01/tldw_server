@@ -129,6 +129,34 @@ def _json_dumps(value: Any) -> str:
     return json.dumps(value if value is not None else {}, sort_keys=True)
 
 
+async def shared_source_media_ids(db: Any, source_id: int) -> set[int]:
+    """Find this source's Media IDs claimed by multiple paths of the same owner.
+
+    Include absent import-only members. Their bindings can become active again.
+    """
+    media_id = (
+        "item.binding_json::jsonb ->> 'media_id'"
+        if db.backend == "postgres"
+        else "CAST(json_extract(item.binding_json, '$.media_id') AS TEXT)"
+    )
+    cursor = await db.execute(
+        f"""
+        SELECT media_id FROM (
+            SELECT item.source_id, {media_id} AS media_id
+              FROM ingestion_source_items item
+              JOIN ingestion_sources src ON src.id = item.source_id
+             WHERE src.sink_type = 'media'
+               AND src.user_id = (SELECT user_id FROM ingestion_sources WHERE id = ?)
+        ) claims
+        WHERE media_id IS NOT NULL
+        GROUP BY media_id
+        HAVING COUNT(*) > 1 AND MAX(CASE WHEN source_id = ? THEN 1 ELSE 0 END) = 1
+        """,  # nosec B608 - fixed JSON extraction per backend, bound source IDs.
+        (source_id, source_id),
+    )
+    return {int(row["media_id"]) for row in await cursor.fetchall()}
+
+
 async def ingestion_source_belongs_to_user(db, *, source_id: int, user_id: int) -> bool:
     """Check item browse scope without loading any source configuration JSON."""
     cursor = await db.execute("SELECT 1 FROM ingestion_sources WHERE id = ? AND user_id = ?", (source_id, user_id))
