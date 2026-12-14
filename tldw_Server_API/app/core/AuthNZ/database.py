@@ -61,7 +61,11 @@ from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.AuthNZ.sqlite_profile_version_schema import (
     validate_sqlite_profile_version_database,
 )
-from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import (
+    ADD_SQLITE_LATENCY_SAMPLES,
+    USAGE_ROLLUP_RETENTION_DDL,
+    needs_latency_samples,
+)
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
@@ -1298,6 +1302,10 @@ class DatabasePool:
                 await conn.execute("BEGIN IMMEDIATE")
                 await migrate_sqlite_ingestion_sources(conn)
                 await conn.execute(USAGE_ROLLUP_RETENTION_DDL)
+                async with conn.execute("PRAGMA table_info(usage_daily)") as cursor:
+                    columns = {row[1] for row in await cursor.fetchall()}
+                if needs_latency_samples(columns):
+                    await conn.execute(ADD_SQLITE_LATENCY_SAMPLES)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
                 await conn.commit()

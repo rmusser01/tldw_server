@@ -20,6 +20,7 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     UsageTopResponse,
     UsageTopRow,
 )
+from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns, report_rows, usage_filter
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
@@ -277,94 +278,17 @@ async def fetch_usage_top(
     metric: str,
     org_ids: list[int] | None,
 ) -> list[dict[str, Any]]:
-    pg = _is_postgres_connection(db)
-    conditions: list[str] = []
-    params: list[Any] = []
-    if org_ids is not None and len(org_ids) == 0:
+    """Weight daily means by timed requests, using request totals for legacy means."""
+    if org_ids is not None and not org_ids:
         return []
-    def _add(cond: str, val: Any, typed_date: bool = False):
-        if val is None:
-            return
-        if pg:
-            idx = len(params) + 1
-            conditions.append(cond.replace('?', f"${idx}{'::date' if typed_date else ''}"))
-        else:
-            conditions.append(cond)
-        params.append(val)
-    _add("day >= ?", start, True)
-    _add("day <= ?", end, True)
-    join_clause = ""
-    if org_ids is not None:
-        join_clause = " JOIN org_members om ON om.user_id = usage_daily.user_id"
-        if pg:
-            conditions.append(f"om.org_id = ANY(${len(params) + 1})")
-            params.append(org_ids)
-        else:
-            placeholders = ",".join("?" for _ in org_ids)
-            conditions.append(f"om.org_id IN ({placeholders})")
-            params.extend(org_ids)
-    where_clause = (" WHERE " + " AND ".join(conditions)) if conditions else ""
-    order_map = {
-        "requests": "SUM(requests) DESC",
-        "bytes_total": "SUM(bytes_total) DESC",
-        "bytes_in_total": "COALESCE(SUM(bytes_in_total),0) DESC" if pg else "IFNULL(SUM(bytes_in_total),0) DESC",
-        "errors": "SUM(errors) DESC",
-    }
-    order_by = order_map[metric]
-    if pg:
-        try:
-            sql = (
-                f"SELECT user_id, SUM(requests) AS requests, SUM(errors) AS errors, SUM(bytes_total) AS bytes_total, COALESCE(SUM(bytes_in_total),0) AS bytes_in_total, AVG(latency_avg_ms)::float AS latency_avg_ms FROM usage_daily{join_clause}{where_clause} GROUP BY user_id ORDER BY {order_by} LIMIT $ {len(params) + 1}"  # nosec B608
-            ).replace('$ ', '$')
-            rows = await db.fetch(sql, *params, limit)
-        except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"usage_top: falling back without bytes_in_total (pg): {e}")
-            try:
-                get_metrics_registry().increment(
-                    "app_warning_events_total",
-                    labels={"component": "admin_usage", "event": "top_bytes_in_missing_fallback"},
-                )
-            except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS:
-                logger.debug("metrics increment failed for top_bytes_in_missing_fallback")
-            sql = (
-                f"SELECT user_id, SUM(requests) AS requests, SUM(errors) AS errors, SUM(bytes_total) AS bytes_total, AVG(latency_avg_ms)::float AS latency_avg_ms FROM usage_daily{join_clause}{where_clause} GROUP BY user_id ORDER BY {order_by} LIMIT $ {len(params) + 1}"  # nosec B608
-            ).replace('$ ', '$')
-            rows = await db.fetch(sql, *params, limit)
-        return [dict(r) for r in rows]
-    # SQLite
-    try:
-        sql = (
-            f"SELECT user_id, SUM(requests) AS requests, SUM(errors) AS errors, SUM(bytes_total) AS bytes_total, IFNULL(SUM(bytes_in_total),0) AS bytes_in_total, AVG(latency_avg_ms) AS latency_avg_ms FROM usage_daily{join_clause}{where_clause} GROUP BY user_id ORDER BY {order_by} LIMIT ?"  # nosec B608
-        )
-        if _is_db_pool_object(db):
-            rows = await db.fetchall(sql, params + [limit])
-        else:
-            cur = await db.execute(sql, params + [limit])
-            rows = await cur.fetchall()
-        out_rows: list[dict[str, Any]] = []
-        for r in rows:
-            if hasattr(r, "keys"):
-                # sqlite3.Row: use key access, not .get
-                out_rows.append({
-                    "user_id": r["user_id"],
-                    "requests": r["requests"],
-                    "errors": r["errors"],
-                    "bytes_total": r["bytes_total"],
-                    "bytes_in_total": r["bytes_in_total"],
-                    "latency_avg_ms": r["latency_avg_ms"],
-                })
-            else:
-                out_rows.append({
-                    "user_id": r[0],
-                    "requests": r[1],
-                    "errors": r[2],
-                    "bytes_total": r[3],
-                    "bytes_in_total": r[4],
-                    "latency_avg_ms": r[5],
-                })
-        return out_rows
-    except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS as e:
-        logger.debug(f"usage_top: falling back without bytes_in_total (sqlite): {e}")
+    if metric not in {"requests", "bytes_total", "errors", "bytes_in_total"}:
+        raise ValueError("Unsupported usage metric")
+    pg = _is_postgres_connection(db)
+    day = "?::text::date" if pg else "?"
+    where, params = usage_filter(pg, org_ids, (("u.day >= " + day, start), ("u.day <= " + day, end)))
+    available = await report_columns(db, pg, "usage_daily")
+    inbound = "COALESCE(SUM(u.bytes_in_total),0)" if "bytes_in_total" in available else "NULL"
+    if "bytes_in_total" not in available:
         try:
             get_metrics_registry().increment(
                 "app_warning_events_total",
@@ -372,35 +296,18 @@ async def fetch_usage_top(
             )
         except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS:
             logger.debug("metrics increment failed for top_bytes_in_missing_fallback")
-        sql = (
-            f"SELECT user_id, SUM(requests) AS requests, SUM(errors) AS errors, SUM(bytes_total) AS bytes_total, AVG(latency_avg_ms) AS latency_avg_ms FROM usage_daily{join_clause}{where_clause} GROUP BY user_id ORDER BY {order_by} LIMIT ?"  # nosec B608
-        )
-        if _is_db_pool_object(db):
-            rows = await db.fetchall(sql, params + [limit])
-        else:
-            cur = await db.execute(sql, params + [limit])
-            rows = await cur.fetchall()
-        out_rows: list[dict[str, Any]] = []
-        for r in rows:
-            if hasattr(r, "keys"):
-                out_rows.append({
-                    "user_id": r["user_id"],
-                    "requests": r["requests"],
-                    "errors": r["errors"],
-                    "bytes_total": r["bytes_total"],
-                    "bytes_in_total": None,
-                    "latency_avg_ms": r["latency_avg_ms"],
-                })
-            else:
-                out_rows.append({
-                    "user_id": r[0],
-                    "requests": r[1],
-                    "errors": r[2],
-                    "bytes_total": r[3],
-                    "bytes_in_total": None,
-                    "latency_avg_ms": r[4],
-                })
-        return out_rows
+    count = "COALESCE(u.latency_samples, u.requests)" if "latency_samples" in available else "u.requests"
+    # A missing mean contributes neither time nor weight, even on pre-upgrade days.
+    weight = f"CASE WHEN u.latency_avg_ms IS NOT NULL THEN {count} ELSE 0 END"
+    bound = f"${len(params) + 1}" if pg else "?"
+    sql = (
+        "SELECT u.user_id, SUM(u.requests) AS requests, SUM(u.errors) AS errors, SUM(u.bytes_total) AS bytes_total, "  # nosec B608 - fixed projection and bound filters
+        f"{inbound} AS bytes_in_total, "
+        f"SUM(CAST(u.latency_avg_ms AS DOUBLE PRECISION) * {weight}) / NULLIF(SUM({weight}), 0) AS latency_avg_ms "
+        f"FROM usage_daily u{where} GROUP BY u.user_id ORDER BY {metric} DESC, u.user_id ASC LIMIT {bound}"
+    )
+    columns = ("user_id", "requests", "errors", "bytes_total", "bytes_in_total", "latency_avg_ms")
+    return await report_rows(db, sql, [*params, limit], columns)
 
 
 async def export_usage_top_csv_text(

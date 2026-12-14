@@ -9,6 +9,7 @@ from typing import Any
 import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.admin_usage_reads import report_columns
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
 from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import (
@@ -1204,10 +1205,16 @@ class AuthnzUsageRepo:
             await execute(conn, pg, sql, params)
             return
 
+        has_samples = "latency_samples" in await report_columns(conn, pg, "usage_daily")
+
         async def write_http(*, bytes_in: bool) -> None:
             column = ", bytes_in_total" if bytes_in else ""
             total = ", COALESCE(SUM(bytes_in), 0)" if bytes_in else ""
             update = ", bytes_in_total = excluded.bytes_in_total" if bytes_in else ""
+            if has_samples:
+                column += ", latency_samples"
+                total += ", COUNT(latency_ms)"
+                update += ", latency_samples = excluded.latency_samples"
             sql = f"""INSERT INTO usage_daily
                     (user_id, day, requests, errors, bytes_total, latency_avg_ms{column})
                     SELECT user_id, DATE(ts), COUNT(*), SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END),

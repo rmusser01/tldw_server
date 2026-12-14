@@ -69,7 +69,9 @@ class _SQLiteTxConnTopWithPoolHelperTraps:
     async def execute(self, query: str, params: Any) -> _CursorStub:
         q = str(query).lower()
         self.execute_calls.append((str(query), params))
-        if "sum(requests)" in q and "ifnull(sum(bytes_in_total),0)" in q:
+        if "pragma_table_info" in q:
+            return _CursorStub(rows=[("bytes_in_total",)])
+        if "sum(u.requests)" in q and "coalesce(sum(u.bytes_in_total),0)" in q:
             return _CursorStub(
                 rows=[
                     {
