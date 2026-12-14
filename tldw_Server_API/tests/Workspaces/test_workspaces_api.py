@@ -1252,6 +1252,8 @@ def test_workspace_capabilities_and_context_include_file_inventory_summary(
     tmp_path,
     monkeypatch,
 ):
+    from tldw_Server_API.app.core.Workspaces.file_inventory_ignore import build_inventory_ignore_policy
+
     allowed = tmp_path / "allowed-project-roots"
     project = allowed / "public-project"
     project.mkdir(parents=True)
@@ -1275,7 +1277,7 @@ def test_workspace_capabilities_and_context_include_file_inventory_summary(
         "ws-root",
         str(root["root_id"]),
         int(root["version"]),
-        "policy-fingerprint",
+        build_inventory_ignore_policy().fingerprint,
         requested_by="test-user",
     )
     db.workspace_store.complete_workspace_file_inventory_scan(
@@ -1564,8 +1566,10 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
             _ = (workspace_id, name, study_materials_policy, workspace_profile)
             raise InputError("invalid workspace create")
@@ -1600,8 +1604,10 @@ def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastap
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
             _ = (workspace_id, name, study_materials_policy, workspace_profile)
             raise CharactersRAGDBError("sqlite backend unavailable")

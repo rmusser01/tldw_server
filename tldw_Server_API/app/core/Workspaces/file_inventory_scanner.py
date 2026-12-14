@@ -107,11 +107,11 @@ def scan_workspace_file_inventory(
     root_path = Path(root)
     normalized_bounds = _normalize_bounds(bounds)
     items: list[dict[str, Any]] = []
-    diagnostics: list[WorkspaceFileInventoryDiagnostic] = []
+    diagnostics: list[WorkspaceFileInventoryDiagnostic] = list(policy.diagnostics[: normalized_bounds.max_diagnostics])
     files_recorded = 0
     directories_recorded = 0
     ignored_count = 0
-    coverage_complete = True
+    coverage_complete = not policy.diagnostics
     started_at = time.monotonic()
 
     if root_path.is_symlink():
