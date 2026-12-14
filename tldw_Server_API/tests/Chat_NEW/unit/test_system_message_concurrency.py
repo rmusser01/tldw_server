@@ -10,7 +10,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.Chat.sync_outbox_arming import SyncOutboxArming, current_sync_outbox_arming
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 
 OWNER = "121"
 
@@ -153,3 +153,56 @@ async def test_initial_row_and_sync_publication_roll_back_together(workers, monk
         assert [row["object_id"] for row in second.sync_outbox.list_pending(OWNER, 10)] == [retry_id]
     finally:
         current_sync_outbox_arming.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_initial_prompt_leaves_chat_empty(workers, monkeypatch):
+    """An executor slot opening after cancellation must not start a transaction."""
+    first, second, chat = workers
+    loop = asyncio.get_running_loop()
+    queued = loop.create_future()
+    completed = loop.create_future()
+
+    def submit(executor, operation):
+        queued.set_result(operation)
+        return completed
+
+    with monkeypatch.context() as scope:
+        scope.setattr(loop, "run_in_executor", submit)
+        pending = asyncio.create_task(_attempt(first, chat))
+        operation = await asyncio.wait_for(queued, timeout=5)
+        pending.cancel()
+        await asyncio.sleep(0)
+        if not completed.cancelled():
+            completed.set_result(operation())
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert second.get_messages_for_conversation(chat) == []
+    assert await _attempt(second, chat)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_initial_prompt_stops_before_conflict_retry(workers, monkeypatch):
+    first, second, chat = workers
+    blocked = Event()
+    release = Event()
+    attempts = []
+
+    def conflict(*args, **kwargs):
+        attempts.append("write")
+        blocked.set()
+        assert release.wait(timeout=5)
+        raise ConflictError("retry")
+
+    monkeypatch.setattr(first, "add_message", conflict)
+    pending = asyncio.create_task(_attempt(first, chat))
+    try:
+        assert await asyncio.to_thread(blocked.wait, 4)
+        pending.cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert attempts == ["write"]
+    assert await _attempt(second, chat)
