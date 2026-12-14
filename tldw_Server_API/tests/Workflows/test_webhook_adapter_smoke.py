@@ -20,7 +20,7 @@ class _FailingWebhookClient:
     def post(self, *_args, **_kwargs):
         raise self._exc
 
-    def request(self, *_args, **_kwargs):
+    def stream(self, *_args, **_kwargs):
         raise self._exc
 
 
