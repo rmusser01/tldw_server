@@ -139,7 +139,7 @@ async def set_state(client: Any, source: str, sidecar: str, entry_id: str, value
             core.hset(sidecar, mapping=values)
             return True
 
-        return client.run_atomic(update)
+        return bool(client.run_atomic(update))
     return bool(await client.eval(_SET_STATE, 2, source, sidecar, entry_id, *_pairs(values)))
 
 
@@ -257,10 +257,9 @@ async def requeue(
             notify_stream=live,
         )
     else:
-        if proof:
-            keys = (*keys, proof_key)
+        redis_keys = (*keys, proof_key) if proof else keys
         result = await client.eval(
-            _PUBLISH, len(keys), *keys, entry_id, int(remove), digest, warning, _REPLAY_SECONDS,
+            _PUBLISH, len(redis_keys), *redis_keys, entry_id, int(remove), digest, warning, _REPLAY_SECONDS,
             root, proof, *_pairs(wire)
         )
     if result[0] == "success":
