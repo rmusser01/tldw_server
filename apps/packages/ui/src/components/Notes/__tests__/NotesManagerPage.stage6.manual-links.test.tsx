@@ -194,6 +194,8 @@ const openConnections = async () => {
 
 describe('NotesManagerPage stage 6 manual link management', () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)

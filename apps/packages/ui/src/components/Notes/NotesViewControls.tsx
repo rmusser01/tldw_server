@@ -3,7 +3,8 @@ import { Select } from 'antd'
 import { useTranslation } from 'react-i18next'
 import type { NotesListViewMode } from './notes-manager-types'
 
-type NotesListMode = 'active' | 'trash'
+/** Where the list looks: all notes, captured notes (R2-ORG-01), or the Trash. */
+export type NotesScope = 'notes' | 'inbox' | 'trash'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
@@ -30,13 +31,6 @@ export const buildNotesViewOptions = (t: Translate): NotesViewOption[] => [
     })
   },
   {
-    value: 'inbox',
-    label: t('option:notesSearch.viewModeInbox', { defaultValue: 'Inbox' }),
-    description: t('option:notesSearch.viewModeInboxDescription', {
-      defaultValue: 'Notes saved from browser capture.'
-    })
-  },
-  {
     value: 'moodboard',
     label: t('option:notesSearch.viewModeMoodboard', { defaultValue: 'Collection' }),
     description: t('option:notesSearch.viewModeMoodboardDescription', {
@@ -59,50 +53,57 @@ export const buildNotesViewOptions = (t: Translate): NotesViewOption[] => [
   }
 ]
 
-const LIST_MODES: readonly NotesListMode[] = ['active', 'trash']
+const SCOPES: readonly NotesScope[] = ['notes', 'inbox', 'trash']
 
 type NotesViewControlsProps = {
-  listMode: NotesListMode
+  scope: NotesScope
   listViewMode: NotesListViewMode
   isMobileViewport: boolean
-  onListModeChange: (mode: NotesListMode) => void
+  onScopeChange: (scope: NotesScope) => void
   onViewModeChange: (mode: NotesListViewMode) => void
 }
 
 /**
- * The Views panel's two choices, kept apart (NL-12): Notes or Trash as a
- * segmented radio group, and the view as a "View" select whose options say
+ * The Views panel's two choices, kept apart (NL-12): Notes, Inbox or Trash as
+ * a segmented radio group, and the view as a "View" select whose options say
  * what each view shows. Trash has one view, so it shows no View select.
  */
 const NotesViewControls: React.FC<NotesViewControlsProps> = ({
-  listMode,
+  scope,
   listViewMode,
   isMobileViewport,
-  onListModeChange,
+  onScopeChange,
   onViewModeChange
 }) => {
   const { t } = useTranslation(['option'])
   const idBase = React.useId()
-  const radioRefs = React.useRef<Partial<Record<NotesListMode, HTMLButtonElement | null>>>({})
+  const radioRefs = React.useRef<Partial<Record<NotesScope, HTMLButtonElement | null>>>({})
   const viewOptions = buildNotesViewOptions(t)
   const currentDescriptionId = `${idBase}-current-description`
   const currentDescription =
     viewOptions.find((option) => option.value === listViewMode)?.description ?? ''
-  const modeLabels: Record<NotesListMode, string> = {
-    active: t('option:notesSearch.modeActive', { defaultValue: 'Notes' }),
+  const scopeLabels: Record<NotesScope, string> = {
+    notes: t('option:notesSearch.modeActive', { defaultValue: 'Notes' }),
+    inbox: t('option:notesSearch.viewModeInbox', { defaultValue: 'Inbox' }),
     trash: t('option:notesSearch.modeTrash', { defaultValue: 'Trash' })
   }
+  const scopeTestIds: Record<NotesScope, string> = {
+    notes: 'notes-mode-active',
+    inbox: 'notes-view-mode-inbox',
+    trash: 'notes-mode-trash'
+  }
+  const inboxDescriptionId = `${idBase}-inbox-description`
 
   // Radio group keys: the arrows move to the other choice and select it.
-  const handleRadioKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, mode: NotesListMode) => {
+  const handleRadioKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: NotesScope) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return
-    const index = LIST_MODES.indexOf(mode)
-    const last = LIST_MODES.length - 1
+    const index = SCOPES.indexOf(current)
+    const last = SCOPES.length - 1
     const nextIndex =
       event.key === 'ArrowRight' || event.key === 'ArrowDown'
-        ? (index + 1) % LIST_MODES.length
+        ? (index + 1) % SCOPES.length
         : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-          ? (index + last) % LIST_MODES.length
+          ? (index + last) % SCOPES.length
           : event.key === 'Home'
             ? 0
             : event.key === 'End'
@@ -110,35 +111,36 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
               : -1
     if (nextIndex < 0) return
     event.preventDefault()
-    const next = LIST_MODES[nextIndex]
+    const next = SCOPES[nextIndex]
     radioRefs.current[next]?.focus()
-    if (next !== listMode) onListModeChange(next)
+    if (next !== scope) onScopeChange(next)
   }
 
   return (
     <div className="space-y-2">
       <div
         role="radiogroup"
-        aria-label={t('option:notesSearch.listModeGroupLabel', { defaultValue: 'Notes or Trash' })}
-        className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-surface2 p-0.5"
+        aria-label={t('option:notesSearch.listModeGroupLabel', { defaultValue: 'Notes, Inbox or Trash' })}
+        className="grid grid-cols-3 gap-0.5 rounded-md border border-border bg-surface2 p-0.5"
         data-testid="notes-list-mode-switch"
       >
-        {LIST_MODES.map((mode) => {
-          const selected = listMode === mode
+        {SCOPES.map((option) => {
+          const selected = scope === option
           return (
             <button
-              key={mode}
+              key={option}
               ref={(element) => {
-                radioRefs.current[mode] = element
+                radioRefs.current[option] = element
               }}
               type="button"
               role="radio"
               aria-checked={selected}
+              aria-describedby={option === 'inbox' ? inboxDescriptionId : undefined}
               tabIndex={selected ? 0 : -1}
               onClick={() => {
-                if (!selected) onListModeChange(mode)
+                if (!selected) onScopeChange(option)
               }}
-              onKeyDown={(event) => handleRadioKeyDown(event, mode)}
+              onKeyDown={(event) => handleRadioKeyDown(event, option)}
               className={`rounded px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
                 isMobileViewport ? 'min-h-[40px]' : 'min-h-[28px]'
               } ${
@@ -146,14 +148,19 @@ const NotesViewControls: React.FC<NotesViewControlsProps> = ({
                   ? 'bg-primary/10 font-medium text-primary shadow-sm'
                   : 'text-text-muted hover:bg-surface hover:text-text'
               }`}
-              data-testid={mode === 'active' ? 'notes-mode-active' : 'notes-mode-trash'}
+              data-testid={scopeTestIds[option]}
             >
-              {modeLabels[mode]}
+              {scopeLabels[option]}
             </button>
           )
         })}
       </div>
-      {listMode === 'active' ? (
+      <span id={inboxDescriptionId} className="sr-only">
+        {t('option:notesSearch.viewModeInboxDescription', {
+          defaultValue: 'Notes saved from browser capture.'
+        })}
+      </span>
+      {scope !== 'trash' ? (
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-text-muted">
             {t('option:notesSearch.viewSelectLabel', { defaultValue: 'View' })}

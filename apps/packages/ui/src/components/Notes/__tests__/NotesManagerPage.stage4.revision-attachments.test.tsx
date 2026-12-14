@@ -441,7 +441,10 @@ describe('NotesManagerPage stage 4 revision and attachments groundwork', () => {
     )
     const view = renderPage('22')
     await waitFor(() => expect(noteBody()).toHaveValue('Existing body'))
-    const attach = screen.getByTestId('notes-attachments-upload')
+    if (!screen.queryByTestId('notes-inspector-rail')) {
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle note inspector' }))
+    }
+    const attach = await screen.findByTestId('notes-attachments-upload')
     expect(attach).toBeEnabled()
 
     view.openNote('23')

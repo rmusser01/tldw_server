@@ -178,6 +178,7 @@ import {
   getAssistantSelectionMode,
   type AssistantSelection,
 } from "@/types/assistant-selection";
+import { assistantSwitchStartsNewChat, isNativeCharacterSwitch } from "./character-switch";
 import { ConnectionPhase, deriveConnectionUxState } from "@/types/connection";
 import { PASTED_TEXT_CHAR_LIMIT } from "@/utils/constant";
 import {
@@ -1162,6 +1163,13 @@ export const PlaygroundForm = ({
     () => assistantSelectionToCharacter<Character>(activeAssistantSelection),
     [activeAssistantSelection]
   );
+  // In a saved character chat typed instructions replace the character's prompt; elsewhere it follows them.
+  const instructionsCharacter = React.useMemo(() => {
+    const mode = effectiveAssistantState?.mode;
+    if (mode !== "tracked_character" && mode !== "overlay") return null;
+    const name = activeAssistantSelection?.name || selectedCharacter?.name || effectiveAssistantState?.displayName || "";
+    return { name, saved: mode === "tracked_character" };
+  }, [activeAssistantSelection?.name, effectiveAssistantState?.displayName, effectiveAssistantState?.mode, selectedCharacter?.name]);
   const setSelectedCharacter = React.useCallback(
     async (next: Character | null) => {
       const nextSelection = characterToAssistantSelection(
@@ -1898,39 +1906,15 @@ export const PlaygroundForm = ({
       let sceneTarget = originalSceneTarget
       let destinationHistoryId = activeChat.historyId
       let destinationServerChatId = activeChat.serverChatId
-      const matchesActiveChat =
-        selection?.kind === "character"
-          ? activeChat.serverChatAssistantKind === "character" &&
-            String(activeChat.serverChatCharacterId) === selection.id
-          : selection?.kind === "persona"
-            ? activeChat.serverChatAssistantKind === "persona" &&
-              String(activeChat.serverChatAssistantId) === selection.id
-            : activeChat.serverChatMetaLoaded &&
-              (activeChat.serverChatAssistantKind === null ||
-                activeChat.serverChatAssistantKind === undefined) &&
-              (activeChat.serverChatAssistantId === null ||
-                activeChat.serverChatAssistantId === undefined) &&
-              (activeChat.serverChatCharacterId === null ||
-                activeChat.serverChatCharacterId === undefined)
-      const nativeCharacter = Boolean(
-        !savedSettingsOnly && historySelection &&
-          selection?.kind === "character" &&
-          getAssistantSelectionMode(selection) !== "overlay"
-      )
-      const replacing = !savedSettingsOnly && (
-        Boolean(
-          nativeCharacter &&
-            (options.freshCharacterRoute ||
-              activeChat.temporaryChat ||
-              historySelection?.getCurrent().owner?.kind === "local")
-        ) ||
-        (!matchesActiveChat &&
-          getAssistantSelectionMode(selection) !== "overlay" &&
-          Boolean(
-            activeChat.serverChatId ||
-              (nativeCharacter &&
-                (activeChat.historyId || historySelection?.getCurrent().owner))
-          )))
+      const switchHistory = {
+        present: Boolean(historySelection),
+        ownerKind: historySelection?.getCurrent().owner?.kind ?? null
+      }
+      const nativeCharacter = isNativeCharacterSwitch(selection, switchHistory, savedSettingsOnly)
+      const replacing = assistantSwitchStartsNewChat(selection, activeChat, switchHistory, {
+        savedSettingsOnly,
+        freshCharacterRoute: options.freshCharacterRoute
+      })
       let snapshot:
         | Awaited<ReturnType<typeof loadServicePromptSnapshot>>
         | undefined
@@ -2351,7 +2335,6 @@ export const PlaygroundForm = ({
     setSelectedModel,
     beginSelectedModelSave,
     setSelectedSystemPrompt,
-    setSelectedQuickPrompt,
     setSystemPrompt,
     applyAssistantSelection,
     setRagPinnedResults,
@@ -3030,23 +3013,10 @@ export const PlaygroundForm = ({
   const clearRolePlayIdentity = React.useCallback(() => {
     void applyAssistantSelection(null);
   }, [applyAssistantSelection]);
-  const resetRolePlayGenerationStyle = React.useCallback(
-    (
-      isCurrent: () => boolean = () => true,
-      settingsOperation?: ModelSettingsOperation
-    ) => {
-      const preset = getPresetByKey("balanced")
-      if (!preset || !isCurrent()) return false
-      if (settingsOperation) {
-        if (
-          !settingsOperation.write(() => updateChatModelSettings(preset.settings))
-        )
-          return false
-      } else updateChatModelSettings(preset.settings)
-      return isCurrent()
-    },
-    [updateChatModelSettings]
-  )
+  const resetRolePlayGenerationStyle = React.useCallback(() => {
+    const preset = getPresetByKey("balanced")
+    if (preset) updateChatModelSettings(preset.settings)
+  }, [updateChatModelSettings])
   const handleApplyRolePlaySetup = React.useCallback(
     async (
       original: RolePlaySetupApplyPayload,
@@ -3061,14 +3031,6 @@ export const PlaygroundForm = ({
         destination?.isCurrent() === true &&
         modelIsCurrent() &&
         context?.isCurrent?.() !== false
-      const preset = payload.resetGenerationStyle
-        ? getPresetByKey("balanced")
-        : payload.generationPresetKey
-          ? getPresetByKey(payload.generationPresetKey)
-          : undefined
-      const settings = {
-        ...(preset && preset.key !== "custom" ? preset.settings : {})
-      }
       const active = useStoreMessageOption.getState()
       const existingIdentity =
         resolvedAssistantSelection ??
@@ -3088,7 +3050,6 @@ export const PlaygroundForm = ({
             : payload.identitySelection ?? existingIdentity,
           {
             ...context,
-            settings,
             sceneSettings: payload.sceneSettings,
             onDestination: (next) => {
               modelIsCurrent = captureSelectedModelGuard()
@@ -3105,33 +3066,9 @@ export const PlaygroundForm = ({
         ))
       )
         return false
-      if (!isCurrent()) return false
-      if (payload.resetGenerationStyle) {
-        if (
-          !resetRolePlayGenerationStyle(isCurrent, destination?.settingsOperation)
-        )
-          return false
-      } else if (payload.generationPresetKey) {
-        const preset = getPresetByKey(payload.generationPresetKey)
-        if (preset && preset.key !== "custom") {
-          if (!isCurrent()) return false
-          if (
-            !destination?.settingsOperation?.write(() =>
-              updateChatModelSettings(preset.settings)
-            )
-          )
-            return false
-        }
-      }
       return isCurrent()
     },
-    [
-      resetRolePlayGenerationStyle,
-      applyAssistantSelection,
-      resolvedAssistantSelection,
-      selectedAssistant,
-      updateChatModelSettings
-    ]
+    [applyAssistantSelection, resolvedAssistantSelection, selectedAssistant]
   )
   const startupTemplateProgressRef = React.useRef<{
     leaseId: object
@@ -3319,8 +3256,8 @@ export const PlaygroundForm = ({
       setModeAnnouncement(
         proposal.template.rolePlay
           ? t(
-              "playground:composer.rolePlaySetupAppliedNotice",
-              "Role-play setup applied."
+              "playground:composer.characterSceneAppliedNotice",
+              "Character & scene applied."
             )
           : t(
               "playground:composer.startupTemplateAppliedNotice",
@@ -5567,7 +5504,7 @@ export const PlaygroundForm = ({
       compareFeatureEnabled={compareFeatureEnabled}
       onToggleCompare={toggleCompareMode}
       selectedCharacterName={selectedCharacter?.name || null}
-      onOpenActorSettings={() => setOpenActorSettings(true)}
+      onOpenCharacterScene={openRolePlaySetup}
       onModeAnnouncement={setModeAnnouncement}
       t={t}
     />
@@ -7234,7 +7171,6 @@ export const PlaygroundForm = ({
                                 optionsLoading={composerOptionsLoading}
                                 optionsUnavailable={composerOptionsUnavailable}
                                 onToggleOptions={() => setComposerOptionsExpanded(!composerOptionsExpanded)}
-                                onRolePlayTriggerCapture={(element) => { rolePlaySetupReturnFocusRef.current = element; }}
                                 promptAssistAction={promptAssistAction}
                                 modeLauncherButton={modeLauncherButton}
                                 compareControl={compareControl}
@@ -7736,6 +7672,7 @@ export const PlaygroundForm = ({
           setSelectedSystemPrompt={setSelectedSystemPromptForComposer}
           promptLibrary={promptLibrary}
           formattingGuideOn={Boolean(appendFormattingGuidePrompt)}
+          character={instructionsCharacter}
           improve={{ selectedModel, currentProvider: currentChatModelSettings.apiProvider,
             promptAssistContextKey, promptAssistBackendKey, promptAssistAuthorizationRevision }}
         />
@@ -7763,6 +7700,7 @@ export const PlaygroundForm = ({
               }
               currentSystemPrompt={systemPrompt}
               onEditInstructions={openInstructionsFromRolePlaySetup}
+              instructionsCharacter={instructionsCharacter}
               ragPinnedResultIds={ragPinnedResults.map((result) =>
                 String(result.id)
               )}

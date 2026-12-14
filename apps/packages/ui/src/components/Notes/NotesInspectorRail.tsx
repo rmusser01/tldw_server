@@ -94,7 +94,7 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
               onClick={() => onTabChange(tab.id)}
               className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
                 effectiveTab === tab.id
-                  ? 'bg-primary text-white'
+                  ? 'bg-primary text-primary-foreground'
                   : 'bg-surface2 text-text-muted hover:text-text'
               }`}
               data-testid={`notes-inspector-tab-${tab.id}`}

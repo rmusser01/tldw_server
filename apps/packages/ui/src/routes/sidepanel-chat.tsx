@@ -672,7 +672,7 @@ const SidepanelChatContent = ({
   const activeTabId = useSidepanelChatTabsStore((state) => state.activeTabId)
   const activeTab = tabs.find((tab) => tab.id === activeTabId)
   const titleTargetKey = JSON.stringify([activeTabId, activeTab?.serverChatId, activeTab?.historyId])
-  const activeTitleTarget = React.useMemo(() => ({}), [titleTargetKey])
+  const activeTitleTarget = React.useMemo(() => ({ titleTargetKey }), [titleTargetKey])
   const activeTitleTargetRef = React.useRef(activeTitleTarget)
   activeTitleTargetRef.current = activeTitleTarget
   const modelSettingsSnapshot = useStoreChatModelSettings((state) =>

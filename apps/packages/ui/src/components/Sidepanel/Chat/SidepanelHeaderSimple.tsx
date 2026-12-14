@@ -133,7 +133,7 @@ export const SidepanelHeaderSimple = ({
     setTitleSaving(false)
     setIsEditingTitle(false)
     return () => {
-      titleRequestRef.current++
+      titleRequestRef.current += 1
       pendingTitleSave.current = null
     }
   }, [titleTargetKey])
@@ -166,7 +166,7 @@ export const SidepanelHeaderSimple = ({
   }, [activeTitle, loadEditableTitle])
 
   const cancelTitleEdit = React.useCallback(() => {
-    titleRequestRef.current++
+    titleRequestRef.current += 1
     setTitleLoading(false)
     setDraftTitle(activeTitle || "")
     setIsEditingTitle(false)

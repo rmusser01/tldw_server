@@ -298,7 +298,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
       expect((textarea as HTMLTextAreaElement).value).toContain("Selected excerpt for studio.")
     })
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     const studioAction = await screen.findByText("Notes Studio")
     expect(studioAction).toBeInTheDocument()
 
@@ -318,7 +318,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
 
     fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText("Notes Studio"))
 
     const modal = await screen.findByTestId("notes-studio-create-modal")
@@ -345,7 +345,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     textarea.setSelectionRange(selectionStart, selectionEnd)
     fireEvent.select(textarea)
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText("Notes Studio"))
 
     await waitFor(() => {
@@ -375,7 +375,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     textarea.setSelectionRange(selectionStart, selectionEnd)
     fireEvent.select(textarea)
 
-    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText("Notes Studio"))
 
     return screen.findByTestId("notes-studio-create-modal")

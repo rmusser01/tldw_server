@@ -542,18 +542,18 @@ export function ServerChatList({
   const readOnlyNow = React.useRef(readOnly)
   readOnlyNow.current = readOnly
   // History refreshes retire the dispatch receipt and keep editors in this view.
-  const historyView = React.useMemo(() => ({}), [
-    searchQuery,
-    chatTypeFilter,
-    currentPageSafe,
-    historyOwnerKey,
-    historyServerScopeKey,
-    historyRequestScope,
-    readOnly,
-    restoreRevision,
-    sourceSelectionRevision,
-    chatDraftRevision
-  ])
+  const historyView = React.useMemo(
+    () => ({
+      searchQuery, chatTypeFilter, currentPageSafe,
+      historyOwnerKey, historyServerScopeKey, historyRequestScope,
+      readOnly, restoreRevision, sourceSelectionRevision, chatDraftRevision
+    }),
+    [
+      searchQuery, chatTypeFilter, currentPageSafe,
+      historyOwnerKey, historyServerScopeKey, historyRequestScope,
+      readOnly, restoreRevision, sourceSelectionRevision, chatDraftRevision
+    ]
+  )
   const historyViewRef = React.useRef<typeof historyView | null>(null)
   const managementAction = React.useRef<ServerHistoryAction | null>(null)
   const captureAction = React.useCallback(

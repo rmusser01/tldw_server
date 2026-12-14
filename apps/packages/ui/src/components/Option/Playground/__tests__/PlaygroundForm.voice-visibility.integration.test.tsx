@@ -626,7 +626,6 @@ vi.mock("../hooks", () => ({
     handleOpenStartupTemplatePreview: vi.fn(),
     handleApplyStartupTemplate: vi.fn(),
     handleDeleteStartupTemplate: vi.fn(),
-    handleTemplateSelect: vi.fn(),
     promptSummaryLabel: "Prompt"
   }),
   usePlaygroundAttachments: () => ({

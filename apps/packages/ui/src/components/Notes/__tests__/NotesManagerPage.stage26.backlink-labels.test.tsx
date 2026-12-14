@@ -475,7 +475,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
 
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
-    fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByTestId("notes-study-menu-button"))
     fireEvent.click(await screen.findByText(/^generate flashcards$/i))
 
     await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
@@ -491,8 +491,9 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
 
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
-    const studyPack = await screen.findByTestId("notes-create-study-pack-button")
-    await waitFor(() => expect(studyPack).toBeEnabled())
+    fireEvent.click(await screen.findByTestId("notes-study-menu-button"))
+    const studyPack = await screen.findByRole("menuitem", { name: /create study pack/i })
+    await waitFor(() => expect(studyPack).not.toHaveAttribute("aria-disabled", "true"))
     fireEvent.click(studyPack)
 
     await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(
@@ -510,7 +511,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     try {
       renderPage()
       fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
-      fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+      fireEvent.click(await screen.findByTestId("notes-study-menu-button"))
       fireEvent.click(await screen.findByText(/^generate flashcards$/i))
 
       await waitFor(() => expect(mockMessageError).toHaveBeenCalledWith(

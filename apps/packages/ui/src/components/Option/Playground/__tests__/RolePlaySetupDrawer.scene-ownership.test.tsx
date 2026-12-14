@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
@@ -15,6 +15,7 @@ import {
   type RolePlayApplyContext,
   type RolePlaySetupApplyPayload
 } from "../RolePlaySetupDrawer"
+import { OPEN_ACTOR_SETTINGS_EVENT } from "../playground-cockpit-actions"
 
 const io = vi.hoisted(() => ({
   values: new Map<string, unknown>(),
@@ -36,6 +37,11 @@ vi.mock("@/utils/safe-storage", async (original) => ({
 }))
 vi.mock("@/hooks/chat/useHistorySelection", () => ({
   useHistorySelectionContext: () => io.controller
+}))
+// The Behavior row's Instructions sources are outside Scene storage; keep them off the storage double.
+vi.mock("@/services/tldw-server", async (original) => ({
+  ...(await original<typeof import("@/services/tldw-server")>()),
+  systemPromptForNonRagOption: async () => ""
 }))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (_key: string, fallback: string) => fallback })
@@ -65,8 +71,7 @@ vi.mock("../SavedRolePlaySetupsPanel", () => ({
   SavedRolePlaySetupsPanel: () => null
 }))
 vi.mock("../playground-features", () => ({
-  PRESETS: [],
-  SystemPromptTemplatesModal: () => null
+  PRESETS: []
 }))
 
 const scope: ServicePromptRequestScope = {
@@ -125,6 +130,16 @@ const renderDrawer = (
     />
   )
   return { ...view, onApply, onClose }
+}
+// The confirm's aria-labelledby id collides with the sheet's under jsdom, so find it by its title.
+// The newest one: an answered question can still be leaving (its motion never ends in jsdom).
+const findDiscardQuestion = async () => {
+  const titles = await screen.findAllByText("Discard unsaved changes?", {
+    selector: ".ant-modal-confirm-title"
+  })
+  const dialog = titles[titles.length - 1].closest<HTMLElement>('[role="dialog"]')
+  if (!dialog) throw new Error("The discard question is not in a dialog")
+  return dialog
 }
 const stageAndApply = async (notes = "Frozen proposed scene.") => {
   const input = await screen.findByRole("textbox", { name: "Scene notes" })
@@ -599,6 +614,78 @@ describe("actual role-play Scene ownership and original-read Save", () => {
     expect(f.onApply).not.toHaveBeenCalled()
     expect(io.set).not.toHaveBeenCalled()
     expect(useActorStore.getState().applied).toBeNull()
+  })
+
+  it("keeps scene aspects in the Scene Director, not the sheet", async () => {
+    io.values.set(ownedKey(currentTarget()), {
+      value: {
+        ...structuredClone(originalScene),
+        aspects: [
+          { id: "mood", key: "mood", target: "world", name: "Mood", source: "free", value: "Tense" }
+        ]
+      },
+      updatedAt: 10
+    })
+    renderDrawer()
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue(
+        originalScene.notes
+      )
+    )
+    expect(screen.queryByRole("textbox", { name: "Mood" })).not.toBeInTheDocument()
+  })
+
+  it("opens the Scene Director after closing", async () => {
+    const opened = vi.fn()
+    window.addEventListener(OPEN_ACTOR_SETTINGS_EVENT, opened)
+    const focus = vi.fn()
+    const returnFocusRef = { current: { focus } } as unknown as React.RefObject<HTMLElement>
+    try {
+      const f = renderDrawer(undefined, { returnFocusRef })
+      await waitFor(() =>
+        expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue(
+          originalScene.notes
+        )
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Open Scene Director" }))
+      expect(f.onClose).toHaveBeenCalledOnce()
+      expect(opened).toHaveBeenCalledOnce()
+      expect(f.onClose.mock.invocationCallOrder[0]).toBeLessThan(
+        opened.mock.invocationCallOrder[0]
+      )
+      await act(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done()))
+          )
+      )
+      // The Scene Director takes focus; the sheet must not pull it back to its opener.
+      expect(focus).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(OPEN_ACTOR_SETTINGS_EVENT, opened)
+    }
+  })
+
+  it("asks before discarding when leaving for the Scene Director", async () => {
+    const opened = vi.fn()
+    window.addEventListener(OPEN_ACTOR_SETTINGS_EVENT, opened)
+    try {
+      const f = renderDrawer()
+      const input = await screen.findByRole("textbox", { name: "Scene notes" })
+      await waitFor(() => expect(input).toHaveValue(originalScene.notes))
+      fireEvent.change(input, { target: { value: "Edited scene" } })
+      fireEvent.click(screen.getByRole("button", { name: "Open Scene Director" }))
+      fireEvent.click(within(await findDiscardQuestion()).getByRole("button", { name: "Keep editing" }))
+      expect(opened).not.toHaveBeenCalled()
+      expect(f.onClose).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Edited scene")
+      fireEvent.click(screen.getByRole("button", { name: "Open Scene Director" }))
+      fireEvent.click(within(await findDiscardQuestion()).getByRole("button", { name: "Discard" }))
+      await waitFor(() => expect(f.onClose).toHaveBeenCalledOnce())
+      expect(opened).toHaveBeenCalledOnce()
+    } finally {
+      window.removeEventListener(OPEN_ACTOR_SETTINGS_EVENT, opened)
+    }
   })
 
   it("refuses a retired account's held Scene without displaying or applying it", async () => {

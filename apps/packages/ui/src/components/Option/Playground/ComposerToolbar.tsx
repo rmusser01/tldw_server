@@ -20,7 +20,6 @@ import {
 import type { AssistantSelection } from "@/types/assistant-selection";
 import { useStorage } from "@plasmohq/storage/hook";
 import { AssistantSelect } from "@/components/Common/AssistantSelect";
-import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton";
 import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY } from "@/utils/output-formatting-guide";
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens";
 import {
@@ -28,7 +27,6 @@ import {
   SHORT_VIEWPORT_INLINE,
   SHORT_VIEWPORT_INLINE_GROUP,
 } from "./composer-short-viewport";
-import type { ComposerToolbarRolePlayActions } from "./ComposerToolbarOverflow";
 import { composerShortcutHint } from "./composer-shortcut-hint";
 import {
   ParameterPresets,
@@ -60,7 +58,6 @@ export type ComposerToolbarProps = {
     isCurrent?: () => boolean,
   ) => boolean | Promise<boolean>;
   onToggleOptions: () => void;
-  onRolePlayTriggerCapture?: (element: HTMLButtonElement) => void;
   promptAssistAction?: React.ReactNode;
   sendControlPlacement?: "toolbar" | "external";
   modeLauncherButton?: React.ReactNode;
@@ -118,7 +115,10 @@ export type ComposerToolbarProps = {
   onDismissServerPersistenceHint: () => void;
   onFocusConnectionCard: () => void;
   contextItems?: ComposerContextItem[];
-  rolePlayActions?: ComposerToolbarRolePlayActions;
+  rolePlayActions?: {
+    onOpenGenerationStyle?: () => void;
+    onOpenRolePlaySetup?: () => void;
+  };
 };
 
 export type ComposerContextItem = {
@@ -154,7 +154,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
     openUIRequestMode = false,
     toolChoice = "none",
     onToggleOptions,
-    onRolePlayTriggerCapture,
     modelSelectButton,
     attachmentButton,
     sendControl,
@@ -486,11 +485,15 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
               item.id === "sessionStatus"
                 ? "composer-session-status-chip"
                 : undefined;
+            // Character & scene has no Generation style, so its chip opens the Generation style window.
             const resolvedClick =
-              (item.id === "rolePlayIdentity" || item.id === "character") &&
-              rolePlayActions?.onOpenRolePlaySetup
-                ? rolePlayActions.onOpenRolePlaySetup
-                : item.onClick;
+              item.id === "rolePlayGenerationStyle"
+                ? (rolePlayActions?.onOpenGenerationStyle ??
+                  (() => setGenerationStyleOpen(true)))
+                : (item.id === "rolePlayIdentity" || item.id === "character") &&
+                    rolePlayActions?.onOpenRolePlaySetup
+                  ? rolePlayActions.onOpenRolePlaySetup
+                  : item.onClick;
             const titleText = item.value
               ? `${item.label}: ${item.value}`
               : item.label;
@@ -715,23 +718,6 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                 {characterSelectControl}
               </div>
               <div className="flex flex-wrap items-center gap-1">
-                <div
-                  onClickCapture={(event) => {
-                    const button = event.currentTarget.querySelector("button");
-                    if (button) onRolePlayTriggerCapture?.(button);
-                  }}
-                >
-                  <BuddyManagementButton
-                    target={
-                      serverChatId
-                        ? { scope_type: "conversation", scope_id: serverChatId }
-                        : null
-                    }
-                    onConversationSettings={
-                      rolePlayActions?.onOpenRolePlaySetup
-                    }
-                  />
-                </div>
                 {rolePlayActions?.onOpenRolePlaySetup && (
                   <button
                     type="button"
@@ -740,7 +726,7 @@ export const ComposerToolbar = React.memo(function ComposerToolbar(
                     className={controlClass}
                   >
                     <Users className="h-4 w-4" aria-hidden="true" />
-                    {t("playground:composer.rolePlaySetup", "Role-play setup")}
+                    {t("playground:composer.characterScene", "Character & scene")}
                   </button>
                 )}
               </div>

@@ -90,7 +90,7 @@ describe("useNotesListManagement filter token cap (W7-4)", () => {
 
   it("sends 20 tags for Inbox and a 20-tag saved filter, Inbox first", async () => {
     const { result } = renderList([], tags(20, "s"))
-    act(() => result.current.setListViewMode("inbox"))
+    act(() => result.current.setInboxScope(true))
 
     expect(result.current.effectiveKeywordTokens).toEqual(["captured", ...tags(19, "s")])
     await waitFor(() => expect(searchTokenCounts().length).toBeGreaterThan(0))
