@@ -1102,3 +1102,32 @@ class TestHealthHistory:
         history = db.get_health_history("agent_a")
         assert history[0]["consecutive_failures"] == 2
         assert history[0]["details"] == '{"error": "timeout"}'
+
+
+@pytest.mark.unit
+def test_registered_sessions_compete_for_one_slot_across_connections(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import SessionQuotaExceeded
+
+    path = str(tmp_path / "admission.db")
+    ready = Barrier(2, timeout=5)
+    with closing(ACPSessionsDB(path)) as observer:
+        observer.register_session("elsewhere", user_id=2)
+
+        def claim(name):
+            with closing(ACPSessionsDB(path)) as writer:
+                writer.configure_quotas(max_concurrent_per_user=1)
+                assert writer.check_session_quota(1) is None
+                ready.wait()
+                try:
+                    writer.register_session(name, user_id=1, enforce_quota=True)
+                except SessionQuotaExceeded as exc:
+                    assert exc.detail["current"] == exc.detail["limit"] == 1
+                    assert not writer._get_conn().in_transaction
+                    return False
+                return True
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert sorted(workers.map(claim, ["first", "second"])) == [False, True]
+        assert observer.get_quota_status(1)["concurrent_sessions"]["current"] == 1
