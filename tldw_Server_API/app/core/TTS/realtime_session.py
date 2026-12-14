@@ -75,12 +75,13 @@ class RealtimeAudioBuffer:
         """Backpressure the provider, splitting only frames larger than the entire budget."""
         for start in range(0, len(audio), self.MAX_BYTES):
             frame = audio[start:start + self.MAX_BYTES]
+
+            def can_accept(size: int = len(frame)) -> bool:
+                """Wake this producer on close or when both frame budgets allow the write."""
+                return self._closed or (len(self._frames) < self.MAX_FRAMES and self._size + size <= self.MAX_BYTES)
+
             async with self._changed:
-                await self._changed.wait_for(
-                    lambda size=len(frame): self._closed or (
-                        len(self._frames) < self.MAX_FRAMES and self._size + size <= self.MAX_BYTES
-                    )
-                )
+                await self._changed.wait_for(can_accept)
                 if self._closed:
                     return
                 self._frames.append(frame)
