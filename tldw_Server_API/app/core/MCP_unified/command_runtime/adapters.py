@@ -2,19 +2,52 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import hashlib
 import json
+import re
+import sys
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, TextIO
 
 from .executor import HandlerInvocationContext
 from .models import CommandChain, CommandSpillReference, CommandStepResult
 from .registry import CommandDescriptor
 
 _CWD_UNSET = object()
+# Same line boundaries as str.splitlines(keepends=True).
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _iter_spill_lines(handle: TextIO) -> Iterator[str]:
+    """Bound reads even when every line uses a non-CR/LF Unicode separator."""
+    partial: list[str] = []
+    pending_cr = ""
+    while block := handle.read(8192):
+        block = pending_cr + block
+        # Keep a possible CRLF pair together across block boundaries.
+        pending_cr = "\r" if block.endswith("\r") else ""
+        if pending_cr:
+            block = block[:-1]
+        start = 0
+        for boundary in _LINE_BREAK.finditer(block):
+            end = boundary.end()
+            if partial:
+                partial.append(block[:end])
+                yield "".join(partial)
+                partial.clear()
+            else:
+                yield block[start:end]
+            start = end
+        if start < len(block):
+            partial.append(block[start:])
+    if partial or pending_cr:
+        yield "".join(partial) + pending_cr
 
 
 @dataclass(slots=True)
@@ -202,7 +235,7 @@ class PhaseOneCommandAdapters:
             return self._unknown_command_result(argv[0])
 
         if descriptor.pure_transform:
-            return self._execute_pure_transform(argv, stdin, handler_context)
+            return await self._execute_pure_transform(argv, stdin, handler_context)
 
         return await self._execute_governed(argv, step_index)
 
@@ -239,13 +272,13 @@ class PhaseOneCommandAdapters:
         self._next_step_index += 1
         return step_index
 
-    def _execute_pure_transform(
+    async def _execute_pure_transform(
         self,
         argv: list[str],
         stdin: Any,
         handler_context: Any | None = None,
     ) -> CommandStepResult:
-        """Execute one pure in-memory transform or virtual cwd command."""
+        """Execute one pure text transform or virtual cwd command."""
 
         command = argv[0]
         if command == "grep":
@@ -254,10 +287,8 @@ class PhaseOneCommandAdapters:
             return self._pure_pwd(argv)
         if command == "cd":
             return self._pure_cd(argv, handler_context)
-        if command == "head":
-            return self._pure_head(argv, stdin)
-        if command == "tail":
-            return self._pure_tail(argv, stdin)
+        if command in {"head", "tail"}:
+            return await self._pure_line_slice(argv, stdin)
         if command == "json":
             return self._pure_json(argv, stdin)
         return CommandStepResult(stderr=f"Unknown command: {command}", exit_code=127)
@@ -611,7 +642,7 @@ class PhaseOneCommandAdapters:
         needle = pattern.lower() if ignore_case else pattern
         matched: list[str] = []
         matched_byte_count = 0
-        for line in self._iter_stdin_lines(stdin):
+        for line in self._iter_stdin_lines(stdin, universal_newlines=True):
             haystack = line.lower() if ignore_case else line
             if needle in haystack:
                 encoded = line.encode("utf-8")
@@ -628,19 +659,28 @@ class PhaseOneCommandAdapters:
         output = "".join(matched)
         return CommandStepResult(stdout=output, stderr="", exit_code=0 if matched else 1)
 
-    def _pure_head(self, argv: list[str], stdin: Any) -> CommandStepResult:
-        count_or_error = self._line_count_or_error(argv, default=10, usage="usage: head [count]")
-        if isinstance(count_or_error, _UsageError):
-            return CommandStepResult(stderr=count_or_error.message, exit_code=count_or_error.exit_code)
-        text = self._stdin_text(stdin)
-        return CommandStepResult(stdout=self._slice_head(text, count_or_error), stderr="", exit_code=0)
+    async def _pure_line_slice(self, argv: list[str], stdin: Any) -> CommandStepResult:
+        """Select only the requested lines and keep disk reads off the event loop."""
+        command = argv[0]
+        count = self._line_count_or_error(argv, default=10, usage=f"usage: {command} [count]")
+        if isinstance(count, _UsageError):
+            return CommandStepResult(stderr=count.message, exit_code=count.exit_code)
+        if count == 0:
+            return CommandStepResult()
 
-    def _pure_tail(self, argv: list[str], stdin: Any) -> CommandStepResult:
-        count_or_error = self._line_count_or_error(argv, default=10, usage="usage: tail [count]")
-        if isinstance(count_or_error, _UsageError):
-            return CommandStepResult(stderr=count_or_error.message, exit_code=count_or_error.exit_code)
-        text = self._stdin_text(stdin)
-        return CommandStepResult(stdout=self._slice_tail(text, count_or_error), stderr="", exit_code=0)
+        # List slicing accepted arbitrary Python integers. Both islice and
+        # deque require an index representable by the platform.
+        limit = min(count, sys.maxsize)
+
+        def select_lines() -> str:
+            lines = self._iter_stdin_lines(stdin)
+            if command == "head":
+                return "".join(islice(lines, limit))
+            return "".join(deque(lines, maxlen=limit))
+
+        if isinstance(stdin, CommandSpillReference):
+            return CommandStepResult(stdout=await asyncio.to_thread(select_lines))
+        return CommandStepResult(stdout=select_lines())
 
     def _pure_json(self, argv: list[str], stdin: Any) -> CommandStepResult:
         if len(argv) > 2:
@@ -703,20 +743,6 @@ class PhaseOneCommandAdapters:
         return parts
 
     @staticmethod
-    def _slice_head(text: str, count: int) -> str:
-        if count <= 0:
-            return ""
-        lines = text.splitlines(keepends=True)
-        return "".join(lines[:count])
-
-    @staticmethod
-    def _slice_tail(text: str, count: int) -> str:
-        if count <= 0:
-            return ""
-        lines = text.splitlines(keepends=True)
-        return "".join(lines[-count:])
-
-    @staticmethod
     def _line_count_or_error(argv: list[str], *, default: int, usage: str) -> int | _UsageError:
         if len(argv) == 1:
             return default
@@ -753,11 +779,16 @@ class PhaseOneCommandAdapters:
         return str(stdin)
 
     @staticmethod
-    def _iter_stdin_lines(stdin: Any) -> Iterator[str]:
+    def _iter_stdin_lines(stdin: Any, *, universal_newlines: bool = False) -> Iterator[str]:
+        """Preserve spill line endings for slices and retain grep's universal newline mode."""
         if isinstance(stdin, CommandSpillReference):
             try:
-                with Path(stdin.path).open("r", encoding=stdin.encoding) as handle:
-                    yield from handle
+                newline = None if universal_newlines else ""
+                with Path(stdin.path).open("r", encoding=stdin.encoding, newline=newline) as handle:
+                    if universal_newlines:
+                        yield from handle
+                    else:
+                        yield from _iter_spill_lines(handle)
             except OSError:
                 return
             return
