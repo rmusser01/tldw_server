@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from dataclasses import replace
 from itertools import zip_longest
 from typing import TYPE_CHECKING
 
@@ -371,13 +370,7 @@ async def verify_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 state.result.citations = []
                 for key in ("academic_citations", "chunk_citations", "inline_citations", "citation_map"):
                     state.result.metadata.pop(key, None)
-                # Refresh only document citations. Avoid a second extraction or filtering pass.
-                citation_config = replace(
-                    rcfg,
-                    citations=replace(rcfg.citations, enable_evidence_chains=False),
-                    self_correct=replace(rcfg.self_correct, enable_knowledge_strips=False),
-                )
-                await build_citations_and_chains(citation_config, state)
+                await build_citations_and_chains(rcfg, state, citations_only=True)
     # Behavior toggles on low confidence and not fixed
     state.low_confidence = (state.vres.unsupported_ratio > rcfg.verification.adaptive_unsupported_threshold) and (not state.vres.fixed)
     if state.low_confidence:

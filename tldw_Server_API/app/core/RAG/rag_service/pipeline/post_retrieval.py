@@ -250,8 +250,10 @@ def explain_and_expand_sources(rcfg: RagRunConfig, state: "PipelineState") -> No
                 state.result.documents = list(state.result.documents)[:max_docs]
 
 
-async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState") -> None:
-    """Citations, knowledge strips and evidence chains."""
+async def build_citations_and_chains(
+    rcfg: RagRunConfig, state: "PipelineState", *, citations_only: bool = False
+) -> None:
+    """Refresh document citations alone after repair, or run all pre-generation stages."""
     evidence_chain_result = None
 
     # ========== CITATION GENERATION ==========
@@ -272,7 +274,11 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
                     iter([v for v in style_map.values() if v is not None]), None
                 )
 
-                if rcfg.citations.enable_evidence_chains and hasattr(state.generator, "generate_citations_with_chains"):
+                if (
+                    not citations_only
+                    and rcfg.citations.enable_evidence_chains
+                    and hasattr(state.generator, "generate_citations_with_chains")
+                ):
                     dual, chain_result = await state.generator.generate_citations_with_chains(
                         documents=state.result.documents,
                         query=state.query,
@@ -330,6 +336,9 @@ async def build_citations_and_chains(rcfg: RagRunConfig, state: "PipelineState")
         ) as e:
             state.result.errors.append(f"Citation generation failed: {str(e)}")
             up.logger.error(f"Citation error: {e}")
+
+    if citations_only:
+        return
 
     # ========== SELF-CORRECTING RAG: KNOWLEDGE STRIPS (Stage 4) ==========
     # Partition documents into semantic strips and filter by relevance before generation
