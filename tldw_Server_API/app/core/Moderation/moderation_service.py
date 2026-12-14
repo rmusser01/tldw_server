@@ -101,6 +101,10 @@ def copy_overlay_rules(rules: Iterable[PatternRule]) -> list[PatternRule]:
 class _UserPolicy(ModerationPolicy):
     """Per-request view of a private template and a replace-only global rule list."""
 
+    _global_rules: list[PatternRule]
+    _user_rules: list[PatternRule]
+    _materialized_rules: list[PatternRule] | None
+
     @classmethod
     def from_template(cls, template: ModerationPolicy, base: ModerationPolicy) -> _UserPolicy:
         """Defer building the mutable list until a caller needs the rules."""
@@ -109,14 +113,20 @@ class _UserPolicy(ModerationPolicy):
             policy.categories_enabled = template.categories_enabled.copy()
         policy._global_rules = base.block_patterns
         policy._user_rules = template.block_patterns
-        # Let the cached property materialize a private list on first access.
-        del policy.block_patterns
+        policy._materialized_rules = None
         return policy
 
-    @cached_property
+    @property
     def block_patterns(self) -> list[PatternRule]:
         """Materialize mutable rules only for callers that need them."""
-        return copy_overlay_rules(chain(self._global_rules, self._user_rules))
+        if self._materialized_rules is None:
+            self._materialized_rules = copy_overlay_rules(chain(self._global_rules, self._user_rules))
+        return self._materialized_rules
+
+    @block_patterns.setter
+    def block_patterns(self, rules: list[PatternRule]) -> None:
+        """Keep the inherited policy field writable without mutating either source."""
+        self._materialized_rules = rules
 
 
 class ModerationService:

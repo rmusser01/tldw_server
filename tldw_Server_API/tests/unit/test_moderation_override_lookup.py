@@ -186,3 +186,13 @@ def test_lookup_does_not_walk_global_rules_until_read(service, monkeypatch):
     copies.assert_not_called()
     assert policy.to_dict()["block_patterns"] == ["base", "personal"]
     copies.assert_called_once()
+
+
+@pytest.mark.unit
+def test_replacing_lazy_rules_does_not_modify_the_template(service):
+    """The inherited writable list can be replaced without changing another lookup."""
+    assert service.set_user_override("7", _override("personal"))["ok"]
+    policy = service.get_effective_policy("7", surface=None)
+    policy.block_patterns = []
+    assert policy.block_patterns == []
+    assert service.get_effective_policy("7", surface=None).to_dict()["block_patterns"] == ["base", "personal"]

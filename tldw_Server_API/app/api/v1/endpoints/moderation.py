@@ -9,7 +9,7 @@ import copy
 import hashlib
 import json
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from loguru import logger
@@ -220,7 +220,8 @@ async def set_user_override(
             detail=error_detail if status_code == status.HTTP_400_BAD_REQUEST else "Failed to persist override",
         )
     # Use this write's normalized entry even if another writer has already replaced it.
-    data = {**status_dict["override"], "persisted": bool(status_dict.get("persisted", False))}
+    saved = cast(dict[str, object], status_dict["override"])
+    data = {**saved, "persisted": bool(status_dict.get("persisted", False))}
     await _audit_rules_action(
         request,
         principal,
