@@ -10,7 +10,10 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Literal
 
-from tldw_Server_API.app.core.Workspaces.file_inventory_models import bounded_inventory_diagnostics
+from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
+    WorkspaceFileInventoryDiagnostic,
+    bounded_inventory_diagnostics,
+)
 from tldw_Server_API.app.core.Workspaces.root_binding_service import (
     ResolvedWorkspaceInventoryRoot,
     SandboxInventoryMountResolver,
@@ -69,7 +72,7 @@ class InventoryIgnoreRule:
 @dataclass(frozen=True)
 class InventoryIgnorePolicy:
     rules: tuple[InventoryIgnoreRule, ...]
-    diagnostics: tuple[dict[str, str], ...]
+    diagnostics: tuple[WorkspaceFileInventoryDiagnostic, ...]
     fingerprint: str
 
 
