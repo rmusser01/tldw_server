@@ -1536,102 +1536,82 @@ def test_unit_select_character_exemplars_debug_db_error(
     assert response.json()["detail"] == "Failed to select character exemplars"
 
 
-def test_unit_import_character_conflict_returns_existing_payload(
-    client: TestClient,
-):
-    rate_limiter = build_import_rate_limiter_stub()
-    conflict_payload = MagicMock()
-    conflict_payload.model_dump.return_value = {
-        "id": 9,
-        "name": "Existing Import Character",
-        "message": "already exists",
-        "character": {
-            "id": 9,
-            "name": "Existing Import Character",
-            "description": "Existing description",
-            "personality": None,
-            "scenario": None,
-            "first_message": None,
-            "message_example": None,
-            "creator_notes": None,
-            "system_prompt": None,
-            "post_history_instructions": None,
-            "alternate_greetings": [],
-            "tags": [],
-            "creator": None,
-            "character_version": "1.0",
-            "extensions": {},
-            "image_base64": None,
-            "image_present": False,
-            "id_source": None,
-            "created_at": None,
-            "updated_at": None,
-            "last_modified": None,
-            "version": 1,
-            "is_deleted": False,
-        },
+@pytest.fixture
+def import_card() -> dict[str, str]:
+    """A complete V1 card that reaches persistence in import tests."""
+    return {
+        "name": "Import Test",
+        "description": "Original description",
+        "personality": "Friendly",
+        "scenario": "Meeting",
+        "first_mes": "Hello",
+        "mes_example": "Hi",
     }
 
-    with (
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
-            return_value=SimpleNamespace(max_import_size_mb=10),
-        ),
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
-            return_value=rate_limiter,
-        ),
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
-            side_effect=ConflictError("character already exists"),
-        ),
-        patch.object(
-            characters_api_module,
-            "_build_conflict_import_response",
-            return_value=conflict_payload,
-        ),
+
+@pytest.mark.parametrize("write_race", [False, True], ids=["preflight", "unique-constraint"])
+def test_import_character_conflict_returns_existing_payload(
+    client: TestClient, test_db: CharactersRAGDB, monkeypatch, write_race: bool, import_card
+):
+    """Both duplicate checks must return the stored card without rewriting it."""
+    url = f"{CHARACTERS_ENDPOINT_PREFIX}/import"
+    card = import_card
+    with patch(
+        "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
+        return_value=build_import_rate_limiter_stub(),
     ):
-        response = client.post(
-            f"{CHARACTERS_ENDPOINT_PREFIX}/import",
-            files=build_character_import_files(),
-        )
+        created = client.post(url, files=build_character_import_files(content=json.dumps(card).encode()))
+        assert created.status_code == 201, created.text
+        existing_id = created.json()["id"]
+        original = test_db.get_character_card_by_id(existing_id)
+
+        if write_race:
+            # Another writer wins between the name check and the INSERT.
+            lookup = test_db.get_character_card_by_name
+            misses = iter([True])
+
+            def stale_lookup(name, **kwargs):
+                return None if next(misses, False) else lookup(name, **kwargs)
+
+            monkeypatch.setattr(test_db, "get_character_card_by_name", stale_lookup)
+
+        card["description"] = "Must not overwrite"
+        response = client.post(url, files=build_character_import_files(content=json.dumps(card).encode()))
 
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == 9
-    assert response.json()["name"] == "Existing Import Character"
+    result = response.json()
+    assert result["id"] == result["character"]["id"] == existing_id
+    assert result["character"] == created.json()["character"]
+    for field in ("created_at", "updated_at", "last_modified"):
+        assert datetime.fromisoformat(result["character"][field]).utcoffset() == timedelta(0)
+    assert test_db.get_character_card_by_id(existing_id) == original
+    assert [row["id"] for row in test_db.list_character_cards() if row["name"] == card["name"]] == [existing_id]
 
 
+@pytest.mark.parametrize("entity_id", [None, "Import Test"])
 def test_unit_import_character_conflict_without_existing_payload_returns_409(
-    client: TestClient,
+    client: TestClient, test_db: CharactersRAGDB, entity_id: str | None, import_card
 ):
-    rate_limiter = build_import_rate_limiter_stub()
-
+    """An unidentified conflict or a winner that disappeared must remain a 409."""
+    conflict = ConflictError("character already exists", entity_id=entity_id)
     with (
         patch(
-            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
-            return_value=SimpleNamespace(max_import_size_mb=10),
-        ),
-        patch(
             "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
-            return_value=rate_limiter,
-        ),
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
-            side_effect=ConflictError("character already exists"),
+            return_value=build_import_rate_limiter_stub(),
         ),
         patch.object(
-            characters_api_module,
-            "_build_conflict_import_response",
-            return_value=None,
+            test_db,
+            "add_character_card",
+            side_effect=conflict,
         ),
     ):
         response = client.post(
             f"{CHARACTERS_ENDPOINT_PREFIX}/import",
-            files=build_character_import_files(),
+            files=build_character_import_files(content=json.dumps(import_card).encode()),
         )
 
     assert response.status_code == 409, response.text
-    assert response.json()["detail"] == "character already exists"
+    assert response.json()["detail"] == str(conflict)
 
 
 def test_unit_import_character_input_error_maps_to_400(
