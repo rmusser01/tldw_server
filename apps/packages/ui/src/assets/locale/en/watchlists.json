@@ -883,6 +883,19 @@
       "help": "Choose feeds, a schedule and a format to get your first briefing."
     },
     "nextRunReaderTime": "{{time}} your time",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    },
     "runNow": {
       "confirmTitle": "Run and deliver this briefing?",
       "confirmBody": "This run will also be sent to:",
@@ -1105,6 +1118,10 @@
     "saveRule": "Save rule",
     "emptyRules": "No content alert rules yet.",
     "emptyInbox": "No content alerts match these filters.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
     "disabled": "Disabled",
     "enabledTooltip": "Enable or pause this content alert rule",
     "sourceLink": "Source",
@@ -2880,6 +2897,10 @@
     "loadingOriginals": "Checking original inputs…",
     "missingOriginals": "Original inputs unavailable. Select updates again to create a new report.",
     "reselect": "Select updates",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}",
     "sameInputs": "{{count}} original updates · No additions or removals · {{format}} · Template version {{version}}",
     "latest": "latest/default"
   },

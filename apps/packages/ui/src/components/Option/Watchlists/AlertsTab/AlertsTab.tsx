@@ -276,7 +276,7 @@ const useSafeNavigate = () => {
   }
 }
 
-export const AlertsTab: React.FC = () => {
+export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> = ({ onDirtyChange }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const navigate = useSafeNavigate()
   const [modal, modalContextHolder] = Modal.useModal()
@@ -312,6 +312,8 @@ export const AlertsTab: React.FC = () => {
   const editing = selectedWatchlistId != null && ruleFormOwner === selectedWatchlistId
   const dirty = editing && JSON.stringify(originalForm) !== JSON.stringify(ruleForm)
   useWatchlistDraftGuard(dirty)
+  useEffect(() => { onDirtyChange?.(dirty) }, [dirty, onDirtyChange])
+  const formRef = useRef<HTMLDivElement>(null)
   const [ruleFormError, setRuleFormError] = useState<string | null>(null)
   const [ruleTestSample, setRuleTestSample] = useState("")
 
@@ -698,6 +700,12 @@ export const AlertsTab: React.FC = () => {
 
   useEffect(() => {
     if (!alertSeed || selectedWatchlistId == null) return
+    if (dirty) {
+      setSubView("rules")
+      setAlertSeed(null)
+      message.info(t("watchlists:alerts.finishDraft", "Finish or cancel your current rule before starting one from an update."))
+      return
+    }
     openCreateRule()
     setRuleForm({
       ...DEFAULT_RULE_FORM,
@@ -706,7 +714,7 @@ export const AlertsTab: React.FC = () => {
       constraints: { source_ids: [alertSeed.sourceId] }
     })
     setAlertSeed(null)
-  }, [alertSeed, openCreateRule, selectedWatchlistId, setAlertSeed])
+  }, [alertSeed, dirty, openCreateRule, selectedWatchlistId, setAlertSeed, t])
 
   const openEditRule = useCallback((rule: WatchlistContentAlertRule) => {
     setSubView("rules")
@@ -779,6 +787,7 @@ export const AlertsTab: React.FC = () => {
     const pattern = ruleForm.pattern.trim()
     if (!name || !pattern) {
       setRuleFormError(t("watchlists:alerts.validation.required", "Name and pattern are required"))
+      formRef.current?.querySelector<HTMLInputElement>(name ? "[data-rule-pattern]" : "[data-rule-name]")?.focus()
       return
     }
     const effectiveMatchMode: WatchlistContentAlertMatchMode =
@@ -1056,6 +1065,19 @@ export const AlertsTab: React.FC = () => {
       ? retryError.title
       : null)
 
+  const inboxFiltered = statusFilter !== "all" || severityFilter !== "all" || ruleFilter !== "all" ||
+    sourceFilter !== "all" || alertsItemFilter != null || !!debouncedSearchText.trim()
+  const showAllAlerts = () => {
+    setStatusFilter("all")
+    setSeverityFilter("all")
+    setSourceFilter("all")
+    setSelectedRule(null)
+    setAlertsItemFilter?.(null)
+    setAlertsRuleFilter?.(null)
+    setSearchText("")
+    setAlertsPage(1)
+  }
+
   const unreadAlertIds = alerts
     .filter((entry) => entry.status === "unread")
     .map((entry) => entry.id)
@@ -1091,6 +1113,7 @@ export const AlertsTab: React.FC = () => {
         <Segmented<AlertsSubView>
           value={subView}
           onChange={(value) => setSubView(value)}
+          className="max-w-full [&_.ant-segmented-item]:min-w-0 [&_.ant-segmented-item-label]:!h-auto [&_.ant-segmented-item-label]:!whitespace-normal [&_.ant-segmented-item-label]:!leading-5 [&_.ant-segmented-item-label]:py-1"
           data-testid="watchlists-alerts-subview-toggle"
           aria-label={t("watchlists:alerts.subViewAria", "Alerts views")}
           options={[
@@ -1117,6 +1140,8 @@ export const AlertsTab: React.FC = () => {
             disabled={dirty}
             onClick={event => { opener.current = event.currentTarget; openCreateRule() }}
             data-testid="watchlists-alerts-create-rule-button"
+            data-tutorial-prompt-blocker
+            aria-expanded={editing && subView === "rules"}
           >
             {t("watchlists:alerts.createRule", "Create rule")}
           </Button>
@@ -1336,7 +1361,26 @@ export const AlertsTab: React.FC = () => {
                         "watchlists:alerts.emptyInboxNoRules",
                         "Alerts appear here when an update matches one of your rules."
                       )
-                    : t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")
+                    : (
+                      <div className="space-y-2 text-sm text-text">
+                        <p>{inboxFiltered
+                          ? t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")
+                          : t("watchlists:alerts.noRecordedAlerts", "No alerts recorded for this Watchlist.")}</p>
+                        {inboxFiltered && !error && (
+                          <Button size="small" onClick={showAllAlerts}>
+                            {t("watchlists:alerts.showAllAlerts", "Show all alerts")}
+                          </Button>
+                        )}
+                        {!error && rulesTotal > 0 && (
+                          <>
+                            <p>{t("watchlists:alerts.historyUnavailable", "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.")}</p>
+                            <Button size="small" onClick={() => setActiveTab("runs")}>
+                              {t("watchlists:alerts.checkActivity", "Review Activity")}
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    )
                 }
               />
             ) : (
@@ -1554,15 +1598,17 @@ export const AlertsTab: React.FC = () => {
           {ruleFormOwner === selectedWatchlistId && (
             <div
               className="mt-4 rounded-md border border-border bg-background p-3 text-text"
+              ref={formRef}
               data-testid="watchlists-alert-rule-form"
             >
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_minmax(240px,1fr)_140px]">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_minmax(0,1fr)_140px] [&>label]:min-w-0">
                 <label className="text-sm font-medium text-text">
                   {t("watchlists:alerts.form.name", "Rule name")}
                   <Input
                     aria-label={t("watchlists:alerts.form.name", "Rule name")}
                     className="mt-1"
                     autoFocus
+                    data-rule-name
                     maxLength={200}
                     aria-invalid={!!ruleFormError && !ruleForm.name.trim()}
                     aria-describedby={ruleFormError ? "rule-error" : undefined}
@@ -1587,7 +1633,7 @@ export const AlertsTab: React.FC = () => {
                   {t("watchlists:alerts.form.matchMode", "Match mode")}
                   <Select
                     aria-label={t("watchlists:alerts.form.matchMode", "Match mode")}
-                    className="mt-1 w-full"
+                    className="mt-1 !h-auto min-h-8 w-full [&_.ant-select-content-value]:!whitespace-normal"
                     value={ruleForm.rule_kind === "regex" ? "regex" : ruleForm.match_mode}
                     aria-describedby="alert-match-description"
                     virtual={false}
@@ -1617,10 +1663,11 @@ export const AlertsTab: React.FC = () => {
                   />
                 </label>
               </div>
-              <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)]">
+              <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)]">
                 <label className="text-sm font-medium text-text">
                   {t("watchlists:alerts.form.pattern", "Pattern")}
                   <Input
+                    data-rule-pattern
                     aria-label={t("watchlists:alerts.form.pattern", "Pattern")}
                     className="mt-1"
                     id="watchlists-alert-pattern"

@@ -224,6 +224,20 @@ describe("OutputPreviewDrawer focus management", () => {
     expect(screen.queryByRole("button", { name: "Close preview: Morning Brief" })).not.toBeInTheDocument()
   })
 
+  it("returns to the Reports action when Updates has unmounted the launch control", async () => {
+    const fallback = document.createElement("button")
+    document.body.append(fallback)
+    const launch = document.createElement("button")
+    document.body.append(launch)
+    launch.focus()
+    const props = { output: buildOutput(), onClose: vi.fn(), returnFocusRef: { current: fallback } }
+    const view = render(<OutputPreviewDrawer {...props} open />)
+    launch.remove()
+    view.rerender(<OutputPreviewDrawer {...props} open={false} />)
+    await waitFor(() => expect(fallback).toHaveFocus())
+    fallback.remove()
+  })
+
   it("restores focus to the launch control after the drawer closes", async () => {
     viewportMocks.isConstrained = false
     serviceMocks.downloadWatchlistOutput.mockResolvedValue("# Morning brief")
