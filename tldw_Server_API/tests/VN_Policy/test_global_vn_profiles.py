@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.endpoints import vn_policy, vn_scripts
+from tldw_Server_API.app.api.v1.endpoints import vn_capabilities, vn_policy, vn_scripts
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
@@ -64,6 +64,74 @@ async def api_client(tmp_path, pool):
             yield client, user
     finally:
         per_user.close_connection()
+
+
+@asynccontextmanager
+async def public_client(pool):
+    app = FastAPI()
+    app.include_router(vn_capabilities.router, prefix="/api/v1/vn")
+    app.dependency_overrides[get_db_pool] = lambda: pool
+    app.dependency_overrides[get_request_user] = lambda: pytest.fail("Discovery required a user")
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: pytest.fail("Discovery opened a user database")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://vn") as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("route", "field", "definition", "defaults"),
+    [
+        (
+            "profiles",
+            "visible_policy_profiles",
+            {"definition": LOCAL_DEFAULT_POLICY_DEFINITION},
+            [
+                {"id": "local_default", "name": "Local Default", "visible": True},
+                {"id": "strict_hosted", "name": "Strict Hosted", "visible": True},
+            ],
+        ),
+        (
+            "generation-profiles",
+            "visible_generation_profiles",
+            STORY_DEFAULT_GENERATION_DEFINITION,
+            [{"id": "story_default", "name": "Story Default", "visible": True}],
+        ),
+    ],
+)
+async def test_public_discovery_tracks_profile_visibility(pool, tmp_path, route, field, definition, defaults):
+    path = f"/vn-policy/{route}"
+    payload = {"profile_id": "custom", "display_name": "New", "description": "Private details", **definition}
+    async with public_client(pool) as public, api_client(tmp_path, pool) as (api, user):
+
+        async def summaries():
+            response = await public.get("/api/v1/vn/vn-capabilities")
+            return response.raise_for_status().json()[field]
+
+        assert await summaries() == defaults
+        assert (await api.post(path, json=payload)).status_code == 403
+        user.is_admin = True
+        assert (await api.post(path, json=payload)).status_code == 201
+        assert await summaries() == [*defaults, {"id": "custom", "name": "New", "visible": True}]
+
+        (await api.patch(f"{path}/custom", json={"display_name": "Renamed"})).raise_for_status()
+        items = (await api.get(path)).raise_for_status().json()["items"]
+        assert await summaries() == [
+            {"id": item["profile_id"], "name": item["display_name"], "visible": True} for item in items
+        ]
+        assert (await api.delete(f"{path}/custom")).status_code == 204
+        assert await summaries() == defaults
+
+
+async def test_public_discovery_includes_profiles_beyond_default_page(pool):
+    store = await VNPolicyProfileStore.for_pool(pool)
+    for i in range(50):
+        await store.create_policy_profile(
+            profile_id=f"custom_{i:02}", display_name=f"Custom {i}", definition=LOCAL_DEFAULT_POLICY_DEFINITION
+        )
+
+    async with public_client(pool) as public:
+        response = await public.get("/api/v1/vn/vn-capabilities")
+    profiles = response.raise_for_status().json()["visible_policy_profiles"]
+    assert [p["id"] for p in profiles] == ["local_default", "strict_hosted", *(f"custom_{i:02}" for i in range(50))]
 
 
 async def test_profile_crud_and_script_resolution(pool, tmp_path):

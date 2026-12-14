@@ -12,6 +12,7 @@ Important fields:
 - `enabled_modules`: booleans derived from registered FastAPI routes.
 - `features`: route-derived feature flags such as `asset_generation`, `scripted_story`, `story_start`, and `tts_jobs`.
 - `limits`: pack, slot, choice, and runtime timeout bounds.
+- `visible_policy_profiles` and `visible_generation_profiles` list all enabled global profiles, including the seeded defaults. Refresh discovery after an administrator adds, renames, or disables a profile. These public summaries expose only `id`, `name`, and `visible` (`true`).
 - `route_migration`: the canonical `/api/v1/vn/vn-*` namespace and legacy paths it supersedes.
 
 Example:
