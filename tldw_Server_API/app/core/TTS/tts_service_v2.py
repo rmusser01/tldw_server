@@ -2069,7 +2069,8 @@ class TTSServiceV2:
         Yields:
             Audio chunks in the requested format
         """
-        # Convert OpenAI request to unified TTSRequest
+        # Keep acquisition and cleanup on the same settings even if the caller reuses its mapping.
+        provider_overrides = dict(provider_overrides) if provider_overrides is not None else None
         tts_request = self._convert_request(request)
         if tts_request.backend is not None:
             if self.gateway_executor is None:
@@ -2335,7 +2336,6 @@ class TTSServiceV2:
                             request_for_provider,
                         )
                         if metadata_only:
-                            await self._close_response_audio_stream(response)
                             with suppress(_TTS_NONCRITICAL_EXCEPTIONS):
                                 self._record_tts_metrics(
                                     provider=provider_key,

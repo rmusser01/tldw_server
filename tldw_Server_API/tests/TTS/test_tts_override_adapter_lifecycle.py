@@ -66,6 +66,10 @@ def speech_runtime(monkeypatch: pytest.MonkeyPatch) -> Any:
             async def stream():
                 try:
                     yield b"speech"
+                    if self.mode == "stream_failure":
+                        raise TTSGenerationError("Synthesis interrupted", provider="mock")
+                    if self.mode == "two_frames":
+                        yield self.config["label"].encode()
                     if self.mode == "wait":
                         waiting.set()
                         await asyncio.Event().wait()
@@ -274,3 +278,60 @@ async def test_cached_omnivoice_fallback_remains_open(speech_runtime: Any, monke
         assert not cached.resource.closed
     finally:
         await cached.close()
+
+
+@pytest.mark.asyncio
+async def test_overlapping_override_streams_keep_independent_settings_and_lifetimes(speech_runtime: Any) -> None:
+    """Caller reuse of the settings mapping must not change either adapter's ownership."""
+    options = {"mode": "two_frames", "label": "first"}
+    first = speech(speech_runtime.service, options)
+    assert await first.__anext__() == b"speech"  # nosec B101
+    options["label"] = "second"
+    second = speech(speech_runtime.service, options)
+    try:
+        assert await second.__anext__() == b"speech"  # nosec B101
+        options.clear()
+        left, right = speech_runtime.adapters
+        assert await first.__anext__() == b"first"  # nosec B101
+        assert not left.resource.closed and not right.resource.closed  # nosec B101
+        await first.aclose()
+        assert left.resource.closed and not right.resource.closed  # nosec B101
+        assert [chunk async for chunk in second] == [b"second"]  # nosec B101
+        assert right.resource.closed  # nosec B101
+    finally:
+        await first.aclose()
+        await second.aclose()
+    assert speech_runtime.events == ["stream_closed", "adapter_closed"] * 2  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_override_adapter_closes_after_midstream_failure(speech_runtime: Any) -> None:
+    """A failing iterator still releases its adapter after its own cleanup."""
+    stream = speech(speech_runtime.service, {"mode": "stream_failure"})
+    assert await stream.__anext__() == b"speech"  # nosec B101
+    with pytest.raises(TTSGenerationError):
+        await stream.__anext__()
+    assert speech_runtime.events == ["stream_closed", "adapter_closed"]  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_closes_unread_source_once_before_adapter(
+    speech_runtime: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Metadata requests never start the source, but still own its close operation."""
+
+    async def close_source() -> None:
+        speech_runtime.events.append("source_closed")
+
+    async def generate(self: TTSAdapter, request: TTSRequest) -> TTSResponse:
+        return TTSResponse(audio_stream=SimpleNamespace(aclose=close_source), provider="mock")
+
+    monkeypatch.setattr(speech_runtime.adapter_type, "generate", generate)
+    stream = speech_runtime.service.generate_speech(
+        OpenAISpeechRequest(input="Hello", model="mock", voice="voice", stream=True),
+        provider="mock",
+        provider_overrides={"mode": "complete"},
+        metadata_only=True,
+    )
+    assert [chunk async for chunk in stream] == []  # nosec B101
+    assert speech_runtime.events == ["source_closed", "adapter_closed"]  # nosec B101
