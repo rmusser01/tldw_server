@@ -563,7 +563,7 @@ export const CharacterChatSessionsPanel = ({
         <p className={cockpitRailStyles.muted}>
           {t(
             "characterChatSessions.resumeDetail",
-            "Recent character conversations stay separate from saved role-play setups.",
+            "Recent character conversations stay separate from saved setups.",
           )}
         </p>
         {lastSession ? (

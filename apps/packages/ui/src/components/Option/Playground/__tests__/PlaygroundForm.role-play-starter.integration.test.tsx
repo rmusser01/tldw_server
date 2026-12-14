@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import React from "react"
-import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton"
 import { resolveEffectiveAssistantState } from "@/hooks/chat/effective-assistant-state"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -222,6 +221,9 @@ const playgroundFormConnectionState = vi.hoisted(() => ({
   phase: "connected",
   isConnected: true
 }))
+// A chat with no saved character, for tests of ordinary chats; the default fixture's chat has one.
+const plainChat = { serverChatAssistantKind: null, serverChatAssistantId: null, serverChatCharacterId: null }
+
 const selectedAssistantMock = vi.hoisted(() => ({
   isLoading: false,
   defaultCharacter: null as Character | null,
@@ -1246,8 +1248,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
   const actual = await importOriginal<typeof import("../ComposerToolbar")>()
   const StubToolbar = ({
     modelSelectButton,
-    serverChatId,
-    onRolePlayTriggerCapture,
     researchLaunchButton,
     toolsButton,
     sendControl,
@@ -1258,8 +1258,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
   }: {
     onOpenModelSettings?: () => void
     onOpenInstructions?: () => void
-    serverChatId?: string | null
-    onRolePlayTriggerCapture?: (element: HTMLButtonElement) => void
     modelSelectButton?: React.ReactNode
     researchLaunchButton?: React.ReactNode
     toolsButton?: React.ReactNode
@@ -1275,12 +1273,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
       {researchLaunchButton}
       {toolsButton}
       <div data-testid="composer-inline-send-control">{sendControl}</div>
-      <div onClickCapture={(event) => {
-        const button = event.currentTarget.querySelector("button")
-        if (button) onRolePlayTriggerCapture?.(button)
-      }}>
-        <BuddyManagementButton target={serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null} onConversationSettings={rolePlayActions?.onOpenRolePlaySetup} />
-      </div>
       <button type="button" onClick={rolePlayActions?.onOpenRolePlaySetup}>Open role-play setup</button>
     </div>
   )
@@ -1291,10 +1283,6 @@ vi.mock("../ComposerToolbar", async importOriginal => {
 
 vi.mock("@/components/Common/PromptSelect", () => ({ PromptSelect: () => <button>System prompt selector</button> }))
 vi.mock("@/components/Layouts/ConnectionStatus", () => ({ ConnectionStatus: () => <span>Connection status</span> }))
-vi.mock("../SystemPromptTemplates", async importOriginal => ({
-  ...await importOriginal<typeof import("../SystemPromptTemplates")>(),
-  SystemPromptTemplatesModal: () => null
-}))
 
 vi.mock("../CompareToggle", () => ({
   CompareToggle: () => null
@@ -1394,8 +1382,7 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
                 id: "persona-guide",
                 name: "Guide",
                 metadata: { selectionMode: "tracked" }
-              },
-              generationPresetKey: "precise"
+              }
             })
           }>
           Apply Persona setup
@@ -1408,8 +1395,7 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
                 id: "persona-guide",
                 name: "Guide",
                 metadata: { selectionMode: "overlay" }
-              },
-              generationPresetKey: "precise"
+              }
             })
           }>
           Apply Persona overlay setup
@@ -1460,34 +1446,6 @@ vi.mock("../RolePlaySetupDrawer", async (original) => {
             })
           }>
           Apply Character neutral Scene
-        </button>
-        <button
-          onClick={() =>
-            apply({
-              identitySelection: {
-                kind: "persona",
-                id: "persona-guide",
-                name: "Guide",
-                metadata: { selectionMode: "tracked" }
-              },
-              generationPresetKey: "precise"
-            })
-          }>
-          Apply identity and generation setup
-        </button>
-        <button
-          onClick={() =>
-            apply({
-              identitySelection: {
-                kind: "persona",
-                id: "persona-guide",
-                name: "Guide",
-                metadata: { selectionMode: "overlay" }
-              },
-              generationPresetKey: "precise"
-            })
-          }>
-          Apply overlay identity and generation setup
         </button>
         <button onClick={applySaved}>Apply owned model saved setup</button>
         <button
@@ -2451,6 +2409,26 @@ describe("PlaygroundForm role-play starter", () => {
     }
   )
 
+  it("carries the draft into the new chat when a character switch starts one", async () => {
+    const f = prepareQualifiedSceneSource()
+    f.source.serverChatCharacterId = "departing-character"
+    f.source.serverChatAssistantId = "departing-character"
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      await user.type(screen.getByTestId("composer-textarea"), "half a thought")
+      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(
+        await screen.findByRole("button", { name: "Apply Character setup" })
+      )
+      await screen.findByText("Applied")
+      expect(f.source.chatDraftAddress).not.toBe(f.address)
+      expect(screen.getByTestId("composer-textarea")).toHaveValue("half a thought")
+    } finally {
+      view.unmount()
+    }
+  })
+
   it.each(
     ["native", "fresh"].flatMap((kind) =>
       [false, true].map((enabled) => ({
@@ -2885,7 +2863,7 @@ describe("PlaygroundForm role-play starter", () => {
         await f.user.click(screen.getByRole("button", { name: "Apply" }))
       }
       await act(async () => { held.resolve(); await held.promise })
-      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Role-play setup" })).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Character & scene" })).not.toBeInTheDocument())
       expect(sceneBucket.records.get(f.key)).toMatchObject({ value: { notes: "Staged connected Scene" } })
       expect(f.source.chatDraftAddress).toBe(f.address)
       expect(f.source.chatDraftRevision).toBe(f.revision)
@@ -2952,7 +2930,7 @@ describe("PlaygroundForm role-play starter", () => {
   )
 
   it.each(["uninterrupted", "same-value model revision"] as const)(
-    "Form manual Scene CAS preserves its original selected-model lease after a generation change settles (%s)",
+    "Form manual Scene CAS keeps its original selected-model lease through Apply (%s)",
     async (retirement) => {
       nativeSetupFixture.realSettings = true
       nativeSetupFixture.realRolePlayPresets = true
@@ -2985,7 +2963,6 @@ describe("PlaygroundForm role-play starter", () => {
         return record === undefined ? undefined : structuredClone(record)
       })
       try {
-        await f.user.click(screen.getByRole("radio", { name: "Precise" }))
         await f.user.click(
           screen.getByRole("button", { name: "Apply" })
         )
@@ -2995,17 +2972,8 @@ describe("PlaygroundForm role-play starter", () => {
         savePromise = saveActorSettingsMock.mock.results[0].value
         expect(await nativeSetupFixture.selectionApply).toBe(true)
         const settledSettings = modelStore.getState()
-        expect(settledSettings).not.toBe(entrySettings)
-        expect(entrySettings.systemPrompt).toBe("Original manual behavior")
-        expect(settledSettings).toEqual(
-          expect.objectContaining({
-            activeSettingsScope: "openai:deepseek-chat",
-            apiProvider: "openai",
-            systemPrompt: "Original manual behavior",
-            temperature: 0.2,
-            topP: 0.8
-          })
-        )
+        // Apply writes no generation settings.
+        expect(settledSettings).toBe(entrySettings)
         expect(save.target?.key).toBe(f.target.key)
         expect(save.target?.isCurrent()).toBe(true)
         expect(save.expectedRecord).toEqual(f.original)
@@ -3602,134 +3570,42 @@ describe("PlaygroundForm role-play starter", () => {
     }
   )
 
-  it.each([
-    "uninterrupted",
-    "generation settings setter"
-  ] as const)(
-    "Form role-play continuation fences generation and leaves instructions alone after %s",
-    async (boundary) => {
-      const f = prepareQualifiedSceneSource("fresh")
-      f.source.serverChatAssistantKind = null
-      f.source.serverChatAssistantId = null
-      f.source.serverChatCharacterId = null
-      nativeSetupFixture.realRolePlayPresets = true
-      const settings = nativeSetupFixture.settings!
-      let foreign:
-        | {
-            address: ChatDraftAddress
-            revision: number
-            history: MessageOptionState["history"]
-            messages: MessageOptionState["messages"]
-            quickPromptRevision: number
-          }
-        | undefined
-      const replace = () => {
-        f.source.startNewChatDraft(false)
-        f.source.history = [{ role: "user", content: "Foreign transcript" }]
-        f.source.messages = [
-          {
-            id: "foreign-message",
-            isBot: false,
-            name: "You",
-            message: "Foreign presentation",
-            sources: []
-          }
-        ]
-        f.source.selectedSystemPrompt = "foreign-template"
-        f.source.setSelectedQuickPrompt("foreign-quick")
-        settings.systemPrompt = "Foreign behavior"
-        settings.systemPromptTemplateId = "foreign-template"
-        settings.temperature = 1.7
-        settings.topP = 0.34
-        settings.topK = 77
-        foreign = {
-          address: f.source.chatDraftAddress,
-          revision: f.source.chatDraftRevision,
-          history: f.source.history,
-          messages: f.source.messages,
-          quickPromptRevision: f.source.quickPromptRevision
-        }
-      }
-      const entryInstructions = {
-        systemPrompt: settings.systemPrompt,
-        systemPromptTemplateId: settings.systemPromptTemplateId
-      }
-      chatModelSettingsState.updateSettings.mockImplementation(
-        (updates: Partial<import("@/store/model").ChatModelSettings>) => {
-          Object.assign(settings, updates)
-          if (boundary === "generation settings setter" && "temperature" in updates && !foreign)
-            replace()
-        }
+  it("Form role-play Apply leaves generation and instructions alone", async () => {
+    const f = prepareQualifiedSceneSource("fresh")
+    f.source.serverChatAssistantKind = null
+    f.source.serverChatAssistantId = null
+    f.source.serverChatCharacterId = null
+    const settings = nativeSetupFixture.settings!
+    const entry = { ...settings }
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      await user.click(
+        screen.getByRole("button", { name: "Open role-play setup" })
       )
-      const user = userEvent.setup()
-      const view = render(<PlaygroundForm droppedFiles={[]} />)
-      try {
-        await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
-        )
-        await user.click(
-          await screen.findByRole("button", {
-            name: "Apply overlay identity and generation setup"
-          })
-        )
-        let accepted: boolean | void
-        await act(async () => {
-          accepted = await nativeSetupFixture.selectionApply
-        })
-        // Behavior is edited in Instructions now: Apply never writes it.
-        expect(chatModelSettingsState.setSystemPrompt).not.toHaveBeenCalled()
-        if (boundary === "uninterrupted") {
-          expect(accepted!).toBe(true)
-          expect(settings).toEqual(
-            expect.objectContaining({ temperature: 0.2, topP: 0.8, topK: 20 })
-          )
-          expect(settings.systemPrompt).toBe(entryInstructions.systemPrompt)
-          expect(settings.systemPromptTemplateId).toBe(entryInstructions.systemPromptTemplateId)
-          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
-          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
-          expect(f.source.chatDraftAddress).toBe(f.address)
-        } else {
-          expect(foreign).toBeDefined()
-          expect(accepted!).toBe(false)
-          expect(chatModelSettingsState.updateSettings).toHaveBeenCalledTimes(1)
-          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
-          // The new composer may acquire its own command once. Old Apply must
-          // never use the unadorned clear that bypasses command ownership.
-          expect(f.source.setSelectedQuickPrompt.mock.calls).toEqual([
-            ["foreign-quick"],
-            [null, { expectedRevision: foreign!.quickPromptRevision }]
-          ])
-          expect(f.source.chatDraftAddress).toBe(foreign!.address)
-          expect(f.source.chatDraftRevision).toBe(foreign!.revision)
-          expect(f.source.history).toBe(foreign!.history)
-          expect(f.source.messages).toBe(foreign!.messages)
-          expect(f.source.selectedSystemPrompt).toBe("foreign-template")
-          expect(f.source.selectedQuickPrompt).toBeNull()
-          expect(f.source.quickPromptRevision).toBe(
-            foreign!.quickPromptRevision + 1
-          )
-          expect(screen.getByLabelText("Prompt preview")).toHaveTextContent(
-            "foreign-quick"
-          )
-          expect(settings).toEqual(
-            expect.objectContaining({
-              systemPrompt: "Foreign behavior",
-              systemPromptTemplateId: "foreign-template",
-              temperature: 1.7,
-              topP: 0.34,
-              topK: 77
-            })
-          )
-        }
-        expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledOnce()
-        expect(saveActorSettingsMock).not.toHaveBeenCalled()
-        expect(onSubmitMock).not.toHaveBeenCalled()
-      } finally {
-        await Promise.allSettled([nativeSetupFixture.selectionApply])
-        view.unmount()
-      }
+      await user.click(
+        await screen.findByRole("button", { name: "Apply Persona overlay setup" })
+      )
+      let accepted: boolean | void
+      await act(async () => {
+        accepted = await nativeSetupFixture.selectionApply
+      })
+      expect(accepted!).toBe(true)
+      // Generation lives in Tools › Generation style and behavior in Instructions.
+      expect(chatModelSettingsState.updateSettings).not.toHaveBeenCalled()
+      expect(chatModelSettingsState.setSystemPrompt).not.toHaveBeenCalled()
+      expect(settings).toEqual(entry)
+      expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
+      expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
+      expect(f.source.chatDraftAddress).toBe(f.address)
+      expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledOnce()
+      expect(saveActorSettingsMock).not.toHaveBeenCalled()
+      expect(onSubmitMock).not.toHaveBeenCalled()
+    } finally {
+      await Promise.allSettled([nativeSetupFixture.selectionApply])
+      view.unmount()
     }
-  )
+  })
 
   it.each([false, true])(
     "Form Temporary ownership applies a disabled Scene through the actual Drawer (nonempty: %s)",
@@ -4447,126 +4323,6 @@ describe("PlaygroundForm role-play starter", () => {
       view.unmount()
     }
   })
-
-  it.each(["uninterrupted", "same-model settings edit"] as const)(
-    "Form settings continuation preserves immutable response settings during held identity (%s)",
-    async (retirement) => {
-      const f = prepareQualifiedSceneSource("fresh")
-      f.source.serverChatAssistantKind = null
-      f.source.serverChatAssistantId = null
-      f.source.serverChatCharacterId = null
-      nativeSetupFixture.realSettings = true
-      nativeSetupFixture.realRolePlayPresets = true
-      const modelStore = nativeSetupFixture.actualSettingsStore!
-      modelStore.getState().setActiveSettingsScope("openai:deepseek-chat")
-      modelStore
-        .getState()
-        .updateSettings({
-          apiProvider: "openai",
-          temperature: 0.4,
-          topP: 0.7,
-          systemPrompt: "Original behavior"
-        })
-      const entrySettings = modelStore.getState()
-      const originalModel = f.source.selectedModel
-      const originalModelRevision = f.source.selectedModelRevision
-      const originalHistory = f.source.history
-      const originalMessages = f.source.messages
-      const held = sceneSelectionGate<boolean>()
-      selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(held.promise)
-      let editedSettings: ModelSettingsStore | undefined
-      const user = userEvent.setup()
-      const view = render(<PlaygroundForm droppedFiles={[]} />)
-      try {
-        await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
-        )
-        await user.click(
-          await screen.findByRole("button", {
-            name: "Apply overlay identity and generation setup"
-          })
-        )
-        await waitFor(() =>
-          expect(
-            selectedAssistantMock.setSelectedAssistant
-          ).toHaveBeenCalledOnce()
-        )
-        expect(nativeSetupFixture.destinationCurrent?.()).toBe(true)
-        expect(modelStore.getState()).toBe(entrySettings)
-        expect(f.source.selectedModel).toBe(originalModel)
-        expect(f.source.selectedModelRevision).toBe(originalModelRevision)
-        if (retirement === "same-model settings edit") {
-          act(() =>
-            modelStore
-              .getState()
-              .updateSettings({
-                temperature: 1.3,
-                topP: 0.34,
-                topK: 77,
-                systemPrompt: "Newer same-model behavior",
-                systemPromptTemplateId: "newer-behavior"
-              })
-          )
-          editedSettings = modelStore.getState()
-          expect(editedSettings).not.toBe(entrySettings)
-          expect(entrySettings.temperature).toBe(0.4)
-          expect(entrySettings.systemPrompt).toBe("Original behavior")
-          view.rerender(<PlaygroundForm droppedFiles={[]} />)
-        }
-        let accepted: boolean | void
-        await act(async () => {
-          held.resolve(true)
-          accepted = await nativeSetupFixture.selectionApply
-        })
-        expect(accepted!).toBe(retirement === "uninterrupted")
-        if (retirement === "uninterrupted") {
-          // Apply carries generation only; the instructions stay as they were.
-          expect(modelStore.getState()).toEqual(
-            expect.objectContaining({
-              systemPrompt: "Original behavior",
-              temperature: 0.2,
-              topP: 0.8,
-              topK: 20
-            })
-          )
-          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
-          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
-        } else {
-          expect(modelStore.getState()).toBe(editedSettings)
-          expect(modelStore.getState()).toEqual(
-            expect.objectContaining({
-              systemPrompt: "Newer same-model behavior",
-              systemPromptTemplateId: "newer-behavior",
-              temperature: 1.3,
-              topP: 0.34,
-              topK: 77
-            })
-          )
-          expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
-          expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
-        }
-        expect(f.source.selectedModel).toBe(originalModel)
-        expect(f.source.selectedModelRevision).toBe(originalModelRevision)
-        expect(f.source.chatDraftAddress).toBe(f.address)
-        expect(f.source.chatDraftRevision).toBe(f.revision)
-        expect(f.source.history).toBe(originalHistory)
-        expect(f.source.messages).toBe(originalMessages)
-        expect(f.source.serverChatAssistantKind).toBeNull()
-        expect(f.source.serverChatAssistantId).toBeNull()
-        expect(f.reset).not.toHaveBeenCalled()
-        expect(nativeSetupFixture.actor).not.toHaveBeenCalled()
-        expect(nativeSetupFixture.scene).not.toHaveBeenCalled()
-        expect(saveActorSettingsMock).not.toHaveBeenCalled()
-        expect(sceneBucket.set).not.toHaveBeenCalled()
-        expect(useActorStore.getState().applied).toBeNull()
-        expect(onSubmitMock).not.toHaveBeenCalled()
-      } finally {
-        view.unmount()
-        held.resolve(true)
-        await Promise.allSettled([nativeSetupFixture.selectionApply])
-      }
-    }
-  )
 
   it.each(["uninterrupted", "same-model settings edit"] as const)(
     "Form settings continuation preserves immutable startup settings during held model persistence (%s)",
@@ -5406,9 +5162,9 @@ describe("PlaygroundForm role-play starter", () => {
     await user.click(trigger)
     const customization = screen.getByRole("region", { name: "Composer tools" })
     expect(customization).toBeVisible()
-    const buddy = within(customization).getByRole("button", { name: "Avatar", hidden: true })
-    expect(buddy).toBeVisible()
-    expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Role-play setup" })).toBeVisible()
+    // Avatar lives in Character & scene now, not in Tools.
+    expect(within(customization).queryByRole("button", { name: "Avatar", hidden: true })).toBeNull()
+    expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Character & scene" })).toBeVisible()
   })
 
   it("allows Customize Escape while the real embedded Search & Context section remains open", async () => {
@@ -7073,23 +6829,6 @@ describe("PlaygroundForm role-play starter", () => {
     expect(trigger).toHaveFocus()
   })
 
-  it("keeps Buddy management reachable in mobile cockpit with the current conversation and setup action", async () => {
-    viewportState.mobile = true
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), serverChatId: "mobile-chat" }
-    const user = userEvent.setup()
-    render(<>
-      <PlaygroundForm droppedFiles={[]} mobileCockpitModeActive />
-      <div role="dialog"><button onClick={() => useBuddyManagementStore.getState().conversationSettings?.()}>Edit conversation settings</button></div>
-    </>)
-    const trigger = screen.getByRole("button", { name: "Avatar" })
-    expect(trigger).toBeVisible()
-    await user.click(trigger)
-    expect(useBuddyManagementStore.getState()).toMatchObject({ open: true, target: { scope_type: "conversation", scope_id: "mobile-chat" } })
-    await user.click(screen.getByRole("button", { name: "Edit conversation settings" }))
-    await user.click(await screen.findByRole("button", { name: "Cancel setup" }))
-    expect(trigger).toHaveFocus()
-  })
-
   it("detaches the previous tracked chat before persisting a deliberate replacement", async () => {
     const user = userEvent.setup()
     playgroundFormMessageOptionState.value.serverChatId = "chat-original"
@@ -7107,7 +6846,8 @@ describe("PlaygroundForm role-play starter", () => {
     expect(playgroundFormMessageOptionState.value.setHistoryId).toHaveBeenCalledWith(null, { preserveServerChatId: false })
     expect(playgroundFormMessageOptionState.value.setMessages).toHaveBeenCalledWith([])
     expect(playgroundFormMessageOptionState.value.setServerChatId).toHaveBeenCalledWith(null)
-    expect(chatModelSettingsState.updateSettings).toHaveBeenCalledOnce()
+    // Apply carries no generation style any more.
+    expect(chatModelSettingsState.updateSettings).not.toHaveBeenCalled()
   })
 
   it("keeps the deliberate replacement detached and skips generation changes when persistence rejects", async () => {
@@ -7409,7 +7149,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
-      const drawer = await screen.findByRole("dialog", { name: "Role-play setup" })
+      const drawer = await screen.findByRole("dialog", { name: "Character & scene" })
       await waitFor(() => expect(within(drawer).getByRole("textbox", { name: "Scene notes" })).toHaveValue("Prior account scene"))
       await user.clear(within(drawer).getByRole("textbox", { name: "Scene notes" }))
       await user.type(within(drawer).getByRole("textbox", { name: "Scene notes" }), "Original account scene")
@@ -7454,7 +7194,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     instructionsFixture.getPromptById = async (id) =>
       id === "prompt-1" ? { id, title: "House", content: "House rules.", is_system: true, system_prompt: "House rules.", createdAt: 0 } : null
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "prompt-1" }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), ...plainChat, selectedSystemPrompt: "prompt-1" }
     chatModelSettingsState.systemPrompt = "Conversation override"
     render(<PlaygroundForm droppedFiles={[]} />)
 
@@ -7476,6 +7216,26 @@ describe("PlaygroundForm role-play starter", () => {
       ["systemPromptTemplateId", undefined],
       ["systemPrompt", undefined]
     ]))
+  })
+
+  it("tells Instructions when a saved character chat replaces the character's prompt", async () => {
+    const user = userEvent.setup()
+    // The fixture's chat is saved with character char-original; the selection names it.
+    selectedAssistantMock.initialSelection = {
+      kind: "character",
+      id: "char-original",
+      name: "Ada",
+      metadata: { selectionMode: "tracked" }
+    }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: null }
+    chatModelSettingsState.systemPrompt = ""
+    render(<PlaygroundForm droppedFiles={[]} />)
+
+    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    const sheet = await screen.findByRole("dialog", { name: "Instructions" })
+    expect(
+      within(sheet).getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+    ).toBeInTheDocument()
   })
 
   it("keeps typed instructions when no library prompt was selected", async () => {
@@ -7514,7 +7274,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     instructionsFixture.getPromptById = async (id) =>
       id === "p-lib" ? { id, title: "Brief", content: "Summarize.", is_system: false, system_prompt: "Be brief.", createdAt: 0 } : null
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), ...plainChat, selectedSystemPrompt: "p-lib" }
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
@@ -7562,7 +7322,7 @@ describe("PlaygroundForm role-play starter", () => {
   it("opens on a dangling library id without crashing", async () => {
     const user = userEvent.setup()
     instructionsFixture.getPromptById = async () => null
-    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "missing" }
+    playgroundFormMessageOptionState.value = { ...createMessageOptionState(), ...plainChat, selectedSystemPrompt: "missing" }
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
