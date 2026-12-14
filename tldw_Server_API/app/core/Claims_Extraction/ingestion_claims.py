@@ -199,25 +199,20 @@ def _dedupe_claim_candidates(claims: list[dict[str, Any]]) -> list[dict[str, Any
     Behavior:
         Two candidates are considered duplicates when they share the same
         ``chunk_index``, have the same normalized ``claim_text``, and their
-        spans overlap per ``_spans_overlap``.
+        spans overlap per ``_spans_overlap``. Only accepted spans enter the
+        index, so a rejected overlap cannot suppress a later disjoint claim.
     """
     deduped: list[dict[str, Any]] = []
+    accepted: dict[tuple[int, str], list[tuple[int, int] | None]] = {}
     for claim in claims:
         chunk_index = int(claim.get("chunk_index", 0))
         normalized = _normalize_claim_text(claim.get("claim_text"))
         span = _coerce_span(claim.get("span"))
-        is_duplicate = False
-        for existing in deduped:
-            if int(existing.get("chunk_index", 0)) != chunk_index:
-                continue
-            if _normalize_claim_text(existing.get("claim_text")) != normalized:
-                continue
-            existing_span = _coerce_span(existing.get("span"))
-            if _spans_overlap(existing_span, span):
-                is_duplicate = True
-                break
-        if not is_duplicate:
-            deduped.append(claim)
+        spans = accepted.setdefault((chunk_index, normalized), [])
+        if any(_spans_overlap(existing, span) for existing in spans):
+            continue
+        spans.append(span)
+        deduped.append(claim)
     return deduped
 
 
@@ -580,19 +575,29 @@ def store_claims(
 ) -> int:
     """
     Store extracted claims into Claims table via MediaDatabase.upsert_claims.
-    Computes chunk_hash from the chunk text for linkage.
+    Resolve each row's extractor before review assignment. The dispatcher
+    reports successful named providers as "llm" and fallbacks by actual mode.
+    Legacy rows without a mode retain the caller's extractor. Chunk digests
+    are reused only within this batch, with one entry for all empty inputs.
     """
     if not claims:
         return 0
     rows: list[dict[str, Any]] = []
     assignments: list[dict[str, Any]] = []
+    chunk_hashes: dict[int | None, str] = {}
+    named_provider = str(extractor).strip().lower() in LLM_PROVIDER_MODES
     for c in claims:
         idx = int(c.get("chunk_index", 0))
         ctext = str(c.get("claim_text", ""))
         claim_uuid = str(c.get("uuid") or uuid.uuid4())
         c["uuid"] = claim_uuid
         chunk_txt = chunk_texts_by_index.get(idx, "")
-        chash = hashlib.sha256(chunk_txt.encode()).hexdigest() if chunk_txt else hashlib.sha256(b"").hexdigest()
+        hash_key = idx if chunk_txt else None
+        if hash_key not in chunk_hashes:
+            chunk_hashes[hash_key] = hashlib.sha256((chunk_txt or "").encode("utf-8")).hexdigest()
+        mode = str(c.get("extractor_mode") or "").strip().lower()
+        if not mode or (mode == "llm" and named_provider):
+            mode = extractor
         span_start = None
         span_end = None
         span_value = c.get("span")
@@ -613,9 +618,9 @@ def store_claims(
             "span_end": span_end,
             "claim_text": ctext,
             "confidence": None,
-            "extractor": extractor,
+            "extractor": mode,
             "extractor_version": extractor_version,
-            "chunk_hash": chash,
+            "chunk_hash": chunk_hashes[hash_key],
             "uuid": claim_uuid,
         })
     try:
