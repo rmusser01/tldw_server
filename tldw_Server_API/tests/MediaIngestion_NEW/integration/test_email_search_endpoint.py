@@ -108,17 +108,15 @@ class _FakeEmailDB:
             }
         return None
 
-    def get_email_sync_state(self, *, provider: str, source_key: str, tenant_id=None):
-        if type(self).last_sync_state_kwargs is None:
-            type(self).last_sync_state_kwargs = []
-        type(self).last_sync_state_kwargs.append(
-            {
-                "provider": provider,
-                "source_key": str(source_key),
-                "tenant_id": str(tenant_id) if tenant_id is not None else None,
-            }
-        )
-        return type(self).sync_state_by_source_key.get(str(source_key))
+    def get_email_sync_states(self, *, provider: str, source_keys: list[str], tenant_id=None):
+        type(self).last_sync_state_kwargs = [
+            {"provider": provider, "source_key": key, "tenant_id": tenant_id} for key in source_keys
+        ]
+        return {
+            key: type(self).sync_state_by_source_key[key]
+            for key in source_keys
+            if key in type(self).sync_state_by_source_key
+        }
 
 
 @pytest.fixture()
@@ -470,7 +468,8 @@ def test_email_detail_endpoint_passes_include_deleted_false(email_search_client)
 def test_email_sources_endpoint_returns_sync_status_states(email_search_client, monkeypatch):
     monkeypatch.setitem(email_endpoint.settings, "EMAIL_GMAIL_CONNECTOR_ENABLED", True)
 
-    async def _fake_list_connector_sources(_db, user_id):
+    async def _fake_list_connector_sources(_db, user_id, *, provider):
+        assert provider == "gmail"  # nosec B101
         assert user_id == 7
         return [
             {
