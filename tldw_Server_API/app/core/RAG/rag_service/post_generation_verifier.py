@@ -170,9 +170,12 @@ def _counts(summary: Any) -> tuple[int, int] | None:
     """Reject absent, partial and invalid verdict counts before computing ratios."""
     if not isinstance(summary, dict):
         return None
-    counts = [summary.get(key) for key in ("supported", "refuted", "nei")]
-    if not all(type(value) is int and value >= 0 for value in counts):
-        return None
+    counts: list[int] = []
+    for key in ("supported", "refuted", "nei"):
+        value = summary.get(key)
+        if type(value) is not int or value < 0:
+            return None
+        counts.append(value)
     return sum(counts), counts[1] + counts[2]
 
 
@@ -926,7 +929,7 @@ async def _record_postcheck_telemetry(user_id: str | None, total: int, unsupport
     except Exception:  # noqa: BLE001 - metrics best-effort
         logger.debug("Post-generation verifier metrics recording failed")
 
-    if total > 0 and is_routable_claims_owner_id_text(user_id):
+    if total > 0 and user_id is not None and is_routable_claims_owner_id_text(user_id):
         try:
             from tldw_Server_API.app.core.Claims_Extraction.monitoring import record_workspace_postcheck
 
