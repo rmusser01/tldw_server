@@ -2792,6 +2792,40 @@ def _migrate_from_v108_to_v109_postgres(ctx, conn: Any) -> None:
     postgres_schema._set_schema_version_postgres(ctx, conn, 109)
 
 
+SYNC_MESSAGE_METADATA_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_message_metadata_sync_stable "
+    "ON message_metadata USING hash (chacha_sync_stable_id(extra_json))"
+)
+
+
+def _migrate_from_v109_to_v110_postgres(ctx, conn: Any) -> None:
+    """Index Sync metadata and permit bytewise physical-ID seeks in any database locale."""
+    # Legacy metadata is arbitrary text. Ignore malformed documents in the
+    # projection index so a bad row cannot prevent upgrading a whole database.
+    ctx.backend.execute(
+        """
+        CREATE FUNCTION chacha_sync_stable_id(raw_text TEXT) RETURNS TEXT
+        LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+        DECLARE
+            identity_json JSON;
+        BEGIN
+            identity_json := raw_text::json #> '{sync_v2,stable_message_id}';
+            IF json_typeof(identity_json) = 'string' THEN
+                RETURN identity_json #>> '{}';
+            END IF;
+            RETURN NULL;
+        EXCEPTION WHEN data_exception THEN
+            RETURN NULL;
+        END;
+        $$
+        """,
+        connection=conn,
+    )
+    ctx.backend.execute(SYNC_MESSAGE_METADATA_INDEX, connection=conn)
+    ctx.backend.execute('CREATE INDEX idx_messages_sync_id ON messages (id COLLATE "C")', connection=conn)
+    postgres_schema._set_schema_version_postgres(ctx, conn, 110)
+
+
 # Source schema version -> step name for the v72+ upgrades, in order (R3, R12). The v5 to v71 ladder stays inline in
 # `_initialize_schema_postgres`. Names are resolved on this module at call time. Pinned by test_chacha_structure_pins.py
 # (FROZEN_POSTGRES). To add a migration: write `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` here, add its key below, raise
@@ -2834,4 +2868,5 @@ POSTGRES_STEPS: dict[int, str] = {
     106: "_migrate_from_v106_to_v107_postgres",
     107: "_migrate_from_v107_to_v108_postgres",
     108: "_migrate_from_v108_to_v109_postgres",
+    109: "_migrate_from_v109_to_v110_postgres",
 }
