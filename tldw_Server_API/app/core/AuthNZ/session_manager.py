@@ -1341,10 +1341,12 @@ class SessionManager:
                 else:
                     # A legacy writer or an in-flight refresh can leave a stale hint.
                     session_data = None
-                    try:
-                        await self.redis_client.delete(f"session:{candidate_hash}")
-                    except RedisError:
-                        logger.debug("Could not evict stale session hint")
+                    cache = self.redis_client
+                    if cache is not None:
+                        try:
+                            await cache.delete(f"session:{candidate_hash}")
+                        except RedisError:
+                            logger.debug("Could not evict stale session hint")
 
             if not session_data:
                 for candidate_hash in token_hash_candidates:

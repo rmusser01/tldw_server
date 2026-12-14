@@ -1310,11 +1310,8 @@ class AuthnzSessionsRepo:
                 if not session_row:
                     return None
 
-                if isinstance(session_row, dict):
-                    return session_row.get("user_id")
-                if hasattr(session_row, "get"):
-                    return session_row.get("user_id")
-                return session_row[0]
+                owner: int | None = session_row.get("user_id") if hasattr(session_row, "get") else session_row[0]
+                return owner
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
                 f"AuthnzSessionsRepo.update_session_tokens_after_creation failed: {exc}"

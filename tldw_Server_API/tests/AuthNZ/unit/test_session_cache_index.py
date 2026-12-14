@@ -108,3 +108,24 @@ async def test_cache_outage_falls_back_to_database(manager, monkeypatch):
     await manager._clear_user_sessions_cache(7)
     assert (await manager.validate_session("presented"))["id"] == 1
     repo.fetch_session_for_validation_by_token_hash.assert_awaited_once_with(current)
+
+
+async def test_cache_disconnect_during_hint_check_still_uses_database(manager, monkeypatch):
+    """A stale cache entry must not suppress the authoritative token lookup."""
+    repo = AsyncMock()
+    monkeypatch.setattr(sessions, "AuthnzSessionsRepo", lambda _: repo)
+    current = manager.hash_token("current-access")
+    monkeypatch.setattr(manager, "_token_hash_candidates", lambda _: [current])
+    await manager._cache_session(current, 7, 2, future())
+
+    async def disconnect(_session_id):
+        manager.redis_client = None
+        return None
+
+    repo.fetch_session_for_validation_by_id.side_effect = disconnect
+    repo.fetch_session_for_validation_by_token_hash.return_value = {
+        "id": 1, "user_id": 7, "token_hash": current, "user_active": True, "expires_at": future()
+    }
+    result = await manager.validate_session("presented")
+    assert result is not None and result["id"] == 1
+    repo.fetch_session_for_validation_by_token_hash.assert_awaited_once_with(current)
