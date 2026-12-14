@@ -223,12 +223,26 @@ def test_chunk_char_approx_logs_invalid_divisor_setting(monkeypatch):
     assert logged[0][1][0] == "TOKEN_CHAR_APPROX_DIVISOR"
 
 
-def test_generate_parses_json_response(monkeypatch):
+@pytest.mark.parametrize("split", [False, True])
+def test_generate_parses_json_response(monkeypatch, split):
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Slides.slides_generator.is_test_mode",
         lambda: False,
     )
-    generator = SlidesGenerator(llm_call=_stub_llm_call)
+
+    def provider(**kwargs):
+        response = _stub_llm_call(**kwargs)
+        message = response["choices"][0]["message"]
+        if split:
+            text = message["content"]
+            message["content"] = [
+                {"type": "text", "text": text[:4]},
+                {"type": "image_url", "text": "ignore"},
+                {"type": "text", "text": text[4:]},
+            ]
+        return response
+
+    generator = SlidesGenerator(llm_call=provider)
     result = generator.generate_from_text(
         source_text="Content",
         title_hint="Hint",

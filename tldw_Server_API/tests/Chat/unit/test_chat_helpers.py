@@ -593,6 +593,22 @@ class TestExtractSystemMessage:
 class TestExtractResponseContent:
     """Test response content extraction."""
 
+    @pytest.mark.parametrize(
+        "content",
+        [None, [], [{"type": "image_url", "text": "caption"}], [{"type": "text", "text": {}}]],
+    )
+    async def test_non_text_response_has_no_content(self, content):
+        message = {"content": content, "tool_calls": [{"function": {"arguments": "{}"}}]}
+        assert extract_response_content({"choices": [{"message": message}]}) is None
+
+    async def test_text_parts_preserve_json_boundaries(self):
+        parts = [
+            {"type": "text", "text": '{"key":"a '},
+            {"type": "reasoning", "text": "ignore"},
+            {"type": "output_text", "text": 'b"}'},
+        ]
+        assert extract_response_content({"choices": [{"message": {"content": parts}}]}) == '{"key":"a b"}'
+
     async def test_extract_string_response(self):
         """Test extracting content from string response."""
         response = "Hello, world!"
