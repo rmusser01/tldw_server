@@ -1927,7 +1927,7 @@ def _reserve_local_model(
     key: str, spec: HFModelCfg | ONNXModelCfg, base_dir: str
 ) -> HuggingFaceEmbedder | ONNXEmbedder:
     """Reserve the estimate before loading weights, including on cache hits after idle unload."""
-    model = embedding_models.get(key)
+    model: HuggingFaceEmbedder | ONNXEmbedder | None = embedding_models.get(key)
     if model is not None:
         MODEL_CACHE_HITS.labels(model_id=key).inc()
         if model_memory_usage.get(key, 0.0) > 0:
@@ -1967,7 +1967,8 @@ def _local_embeddings_batch(
     try:
         vectors = model.create_embeddings(texts)
         succeeded = True
-        return vectors.tolist()
+        result: list[list[float]] = vectors.tolist()
+        return result
     finally:
         with embedding_models_lock:
             _release_model_in_use(key)
