@@ -104,6 +104,16 @@ function discoverNewFiles(repoRoot, mergeBase, { headRef = null, explicitFiles =
   return [...found].sort()
 }
 
+/**
+ * Check newly added sources in the requested checkout.
+ * @param {object} options
+ * @param {string} options.repoRoot
+ * @param {string | null} [options.baseRef]
+ * @param {string | null} [options.headRef]
+ * @param {string[] | null} [options.explicitFiles]
+ * @param {string[]} [options.scopePrefixes]
+ * @param {string} [options.tscBin]
+ */
 export function runStrictTsRatchet({
   repoRoot,
   baseRef = null,
