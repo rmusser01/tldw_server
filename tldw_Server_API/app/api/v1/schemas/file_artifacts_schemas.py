@@ -53,6 +53,9 @@ class ReferenceImageListResponse(BaseModel):
     """Response wrapper for picker-safe reference image candidates."""
 
     items: list[ReferenceImageListItem] = Field(default_factory=list)
+    next_before_file_id: int | None = Field(
+        default=None, description="Pass as before_file_id to continue, even when this page has no valid images."
+    )
 
 
 class FileArtifactsPurgeRequest(BaseModel):

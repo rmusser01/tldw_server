@@ -354,3 +354,44 @@ def test_image_adapter_reference_resolution_fallback_log_omits_raw_exception_det
     assert leaked_path not in joined
     assert leaked_token not in joined
     assert "reference image failed from" not in joined
+
+
+def test_over_budget_reference_never_reaches_generator(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from tldw_Server_API.app.core.exceptions import FileArtifactsValidationError
+    from tldw_Server_API.app.core.Image_Generation import reference_images
+    from tldw_Server_API.app.core.Storage.filesystem_storage import FileSystemStorage
+
+    cfg = SimpleNamespace(max_pixels=9, reference_image_supported_models={"modelstudio": ["qwen-image-edit"]})
+    storage = FileSystemStorage(base_path=tmp_path)
+    path = "321/media/1/source.png"
+    source = storage.get_full_path(path)
+    source.parent.mkdir(parents=True)
+    Image.new("RGB", (5, 2)).save(source)
+    row = {
+        "file_id": 17,
+        "media_id": 1,
+        "storage_path": path,
+        "file_size": None,
+        "title": "Reference",
+        "mime_type": "image/png",
+        "filename": "source.png",
+        "created_at": "",
+    }
+    db = SimpleNamespace(backend=SimpleNamespace(execute=lambda *_: SimpleNamespace(rows=[row])))
+    backend = _StubBackendAdapter()
+    monkeypatch.setattr(image_adapter_module, "get_registry", lambda: _StubRegistry(adapter=backend))
+    monkeypatch.setattr(image_adapter_module, "get_image_generation_config", lambda: cfg)
+    monkeypatch.setattr(reference_images, "get_image_generation_config", lambda: cfg)
+    monkeypatch.setattr(reference_images, "get_storage_backend", lambda: storage)
+    token = image_adapter_module.set_image_adapter_request_context(collections_db=db, user_id=321)
+    try:
+        with pytest.raises(FileArtifactsValidationError, match="reference_image_invalid"):
+            ImageAdapter().export(
+                {"backend": "modelstudio", "model": "qwen-image-edit-v1", "prompt": "fox", "reference_file_id": 17},
+                format="png",
+            )
+    finally:
+        image_adapter_module.reset_image_adapter_request_context(token)
+    assert backend.seen_requests == []
