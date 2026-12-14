@@ -42,10 +42,10 @@ def client(monkeypatch, tmp_path: Path):
     db.create_audio_preset(user_id="1", kind="voice_mix", name="Grace", config=_MIX_CONFIG)
     monkeypatch.setattr(DatabasePaths, "get_media_db_path", staticmethod(lambda _uid: db_path))
 
-    async def _list_voices(self):
-        return {k: list(v) for k, v in _VOICES.items()}
+    async def _capabilities(self):
+        return {k: {"voices": list(v)} for k, v in _VOICES.items()}
 
-    monkeypatch.setattr(TTSServiceV2, "list_voices", _list_voices)
+    monkeypatch.setattr(TTSServiceV2, "get_capabilities", _capabilities)
     current = [1]
 
     async def _user():

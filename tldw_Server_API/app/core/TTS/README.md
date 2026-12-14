@@ -141,6 +141,7 @@ When the service or upstream Qwen adapter chunks speech, the configured maximum 
 
 - Extension Points:
   - Add a provider by creating `adapters/<name>_adapter.py` implementing `TTSAdapter` methods, register in `adapter_registry.py` (enum + DEFAULT_ADAPTERS), and add defaults to YAML.
+  - Register exact TTS models in `TTSAdapterFactory.MODEL_PROVIDER_MAP`. Add versioned model prefixes in `core/TTS/tts_request_resolution.py` for HTTP, WebSocket and audiobook requests. Each caller owns its voice defaults and unknown-model handling.
   - Expose capabilities and supported formats via `get_capabilities()` so voice catalog and routing behave correctly.
 - Tests:
   - Suites: `tldw_Server_API/tests/TTS/`, `tldw_Server_API/tests/TTS_NEW/`
