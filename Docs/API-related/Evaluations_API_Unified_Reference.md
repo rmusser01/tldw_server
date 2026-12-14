@@ -13,6 +13,22 @@ Authentication
 - Multi-user: `Authorization: Bearer <JWT>`
 Rate limiting is enforced on core run endpoints (geval, rag, response-quality, propositions, batch).
 
+## Optional standalone SimpleQA grading
+
+When the `benchmarks` router is enabled, callers with `evals.manage` can submit one candidate answer to
+`POST /api/v1/benchmarks/simpleqa/evaluate?question=What%20is%202%2B2%3F`.
+The required JSON body contains both the reference and the candidate.
+
+```json
+{"expected_answer": "4", "model_response": "four"}
+```
+
+The optional query parameters `api_name` (default `openai`) and `strict_grading` (default `true`) select
+the grading provider and rubric. One judge call returns the question, a grade of `correct`, `incorrect` or
+`not_attempted`, and an explanation. A question alone now returns 422. A missing grader dependency returns
+503. Provider failures, truncated replies and missing grades return 502. Evaluation rate limits and LLM
+quotas apply, including the existing exemption for calls on the user's stored personal key.
+
 ## Architecture
 
 ### Core Components

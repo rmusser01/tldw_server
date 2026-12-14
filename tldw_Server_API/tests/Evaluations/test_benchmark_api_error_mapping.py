@@ -257,7 +257,8 @@ async def test_evaluate_simpleqa_sanitizes_generic_failure(monkeypatch):
             question="What is 2+2?",
             api_name="openai",
             strict_grading=True,
-            user_id="user-1",
+            answer=benchmark_module.SimpleQAAnswer(expected_answer="4", model_response="four"),
+            current_user=SimpleNamespace(id=1),
         )
 
     assert exc_info.value.status_code == 500
