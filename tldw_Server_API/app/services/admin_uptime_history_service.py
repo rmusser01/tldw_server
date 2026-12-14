@@ -74,9 +74,13 @@ class AdminUptimeHistoryService:
         )
         services: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
+            bucket = row["bucket"]
+            if not isinstance(bucket, str):
+                # PostgreSQL returns a timestamptz. Match SQLite's UTC text format.
+                bucket = bucket.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             services.setdefault(row["service_name"], []).append(
                 {
-                    "bucket": row["bucket"],
+                    "bucket": bucket,
                     "uptime_pct": round(row["healthy_count"] / row["probes"] * 100, 2),
                     "probes": row["probes"],
                 }

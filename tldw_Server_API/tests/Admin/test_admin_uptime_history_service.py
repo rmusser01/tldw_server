@@ -47,13 +47,20 @@ async def test_get_uptime_history_sqlite_uses_bucket_hours_expression() -> None:
 async def test_get_uptime_history_postgres_uses_date_bin_and_pg_placeholders() -> None:
     pool = _FetchAllStubPool(
         is_sqlite=False,
-        rows=[{"service_name": "cache", "bucket": "2026-03-01T00:00:00+00:00", "probes": 4, "healthy_count": 3}],
+        rows=[
+            {
+                "service_name": "cache",
+                "bucket": datetime(2026, 3, 1, tzinfo=timezone.utc),
+                "probes": 4,
+                "healthy_count": 3,
+            }
+        ],
     )
     svc = AdminUptimeHistoryService(db_pool=pool)
 
     result = await svc.get_uptime_history("cache", range_days=14, bucket_hours=12)
 
-    assert result == [{"bucket": "2026-03-01T00:00:00+00:00", "uptime_pct": 75.0, "probes": 4}]
+    assert result == [{"bucket": "2026-03-01 00:00:00", "uptime_pct": 75.0, "probes": 4}]
     query, params = pool.fetchall_calls[0]
     assert "DATE_BIN" in query
     assert "$1" in query

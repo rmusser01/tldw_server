@@ -126,6 +126,7 @@ async def test_utc_boundary_grouping_and_retention(
     grouped = await service.get_all_services_uptime(range_days=1)
     assert set(grouped) == {"active"}
     assert grouped["active"] == await service.get_uptime_history("active", range_days=1)
+    assert [b["bucket"] for b in grouped["active"]] == ["2026-05-19 00:00:00", "2026-05-20 00:00:00"]
     assert [(b["probes"], b["uptime_pct"]) for b in grouped["active"]] == [(2, 50.0), (1, 0.0)]
     assert await service.cleanup_old_probes(keep_days=1) == 2
     assert await service.cleanup_old_probes(keep_days=1) == 0

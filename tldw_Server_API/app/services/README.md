@@ -29,7 +29,8 @@ Raw probe errors stay out of history.
 
 `GET /api/v1/admin/dependencies/uptime-history` returns daily UTC buckets for
 the last `range_days` days (non-negative, default 30), optionally filtered by `service`.
-The percentage is the fraction of recorded checks marked healthy. Days without
+Bucket starts use UTC `YYYY-MM-DD HH:MM:SS` on both databases. The
+percentage is the fraction of recorded checks marked healthy. Days without
 checks are omitted. Reads include the exact cutoff and cleanup removes only
 older rows. SQLite uses AuthNZ migration 081. PostgreSQL installations using a
 separate migration role should run AuthNZ bootstrap with that role to install
