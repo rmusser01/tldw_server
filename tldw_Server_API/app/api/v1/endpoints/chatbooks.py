@@ -38,7 +38,7 @@ from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensu
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, rbac_rate_limit, User
 
 from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus, ImportJob
-from ....core.Chatbooks.chatbook_service import ChatbookService
+from ....core.Chatbooks.chatbook_service import ChatbookService, run_export_step
 from ....core.Chatbooks.chatbook_validators import ChatbookValidator
 from ....core.Chatbooks.exceptions import ExportError, JobError, QuotaExceededError
 from ....core.Chatbooks.quota_manager import QuotaManager
@@ -615,7 +615,9 @@ async def create_chatbook(
 
                 return CreateChatbookResponse(success=True, message=message, job_id=result)
             else:
-                job_id, download_url, file_path, file_size = _persist_completed_sync_export_job(
+                job_id, download_url, file_path, file_size = await run_export_step(
+                    service.db,
+                    _persist_completed_sync_export_job,
                     service=service,
                     user_id=str(user.id),
                     chatbook_name=request_data.name,
@@ -710,7 +712,9 @@ async def continue_chatbook_export(
                 "chatbooks_continuation_exports_total",
                 {"user_id": str(user.id), "status": "success"},
             )
-            job_id, download_url, file_path, file_size = _persist_completed_sync_export_job(
+            job_id, download_url, file_path, file_size = await run_export_step(
+                service.db,
+                _persist_completed_sync_export_job,
                 service=service,
                 user_id=str(user.id),
                 chatbook_name=request_data.name or f"Continuation of {request_data.export_id}",
