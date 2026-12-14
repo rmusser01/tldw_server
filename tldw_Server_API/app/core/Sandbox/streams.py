@@ -117,6 +117,7 @@ class RunStreamHub:
         """
         q = asyncio.Queue(self._max_queue)
         with self._lock:
+            loop: asyncio.AbstractEventLoop | None
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
