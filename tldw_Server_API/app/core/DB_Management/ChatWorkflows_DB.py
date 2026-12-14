@@ -414,7 +414,9 @@ class ChatWorkflowsDatabase:
         active_round_index: int = 0,
         step_runtime_state: dict[str, Any] | list[Any] | str | None = None,
         question_renderer_model: str | None = None,
+        start_event: dict[str, Any] | None = None,
     ) -> str:
+        """Create a run and persist its optional lifecycle event in the same transaction."""
         run_identifier = run_id or str(uuid4())
         runtime_state_json = (
             step_runtime_state if isinstance(step_runtime_state, str) else _json_dumps(step_runtime_state or {})
@@ -447,6 +449,8 @@ class ChatWorkflowsDatabase:
                     _utcnow_iso(),
                 ),
             )
+            if start_event is not None:
+                self._append_event(conn, run_identifier, "run_started", start_event)
         return run_identifier
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
@@ -464,6 +468,25 @@ class ChatWorkflowsDatabase:
                 (run_id,),
             ).fetchone()
         return dict(row) if row is not None else None
+
+    def cancel_run(self, run_id: str, *, tenant_id: str, user_id: str) -> dict[str, Any] | None:
+        """Cancel only an active owned run and return the state that won the race."""
+        with self.transaction() as conn:
+            changed = conn.execute(
+                """
+                UPDATE chat_workflow_runs
+                SET status = 'canceled', canceled_at = ?
+                WHERE run_id = ? AND tenant_id = ? AND user_id = ? AND status = 'active'
+                """,
+                (_utcnow_iso(), run_id, tenant_id, user_id),
+            )
+            if changed.rowcount:
+                self._append_event(conn, run_id, "run_canceled", {"status": "canceled"})
+            row = conn.execute(
+                "SELECT * FROM chat_workflow_runs WHERE run_id = ? AND tenant_id = ? AND user_id = ?",
+                (run_id, tenant_id, user_id),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def update_run(
         self,
@@ -916,6 +939,18 @@ class ChatWorkflowsDatabase:
                     run_id,
                 ),
             )
+            self._append_event(
+                conn,
+                run_id,
+                "run_completed" if next_status == "completed" else "dialogue_round_completed",
+                {
+                    "step_index": step_index,
+                    "round_index": round_index,
+                    "moderator_decision": moderator_decision,
+                    "advanced_to_step_index": next_step_index,
+                    "next_round_index": next_round_index,
+                },
+            )
             updated_run = conn.execute(
                 """
                 SELECT run_id, tenant_id, user_id, template_id, template_version, source_mode, status,
@@ -944,7 +979,7 @@ class ChatWorkflowsDatabase:
                 UPDATE chat_workflow_rounds
                 SET status = 'failed',
                     updated_at = ?
-                WHERE run_id = ? AND step_index = ? AND round_index = ?
+                WHERE run_id = ? AND step_index = ? AND round_index = ? AND status = 'pending'
                 """,
                 (_utcnow_iso(), run_id, step_index, round_index),
             )
@@ -981,6 +1016,7 @@ class ChatWorkflowsDatabase:
         answer_text: str,
         question_generation_meta: dict[str, Any],
         idempotency_key: str | None = None,
+        rendered_question: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Persist an answer and advance run state atomically.
 
@@ -1051,7 +1087,7 @@ class ChatWorkflowsDatabase:
                 }
 
             current_step_index = int(run_row["current_step_index"])
-            if current_step_index != expected_step_index:
+            if run_row["status"] != "active" or current_step_index != expected_step_index:
                 existing_answer_row = _select_answer_by_step(conn)
                 existing_answer = dict(existing_answer_row) if existing_answer_row is not None else None
                 if existing_answer is not None and existing_answer["answer_text"] == answer_text:
@@ -1132,6 +1168,30 @@ class ChatWorkflowsDatabase:
                 ),
             )
 
+            if rendered_question is not None:
+                self._append_event(
+                    conn,
+                    run_id,
+                    "question_rendered",
+                    {"step_index": expected_step_index, "step_id": step_id, **rendered_question},
+                )
+            if next_status == "completed":
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM chat_workflow_answers WHERE run_id = ?", (run_id,)
+                ).fetchone()[0]
+                self._append_event(
+                    conn,
+                    run_id,
+                    "run_completed",
+                    {"final_step_index": expected_step_index, "answer_count": count},
+                )
+            else:
+                self._append_event(
+                    conn,
+                    run_id,
+                    "step_answered",
+                    {"answered_step_index": expected_step_index, "next_step_index": next_step_index},
+                )
             updated_run = dict(_select_run(conn) or run_row)
             inserted_answer_row = _select_answer_by_step(conn)
             return {
@@ -1142,23 +1202,28 @@ class ChatWorkflowsDatabase:
 
     def append_event(self, run_id: str, event_type: str, payload: dict[str, Any]) -> int:
         with self.transaction() as conn:
-            row = conn.execute(
-                """
-                SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
-                FROM chat_workflow_run_events
-                WHERE run_id = ?
-                """,
-                (run_id,),
-            ).fetchone()
-            next_seq = int(row["next_seq"]) if row is not None else 1
-            conn.execute(
-                """
-                INSERT INTO chat_workflow_run_events (
-                    run_id, seq, event_type, payload_json, created_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (run_id, next_seq, event_type, _json_dumps(payload), _utcnow_iso()),
-            )
+            return self._append_event(conn, run_id, event_type, payload)
+
+    @staticmethod
+    def _append_event(conn: sqlite3.Connection, run_id: str, event_type: str, payload: dict[str, Any]) -> int:
+        """Assign the next sequence and insert the event under the caller's write lock."""
+        row = conn.execute(
+            """
+            SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
+            FROM chat_workflow_run_events
+            WHERE run_id = ?
+            """,
+            (run_id,),
+        ).fetchone()
+        next_seq = int(row["next_seq"]) if row is not None else 1
+        conn.execute(
+            """
+            INSERT INTO chat_workflow_run_events (
+                run_id, seq, event_type, payload_json, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (run_id, next_seq, event_type, _json_dumps(payload), _utcnow_iso()),
+        )
         return next_seq
 
     def list_events(

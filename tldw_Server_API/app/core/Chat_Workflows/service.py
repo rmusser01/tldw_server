@@ -76,14 +76,7 @@ class ChatWorkflowService:
             selected_context_refs=selected_context_refs,
             resolved_context_snapshot=[],
             question_renderer_model=question_renderer_model,
-        )
-        self.db.append_event(
-            run_id,
-            "run_started",
-            {
-                "source_mode": source_mode,
-                "step_count": len(template_snapshot["steps"]),
-            },
+            start_event={"source_mode": source_mode, "step_count": len(template_snapshot["steps"])},
         )
         return self._require_run(run_id)
 
@@ -127,7 +120,8 @@ class ChatWorkflowService:
             "steps": steps,
         }
 
-    async def get_current_step(self, run_id: str) -> dict[str, Any] | None:
+    async def get_current_step(self, run_id: str, *, read_only: bool = False) -> dict[str, Any] | None:
+        """Read the current prompt, avoiding model calls and cache writes on replay."""
         run = await self._require_run_async(run_id)
         template_snapshot = self._get_template_snapshot(run)
         current_step_index = int(run["current_step_index"])
@@ -152,6 +146,11 @@ class ChatWorkflowService:
             run_id,
             current_step_index,
         )
+        if cached_question is None and read_only:
+            # A previous request can stop after commit, before rendering the next step.
+            cached_question = {
+                "displayed_question": None if step.get("question_mode") == "llm_phrased" else step["base_question"]
+            }
         if cached_question is None:
             cached_question = await self._render_question_async(
                 run_id=run_id,
@@ -202,19 +201,19 @@ class ChatWorkflowService:
                     step_index=step_index,
                     answer_text=answer_text,
                 )
-                return await self._build_run_result(run_id)
+                return await self._build_run_result(run_id, replay=True)
 
         run = await self._require_run_async(run_id)
         current_step_index = int(run["current_step_index"])
         if step_index != current_step_index:
             existing_answer = await self._db_call_async("get_answer", run_id, step_index)
             if existing_answer is not None and existing_answer["answer_text"] == answer_text:
-                return await self._build_run_result(run_id)
+                return await self._build_run_result(run_id, replay=True)
             raise ValueError(f"invalid step submission: expected step submission for index {current_step_index}")
         if run.get("status") != "active":
             existing_answer = await self._db_call_async("get_answer", run_id, step_index)
             if existing_answer is not None and existing_answer["answer_text"] == answer_text:
-                return await self._build_run_result(run_id)
+                return await self._build_run_result(run_id, replay=True)
             raise ValueError("run is not active")
 
         template_snapshot = self._get_template_snapshot(run)
@@ -229,6 +228,7 @@ class ChatWorkflowService:
             run_id,
             current_step_index,
         )
+        needs_render_event = rendered_question is None
         if rendered_question is None:
             rendered_question = await self._render_question_async(
                 run_id=run_id,
@@ -240,16 +240,6 @@ class ChatWorkflowService:
                     default=[],
                 ),
                 model=run.get("question_renderer_model"),
-            )
-            await self._db_call_async(
-                "append_event",
-                run_id,
-                "question_rendered",
-                {
-                    "step_index": current_step_index,
-                    "step_id": step["id"],
-                    **rendered_question,
-                },
             )
 
         next_step_index = current_step_index + 1
@@ -265,12 +255,15 @@ class ChatWorkflowService:
             displayed_question=rendered_question["displayed_question"],
             answer_text=answer_text,
             question_generation_meta=rendered_question.get("question_generation_meta", {}),
+            rendered_question=rendered_question if needs_render_event else None,
             idempotency_key=idempotency_key,
         )
 
         if transition["outcome"] == "replayed":
-            return await self._build_run_result(run_id)
+            return await self._build_run_result(run_id, replay=True)
         if transition["outcome"] == "stale":
+            if transition["run"]["status"] != "active":
+                raise ValueError("run is not active")
             raise ValueError(
                 f"invalid step submission: expected step submission for index "
                 f"{int(transition['run']['current_step_index'])}"
@@ -280,27 +273,6 @@ class ChatWorkflowService:
                 "idempotency key has already been used for a different answer"
                 if transition.get("reason") == "idempotency_key_reused"
                 else "step already contains a different answer"
-            )
-
-        if is_final_step:
-            await self._db_call_async(
-                "append_event",
-                run_id,
-                "run_completed",
-                {
-                    "final_step_index": current_step_index,
-                    "answer_count": len(await self._db_call_async("list_answers", run_id)),
-                },
-            )
-        else:
-            await self._db_call_async(
-                "append_event",
-                run_id,
-                "step_answered",
-                {
-                    "answered_step_index": current_step_index,
-                    "next_step_index": next_step_index,
-                },
             )
 
         return await self._build_run_result(run_id)
@@ -335,7 +307,7 @@ class ChatWorkflowService:
                     user_message=normalized_user_message,
                 )
                 if str(existing_by_key.get("status") or "").strip().lower() != "failed":
-                    return await self._build_run_result(run_id)
+                    return await self._build_run_result(run_id, replay=True)
 
         if run.get("status") != "active":
             raise ValueError("run is not active")
@@ -366,7 +338,7 @@ class ChatWorkflowService:
             idempotency_key=idempotency_key,
         )
         if round_claim["outcome"] == "replayed":
-            return await self._build_run_result(run_id)
+            return await self._build_run_result(run_id, replay=True)
         if round_claim["outcome"] == "stale":
             raise ValueError(
                 f"invalid round submission: expected round submission for index "
@@ -406,6 +378,43 @@ class ChatWorkflowService:
                 question_renderer_model=run.get("question_renderer_model"),
             )
             normalized_round_result = self._normalize_dialogue_round_result(round_result)
+            should_finish = self._dialogue_round_should_finish(
+                step=step,
+                round_index=round_index,
+                moderator_decision=normalized_round_result["moderator_decision"],
+            )
+            if should_finish:
+                next_step_index = current_step_index + 1
+                next_round_index = 0
+                next_status = "completed" if next_step_index >= len(steps) else "active"
+                step_runtime_state: dict[str, Any] = {}
+                completed_at = _utcnow_iso() if next_status == "completed" else None
+            else:
+                next_step_index = current_step_index
+                next_round_index = round_index + 1
+                next_status = "active"
+                step_runtime_state = {
+                    "current_prompt": normalized_round_result["next_user_prompt"] or current_prompt,
+                }
+                completed_at = None
+
+            finalize_result = await self._db_call_async(
+                "complete_dialogue_round",
+                run_id=run_id,
+                step_index=current_step_index,
+                round_index=round_index,
+                debate_llm_message=normalized_round_result["debate_llm_message"],
+                moderator_decision="finish" if should_finish else normalized_round_result["moderator_decision"],
+                moderator_summary=normalized_round_result["moderator_summary"],
+                next_user_prompt=(None if should_finish else step_runtime_state.get("current_prompt")),
+                next_step_index=next_step_index,
+                next_round_index=next_round_index,
+                next_status=next_status,
+                step_runtime_state_json=step_runtime_state,
+                completed_at=completed_at,
+            )
+            if finalize_result["outcome"] == "stale":
+                raise ValueError("workflow state changed during round execution")
         except Exception:
             await self._db_call_async(
                 "fail_dialogue_round",
@@ -415,64 +424,7 @@ class ChatWorkflowService:
             )
             raise
 
-        should_finish = self._dialogue_round_should_finish(
-            step=step,
-            round_index=round_index,
-            moderator_decision=normalized_round_result["moderator_decision"],
-        )
-        if should_finish:
-            next_step_index = current_step_index + 1
-            next_round_index = 0
-            next_status = "completed" if next_step_index >= len(steps) else "active"
-            step_runtime_state: dict[str, Any] = {}
-            completed_at = _utcnow_iso() if next_status == "completed" else None
-        else:
-            next_step_index = current_step_index
-            next_round_index = round_index + 1
-            next_status = "active"
-            step_runtime_state = {
-                "current_prompt": normalized_round_result["next_user_prompt"] or current_prompt,
-            }
-            completed_at = None
-
-        finalize_result = await self._db_call_async(
-            "complete_dialogue_round",
-            run_id=run_id,
-            step_index=current_step_index,
-            round_index=round_index,
-            debate_llm_message=normalized_round_result["debate_llm_message"],
-            moderator_decision="finish" if should_finish else normalized_round_result["moderator_decision"],
-            moderator_summary=normalized_round_result["moderator_summary"],
-            next_user_prompt=(None if should_finish else step_runtime_state.get("current_prompt")),
-            next_step_index=next_step_index,
-            next_round_index=next_round_index,
-            next_status=next_status,
-            step_runtime_state_json=step_runtime_state,
-            completed_at=completed_at,
-        )
-        if finalize_result["outcome"] == "stale":
-            await self._db_call_async(
-                "fail_dialogue_round",
-                run_id=run_id,
-                step_index=current_step_index,
-                round_index=round_index,
-            )
-            raise ValueError("workflow state changed during round execution")
-
-        event_type = "run_completed" if next_status == "completed" else "dialogue_round_completed"
-        await self._db_call_async(
-            "append_event",
-            run_id,
-            event_type,
-            {
-                "step_index": current_step_index,
-                "round_index": round_index,
-                "moderator_decision": "finish" if should_finish else normalized_round_result["moderator_decision"],
-                "advanced_to_step_index": next_step_index,
-                "next_round_index": next_round_index,
-            },
-        )
-        return await self._build_run_result(run_id)
+        return await self._build_run_result(run_id, replay=finalize_result["outcome"] == "replayed")
 
     def _normalize_template(self, template: dict[str, Any]) -> dict[str, Any]:
         normalized_steps: list[dict[str, Any]] = []
@@ -520,7 +472,7 @@ class ChatWorkflowService:
             raise ValueError(f"run not found: {run_id}")
         return run
 
-    async def _build_run_result(self, run_id: str) -> dict[str, Any]:
+    async def _build_run_result(self, run_id: str, *, replay: bool = False) -> dict[str, Any]:
         run = await self._require_run_async(run_id)
         result = dict(run)
         result["answers"] = await self._db_call_async("list_answers", run_id)
@@ -534,7 +486,7 @@ class ChatWorkflowService:
         result["rounds"] = []
         result["current_question"] = None
         if result["status"] == "active":
-            current_step = await self.get_current_step(run_id)
+            current_step = await self.get_current_step(run_id, read_only=replay)
             result["current_step"] = current_step
             if current_step is not None:
                 step_type = self._get_step_type(current_step)
