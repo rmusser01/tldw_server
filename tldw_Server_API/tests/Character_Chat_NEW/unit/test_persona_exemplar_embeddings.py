@@ -5,10 +5,36 @@ import pytest
 from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_embeddings import (
     build_character_exemplar_collection_name,
     delete_character_exemplar_embeddings,
+    run_exemplar_worker,
     score_exemplars_with_embeddings,
     score_exemplars_with_vector_index,
     upsert_character_exemplar_embeddings,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
+    chacha_operation,
+    current_operation_is_open,
+    outside_chacha_operation,
+)
+
+
+@pytest.mark.unit
+async def test_exemplar_worker_owns_an_operation_without_middleware() -> None:
+    with outside_chacha_operation():
+        assert await run_exemplar_worker(current_operation_is_open)
+        assert not current_operation_is_open()
+
+
+@pytest.mark.unit
+async def test_exemplar_worker_joins_request_operation_and_propagates_errors() -> None:
+    def fail() -> None:
+        with chacha_operation() as operation:
+            assert operation is owner
+            raise ValueError("invalid selection")
+
+    with chacha_operation(independent=True) as owner:
+        with pytest.raises(ValueError, match="invalid selection"):
+            await run_exemplar_worker(fail)
+        assert current_operation_is_open()
 
 
 @pytest.mark.unit
