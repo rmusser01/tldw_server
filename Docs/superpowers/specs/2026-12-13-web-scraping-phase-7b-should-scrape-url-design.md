@@ -1,6 +1,6 @@
 # Phase 7B: Move should_scrape_url without changing URL selection
 
-TASK-16438 | Design for review
+TASK-16438 | Approved with review refinements | [Implementation plan](../plans/2026-12-13-web-scraping-phase-7b-should-scrape-url.md)
 
 ## Decision
 
@@ -23,11 +23,19 @@ was found, but the legacy import must keep working for external callers.
 
 ## Compatibility
 
-Directly re-export the same callable from the article library. Retain its
-existing filter class exports, the deprecation docstring and the resolved
-signature. Do not introduce a warning. The defining module changes and
-`filters.py` postpones annotations. Check for reliance on module metadata or
-patches of the legacy filter bindings before moving; stop for review if found.
+Define the function in `filters.py`. In the article library explicitly
+re-export `should_scrape_url`, `ContentTypeFilter`, `FilterChain` and
+`URLPatternFilter` with same-name aliases (`X as X`). After the move all four
+would otherwise look unused to Ruff. Do not add a wrapper, a restrictive
+`__all__`, a lint suppression or a reverse import. Keep the deprecation
+docstring without adding a warning.
+
+Both paths must expose the same four objects. The function's defining module
+and global lookups move to `filters`, which postpones annotations. Check for
+reliance on module metadata, raw annotations or monkeypatches of the legacy
+filter bindings before moving; stop for review if found. Preserve the single
+required positional-or-keyword parameter `url`, including `url=...` calls,
+and compare resolved hints (`str` to `bool`), not raw annotation strings.
 
 Build a fresh chain per call. Check the path extension first, then apply
 case-insensitive substring matching to the original URL. Exclusions win.
@@ -49,10 +57,22 @@ relative paths, empty and malformed inputs, and existing exceptions.
 | `/news/story#/article/item` | true | true |
 | `/blog/story?next=login` | false | false |
 | `/blog/story.unknown` | false | false |
+| `/blog` or `/blogs/story` | false | true |
+| `/blog/` | true | true |
+| `/blog/story.html?next=.jpg` | false | false |
+| `http://[broken/blog/x` | true | true |
+| Empty string or `None` | false | true |
+| Integer `1` | raises `AttributeError` | raises `AttributeError` |
 
-Verify callable identity, resolved type hints and both import orders. Keep
-Phase 7A's bound default and consumer tests green. Check inventory output
-for drift and run preflight regressions. No changes to the pre-scrape
+Test all 19 exclusions in the query of an allowed HTML URL with a positive
+control so extension rejection cannot mask a missing exclusion. Verify the
+canonical defining module as well as identity, signature and both fresh
+import orders. Keep Phase 7A's bound default and consumer tests green.
+
+Regenerate both JSON and Markdown import inventories. The scanner tracks
+the legacy module, not `filters.py`: expect the new test import only, plus
+any verified line shifts. Reject unrelated drift. Run preflight regressions
+and review the production diff. No changes to the pre-scrape
 analyzer, configuration, advice precedence, result handling, crawling,
 consumers, WebSearch or RAG. No new dependencies or runtime modules.
 
