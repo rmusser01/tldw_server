@@ -1,26 +1,15 @@
 import json
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 
 
 def _serve_pdf(monkeypatch, content: bytes) -> None:
-    """Answer the endpoint's PDF preflight and download on the shared http client."""
+    """Serve one response through the shared asynchronous HTTP client."""
+    async def _download(**_kwargs):
+        return Response(200, headers={"content-type": "application/pdf"}, content=content)
 
-    class _Preflight:
-        headers = {"content-type": "application/pdf"}
-
-        async def aclose(self):
-            return None
-
-    async def _preflight(**_kwargs):
-        return _Preflight()
-
-    async def _download(*, dest, **_kwargs):
-        dest.write_bytes(content)
-
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _preflight)
-    monkeypatch.setattr("tldw_Server_API.app.core.http_client.adownload", _download)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _download)
 
 
 @pytest.mark.asyncio

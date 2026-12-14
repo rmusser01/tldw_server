@@ -19,8 +19,18 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from typing import Any
 
+from tldw_Server_API.app.core.exceptions import (
+    DownloadError,
+    EgressPolicyError,
+    JSONDecodeError,
+    NetworkError,
+    RetryExhaustedError,
+    StreamingProtocolError,
+    ThirdPartyHTTPStatusError,
+)
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
 from tldw_Server_API.app.core.Research.discovery.identity import normalize_doi
+from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
 
 BASE_URL = "https://api.osf.io/v2/preprints/"
 
@@ -176,38 +186,90 @@ def get_preprint_by_doi(doi: str) -> tuple[dict[str, Any] | None, str | None]:
         return None, "OSF DOI request failed."
 
 
-def get_primary_file_download_url(osf_id: str) -> tuple[str | None, str | None]:
-    """Resolve the primary file's direct download URL for a given preprint id.
+_PRIMARY_FILE_ERRORS = (
+    AttributeError,
+    DownloadError,
+    EgressPolicyError,
+    JSONDecodeError,
+    KeyError,
+    NetworkError,
+    OSError,
+    RetryExhaustedError,
+    RuntimeError,
+    StreamingProtocolError,
+    TypeError,
+    ValueError,
+)
 
-    Returns (download_url, error).
-    """
+
+def _primary_download(data: dict[str, Any]) -> str | None:
+    """Use the included primary file first, following its relationship only when needed."""
+    parent = data.get("data") or {}
+    relation = (parent.get("relationships") or {}).get("primary_file") or {}
+    primary_id = (relation.get("data") or {}).get("id")
+    for record in data.get("included") or []:
+        if record.get("type") != "files" or not record.get("id"):
+            continue
+        if primary_id and record["id"] != primary_id:
+            continue
+        links = record.get("links") or {}
+        url = links.get("download") or (links.get("meta") or {}).get("download")
+        if url:
+            return str(url)
+    related = (relation.get("links") or {}).get("related")
+    href = related.get("href") if isinstance(related, dict) else related
+    if not href:
+        return None
     try:
-        # 1) Fetch preprint with primary_file relationship link
-        data = fetch_json(method="GET", url=f"{BASE_URL}{osf_id}", headers={"Accept": "application/json"}, timeout=20)
-        rel = ((data.get("data") or {}).get("relationships") or {}).get("primary_file") or {}
-        rel_links = (rel.get("links") or {}).get("related") or {}
-        href = rel_links.get("href")
-        if not href:
-            # try embeds via include
-            r2 = fetch(method="GET", url=f"{BASE_URL}{osf_id}?include=primary_file", headers={"Accept": "application/json"}, timeout=20)
-            if r2.status_code == 200:
-                d2 = r2.json() or {}
-                included = d2.get("included") or []
-                for inc in included:
-                    if inc.get("type") == "files" and inc.get("id"):
-                        links = inc.get("links") or {}
-                        dl = links.get("download") or links.get("meta", {}).get("download")
-                        if dl:
-                            return dl, None
+        response = fetch_json_checked(method="GET", url=href, headers={"Accept": "application/json"}, timeout=20)
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None
+        raise
+    links = (response.get("data") or {}).get("links") or {}
+    url = links.get("download") or (links.get("meta") or {}).get("download")
+    return str(url) if url else None
+
+
+def get_preprint_for_ingest(osf_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve metadata and the primary PDF from one parent response."""
+    try:
+        data = fetch_json_checked(
+            method="GET",
+            url=f"{BASE_URL}{osf_id}",
+            params={"include": "primary_file"},
+            headers={"Accept": "application/json"},
+            timeout=20,
+        )
+        if not data.get("data"):
             return None, None
-        # 2) Follow file endpoint to get download link
-        fdata = fetch_json(method="GET", url=href, headers={"Accept": "application/json"}, timeout=20)
-        links = (fdata.get("data") or {}).get("links") or {}
-        dl_url = links.get("download") or links.get("meta", {}).get("download")
-        return (dl_url or None), None
+        item = _normalize_item(data["data"])
+        item["pdf_url"] = _primary_download(data)
+        return item, None
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, f"OSF HTTP error: {exc.status_code}"
     except TimeoutError:
         return None, "OSF primary file request timed out."
-    except Exception:
+    except _PRIMARY_FILE_ERRORS:
+        return None, "OSF primary file request failed."
+
+
+def get_primary_file_download_url(osf_id: str) -> tuple[str | None, str | None]:
+    """Resolve a standalone download without requiring normalized preprint metadata."""
+    try:
+        data = fetch_json(
+            method="GET",
+            url=f"{BASE_URL}{osf_id}",
+            params={"include": "primary_file"},
+            headers={"Accept": "application/json"},
+            timeout=20,
+        )
+        return _primary_download(data), None
+    except TimeoutError:
+        return None, "OSF primary file request timed out."
+    except _PRIMARY_FILE_ERRORS:
         return None, "OSF primary file request failed."
 
 

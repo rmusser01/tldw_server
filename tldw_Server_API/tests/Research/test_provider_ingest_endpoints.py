@@ -95,8 +95,11 @@ async def test_osf_ingest_uses_media_repository_for_media_db_sessions(
 
     from tldw_Server_API.app.core.Third_Party import OSF as _OSF
 
-    monkeypatch.setattr(_OSF, "get_primary_file_download_url", lambda osf_id: ("https://example.com/osf.pdf", None))
-    monkeypatch.setattr(_OSF, "get_preprint_by_id", lambda osf_id: ({"title": "OSF Title", "doi": "10.1000/osf"}, None))
+    monkeypatch.setattr(
+        _OSF,
+        "get_preprint_for_ingest",
+        lambda osf_id: ({"title": "OSF Title", "doi": "10.1000/osf", "pdf_url": "https://example.com/osf.pdf"}, None),
+    )
     monkeypatch.setattr(paper_search, "_download_pdf_bytes", _fake_download_pdf_bytes)
 
     import tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib as _PDF
