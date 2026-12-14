@@ -380,12 +380,12 @@ async def _stream_stt_context(
         )
     except _stt_policy.STTPolicyUnavailable as exc:
         payload = _audio_ws_error_payload(code="stt_policy_unavailable", message=str(exc), request_id=request_id)
-        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await (outer_stream or websocket).send_json(payload)
-        with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
             await websocket.close(code=1013, reason="stt_policy_unavailable")
         if outer_stream:
-            with contextlib.suppress(_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS):
                 await outer_stream.stop()
         return None
     return user_id, policy
