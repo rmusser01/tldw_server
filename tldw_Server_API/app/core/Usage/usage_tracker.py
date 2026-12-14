@@ -20,7 +20,7 @@ from datetime import date, datetime, timezone
 from sqlite3 import Error as SQLiteError
 from typing import Any, Literal
 
-from cachetools import LRUCache
+from cachetools import LRUCache  # type: ignore[import-untyped]  # cachetools ships its stubs separately.
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
@@ -67,7 +67,7 @@ class _TokenBackfillCache:
             if self._owner != owner:
                 self.completed.clear()
                 self._owner = owner
-            return self.completed.get(key, False)
+            return bool(self.completed.get(key, False))
 
     def record(self, owner: tuple[ResourceDailyLedger, date], key: str) -> None:
         """Ignore late completions from an earlier day or a replaced ledger."""
