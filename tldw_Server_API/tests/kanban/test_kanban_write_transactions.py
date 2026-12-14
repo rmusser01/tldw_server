@@ -1,13 +1,21 @@
 """Native SQLite publication, rollback and retry through the Kanban facade."""
 
+import json
 import sqlite3
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from functools import partial
+from threading import Barrier
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Kanban_DB import ConflictError, KanbanDB
+from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
+    ConflictError,
+    InputError,
+    KanbanDB,
+    NotFoundError,
+)
 
 
 @pytest.fixture(params=["file", "memory"])
@@ -66,8 +74,9 @@ def _reject_write(db, operation, *, ignore=False):
             conn.execute("DROP TRIGGER reject_write")
 
 
-def _policy(db, board_id, target, approval=False):
+def _policy(db, board_id, target, approval=False, strict=True):
     return db.upsert_workflow_policy(
+        strict_projection=strict,
         board_id=board_id,
         statuses=[
             {"status_key": "todo", "display_name": "Queue"},
@@ -354,3 +363,183 @@ def test_decision_requires_the_pending_approval_row(store, historical_row, decis
     result = decide(expected_version=renewed["version"], idempotency_key="new-decision")
     assert result["approval_state"] == decision
     assert store.get_card(card_id)["list_id"] == (target if decision == "approved" else source)
+
+
+def test_move_capacity_counts_only_incoming_cards(store):
+    _, source, target, card = _cards(store)
+    second = store.create_card(source, "Second", client_id="second")["id"]
+    resident = store.create_card(target, "Resident", client_id="resident")["id"]
+    store.MAX_CARDS_PER_LIST = 1
+    store.MAX_CARDS_PER_BOARD = 3
+    before = _snapshot(store)
+    with pytest.raises(InputError, match="per list"):
+        store.move_card(card, target)
+    with pytest.raises(InputError, match="per list"):
+        store.bulk_move_cards([resident, card], target)
+    assert _snapshot(store) == before
+
+    assert store.move_card(resident, target, position=5)["position"] == 5
+    assert store.bulk_move_cards([resident], target, start_position=3)["cards"][0]["position"] == 3
+    store.MAX_CARDS_PER_LIST = 2
+    before = _snapshot(store)
+    with pytest.raises(InputError, match="per list"):
+        store.bulk_move_cards([card, second], target)
+    assert _snapshot(store) == before
+    assert store.bulk_move_cards([resident, card], target)["moved_count"] == 2
+
+
+@pytest.mark.parametrize("approval", [False, True])
+@pytest.mark.parametrize("strict", [False, True])
+def test_projection_capacity_at_transition_or_approval(store, approval, strict):
+    board, source, target, card = _cards(store)
+    _policy(store, board, target, approval=approval, strict=strict)
+    initial = store.get_card_workflow_state(card)
+    command = partial(
+        store.transition_card_workflow,
+        card_id=card,
+        actor="editor",
+        to_status_key="done",
+        expected_version=initial["version"],
+        idempotency_key="advance",
+    )
+    if approval:
+        pending = command()
+        command = partial(
+            store.decide_card_workflow_approval,
+            card_id=card,
+            decision="approved",
+            reviewer="reviewer",
+            expected_version=pending["version"],
+            idempotency_key="approve",
+        )
+    store.create_card(target, "Resident", client_id="resident")
+    store.MAX_CARDS_PER_LIST = 1
+    if strict:
+        before = _snapshot(store)
+        with pytest.raises(ConflictError, match="projection_failed"):
+            command()
+        assert _snapshot(store) == before
+        store.MAX_CARDS_PER_LIST = 2
+    result = command()
+    assert result["workflow_status_key"] == "done"
+    assert store.get_card(card)["list_id"] == (target if strict else source)
+    assert command() == result
+
+
+@pytest.mark.parametrize("method", ["create_card", "copy_card", "copy_card_with_checklists"])
+@pytest.mark.parametrize("scope", ["board", "list"])
+def test_last_slot_admission_is_serialized(kanban_db, temp_db_path, monkeypatch, method, scope):
+    _, _, target, card = _cards(kanban_db)
+    ready = Barrier(2, timeout=5)
+
+    def instrument(db):
+        # Meet before reserving the writer, or just before the insert for an autocommit connection.
+        connect = db._connect
+        waiting = True
+
+        def trace(sql):
+            nonlocal waiting
+            if waiting and sql.lstrip().upper().startswith(("BEGIN IMMEDIATE", "INSERT INTO KANBAN_CARDS")):
+                waiting = False
+                ready.wait()
+
+        def traced_connect():
+            conn = connect()
+            conn.set_trace_callback(trace)
+            return conn
+
+        monkeypatch.setattr(db, "_connect", traced_connect)
+        if scope == "board":
+            db.MAX_CARDS_PER_BOARD = 2
+        else:
+            db.MAX_CARDS_PER_LIST = 1
+
+    def worker(db, uid):
+        try:
+            if method == "create_card":
+                db.create_card(target, uid, client_id=uid)
+            else:
+                getattr(db, method)(card, target, uid)
+        except InputError as exc:
+            return str(exc)
+        return "ok"
+
+    with KanbanDB(str(temp_db_path), user_id="1") as peer, ThreadPoolExecutor(max_workers=2) as pool:
+        instrument(peer)
+        instrument(kanban_db)
+        attempts = [pool.submit(worker, db, uid) for db, uid in ((peer, "a"), (kanban_db, "b"))]
+        results = [attempt.result() for attempt in attempts]
+    assert not ready.broken and ready.n_waiting == 0
+    assert results.count("ok") == 1
+    assert any(f"per {scope}" in message for message in results)
+    assert len(_snapshot(kanban_db)["kanban_cards"]) == 2
+
+
+@pytest.mark.parametrize("size", [2, 17])
+def test_batch_move_readback_and_activity_follow_request_order(kanban_db, monkeypatch, size):
+    db = kanban_db
+    _, source, target, first = _cards(db)
+    titles = {first: "Draft"}
+    for i in range(1, size):
+        titles[db.create_card(source, str(i), client_id=str(i))["id"]] = str(i)
+    ids = list(titles)
+    order = ids[1::2] + ids[::2]
+    reads = []
+    id_lookups = 0
+
+    class CountingRow(sqlite3.Row):
+        def __getitem__(self, key):
+            nonlocal id_lookups
+            if key == "id":
+                id_lookups += 1
+            return super().__getitem__(key)
+
+    connect = db._connect
+
+    def traced_connect():
+        conn = connect()
+        conn.row_factory = CountingRow
+        conn.set_trace_callback(reads.append)
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "_connect", traced_connect)
+        result = db.bulk_move_cards(order, target, start_position=4)
+    card_reads = [sql for sql in reads if sql.lstrip().upper().startswith("SELECT") and "FROM kanban_cards" in sql]
+    assert len(card_reads) == 3  # source rows, capacity, grouped readback
+    assert id_lookups <= 5 * size + 2
+    assert result["cards"] == [db.get_card(card) for card in order]
+    assert [row["position"] for row in result["cards"]] == list(range(4, 4 + size))
+    with closing(db._connect()) as conn:
+        events = conn.execute(
+            "SELECT card_id, details FROM kanban_activities WHERE action_type='card_moved' ORDER BY id"
+        )
+        assert [(row["card_id"], json.loads(row["details"])) for row in events] == [
+            (card, {"from_list_id": source, "to_list_id": target, "title": titles[card]}) for card in order
+        ]
+
+
+def test_batch_move_validation_preserves_rows(store):
+    _, _, target, card = _cards(store)
+    board = store.create_board(name="Other", client_id="other")["id"]
+    source = store.create_list(board, "Inbox", client_id="inbox")["id"]
+    other = store.create_card(source, "Other", client_id="other-card")["id"]
+    before = _snapshot(store)
+    for invalid, error in [(card, NotFoundError), (other + 1, NotFoundError), (other, InputError)]:
+        with pytest.raises(error):
+            store.bulk_move_cards([card, invalid], target)
+        assert _snapshot(store) == before
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_move_activity_failure_rolls_back_batch(store, bulk):
+    _, source, target, card = _cards(store)
+    second = store.create_card(source, "Second", client_id="second")["id"]
+    before = _snapshot(store)
+    failure = f"INSERT ON kanban_activities WHEN NEW.card_id = {second}"
+    with _reject_write(store, failure), pytest.raises(sqlite3.IntegrityError, match="injected write failure"):
+        if bulk:
+            store.bulk_move_cards([card, second], target)
+        else:
+            store.move_card(second, target)
+    assert _snapshot(store) == before

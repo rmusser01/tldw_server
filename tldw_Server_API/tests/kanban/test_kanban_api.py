@@ -4072,3 +4072,17 @@ def test_mounted_approval_rejects_a_historical_state_without_a_pending_record(cl
     assert decision.status_code == 409 and decision.json()["detail"]["code"] == "approval_required"
     assert client.get(f"{base}/state").json() == requested.json()
     assert client.get(f"{base}/events").json()["events"] == []
+
+
+def test_move_capacity_returns_bad_request(client_with_kanban_db):
+    client, db = client_with_kanban_db
+    board = db.create_board(name="Capacity", client_id="board")["id"]
+    source = db.create_list(board, "Queue", client_id="source")["id"]
+    target = db.create_list(board, "Done", client_id="target")["id"]
+    card = db.create_card(source, "Draft", client_id="draft")["id"]
+    db.create_card(target, "Resident", client_id="resident")
+    db.MAX_CARDS_PER_LIST = 1
+    move = client.post(f"/api/v1/kanban/cards/{card}/move", json={"target_list_id": target})
+    bulk = client.post("/api/v1/kanban/cards/bulk-move", json={"target_list_id": target, "card_ids": [card]})
+    assert move.status_code == bulk.status_code == 400
+    assert db.get_card(card)["list_id"] == source
