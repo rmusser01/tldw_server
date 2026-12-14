@@ -5,7 +5,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -3852,6 +3852,81 @@ class MessageStore:
             if strict:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
             return None
+
+    def get_lorebook_diagnostics_page(
+        self,
+        conversation_id: str,
+        *,
+        client_id: str,
+        scope_type: str,
+        workspace_id: str | None,
+        is_assistant: Callable[[str], bool],
+        limit: int,
+        offset: int,
+        newest_first: bool,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Number live assistant turns before filtering, then project one diagnostic page."""
+        # Classify distinct senders with the chat layer's exact Unicode, alias
+        # and participant rules instead of approximating them with SQL LOWER.
+        live_messages = """
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE c.id = ? AND c.client_id = ? AND c.scope_type = ?
+              AND COALESCE(c.workspace_id, '') = ?
+              AND c.deleted = FALSE AND m.deleted = FALSE
+        """
+        scope = (conversation_id, client_id, scope_type, workspace_id or "")
+        senders = self._ctx.execute_query("SELECT DISTINCT m.sender " + live_messages, scope, read_only=True)
+        assistants = [row["sender"] for row in senders.fetchall() if is_assistant(row["sender"])]
+        if not assistants:
+            return 0, []
+
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            allowed = "SELECT json_array_elements_text(CAST(? AS JSON))"
+            diagnostics = "CAST(mm.extra_json AS JSON) -> 'lorebook_diagnostics'"
+            eligible = f"CASE WHEN json_typeof({diagnostics}) = 'array' THEN json_array_length({diagnostics}) END > 0"
+        else:
+            allowed = "SELECT value FROM json_each(?)"
+            diagnostics = "json_extract(mm.extra_json, '$.lorebook_diagnostics')"
+            eligible = "json_array_length(mm.extra_json, '$.lorebook_diagnostics') > 0"
+        direction = "DESC" if newest_first else "ASC"
+        # Page and total share one snapshot, even for offsets past the end.
+        # Only the final joins need message text and the returned JSON array.
+        query = f"""
+            WITH turns AS (
+                SELECT m.id, ROW_NUMBER() OVER (ORDER BY m.timestamp, m.last_modified, m.id) AS turn_number
+                {live_messages} AND m.sender IN ({allowed})
+            ), matches AS (
+                SELECT t.id, t.turn_number
+                FROM turns t JOIN message_metadata mm ON mm.message_id = t.id
+                WHERE {eligible}
+            ), page AS (
+                SELECT id, turn_number FROM matches ORDER BY turn_number {direction} LIMIT ? OFFSET ?
+            )
+            SELECT totals.total, p.id AS message_id, p.turn_number, m.timestamp,
+                   SUBSTR(m.content, 1, 120) AS message_preview, {diagnostics} AS diagnostics
+            FROM (SELECT COUNT(*) AS total FROM matches) totals
+            LEFT JOIN page p ON TRUE
+            LEFT JOIN messages m ON m.id = p.id
+            LEFT JOIN message_metadata mm ON mm.message_id = p.id
+            ORDER BY p.turn_number {direction}
+        """  # nosec B608 - only constant dialect fragments and ASC/DESC vary. All data is bound.
+        self._ctx.db.ensure_message_metadata_table()
+        params = (*scope, json.dumps(assistants), limit, min(offset, 2**63 - 1))
+        try:
+            rows = self._ctx.execute_query(query, params, read_only=True).fetchall()
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            if not self._heal_message_metadata_table_if_missing(exc):
+                raise
+            rows = self._ctx.execute_query(query, params, read_only=True).fetchall()
+        turns = []
+        for row in rows:
+            if row["message_id"] is None:
+                continue
+            turn = dict(row)
+            turn.pop("total")
+            turn["diagnostics"] = self._metadata_json_value(turn["diagnostics"])
+            turns.append(turn)
+        return int(rows[0]["total"]), turns
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
         """Read an arbitrary-size selection through the connection-owning facade."""
