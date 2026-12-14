@@ -322,16 +322,16 @@ async def test_cancelled_preview_waiting_for_worker_removes_unclaimed_archive(
     limiter = current_default_thread_limiter()
     previous = limiter.total_tokens
     staged = asyncio.Event()
-    digest = vn_assets._file_sha256
+    save = vn_assets._save_import_preview_archive
     holder = object()
 
-    async def occupy_worker(path: Path) -> str:
-        checksum = await digest(path)
+    async def occupy_worker(archive: vn_assets.UploadFile, path: Path) -> tuple[int, str]:
+        saved = await save(archive, path)
         await limiter.acquire_on_behalf_of(holder)
         staged.set()
-        return checksum
+        return saved
 
-    monkeypatch.setattr(vn_assets, "_file_sha256", occupy_worker)
+    monkeypatch.setattr(vn_assets, "_save_import_preview_archive", occupy_worker)
     limiter.total_tokens = 1
     with BytesIO(b"staged") as stream:
         task = asyncio.create_task(
