@@ -181,6 +181,10 @@ print(f"Improvement: {optimization_result['improvement']*100:.1f}%")
 
 ### Comparing optimizer scores
 
+MIPRO and MCTS use an explicit `accuracy` score when present. Otherwise the default accuracy metric reads the runner's `aggregate_score`. You can request `aggregate_score` directly or use `reward` for the raw program evaluator score. A missing named metric on a successful case stops the job with `unsupported_metric`.
+
+MIPRO stores the initial prompt score separately from candidate history. A change from 0.2 to 0.9 records 70 percentage points of improvement. When no candidate wins, the baseline remains the final score and improvement is zero.
+
 Each selected test case has equal weight. A failed evaluation contributes zero to the comparison. A returned or persisted optimization with failed cases lists their prompt IDs, test case IDs and failure categories in `final_metrics.evaluation_failures`. Hyperparameter trials include their one-based trial number. Strict provider-backed jobs still propagate provider errors.
 
 MCTS retries incomplete rollouts on subsequent evaluations. The hyperparameter optimizer requires a positive iteration count and returns the highest-scoring observation across warm-up and search, with ties resolved by the earliest trial.
@@ -358,14 +362,17 @@ config = {
         "score_dedup_bin": 0.1,
         "early_stop_no_improve": 5,
         "token_budget": 50000,
-        "min_quality": 0.0  # 0..10 (heuristic pruning)
+        "min_quality": 0.8  # Require a prompt quality score of at least 8 out of 10
     }
 }
 ```
 
 Notes:
 - Progress is streamed via Prompt Studio WebSocket (iteration, current/best scores).
-- Heuristic pruning is controlled by `min_quality` (0-10). Lower = fewer prunes.
+- Set `min_quality` between 0 and 1. The default of 0 disables quality pruning.
+  At 0.8, MCTS prunes candidates below 8 out of 10 before evaluation.
+  `final_metrics.applied_params.min_quality` reports 0.8. Deduplication still
+  uses the original 0–10 quality scores.
 - OpenAPI example for MCTS is available under `/api/v1/prompt-studio/optimizations/create`.
 
 ## API Reference
