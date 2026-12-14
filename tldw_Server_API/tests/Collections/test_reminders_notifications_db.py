@@ -267,3 +267,74 @@ def test_prune_user_notifications_archives_and_deletes(collections_db: Collectio
     )
     assert archived2 == 0
     assert deleted2 == 1
+
+
+def test_notification_preferences_omit_or_clear_no_flags(collections_db: CollectionsDatabase) -> None:
+    """An empty or null patch preserves explicit false values."""
+    db = collections_db
+    db.update_notification_preferences(reminder_enabled=False, job_failed_enabled=False)
+    db.update_notification_preferences()
+    updated = db.update_notification_preferences(reminder_enabled=None, job_completed_enabled=False)
+    assert (updated.reminder_enabled, updated.job_completed_enabled, updated.job_failed_enabled) == (
+        False,
+        False,
+        False,
+    )
+
+
+def test_notification_prune_retries_after_a_failed_page(collections_db, monkeypatch):
+    """A late failure rolls back that page's archive and delete together."""
+    db = collections_db
+    backend = db.backend
+    backend.execute_many(
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at, archived_at) "
+        "VALUES (?, 'old', 'title', 'body', 'info', '2020-01-01', ?)",
+        [(db.user_id, archived) for _ in range(600) for archived in (None, "2020-01-01")],
+    )
+    execute = backend.execute
+    deletes = 0
+
+    def fail_second_delete(query, *args, **kwargs):
+        nonlocal deletes
+        if query.startswith("DELETE FROM user_notifications"):
+            deletes += 1
+            if deletes == 2:
+                raise RuntimeError("interrupted cleanup")
+        return execute(query, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "execute", fail_second_delete)
+        with pytest.raises(RuntimeError, match="interrupted cleanup"):
+            db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1})
+
+    archived, deleted = db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1})
+    assert 0 < archived == deleted < 600
+    assert db.count_user_notifications(include_archived=True) == 600
+
+
+def test_notification_prune_defers_deliveries_after_scan_started(collections_db, monkeypatch):
+    """New deliveries wait for the next run, even with immediate expiry."""
+    db = collections_db
+    backend = db.backend
+    insert = (
+        "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at) "
+        "VALUES (?, 'old', 'title', 'body', 'info', '2020-01-01')"
+    )
+    backend.execute_many(insert, [(db.user_id,)] * 300)
+    execute = backend.execute
+    delivered = False
+
+    def deliver_during_cleanup(query, *args, **kwargs):
+        nonlocal delivered
+        result = execute(query, *args, **kwargs)
+        if not delivered and query.startswith("SELECT id, kind, created_at"):
+            execute(insert, (db.user_id,))
+            delivered = True
+        return result
+
+    monkeypatch.setattr(backend, "execute", deliver_during_cleanup)
+    for expected in [(300, 0), (1, 300), (0, 1)]:
+        assert (
+            db.prune_user_notifications(now_iso="2026-01-01", retention_days_by_kind={"old": 1}, archive_grace_days=0)
+            == expected
+        )
