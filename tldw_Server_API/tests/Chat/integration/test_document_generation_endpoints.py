@@ -1637,13 +1637,21 @@ def test_document_job_status_maps_database_error_from_service(authenticated_clie
     response.close()
 
 
-def test_document_cancel_maps_database_error_from_service(authenticated_client, auth_token):
+@pytest.mark.parametrize("failure", ["write", "read", "still_active"])
+def test_document_cancel_maps_database_error_from_service(authenticated_client, auth_token, failure):
     class DatabaseErrorStubService:
         def __init__(self, db):
             self._db = db
 
-        def get_job_status(self, *args, **kwargs):
-            raise CharactersRAGDBError("sqlite cancel exploded")
+        def cancel_job(self, *args, **kwargs):
+            if failure == "write":
+                raise CharactersRAGDBError("sqlite cancel exploded")
+            return False
+
+        def get_job_status(self, job_id):
+            if failure == "read":
+                raise CharactersRAGDBError("sqlite status exploded")
+            return {"job_id": job_id, "status": "in_progress"}
 
     authenticated_client.app.dependency_overrides[get_document_generator_service] = lambda: DatabaseErrorStubService
 
@@ -1653,7 +1661,8 @@ def test_document_cancel_maps_database_error_from_service(authenticated_client, 
     )
 
     assert response.status_code == 500, response.text
-    assert response.json() == {"detail": "Failed to cancel generation job"}
+    expected = "Failed to cancel job" if failure == "still_active" else "Failed to cancel generation job"
+    assert response.json() == {"detail": expected}
     response.close()
 
 
@@ -1741,7 +1750,7 @@ def test_document_bulk_maps_database_error_from_service(authenticated_client):
         ),
         (
             "cancel_job",
-            "get_job_status",
+            "cancel_job",
             lambda client, token: client.delete(
                 "/api/v1/chat/documents/jobs/job-1",
                 headers=get_auth_headers(token, getattr(client, "csrf_token", "")),
