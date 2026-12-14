@@ -26,8 +26,8 @@ Key Endpoints
   - Requires workflows.runs.control
 
 Watchlist audio status lookups
-- Status checks first use the scoped idempotency key. For older runs, Workflows indexes the Watchlist run ID and optional audio request ID in run metadata, definition metadata and inputs, in that order. A pending request never falls back to another request.
-- Before upgrading a PostgreSQL serving role, open the Workflows database with its migration owner to install the JSON reader and the two indexes, `idx_runs_audio_history` and `idx_runs_audio_request`. These are derived indexes over existing data. SQLite creates them when the database opens. Allow time for the first index build on large histories.
+- Status checks first use the scoped idempotency key. For older runs, Workflows indexes the Watchlist run ID and optional audio request ID in run metadata, definition metadata and inputs, in that order. The indexes include Watchlist audio runs and older rows without a source. Other sources are excluded even when their IDs match. A pending request never falls back to another request.
+- Before upgrading a PostgreSQL serving role, open the Workflows database with its migration owner to install the JSON reader and the two indexes, `idx_runs_audio_history_scoped` and `idx_runs_audio_request_scoped`. These are derived indexes over existing data. SQLite creates them when the database opens. Allow time for the first index build on large histories.
 
 DLQ Retry Worker (Webhooks)
 - Purpose: retry webhook deliveries that failed during engine processing.
