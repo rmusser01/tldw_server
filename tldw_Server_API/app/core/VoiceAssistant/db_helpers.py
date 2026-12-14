@@ -181,9 +181,16 @@ def delete_voice_command(
     )
 
 
+# Only the router builds the action envelope. Client metadata lives separately.
+_WORKFLOW_REF = "_voice_workflow_run_id"
+
+
 def _stored_action_result(session: VoiceSessionContext) -> str | None:
-    """Serialize the server's last action for voice session storage."""
-    return json.dumps(session.last_action_result) if session.last_action_result else None
+    """Keep the latest workflow across turns without changing the public action."""
+    result = session.last_action_result
+    if session.last_workflow_run_id:
+        result = {**(result or {}), _WORKFLOW_REF: session.last_workflow_run_id}
+    return json.dumps(result) if result else None
 
 
 def save_voice_session(
@@ -1003,6 +1010,11 @@ def _row_to_voice_session(row: dict[str, Any]) -> VoiceSessionContext:
     last_action_result = row.get("last_action_result")
     if isinstance(last_action_result, str):
         last_action_result = json.loads(last_action_result) if last_action_result else None
+    run_id = None
+    if isinstance(last_action_result, dict) and _WORKFLOW_REF in last_action_result:
+        last_action_result = last_action_result.copy()
+        run_id = last_action_result.pop(_WORKFLOW_REF)
+        last_action_result = last_action_result or None
 
     created_at = row.get("created_at")
     if isinstance(created_at, str):
@@ -1025,6 +1037,7 @@ def _row_to_voice_session(row: dict[str, Any]) -> VoiceSessionContext:
         conversation_history=conversation_history,
         pending_intent=pending_intent,
         last_action_result=last_action_result,
+        last_workflow_run_id=run_id if isinstance(run_id, str) and run_id else None,
         metadata=metadata,
         created_at=created_at or datetime.utcnow(),
         last_activity=last_activity or datetime.utcnow(),
