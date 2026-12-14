@@ -26,6 +26,7 @@ Chat, document generation and manuscripts share a version table. Unscoped reads 
 PR #5358 review exposed failures on dev. Test-only plan. Reproduce the five-module failures, scope marker reads and fixture writes and explicitly verify new columns, then exercise both backends. ADR required: no. Docs/ADR/114-chat-document-storage-version.md describes independent document storage versioning. No schema or runtime policy change.
 On dev fa2f9e3b76, reproduce the unfiltered version query, v69 fixture and historical conversation row mismatches. Keep full row, receipt, identity, trigger and rollback checks.
 Same seed 2972679964, five migration modules on SQLite and PostgreSQL. On fa2f9e3b76 there were 6 failures and 37 passes. All 43 passed after the test repair with no skips. Existing receipt, identity, trigger, permission and rollback assertions remain. Black on changed lines, Ruff, compilation, scoped test-quality comparison and task ID checks passed. Bandit delta was one test assertion. The existing B608 uses a fixed test table list. No runtime or documentation change.
+Repair PR https://github.com/rmusser01/tldw_server/pull/5376. All 15 task ID and format tests passed after the test commit cb88008bfc.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
