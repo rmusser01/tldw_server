@@ -131,7 +131,8 @@ def _validated_options(
     if method in NON_ADAPTIVE_METHODS:
         options["adaptive"] = False
     try:
-        return ChunkingOptionsRequest.model_validate(options)
+        validated: ChunkingOptionsRequest = ChunkingOptionsRequest.model_validate(options)
+        return validated
     except ValueError:
         chunking_execution.raise_detached_http_exception(
             HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid chunking options.")
