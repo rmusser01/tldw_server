@@ -10,9 +10,10 @@ import json
 import os
 import re
 import traceback
+import typing
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
-from typing import Any, Optional, TypeVar, Union, cast
+from typing import Any, Optional, Union, cast
 
 #
 # 3rd-party imports
@@ -114,8 +115,8 @@ router = APIRouter(dependencies=[Depends(require_expected_user_if_present)])
 _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 # Match the SQLite bind budget used by fetch_existing_prompt_ids.
 _PROMPT_BATCH_PAGE_SIZE = 900
-_Batch = TypeVar("_Batch")
-_Result = TypeVar("_Result")
+_Batch = typing.TypeVar("_Batch")
+_Result = typing.TypeVar("_Result")
 
 _PROMPTS_LOOKUP_EXCEPTIONS = (
     OSError,
