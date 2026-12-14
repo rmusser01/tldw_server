@@ -214,7 +214,7 @@ class AuthnzMaintenanceRotationRunsRepo:
             if allowed_domains is not None:
                 if self._is_postgres_backend():
                     predicate = "domain = ANY(?::text[])"
-                    params = (allowed_domains,)
+                    params: tuple[list[str] | str] = (allowed_domains,)
                 else:
                     predicate = "domain IN (SELECT value FROM json_each(?))"
                     params = (json.dumps(allowed_domains),)
