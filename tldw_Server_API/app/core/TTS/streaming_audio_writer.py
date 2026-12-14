@@ -7,7 +7,7 @@ import struct
 import tempfile
 from collections.abc import Generator
 from io import BytesIO
-from typing import Optional
+from typing import BinaryIO, Optional
 
 # `av` (PyAV) is imported where it is used; at module scope it loaded in every
 # process that registers the audio router.
@@ -75,7 +75,9 @@ class StreamingAudioWriter:
         self.bytes_written = 0
         self.pts = 0  # Presentation timestamp for audio frames
         self.max_in_memory_bytes = max(1024, int(max_in_memory_bytes or 0))
+        self.output_buffer: BytesIO | _MuxSink | BinaryIO | None = None
         self._wav_file_path: Optional[str] = None
+        self._wav_finalizing = False
         self._wav_chunk_size = STREAM_CHUNK_BYTES
 
         # Map formats to codecs
@@ -149,8 +151,11 @@ class StreamingAudioWriter:
         if self.format == "wav":
             return self._write_chunk_wav(audio_data=audio_data, finalize=finalize)
 
+        sink = self.output_buffer if isinstance(self.output_buffer, _MuxSink) else None
         if finalize:
             if self.format != "pcm":
+                if sink is None:
+                    raise ValueError("Audio writer is closed")
                 # Flush stream encoder
                 packets = self.stream.encode(None)
                 for packet in packets:
@@ -160,9 +165,9 @@ class StreamingAudioWriter:
                 self.container.close()
                 self.container = None
 
-                data = self.output_buffer.drain()
+                data = sink.drain()
                 self.bytes_written += len(data)
-                self.output_buffer.close()
+                sink.close()
                 self.output_buffer = None
                 return data
             else:
@@ -178,6 +183,8 @@ class StreamingAudioWriter:
             logger.debug(f"StreamingAudioWriter chunk: format=pcm, samples={len(audio_data)}, bytes={len(data)}")
             return data
         else:
+            if sink is None:
+                raise ValueError("Audio writer is closed")
             # Create audio frame from numpy array
             import av
 
@@ -193,7 +200,7 @@ class StreamingAudioWriter:
             for packet in packets:
                 self.container.mux(packet)
 
-            data = self.output_buffer.drain()
+            data = sink.drain()
             self.bytes_written += len(data)
             return data
 
@@ -245,19 +252,25 @@ class StreamingAudioWriter:
         if audio_data is None or len(audio_data) == 0:
             return b""
 
+        if self._wav_finalizing:
+            raise ValueError("WAV output is already finalizing")
         data = memoryview(np.ascontiguousarray(audio_data)).cast("B")
         if not self._wav_file_path and self.bytes_written + len(data) > self.max_in_memory_bytes:
             self._spill_wav_buffer_to_file()
         if self._wav_file_path:
             with open(self._wav_file_path, "ab") as stream:
                 stream.write(data)
-        else:
+        elif isinstance(self.output_buffer, BytesIO):
             self.output_buffer.write(data)
+        else:
+            raise ValueError("WAV writer is closed")
         self.bytes_written += len(data)
         return b""
 
     def _spill_wav_buffer_to_file(self) -> None:
         """Take ownership of the scratch file before writing anything to it."""
+        if not isinstance(self.output_buffer, BytesIO):
+            raise ValueError("WAV writer is closed")
         try:
             fd, self._wav_file_path = tempfile.mkstemp(prefix="tts_wav_pcm_", suffix=".pcm")
             try:
@@ -280,12 +293,18 @@ class StreamingAudioWriter:
     def _wav_chunks(self) -> Generator[bytes, None, None]:
         """Emit a PCM16 RIFF header and stream the original spool directly."""
         path = self._wav_file_path
-        if path is None and self.output_buffer is None:
+        if self._wav_finalizing or (path is None and self.output_buffer is None):
             return
+        self._wav_finalizing = True
         try:
+            source: BinaryIO
             if path:
-                self.output_buffer = open(path, "rb")
-            source = self.output_buffer
+                source = open(path, "rb")
+                self.output_buffer = source
+            elif isinstance(self.output_buffer, BytesIO):
+                source = self.output_buffer
+            else:
+                raise ValueError("WAV writer is closed")
             size = source.seek(0, os.SEEK_END)
             source.seek(0)
             stride = self.channels * 2

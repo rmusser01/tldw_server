@@ -198,3 +198,19 @@ async def test_cancellation_waits_for_active_spill_before_unlink(spilled, monkey
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not list(folder.iterdir())
+
+
+@pytest.mark.parametrize("limit", [1024, 8192])
+def test_wav_header_freezes_output_until_drain_completes(limit, tmp_path, monkeypatch):
+    """Late writes must leave the published length and spool contents intact."""
+    monkeypatch.setattr(writers.tempfile, "tempdir", str(tmp_path))
+    samples = np.arange(2048, dtype=np.int16)
+    with closing(writers.StreamingAudioWriter("wav", RATE, max_in_memory_bytes=limit)) as writer:
+        writer.write_chunk(samples)
+        with closing(writer.finalize_chunks()) as chunks:
+            header = next(chunks)
+            with pytest.raises(ValueError, match="finaliz"):
+                writer.write_chunk(samples)
+            assert int.from_bytes(header[-4:], "little") == samples.nbytes
+            assert b"".join(chunks) == samples.tobytes()
+    assert not list(tmp_path.iterdir())
