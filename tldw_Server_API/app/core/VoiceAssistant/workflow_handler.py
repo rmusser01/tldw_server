@@ -168,19 +168,44 @@ class VoiceWorkflowHandler:
                 },
             )
 
+            # The scheduler owns execution even if this caller stops waiting.
+            self._engine.submit(run_id, mode=RunMode.SYNC if sync else RunMode.ASYNC)
+            session.last_workflow_run_id = run_id
             if sync:
-                # Execute synchronously
-                mode = RunMode.SYNC
-                await self._engine.start_run(run_id, mode=mode)
-
-                # Get final result
-                final_run = self._db.get_run(run_id)
-                if not final_run:
+                # create_run commits 'queued'. Retain the most recent confirmed
+                # state if a later read is still pending when the budget expires.
+                status = "queued"
+                delay = 0.01
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + timeout_seconds
+                budget = asyncio.timeout_at(deadline)
+                try:
+                    async with budget:
+                        while True:
+                            final_run = await asyncio.to_thread(self._db.get_run, run_id)
+                            if not final_run:
+                                return ActionResult(
+                                    success=False,
+                                    action_type=ActionType.WORKFLOW,
+                                    result_data={"run_id": run_id},
+                                    response_text="I couldn't retrieve the workflow results.",
+                                    error_message="Run not found after submission",
+                                )
+                            status = final_run.status
+                            if status not in {"queued", "running"}:
+                                break
+                            # Allow a final status check close to a short deadline.
+                            await asyncio.sleep(min(delay, max(0.005, deadline - loop.time() - 0.005)))
+                            delay = min(delay * 2, 0.25)
+                except TimeoutError:
+                    if not budget.expired():
+                        raise
                     return ActionResult(
-                        success=False,
+                        success=True,
                         action_type=ActionType.WORKFLOW,
-                        response_text="The workflow completed but I couldn't retrieve the results.",
-                        error_message="Run not found after execution",
+                        result_data={"run_id": run_id, "status": status},
+                        response_text="The workflow is continuing in the background. You can ask about its progress.",
+                        execution_time_ms=(time.time() - start_time) * 1000,
                     )
 
                 outputs = json.loads(final_run.outputs_json) if final_run.outputs_json else {}
@@ -205,25 +230,12 @@ class VoiceWorkflowHandler:
                     execution_time_ms=(time.time() - start_time) * 1000,
                 )
 
-            else:
-                # Execute asynchronously
-                mode = RunMode.ASYNC
-                self._engine.submit(run_id, mode=mode)
-
-                return ActionResult(
-                    success=True,
-                    action_type=ActionType.WORKFLOW,
-                    result_data={"run_id": run_id, "status": "queued"},
-                    response_text="I've started the workflow. You can ask about its progress.",
-                    execution_time_ms=(time.time() - start_time) * 1000,
-                )
-
-        except asyncio.TimeoutError:
             return ActionResult(
-                success=False,
+                success=True,
                 action_type=ActionType.WORKFLOW,
-                response_text="The workflow is taking too long. I'll continue in the background.",
-                error_message="Workflow execution timeout",
+                result_data={"run_id": run_id, "status": "queued"},
+                response_text="I've started the workflow. You can ask about its progress.",
+                execution_time_ms=(time.time() - start_time) * 1000,
             )
         except Exception as e:
             logger.error(f"Workflow execution failed: {e}")
@@ -398,8 +410,8 @@ class VoiceWorkflowHandler:
             return False
 
         try:
-            self._engine.cancel(run_id)
-            return True
+            transition: str = self._engine.cancel(run_id)
+            return transition == "applied"
         except Exception as e:
             logger.error(f"Failed to cancel workflow {run_id}: {e}")
             return False
