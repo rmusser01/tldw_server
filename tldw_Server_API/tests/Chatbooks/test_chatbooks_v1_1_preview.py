@@ -24,7 +24,7 @@ async def _override_user() -> User:
     return User(id=1, username="tester", email=None, is_active=True)
 
 
-def _make_v1_1_chatbook_bytes() -> bytes:
+def _make_v1_1_chatbook_bytes(*, missing_payload: bool = False) -> bytes:
     payload_path = "content/generated_documents/document_doc_1.json"
     payload = json.dumps({"id": "doc_1", "title": "Preview"}).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()
@@ -149,6 +149,8 @@ def _make_v1_1_chatbook_bytes() -> bytes:
         },
     }
 
+    if missing_payload:
+        manifest["file_inventory"] = []
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w") as zf:
         zf.writestr(payload_path, payload)
@@ -253,3 +255,16 @@ def test_preview_report_treats_non_string_inventory_path_as_failed_item(tmp_path
         {"path": None, "reason": "invalid_path"}
     ]
     assert report["errors"]
+
+
+def test_preview_exposes_missing_payload_before_import(monkeypatch):
+    monkeypatch.setenv("TEST_MODE", "true")
+    monkeypatch.setitem(app.dependency_overrides, chatbooks_endpoints.get_request_user, _override_user)
+    monkeypatch.setitem(
+        app.dependency_overrides, chatbooks_endpoints.get_audit_service_for_user, lambda: _DummyAuditService()
+    )
+    data = _make_v1_1_chatbook_bytes(missing_payload=True)
+    with TestClient(app) as client:
+        response = client.post("/api/v1/chatbooks/preview", files={"file": ("v11.chatbook", data, "application/zip")})
+    assert response.status_code == 200, response.text
+    assert any("document_doc_1.json: missing inventory entry" in error for error in response.json()["errors"])

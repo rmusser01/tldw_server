@@ -51,11 +51,26 @@ def ensure_known_features(features: list[str]) -> dict[str, list[str]]:
 
 
 def build_preview_report(manifest: Any, extract_dir: Path) -> dict[str, Any]:
-    """Build a non-blocking v1.1 compatibility and integrity preview report."""
+    """Include v1.1 import blockers without imposing new requirements on older bundles."""
+    is_v11 = _version_value(getattr(manifest, "version", None)) == "1.1.0"
+    return _validation_report(manifest, extract_dir, check_import=is_v11)
+
+
+def validate_v1_1_before_import(manifest: Any, extract_dir: Path) -> tuple[bool, list[str], list[str]]:
+    """Use the same read-only report before any import writes."""
+    report = _validation_report(manifest, extract_dir, check_import=True)
+    return not report["errors"], report["warnings"], report["errors"]
+
+
+def _validation_report(manifest: Any, extract_dir: Path, *, check_import: bool) -> dict[str, Any]:
+    """Compute inventory and compatibility results once for this operation."""
     manifest_version = _version_value(getattr(manifest, "version", None))
     features = ensure_known_features(_normalize_feature_tokens(getattr(manifest, "features_used", [])))
     failed_files: list[dict[str, Any]] = []
-    verified_files = 0
+    verified: set[Path] = set()
+    expected_by_file: dict[Path, str] = {}
+    conflicts: set[Path] = set()
+    root = extract_dir.resolve()
 
     inventory = getattr(manifest, "file_inventory", []) or []
     if not isinstance(inventory, list):
@@ -73,7 +88,8 @@ def build_preview_report(manifest: Any, extract_dir: Path) -> dict[str, Any]:
             continue
         target_path = extract_dir / relative_path
         try:
-            target_path.resolve().relative_to(extract_dir.resolve())
+            resolved = target_path.resolve()
+            resolved.relative_to(root)
         except ValueError:
             failed_files.append({"path": relative_path, "reason": "unsafe_path"})
             continue
@@ -86,11 +102,20 @@ def build_preview_report(manifest: Any, extract_dir: Path) -> dict[str, Any]:
             failed_files.append({"path": relative_path, "reason": "invalid_integrity"})
             continue
 
+        # Aliases in the inventory describe the same extracted file. Never
+        # accept a conflicting declaration just because its first row matched.
+        if resolved in expected_by_file:
+            if expected_by_file[resolved] != expected_hash and resolved not in conflicts:
+                failed_files.append({"path": relative_path, "reason": "conflicting_digests"})
+                conflicts.add(resolved)
+                verified.discard(resolved)
+            continue
+        expected_by_file[resolved] = expected_hash
         actual_hash = sha256_file(target_path)
         if actual_hash != expected_hash:
             failed_files.append({"path": relative_path, "reason": "hash_mismatch"})
             continue
-        verified_files += 1
+        verified.add(resolved)
 
     lossiness: dict[str, int] = {}
     source_refs: dict[str, int] = {}
@@ -117,6 +142,9 @@ def build_preview_report(manifest: Any, extract_dir: Path) -> dict[str, Any]:
     errors: list[str] = []
     if features["unsupported"]:
         warnings.append("Unsupported chatbook features detected")
+    if check_import:
+        extra_warnings, errors = _import_diagnostics(manifest, extract_dir, features["unsupported"], failed_files)
+        warnings.extend(extra_warnings)
     if failed_files:
         errors.append("File inventory integrity failures detected")
 
@@ -128,7 +156,7 @@ def build_preview_report(manifest: Any, extract_dir: Path) -> dict[str, Any]:
         },
         "features": features,
         "integrity": {
-            "verified_files": verified_files,
+            "verified_files": len(verified),
             "failed_files": failed_files,
         },
         "lossiness": lossiness,
@@ -138,38 +166,26 @@ def build_preview_report(manifest: Any, extract_dir: Path) -> dict[str, Any]:
     }
 
 
-def validate_v1_1_before_import(manifest: Any, extract_dir: Path) -> tuple[bool, list[str], list[str]]:
-    """Validate v1.1 compatibility and integrity before any import writes."""
-    report = build_preview_report(manifest, extract_dir)
-    warnings = list(report.get("warnings") or [])
+def _import_diagnostics(
+    manifest: Any,
+    extract_dir: Path,
+    unsupported_features: list[str],
+    failed_files: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """Apply feature policy and check all required payload and attachment references."""
+    warnings: list[str] = []
     errors: list[str] = []
-
-    features_report = report.get("features") if isinstance(report, dict) else {}
-    if not isinstance(features_report, dict):
-        features_report = {}
-    unsupported_features = _string_list(features_report.get("unsupported"))
     unsupported_behavior = _unsupported_feature_behavior(getattr(manifest, "compatibility", {}))
 
     if unsupported_features:
         feature_list = ", ".join(unsupported_features)
         if unsupported_behavior == "reject_import":
-            errors.append(
-                "Unsupported chatbook features rejected before import: "
-                f"{feature_list}"
-            )
+            errors.append(f"Unsupported chatbook features rejected before import: {feature_list}")
         else:
-            _append_unique(
-                warnings,
-                "Unsupported chatbook features detected before import "
-                f"({unsupported_behavior}): {feature_list}",
+            warnings.append(
+                f"Unsupported chatbook features detected before import ({unsupported_behavior}): {feature_list}",
             )
 
-    integrity_report = report.get("integrity") if isinstance(report, dict) else {}
-    failed_files: list[Any] = []
-    if isinstance(integrity_report, dict):
-        raw_failed_files = integrity_report.get("failed_files")
-        if isinstance(raw_failed_files, list):
-            failed_files = raw_failed_files
     for failed_file in failed_files:
         errors.append(_inventory_failure_error(failed_file))
 
@@ -177,9 +193,7 @@ def validate_v1_1_before_import(manifest: Any, extract_dir: Path) -> tuple[bool,
     failed_inventory_paths = _failed_inventory_paths(failed_files)
     for payload_path in _required_import_payload_paths(getattr(manifest, "content_items", [])):
         if payload_path not in inventory_paths:
-            errors.append(
-                f"File inventory validation failed for {payload_path}: missing inventory entry"
-            )
+            errors.append(f"File inventory validation failed for {payload_path}: missing inventory entry")
     for attachment_path, reason in _conversation_attachment_inventory_requirements(
         getattr(manifest, "content_items", []),
         extract_dir,
@@ -187,13 +201,9 @@ def validate_v1_1_before_import(manifest: Any, extract_dir: Path) -> tuple[bool,
         failed_inventory_paths,
     ):
         if reason == "unsafe_attachment_path":
-            errors.append(
-                f"File inventory validation failed for {attachment_path}: unsafe attachment path"
-            )
+            errors.append(f"File inventory validation failed for {attachment_path}: unsafe attachment path")
         elif attachment_path not in inventory_paths:
-            errors.append(
-                f"File inventory validation failed for {attachment_path}: missing inventory entry"
-            )
+            errors.append(f"File inventory validation failed for {attachment_path}: missing inventory entry")
     for artifact_path, reason in _media_artifact_inventory_requirements(
         getattr(manifest, "content_items", []),
         extract_dir,
@@ -201,19 +211,13 @@ def validate_v1_1_before_import(manifest: Any, extract_dir: Path) -> tuple[bool,
         failed_inventory_paths,
     ):
         if reason == "unsafe_media_artifact_path":
-            errors.append(
-                f"File inventory validation failed for {artifact_path}: unsafe media artifact path"
-            )
+            errors.append(f"File inventory validation failed for {artifact_path}: unsafe media artifact path")
         elif artifact_path not in inventory_paths:
             errors.append(
                 f"File inventory validation failed for {artifact_path}: missing inventory entry"
             )
 
-    for report_error in report.get("errors") or []:
-        if isinstance(report_error, str):
-            _append_unique(errors, report_error)
-
-    return not errors, warnings, errors
+    return warnings, list(dict.fromkeys(errors))
 
 
 def build_content_envelope(
@@ -377,16 +381,10 @@ def _lossiness_mode(envelope: dict[str, Any]) -> str:
     return "unknown"
 
 
-def _string_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, str)]
-
-
 def _unsupported_feature_behavior(compatibility: Any) -> str:
     if isinstance(compatibility, dict):
         behavior = compatibility.get("unsupported_feature_behavior")
-        if behavior in {"warn_and_skip", "warn_lossy_import", "reject_import"}:
+        if isinstance(behavior, str) and behavior in {"warn_and_skip", "warn_lossy_import", "reject_import"}:
             return behavior
     return "warn_and_skip"
 
@@ -432,7 +430,7 @@ def _required_import_payload_paths(content_items: Any) -> list[str]:
         "generated_document": "content/generated_documents/document_{id}.json",
     }
 
-    paths: list[str] = []
+    paths: dict[str, None] = {}
     for item in content_items:
         item_id = _content_item_field(item, "id")
         if item_id is None or str(item_id) == "":
@@ -443,9 +441,9 @@ def _required_import_payload_paths(content_items: Any) -> list[str]:
         if item_type in fallback_templates:
             path = _content_item_file_path(item) or fallback_templates[item_type].format(id=str(item_id))
 
-        if path and path not in paths:
-            paths.append(path)
-    return paths
+        if path:
+            paths[path] = None
+    return list(paths)
 
 
 def _conversation_attachment_inventory_requirements(
@@ -457,7 +455,8 @@ def _conversation_attachment_inventory_requirements(
     if not isinstance(content_items, list):
         return []
 
-    requirements: list[tuple[str, str]] = []
+    requirements: dict[tuple[str, str], None] = {}
+    inspected: set[str] = set()
     for item in content_items:
         item_id = _content_item_field(item, "id")
         if item_id is None or str(item_id) == "":
@@ -470,8 +469,9 @@ def _conversation_attachment_inventory_requirements(
             _content_item_file_path(item)
             or f"content/conversations/conversation_{item_id}.json"
         )
-        if conversation_path not in inventory_paths or conversation_path in failed_inventory_paths:
+        if conversation_path in inspected or conversation_path not in inventory_paths or conversation_path in failed_inventory_paths:
             continue
+        inspected.add(conversation_path)
 
         conversation_file = _safe_extract_file_path(extract_dir, conversation_path)
         if conversation_file is None:
@@ -503,11 +503,10 @@ def _conversation_attachment_inventory_requirements(
                     continue
                 attachment_path = _normalize_archive_relative_path(raw_path)
                 if attachment_path is None:
-                    requirements.append((raw_path, "unsafe_attachment_path"))
-                    continue
-                if (attachment_path, "missing_inventory") not in requirements:
-                    requirements.append((attachment_path, "missing_inventory"))
-    return requirements
+                    requirements[raw_path, "unsafe_attachment_path"] = None
+                else:
+                    requirements[attachment_path, "missing_inventory"] = None
+    return list(requirements)
 
 
 def _media_artifact_inventory_requirements(
@@ -519,7 +518,8 @@ def _media_artifact_inventory_requirements(
     if not isinstance(content_items, list):
         return []
 
-    requirements: list[tuple[str, str]] = []
+    requirements: dict[tuple[str, str], None] = {}
+    inspected: set[str] = set()
     for item in content_items:
         item_id = _content_item_field(item, "id")
         if item_id is None or str(item_id) == "":
@@ -529,8 +529,9 @@ def _media_artifact_inventory_requirements(
             continue
 
         media_path = _content_item_file_path(item) or f"content/media/media_{item_id}.json"
-        if media_path not in inventory_paths or media_path in failed_inventory_paths:
+        if media_path in inspected or media_path not in inventory_paths or media_path in failed_inventory_paths:
             continue
+        inspected.add(media_path)
 
         media_file = _safe_extract_file_path(extract_dir, media_path)
         if media_file is None:
@@ -556,11 +557,10 @@ def _media_artifact_inventory_requirements(
                 continue
             artifact_path = _normalize_archive_relative_path(raw_path)
             if artifact_path is None:
-                requirements.append((raw_path, "unsafe_media_artifact_path"))
-                continue
-            if (artifact_path, "missing_inventory") not in requirements:
-                requirements.append((artifact_path, "missing_inventory"))
-    return requirements
+                requirements[raw_path, "unsafe_media_artifact_path"] = None
+            else:
+                requirements[artifact_path, "missing_inventory"] = None
+    return list(requirements)
 
 
 def _safe_extract_file_path(extract_dir: Path, relative_path: str) -> Path | None:
@@ -607,11 +607,6 @@ def _content_type_value(value: Any) -> str | None:
     if raw_value.startswith("ContentType."):
         raw_value = raw_value.rsplit(".", 1)[-1].lower()
     return raw_value
-
-
-def _append_unique(items: list[str], value: str) -> None:
-    if value not in items:
-        items.append(value)
 
 
 def _inventory_failure_error(failed_file: Any) -> str:
