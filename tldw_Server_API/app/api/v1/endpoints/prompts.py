@@ -60,15 +60,7 @@ from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     InputError,
     PromptsDatabase,
 )
-from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
-    parse_stored_prompt_definition,
-    reject_legacy_prompt_identity,
-    reject_malformed_prompt_envelope,
-    reject_misplaced_prompt_identity,
-    reject_recipe_runtime_values,
-    render_v1_authored_snapshot,
-    validate_prompt_text_fields,
-)
+from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import validate_prompt_text_fields
 from tldw_Server_API.app.core.LLM_Calls.routing import InMemoryRoutingDecisionStore
 from tldw_Server_API.app.core.Prompt_Management.prompt_improvement import (
     PROMPT_IMPROVEMENT_LIMITS,
@@ -88,16 +80,25 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts import (
     PromptDefinition,
     StructuredPromptAssemblyError,
     convert_legacy_prompt_to_definition,
-    extract_legacy_prompt_variables,
 )
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.authoring import (
+    coerce_structured_definition,
+    parse_stored_prompt_definition,
+    reject_legacy_prompt_identity,
+    reject_malformed_prompt_envelope,
+    reject_misplaced_prompt_identity,
+    reject_recipe_runtime_values,
+    render_authored_snapshot,
+)
+from tldw_Server_API.app.core.Prompt_Management.structured_prompts.conversion import extract_template_variables
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.models import (
     SINGLE_TEXT_RECIPE_LIMITS,
+    TEMPLATE_VARIABLE_PATTERN,
     SingleTextRecipeDefinitionV2,
 )
 from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_renderer import (
     SingleTextRecipeRenderError,
     SingleTextRecipeRenderResult,
-    render_single_text_recipe_template,
 )
 
 from .llm_providers import get_configured_providers
@@ -111,7 +112,6 @@ from .llm_providers import get_configured_providers
 
 router = APIRouter(dependencies=[Depends(require_expected_user_if_present)])
 
-_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 _MAX_DUPLICATE_NAME_ITERATIONS = 10000
 
 _PROMPTS_LOOKUP_EXCEPTIONS = (
@@ -211,15 +211,6 @@ def _inline_local_openapi_refs(schema: dict[str, Any]) -> dict[str, Any]:
     return cast(dict[str, Any], expand(schema))
 
 
-def _extract_template_variables(template: str) -> list[str]:
-    variables: list[str] = []
-    for match in _TEMPLATE_VAR_RE.finditer(template or ""):
-        var = match.group(1).strip()
-        if var and var not in variables:
-            variables.append(var)
-    return variables
-
-
 def _render_template(template: str, variables: dict[str, Any]) -> str:
     def repl(match: re.Match) -> str:
         key = match.group(1).strip()
@@ -227,40 +218,18 @@ def _render_template(template: str, variables: dict[str, Any]) -> str:
             raise KeyError(key)
         return str(variables[key])
 
-    return _TEMPLATE_VAR_RE.sub(repl, template)
-
-
-def _render_definition_legacy_fields(definition: PromptDefinition | SingleTextRecipeDefinitionV2) -> tuple[str, str]:
-    if isinstance(definition, SingleTextRecipeDefinitionV2):
-        try:
-            legacy = render_single_text_recipe_template(definition).legacy
-        except SingleTextRecipeRenderError as error:
-            raise InputError(error.code) from error
-        return legacy.system_prompt, legacy.user_prompt
-    legacy = render_v1_authored_snapshot(definition)
-    return legacy.system_prompt, legacy.user_prompt
+    return TEMPLATE_VARIABLE_PATTERN.sub(repl, template)
 
 
 def _coerce_structured_definition(
     prompt_schema_version: int | None,
     prompt_definition_payload: dict[str, Any] | None,
 ) -> tuple[PromptDefinition | SingleTextRecipeDefinitionV2, int]:
-    if prompt_schema_version is None:
-        raise InputError("Structured prompts require prompt_schema_version.")
-    if not isinstance(prompt_definition_payload, dict):
-        raise InputError("Structured prompts require prompt_definition.")
     try:
-        definition = parse_stored_prompt_definition(prompt_definition_payload, schema_version=prompt_schema_version)
+        definition = coerce_structured_definition(prompt_definition_payload, schema_version=prompt_schema_version)
     except ValueError as exc:
         raise InputError(str(exc)) from exc
-
-    definition_schema_version = int(definition.schema_version)
-    if int(prompt_schema_version) != definition_schema_version:
-        raise InputError(
-            "prompt_schema_version must match prompt_definition.schema_version."
-        )
-
-    return definition, definition_schema_version
+    return definition, definition.schema_version
 
 
 def _coerce_preview_definition(
@@ -353,12 +322,15 @@ def _prepare_prompt_storage_payload(
         )
 
         _validate_request_text(payload.get("system_prompt"), payload.get("user_prompt"), is_recipe=isinstance(definition, SingleTextRecipeDefinitionV2))
-        system_prompt, user_prompt = _render_definition_legacy_fields(definition)
+        try:
+            snapshot = render_authored_snapshot(definition)
+        except SingleTextRecipeRenderError as error:
+            raise InputError(error.code) from error
         payload["prompt_definition"] = definition.model_dump()
         payload["prompt_schema_version"] = definition_schema_version
         payload["prompt_format"] = "structured"
-        payload["system_prompt"] = system_prompt
-        payload["user_prompt"] = user_prompt
+        payload["system_prompt"] = snapshot.system_prompt
+        payload["user_prompt"] = snapshot.user_prompt
         return payload
 
     if prompt_definition_payload is not None:
@@ -1376,7 +1348,7 @@ async def import_prompts_api(
 async def extract_template_variables_api(
     payload: schemas.TemplateVariablesRequest = Body(...)
 ):
-    variables = _extract_template_variables(payload.template)
+    variables = extract_template_variables(payload.template)
     return schemas.TemplateVariablesResponse(variables=variables)
 
 
@@ -1463,15 +1435,12 @@ async def convert_prompt_api(
         system_prompt=payload.system_prompt,
         user_prompt=payload.user_prompt,
     )
-    legacy_system_prompt, legacy_user_prompt = _render_definition_legacy_fields(definition)
+    snapshot = render_authored_snapshot(definition)
     return schemas.StructuredPromptConvertResponse(
         prompt_definition=definition.model_dump(),
-        extracted_variables=extract_legacy_prompt_variables(
-            payload.system_prompt,
-            payload.user_prompt,
-        ),
-        legacy_system_prompt=legacy_system_prompt,
-        legacy_user_prompt=legacy_user_prompt,
+        extracted_variables=[item.name for item in definition.variables],
+        legacy_system_prompt=snapshot.system_prompt,
+        legacy_user_prompt=snapshot.user_prompt,
     )
 
 

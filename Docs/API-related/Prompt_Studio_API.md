@@ -145,6 +145,11 @@ The `job` field contains the newest matching job. The `timeline` contains up to 
 - Stats: `GET /api/v1/prompt-studio/projects/stats/{project_id}`
 
 ### Prompts (Versioned)
+
+The library and Studio use the same structured prompt rules. In schema v1, variable names accept ASCII letters, digits, and underscores. Surrounding whitespace in a declaration is trimmed, including when rendering an older stored prompt. For example, declare `topic`, use `{{ topic }}` in a template block, and pass `{"topic": "SQLite"}` to preview or execute. Disable templating on blocks that contain literal double braces. Schema v2 recipes still require unpadded names.
+
+Saved v1 snapshots retain placeholders. Enabled blocks are ordered by `order`, with ties kept in declaration order, then grouped by the configured legacy roles and joined with `block_separator`. Legacy conversion lists each variable once in first-seen order across the system and user prompts, recognizing `{{name}}`, `{name}`, `$name`, and `<name>`. The library endpoint `POST /api/v1/prompts/templates/variables` recognizes only `{{name}}`.
+
 - Create: `POST /api/v1/prompt-studio/prompts/create`
 - List: `GET /api/v1/prompt-studio/prompts/list/{project_id}`
   - Query params: `page`, `per_page`, `include_deleted`
