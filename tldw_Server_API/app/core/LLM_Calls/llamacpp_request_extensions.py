@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import ChatBadRequestError
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 
 _LLAMA_CPP_EXTENSION_FIELDS = (
@@ -14,19 +15,6 @@ _LLAMA_CPP_EXTENSION_FIELDS = (
     "grammar_inline",
     "grammar_override",
 )
-
-
-def _coerce_bool(value: Any) -> bool:
-    """Normalize permissive truthy inputs used in llama.cpp runtime settings."""
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return False
-    if isinstance(value, (int, float)):
-        return bool(value)
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(value)
 
 
 def _as_mapping(value: Any) -> Mapping[str, Any]:
@@ -57,14 +45,10 @@ def resolve_llamacpp_runtime_caps(
     llama_settings = _as_mapping(_as_mapping(app_config).get("llama_api"))
     local_api_settings = _as_mapping(_as_mapping(app_config).get("local_api"))
 
-    strict_override = context.get("strict_openai_compat")
-    strict_env = os.getenv("LOCAL_LLM_STRICT_OPENAI_COMPAT")
-    if strict_override is not None:
-        strict_mode = _coerce_bool(strict_override)
-    elif strict_env is not None:
-        strict_mode = _coerce_bool(strict_env)
-    else:
-        strict_mode = _coerce_bool(llama_settings.get("strict_openai_compat"))
+    strict_value = context.get("strict_openai_compat")
+    if strict_value is None:
+        strict_value = os.getenv("LOCAL_LLM_STRICT_OPENAI_COMPAT", llama_settings.get("strict_openai_compat"))
+    strict_mode = parse_bool(strict_value, default=False)
 
     request_key = str(
         context.get("thinking_budget_request_key")
