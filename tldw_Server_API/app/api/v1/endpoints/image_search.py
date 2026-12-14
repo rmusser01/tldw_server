@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.MCP_unified.security.request_guards import (
     _enforce_ip_allowlist,
     enforce_client_certificate,
 )
+from tldw_Server_API.app.core.MCP_unified.tool_execution.security import ToolExecutionSecurity
 
 REST_WIRE_LIMIT = 4_210_688
 
@@ -117,10 +118,10 @@ def _service(request: Request):
     return service
 
 
-async def _context(request: Request, auth: McpAuthContext, server: MCPServer) -> tuple[RequestContext, object]:
+async def _context(request: Request, auth: McpAuthContext, server: MCPServer) -> tuple[RequestContext, ToolExecutionSecurity]:
     user = auth.user or (_principal_to_token_data(auth.principal) if auth.principal else None)
     user_id = _get_derived_user_id(user)
-    if not user_id:
+    if user is None or not user_id:
         raise HTTPException(401, "Authentication required", headers={"WWW-Authenticate": "Bearer"})
     metadata = await _attach_api_key_metadata(auth, request)
     metadata["roles"] = list(user.roles)

@@ -344,6 +344,8 @@ class MCPServer:
     - Metrics collection
     """
 
+    app_host: Any | None
+
     def __init__(self, dependencies: MCPRuntimeDependencies | None = None):
         self.config = get_config()
         if dependencies is None:
@@ -989,7 +991,7 @@ class MCPServer:
 
             # Lazy import yaml to avoid hard dependency during tests if not installed
             try:
-                import yaml  # type: ignore
+                yaml = importlib.import_module("yaml")
             except _MCP_SERVER_NONCRITICAL_EXCEPTIONS:
                 yaml = None
 

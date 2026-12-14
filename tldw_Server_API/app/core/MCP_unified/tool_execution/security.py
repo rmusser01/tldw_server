@@ -2160,7 +2160,8 @@ class ToolExecutionSecurity:
             tool_name, self.module_registry.get_module_id_for_tool(tool_name)
         ):
             return await self._resolve_effective_tool_policy(context, image_scope=True)
-        return await resolve_effective_tool_policy(context)
+        policy: dict[str, Any] | None = await resolve_effective_tool_policy(context)
+        return policy
 
     async def prepare_tool_call(
         self,

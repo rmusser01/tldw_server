@@ -5,29 +5,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
-from typing import Any, Protocol
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbReadLike
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import require_media_database_like
 from tldw_Server_API.app.core.Image_Generation.reference_images import _validate_owned_media_storage_path
 from tldw_Server_API.app.core.Image_Search.contracts import ImageLimits, ImageSearchError
 from tldw_Server_API.app.core.Image_Search.images import image_stream, validate_image
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend
 
-
-class _ImageUploadDB(MediaDbReadLike, Protocol):
-    """An image upload also reads and publishes file registrations."""
-
-    def get_media_file(self, media_id: int, file_type: str) -> dict[str, Any] | None:
-        """Read a current registration."""
-
-    def insert_media_file(
-        self, media_id: int, file_type: str, storage_path: str, *,
-        original_filename: str, file_size: int, mime_type: str, checksum: str,
-    ) -> str:
-        """Publish a verified original."""
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 
 async def persist_original_image(
@@ -36,7 +26,7 @@ async def persist_original_image(
     filename: str,
     data: bytes,
     mime_type: str,
-    media_db: _ImageUploadDB,
+    media_db: MediaDatabase,
     storage: StorageBackend,
     limits: ImageLimits,
 ) -> tuple[int, int]:
@@ -52,7 +42,9 @@ async def persist_original_image(
     digest = hashlib.sha256(data).hexdigest()
     owner_user_id = int(user_id)
     creation_url = f"local://image/{uuid.uuid4().hex}"
-    repository = MediaRepository(media_db)
+    repository = MediaRepository(
+        require_media_database_like(media_db, error_message="Image upload requires a media database")
+    )
     media_id: int | None = None
     created = False
     published = False
@@ -150,7 +142,7 @@ async def persist_original_image(
                     media_db.insert_media_file(
                         media_id,
                         "original",
-                        storage_path,
+                        path_to_read,
                         original_filename=filename,
                         file_size=len(data),
                         mime_type=image.mime_type,
