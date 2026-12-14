@@ -159,7 +159,7 @@ async def admin_acp_session_usage(session_id: str) -> ACPSessionUsageResponse:
 
 @router.post("/acp/sessions/{session_id}/close")
 async def admin_close_acp_session(session_id: str, principal: object = Depends(get_auth_principal)) -> dict[str, str]:
-    """Force-close with admin attribution while retaining the persisted session owner."""
+    """Force-close an ACP session (admin action)."""
     from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _close_acp_session
 
     await _close_acp_session(
