@@ -411,7 +411,7 @@ class AuthnzOrgInvitesRepo:
         async with (nullcontext(conn) if conn is not None else self.db_pool.transaction()) as conn:
             now = datetime.now(timezone.utc)
             if self._is_postgres(conn):
-                result = await conn.execute(
+                result: str = await conn.execute(
                     """UPDATE org_invites SET uses_count = uses_count + 1
                        WHERE id = $1 AND is_active AND uses_count < max_uses AND expires_at > $2""",
                     invite_id, await _postgres_expiry(conn, now),
@@ -423,7 +423,8 @@ class AuthnzOrgInvitesRepo:
                      AND julianday(expires_at) > julianday(?)""",
                 (invite_id, now.isoformat()),
             )
-            return cur.rowcount == 1
+            updated: int = cur.rowcount
+            return updated == 1
 
     async def deactivate_invite(self, invite_id: int, org_id: int) -> bool:
         """
