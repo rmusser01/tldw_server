@@ -961,6 +961,7 @@ async def run_watchlist_job(
                             seen_keys = db.list_seen_item_keys(int(src.id), limit=limit)
                         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
                             seen_keys = []
+                    res: dict[str, Any]
                     if test_mode:
                         res = {"status": 200, "items": [{"title": "Test Item", "url": "https://example.com/x", "summary": "Test"}]}
                     else:
