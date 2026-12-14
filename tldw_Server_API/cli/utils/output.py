@@ -143,12 +143,12 @@ def print_health_status(health_data: dict[str, Any]):
             comp_status = info.get("status", "unknown")
             if comp_status == "ok" or comp_status == "healthy":
                 comp_color = "green"
-            elif comp_status == "degraded":
+            elif comp_status in {"degraded", "not_tested", "not_configured"}:
                 comp_color = "yellow"
             else:
                 comp_color = "red"
 
-            branch = components_tree.add(f"[{comp_color}]{component}[/{comp_color}]")
+            branch = components_tree.add(f"[{comp_color}]{component} ({comp_status})[/{comp_color}]")
 
             # Add component details
             for key, value in info.items():

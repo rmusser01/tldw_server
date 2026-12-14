@@ -2,6 +2,7 @@
 Testing and development commands for tldw Evaluations CLI.
 """
 
+import asyncio
 import contextlib
 import sys
 
@@ -9,6 +10,7 @@ import click
 from loguru import logger
 
 from tldw_Server_API.cli.utils.output import print_error, print_info, print_success, print_table
+from tldw_Server_API.cli.utils.probes import bounded, probe_timeout
 
 
 @click.group()
@@ -44,35 +46,60 @@ def test_connection(ctx):
         sys.exit(1)
 
 
-@test_group.command('providers')
-@click.option('--provider', help='Test specific provider')
-@click.option('--all', 'test_all', is_flag=True, help='Test all providers')
+@test_group.command("providers")
+@click.option("--provider", help="Test one deployed LLM provider")
+@click.option("--all", "test_all", is_flag=True, help="Test the standard provider set")
 @click.pass_context
 def test_providers(ctx, provider, test_all):
-    """Test LLM provider connections."""
-    ctx.obj['cli_context']
+    """Make a minimal provider validation call. Configured providers may charge for it."""
+    if provider and test_all:
+        raise click.UsageError("Choose either --provider or --all")
+    cli_context = ctx.obj["cli_context"]
+    cli_context.load_config()
+    timeout = probe_timeout(cli_context.config)
+    selected = ["openai", "anthropic", "google", "cohere", "groq"] if test_all else [provider or "openai"]
+    print_info("Testing selected LLM providers...")
+    try:
+        # Keep shared provider and database resources on one loop. Each call
+        # also has its own cooperative deadline and transport timeout.
+        results = bounded(lambda: asyncio.run(_probe_providers(selected, timeout)), timeout * len(selected) + 0.1)
+    except TimeoutError:
+        raise click.ClickException("Provider checks timed out") from None
+    print_table(results, "Provider Test Results")
+    statuses = {row["Status"] for row in results}
+    if "OK" not in statuses or statuses - {"OK", "UNCONFIGURED"}:
+        ctx.exit(1)
 
-    providers_to_test = []
-    if provider:
-        providers_to_test = [provider]
-    elif test_all:
-        providers_to_test = ['openai', 'anthropic', 'google', 'cohere', 'groq']
-    else:
-        providers_to_test = ['openai']  # default
+
+async def _probe_providers(selected: list[str], timeout: float) -> list[dict[str, str]]:
+    """Use the deployed provider service, including its override and model checks."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.schemas.admin_schemas import LLMProviderTestRequest
+    from tldw_Server_API.app.services import admin_llm_providers_service
 
     results = []
-    for prov in providers_to_test:
+    for name in selected:
         try:
-            # Test basic API call
-            print_info(f"Testing {prov} provider...")
-            # This would make a simple test call to the provider
-            results.append({'Provider': prov, 'Status': 'OK', 'Error': ''})
-            print_success(f"{prov} provider test successful")
-        except Exception as e:
-            results.append({'Provider': prov, 'Status': 'FAILED', 'Error': str(e)})
-            print_error(f"{prov} provider test failed: {e}")
-
-    print_table(results, "Provider Test Results")
+            response = await asyncio.wait_for(
+                admin_llm_providers_service.test_provider(
+                    LLMProviderTestRequest(provider=name), timeout_seconds=timeout
+                ),
+                timeout=timeout,
+            )
+            status = "OK" if response.status == "valid" else "FAILED"
+        except asyncio.TimeoutError:
+            status = "TIMEOUT"
+        except HTTPException as exc:
+            if exc.status_code == 400 and exc.detail == "Provider credentials are not configured":
+                status = "UNCONFIGURED"
+            else:
+                status = "FAILED"
+        except Exception as exc:  # noqa: BLE001 - isolate failed providers and withhold private details
+            logger.warning("Provider probe failed ({})", type(exc).__name__)
+            status = "FAILED"
+        results.append({"Provider": name, "Status": status})
+    return results
 
 
 @test_group.command('metrics')
