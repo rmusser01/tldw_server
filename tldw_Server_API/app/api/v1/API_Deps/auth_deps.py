@@ -1970,7 +1970,8 @@ async def _consume_or_defer_token_quota(
 async def _api_key_quota_id(db_pool: DatabasePool, info: Mapping[str, Any]) -> int | str:
     """Resolve rotated keys before quota fallback so lookup failures never open a fresh bucket."""
     if not info.get("is_virtual") or info.get("rotated_from") is None:
-        return info["id"]
+        key_id: int | str = info["id"]
+        return key_id
 
     from tldw_Server_API.app.core.DB_Management.virtual_key_lineage import virtual_key_counter_id
 
