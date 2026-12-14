@@ -3,6 +3,29 @@
 The ingestion and media processing hub for video, audio, PDF, EPUB, documents (txt/md/html/xml/docx/rtf), email, and MediaWiki dumps. Processors are DB‑agnostic: they validate inputs, extract content/metadata, optionally chunk and analyze, and return structured results. FastAPI endpoints handle auth, quotas/rate‑limits, and persistence.
 
 
+## Video request and transfer limits
+
+`[Media-Processing] max_video_inputs` defaults to 100. Each upload, direct input
+or playlist reserves a position. Additional playlist entries share the remaining
+positions across the request. Duplicate and unusable entries consume discovery
+positions. When a request includes a playlist, the first occurrence of each
+YouTube video ID determines its position in the processing order.
+
+`POST /api/v1/media/process-videos` and playlist expansion for audio or video
+on `POST /api/v1/media/add` reject the entire over-limit batch with HTTP 413.
+The error gives the configured limit and the minimum required count. Discovery
+reads at most one extra position to detect overflow. No partial batch starts.
+Use `POST /api/v1/media/playlists/preflight` to preview entries and submit
+smaller groups of selected video URLs.
+
+`max_video_file_size_mb` and `max_audio_file_size_mb` apply separately to the
+combined downloaded stream bytes and the final media file. Native fragments
+are downloaded serially with a bounded buffer. An overflow is stopped at the
+progress callback, so the last block can cross the threshold. Conversion may
+temporarily keep source and output files together. Retries can resume in the
+same transfer, and isolated staging is removed on exit. The owner's storage
+quota is still checked against the finalized file before processing.
+
 ## 1. Descriptive of Current Feature Set
 
 - Purpose: Safe, pluggable ingestion for heterogeneous media; consistent outputs for downstream RAG, search, and storage.

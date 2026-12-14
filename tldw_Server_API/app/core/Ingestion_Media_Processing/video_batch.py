@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.config import config
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import (
+    VideoInputLimitError,
     process_videos,
 )
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import resolve_service_prompt
@@ -270,6 +271,8 @@ async def run_video_batch(
             if err_str not in deduped_errors:
                 deduped_errors.append(err_str)
         batch_result["errors"] = deduped_errors
+    except VideoInputLimitError:
+        raise
     except Exception as exec_err:
         # Catch errors during the library execution call itself.
         logger.error(f"Error executing process_videos: {exec_err}", exc_info=True)
