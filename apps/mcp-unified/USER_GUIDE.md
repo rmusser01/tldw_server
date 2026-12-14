@@ -199,6 +199,12 @@ Example `gateway.json`:
 }
 ```
 
+On first startup the gateway creates an editable copy of the preset in SQLite.
+Later starts reuse that copy and preserve your edits, even after a bundled
+preset update. If an unrelated profile already uses the same ID, startup
+reports a conflict. To select an existing profile directly, use
+`default_profile_id` and remove `default_preset_id`.
+
 Validate it:
 
 ```bash
