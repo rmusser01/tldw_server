@@ -61,6 +61,44 @@ describe("chat-level model settings", () => {
     expect(store().temperature).toBeUndefined()
   })
 
+  it("leaves a model's own temperature alone when the chat sets one", () => {
+    store().setActiveSettingsScope("openai:a")
+    store().updateSettings({ temperature: 0.9 })
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3 })
+    expect(store().temperature).toBe(0.3)
+    store().setChatLevelKeys([])
+    expect(store().temperature).toBe(0.9)
+  })
+
+  it("gives other pages their own values back when /chat closes", () => {
+    store().updateSettings({ temperature: 0.5 })
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3, systemPrompt: "chat" })
+    store().setChatLevelKeys([])
+    expect(store().temperature).toBe(0.5)
+    expect(store().systemPrompt).toBeUndefined()
+  })
+
+  it("brings the chat's values back when /chat opens again", () => {
+    store().updateSettings({ temperature: 0.5 })
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3, systemPrompt: "chat" })
+    store().setChatLevelKeys([])
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().temperature).toBe(0.3)
+    expect(store().systemPrompt).toBe("chat")
+  })
+
+  it("brings nothing back after a reset", () => {
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    store().updateSettings({ temperature: 0.3 })
+    store().setChatLevelKeys([])
+    store().reset()
+    store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
+    expect(store().temperature).toBeUndefined()
+  })
+
   it("keeps the chat-level keys across reset", () => {
     store().setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS)
     store().reset("openai")

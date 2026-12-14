@@ -82,6 +82,10 @@ type ChatModelSettingsStore = ChatModelSettings & {
   scopedSettingsByModelKey: Record<string, Partial<ChatModelSettings>>
   /** Keys written to and read from `globalSettings` only, whatever the active model scope. */
   chatLevelKeys: readonly string[]
+  /** While /chat owns chat-level keys: the shared values it set aside, put back when it lets go. */
+  chatLevelBaseline?: ChatModelSettings
+  /** While /chat doesn't: its own values from last time, put back when it takes the keys again. */
+  chatLevelStash?: ChatModelSettings
   setChatLevelKeys: (keys: readonly string[]) => void
 
   setActiveSettingsScope: (scopeKey?: string | null) => void
@@ -237,6 +241,9 @@ const withScopedSettings = (
   return next
 }
 
+const pickKeys = (settings: ChatModelSettings, keys: readonly string[]): ChatModelSettings =>
+  Object.fromEntries(Object.entries(settings).filter(([key]) => keys.includes(key))) as ChatModelSettings
+
 const withoutKeys = <T extends object>(settings: T, keys: readonly string[]): T => {
   const next = { ...settings }
   for (const key of keys) delete (next as Record<string, unknown>)[key]
@@ -263,8 +270,9 @@ type SettingsRouting = Pick<
 >
 
 /**
- * The one place every write goes through. Chat-level keys land in `globalSettings` and leave
- * every model scope; the rest go to `scopeKey` (the active scope by default) or, without one, global.
+ * The one place every write goes through. Chat-level keys land in `globalSettings` (model scopes
+ * keep their own values, masked while the keys are chat-level); the rest go to `scopeKey`
+ * (the active scope by default) or, without one, global.
  */
 const routeSettingsUpdate = (
   state: SettingsRouting,
@@ -286,11 +294,6 @@ const routeSettingsUpdate = (
   let scopedSettingsByModelKey = state.scopedSettingsByModelKey
   if (chatKeys.length > 0) {
     globalSettings = stripUndefinedScopedSettings({ ...globalSettings, ...chatUpdates })
-    scopedSettingsByModelKey = Object.fromEntries(
-      Object.entries(scopedSettingsByModelKey)
-        .map(([key, settings]) => [key, withoutKeys(settings, chatKeys)] as const)
-        .filter(([, settings]) => Object.keys(settings).length > 0)
-    )
   }
   if (Object.keys(scopedUpdates).length > 0) {
     if (scopeKey) {
@@ -330,10 +333,25 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
     chatLevelKeys: [],
 
     setChatLevelKeys: (keys) =>
-      set((state) => ({
-        chatLevelKeys: keys,
-        ...getEffectiveSettingsState(state.globalSettings, state.scopedSettingsByModelKey, state.activeSettingsScope, keys)
-      })),
+      set((state) => {
+        // /chat's values and everyone else's take turns in globalSettings, so neither sees the other's.
+        let { globalSettings, chatLevelBaseline, chatLevelStash } = state
+        if (keys.length > 0 && state.chatLevelKeys.length === 0) {
+          chatLevelBaseline = pickKeys(globalSettings, keys)
+          if (chatLevelStash) globalSettings = { ...withoutKeys(globalSettings, keys), ...chatLevelStash }
+        } else if (keys.length === 0 && state.chatLevelKeys.length > 0) {
+          chatLevelStash = pickKeys(globalSettings, state.chatLevelKeys)
+          globalSettings = { ...withoutKeys(globalSettings, state.chatLevelKeys), ...chatLevelBaseline }
+          chatLevelBaseline = undefined
+        }
+        return {
+          chatLevelKeys: keys,
+          globalSettings,
+          chatLevelBaseline,
+          chatLevelStash,
+          ...getEffectiveSettingsState(globalSettings, state.scopedSettingsByModelKey, state.activeSettingsScope, keys)
+        }
+      }),
     setActiveSettingsScope: (scopeKey) =>
       set((state) => {
         const activeSettingsScope = trimScopeKey(scopeKey)
@@ -380,7 +398,10 @@ export const useStoreChatModelSettings = createWithEqualityFn<ChatModelSettingsS
         apiProvider,
         activeSettingsScope: undefined,
         globalSettings: apiProvider === undefined ? EMPTY_GLOBAL_SETTINGS : { apiProvider },
-        scopedSettingsByModelKey: {}
+        scopedSettingsByModelKey: {},
+        // Everything starts over, so nothing set aside comes back either.
+        chatLevelBaseline: undefined,
+        chatLevelStash: undefined
       }),
 
     // Individual setters
