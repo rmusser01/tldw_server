@@ -1987,6 +1987,7 @@ class TestGap6BinaryLimitTruncationMetadata:
     ("total", "successful", "failed", "skipped", "expected"),
     [
         (2, 1, 1, 0, (False, "Import incomplete: 1/2 items failed; 1 imported, 0 skipped")),
+        (2, 0, 1, 1, (False, "Import incomplete: 1/2 items failed; 0 imported, 1 skipped")),
         (2, 2, 0, 0, (True, "Successfully imported 2/2 items")),
         (0, 0, 0, 0, (True, "Import completed: No items to import")),
         (2, 0, 0, 2, (True, "Import completed: All 2 items were skipped")),
