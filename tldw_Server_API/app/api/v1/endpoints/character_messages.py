@@ -1805,6 +1805,7 @@ async def search_messages(
             offset=offset,
         )
 
+        total = db.count_messages_by_content(query, chat_id)
         if not results:
             results = []
         has_more = len(results) > limit
@@ -1812,11 +1813,11 @@ async def search_messages(
 
         return MessageListResponse(
             messages=[_convert_db_message_to_response(msg) for msg in page_results],
-            total=len(page_results),
+            total=total,
             limit=limit,
             offset=offset,
             pagination=build_offset_pagination_meta(
-                total=None,
+                total=total,
                 limit=limit,
                 offset=offset,
                 count=len(page_results),
