@@ -313,7 +313,7 @@ async def test_download_header_uses_chatbook_basename(tmp_path, monkeypatch, nam
     path = tmp_path / name
     path.write_bytes(b"archive")
     job = SimpleNamespace(output_path=path, user_id="1", status=chatbooks.ExportStatus.COMPLETED)
-    service = SimpleNamespace(export_dir=tmp_path, get_export_job=lambda _: job)
+    service = SimpleNamespace(db=None, export_dir=tmp_path, get_export_job=lambda _: job)
     response = await chatbooks.download_chatbook(str(uuid4()), None, service, SimpleNamespace(id=1), AsyncMock())
     assert response.headers["content-disposition"] == (
         f"""attachment; filename="{fallback}"; filename*=UTF-8''{quote(name, safe="")}"""

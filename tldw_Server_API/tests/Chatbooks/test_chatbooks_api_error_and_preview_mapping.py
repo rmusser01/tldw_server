@@ -2,6 +2,7 @@ import io
 import json
 import zipfile
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -567,3 +568,33 @@ def test_health_sanitizes_storage_base_failure(monkeypatch):
     body = response.json()
     assert body["status"] == "unhealthy"
     assert body["error"] == "Chatbooks health check failed"
+
+
+@pytest.mark.parametrize("route", ["import", "preview"])
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_invalid_archive_only_counts_failed_removal(route, fail_first, monkeypatch, tmp_path):
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    events = []
+    attempts = []
+    original = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path.name.startswith(route + "_") and path.name.endswith("invalid.chatbook"):
+            attempts.append(path)
+            if fail_first and len(attempts) == 1:
+                raise PermissionError("temporary removal failure")
+        return original(path, *args, **kwargs)
+
+    def record(metric_name, *args, labels=None, **kwargs):
+        if metric_name == "app_warning_events_total" and labels and labels.get("component") == "chatbooks":
+            events.append(labels["event"])
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr("tldw_Server_API.app.core.Metrics.metrics_manager.increment_counter", record)
+    files = {"file": ("invalid.chatbook", b"not a zip", "application/zip")}
+    with TestClient(_make_app(_MissingJobService())) as client:
+        response = client.post(f"/api/v1/chatbooks/{route}", files=files)
+
+    assert response.status_code == 400
+    assert attempts and not attempts[0].exists()
+    assert events == ([f"{route}_invalid_upload_cleanup_failed"] if fail_first else [])
