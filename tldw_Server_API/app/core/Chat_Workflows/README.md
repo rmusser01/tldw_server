@@ -47,12 +47,15 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 - Dialogue workflows call `dialogue_orchestrator.py`, which runs debate and moderator turns through the shared Chat orchestrator instead of direct provider adapters.
 - Dialogue rounds use `ChatWorkflowsDatabase.begin_dialogue_round` and `complete_dialogue_round` to distinguish fresh, replayed, stale, failed, and conflicting idempotent submissions.
 
-### State And Data
+### Run transitions
 
-- `DB_Management/ChatWorkflows_DB.py` owns templates, template steps, runs, answers, run events, and dialogue rounds. Idempotency keys are enforced in the database and mirrored by service-level conflict handling.
 - Run start, answer submission, dialogue completion, and cancellation each commit their state and lifecycle event together. A failed dialogue finalization leaves a failed claim that the same request can retry.
 - Completion and cancellation compete for the active run. The first committed terminal state wins. Repeated cancellation preserves the original timestamp and event. Canceling a completed run returns HTTP 400.
 - Replays return stored state without generating events or invoking models. If a request stopped before rendering a follow-up question, a replay can show a stock prompt immediately. An uncached model-generated prompt stays empty until the next normal run read.
+
+### State And Data
+
+- `DB_Management/ChatWorkflows_DB.py` owns templates, template steps, runs, answers, run events, and dialogue rounds. Idempotency keys are enforced in the database and mirrored by service-level conflict handling.
 - `selected_context_refs` are stored with runs and passed into dialogue orchestration, while `resolved_context_snapshot` remains empty unless a caller adds source resolution.
 - Database instances are cached per user by dependency helpers, so tests that override paths should use the existing dependency override fixtures.
 
