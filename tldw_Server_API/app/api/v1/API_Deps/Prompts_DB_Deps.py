@@ -53,7 +53,6 @@ MAX_CACHED_PROMPTS_DB_INSTANCES = settings.get("MAX_CACHED_PROMPTS_DB_INSTANCES"
 # bounded LRU. One independent task owns each construction through publication.
 _initializations: dict[tuple[int, str], asyncio.Task[None]] = {}
 _readers: dict[int, set[asyncio.Event]] = {}
-_cache_closing = False
 _pending_close_queue: asyncio.Queue[tuple[tuple[int, str], PromptsDatabase, str] | None] | None = None
 _pending_close_stopping = False
 _pending_close_loop: asyncio.AbstractEventLoop | None = None
@@ -247,6 +246,7 @@ class _EvictingLRUCache(LRUCache):
     def __init__(self, *args, on_evict=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._on_evict = on_evict
+        self.closing = False
 
     def popitem(self):
         cache_key, value = super().popitem()
@@ -361,7 +361,7 @@ async def get_prompts_db_for_user(
     cache_key = (user_id, salt)
 
     while True:
-        if _cache_closing or _pending_close_stopping:
+        if _user_db_instances.closing or _pending_close_stopping:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Prompts DB shutting down")
         start_prompts_pending_close_worker()
         database = _user_db_instances.get(cache_key)
@@ -398,8 +398,7 @@ async def try_get_prompts_db_for_user(
 
 async def close_all_cached_prompts_db_instances() -> None:
     """Finish owned constructors, detach the cache, then close after borrowers exit."""
-    global _cache_closing
-    _cache_closing = True
+    _user_db_instances.closing = True
     try:
         if _initializations:
             await asyncio.gather(*(asyncio.shield(task) for task in _initializations.values()), return_exceptions=True)
@@ -415,4 +414,4 @@ async def close_all_cached_prompts_db_instances() -> None:
                     error_type=type(exc).__name__,
                 )
     finally:
-        _cache_closing = False
+        _user_db_instances.closing = False
