@@ -925,7 +925,8 @@ async def stream_rag_events(
                 if citations.get("coverage") != 1.0 or citations.get("truncated"):
                     yield _insufficient_evidence()
                     return
-                yield {"type": "hard_citations", **citations}
+                citation_event: RAGStreamEvent = {"type": "hard_citations", **citations}
+                yield citation_event
             output_emitted = True
             yield {"type": "delta", "text": candidate}
         else:
