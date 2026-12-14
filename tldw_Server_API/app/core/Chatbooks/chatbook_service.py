@@ -4018,11 +4018,9 @@ class ChatbookService:
                 )
 
         summary = self._openwebui_hydration_summary(items)
-        summary["referenced_files"] = len(items)
-        summary["warning_count"] = len(warnings) + sum(1 for item in items if item.get("warning_code"))
-        returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
-        summary["returned_items"] = len(returned_items)
-        summary["omitted_items"] = omitted_items
+        returned_items = self._finalize_openwebui_hydration_items(
+            summary, items, warnings, preview.omitted_unsupported, include_item_warnings=False
+        )
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),
@@ -4156,17 +4154,9 @@ class ChatbookService:
             image_files=image_files,
             media_files=media_files,
         )
-        item_warnings = [
-            f"{item.get('file_id') or 'unknown'}:{item.get('warning_code')}"
-            for item in items
-            if item.get("warning_code")
-        ]
-        total_warning_count = len(warnings) + len(item_warnings)
-        warnings.extend(item_warnings[:MAX_PREVIEW_WARNING_ITEMS])
-        summary["warning_count"] = total_warning_count
-        returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
-        summary["returned_items"] = len(returned_items)
-        summary["omitted_items"] = omitted_items
+        returned_items = self._finalize_openwebui_hydration_items(
+            summary, items, warnings, preview.omitted_unsupported, include_item_warnings=True
+        )
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),
@@ -4351,14 +4341,29 @@ class ChatbookService:
         }
 
     @staticmethod
-    def _cap_openwebui_hydration_items(
+    def _finalize_openwebui_hydration_items(
+        summary: dict[str, int],
         items: list[dict[str, Any]],
-    ) -> tuple[list[dict[str, Any]], int]:
-        """Return a bounded hydration item list and omitted-item count."""
+        warnings: list[str],
+        omitted_unsupported: int,
+        *,
+        include_item_warnings: bool,
+    ) -> list[dict[str, Any]]:
+        """Count unsupported references dropped at extraction separately from response truncation."""
+        summary["referenced_files"] += omitted_unsupported
+        summary["unsupported_files"] += omitted_unsupported
+        summary["warning_count"] = len(warnings) + omitted_unsupported
+        for item in items:
+            if code := item.get("warning_code"):
+                summary["warning_count"] += 1
+                if include_item_warnings and len(warnings) < MAX_PREVIEW_WARNING_ITEMS:
+                    warnings.append(f"{item.get('file_id') or 'unknown'}:{code}")
+
         limit = max(0, int(MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS))
-        if len(items) <= limit:
-            return list(items), 0
-        return list(items[:limit]), len(items) - limit
+        returned = items[:limit]
+        summary["returned_items"] = len(returned)
+        summary["omitted_items"] = summary["referenced_files"] - len(returned)
+        return returned
 
     @staticmethod
     def _openwebui_timestamp_to_iso(value: Any) -> tuple[str, str | None]:
