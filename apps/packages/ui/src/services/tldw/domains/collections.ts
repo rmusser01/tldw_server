@@ -3,7 +3,7 @@ import { requestScopeFields } from "./service-prompts"
 import type { NoteSearchParams, ScopedRequestOptions } from "../TldwApiClient"
 import { bgRequest } from "@/services/background-proxy"
 import { requestOwnedPrompt } from "@/services/prompt-owner-request"
-import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
+import { getTldwTTSSelection } from "@/services/tts"
 import { buildQuery } from "../client-utils"
 import type {
   CreateReadingSavedSearchRequest,
@@ -696,8 +696,9 @@ export const collectionsMethods = {
     options?: { model?: string; voice?: string }
   ): Promise<{ audio_url: string }> {
     const path = `/api/v1/reading/items/${encodeURIComponent(itemId)}/tts` as const
-    const model = options?.model || (await getTldwTTSModel())
-    const voice = options?.voice || (await getTldwTTSVoice())
+    const legacy = !options?.model || !options?.voice ? await getTldwTTSSelection("legacy") : undefined
+    const model = options?.model || legacy?.model
+    const voice = options?.voice || legacy?.voice
     const data = await bgRequest<ArrayBuffer>({
       path,
       method: "POST",
@@ -953,11 +954,13 @@ export const collectionsMethods = {
     return { ...output, id: String(output.id) }
   },
 
-  async downloadOutput(outputId: string, format?: string): Promise<Blob> {
+  async downloadOutput(outputId: string, format?: string, options?: ScopedRequestOptions): Promise<Blob> {
     const path = `/api/v1/outputs/${encodeURIComponent(outputId)}/download` as const
     const data = await bgRequest<ArrayBuffer>({
       path,
       method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
       responseType: "arrayBuffer"
     })
     const mime =

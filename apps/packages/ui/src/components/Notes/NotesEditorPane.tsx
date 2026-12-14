@@ -177,6 +177,7 @@ export interface NotesEditorPaneProps {
   editorKeywords: string[]
   keywordOptions: string[]
   saveIndicator: SaveIndicatorState
+  announceSavedStatus: boolean
   /** The one save-problem surface: conflict, error, retrying or a newer server copy. */
   saveIssue: NotesSaveIssue | null
   /** Version, last save and server for the status pill's tooltip. */
@@ -414,6 +415,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
   editorKeywords,
   keywordOptions,
   saveIndicator,
+  announceSavedStatus,
   saveIssue,
   saveStatusDetail,
   selectedLastSavedAt,
@@ -812,7 +814,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
       data-testid={testId}
     >
       <React.Suspense fallback={null}>
-        <LazyMarkdownPreview content={previewContent} size="sm" />
+        <LazyMarkdownPreview content={previewContent} size="sm" variant="document" />
       </React.Suspense>
     </div>
   )
@@ -940,6 +942,7 @@ const NotesEditorPane: React.FC<NotesEditorPaneProps> = ({
         canDelete={!editorDisabled && isOnline && selectedId != null}
         isDirty={isDirty}
         saveIndicator={saveIndicator}
+        announceSavedStatus={announceSavedStatus}
         hideSecondaryActions={hideBlankDraftChrome}
         lastSavedAt={selectedLastSavedAt}
         saveStatusDetail={saveStatusDetail}

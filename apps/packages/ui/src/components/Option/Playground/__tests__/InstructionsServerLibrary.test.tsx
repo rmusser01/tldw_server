@@ -60,12 +60,12 @@ const DETAILS: Record<number, ReturnType<typeof detail>> = {
   9: detail(9, "Server tone", "Be warm.")
 }
 
-const renderInstructions = () => {
+const renderInstructions = (selected?: string) => {
   const setSelectedSystemPrompt = vi.fn()
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <PlaygroundInstructions
-        selectedSystemPrompt={undefined}
+        selectedSystemPrompt={selected}
         setSelectedSystemPrompt={setSelectedSystemPrompt}
         promptLibrary={[]}
         formattingGuideOn={false}
@@ -231,4 +231,39 @@ describe("InstructionsServerLibrary", () => {
     expect(within(sheet).queryByRole("region", { name: "On the server" })).toBeNull()
     expect(within(sheet).queryByText(/unavailable/i)).toBeNull()
   })
+
+  it("leaves the selected prompt in place after a failed library read", async () => {
+    const { getPromptById } = await import("@/db/dexie/helpers")
+    vi.mocked(getPromptById).mockRejectedValueOnce(new Error("read unavailable"))
+    const user = userEvent.setup()
+    const { setSelectedSystemPrompt } = renderInstructions("saved")
+    const sheet = await screen.findByRole("dialog")
+    await waitFor(() => expect(getPromptById).toHaveBeenCalledWith("saved"))
+    const save = within(sheet).getByRole("button", { name: "Save" })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    expect(setSelectedSystemPrompt).not.toHaveBeenCalled()
+    expect(mocks.error).toHaveBeenCalledWith({ message: expect.stringMatching(/reopen instructions/i) })
+    expect(sheet).toBeInTheDocument()
+  })
+
+  it.each(["Different from the preview.", null])(
+    "leaves the draft open when the server instructions change to %j",
+    async (systemText) => {
+      const user = userEvent.setup()
+      const { setSelectedSystemPrompt } = renderInstructions()
+      const section = await openServerSection(user)
+      await within(section).findByText("Server rules")
+      await useRow(user, section, "Server rules")
+      await waitFor(() => expect(box().value).toBe("Follow the house style."))
+      mocks.getServerPromptDetail.mockResolvedValue(detail(7, "Server rules", systemText))
+      await user.click(screen.getByRole("button", { name: "Save" }))
+
+      expect(mocks.upsertServerLibraryPromptCopy).not.toHaveBeenCalled()
+      expect(setSelectedSystemPrompt).not.toHaveBeenCalled()
+      expect(mocks.error).toHaveBeenCalledWith({ message: expect.stringMatching(/review/i) })
+      expect(box().value).toBe("Follow the house style.")
+    }
+  )
 })

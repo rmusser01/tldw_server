@@ -361,7 +361,11 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
                 if str(workspace.get("client_id") or "") != state.user_id:
                     raise HTTPException(status_code=404, detail="Workspace not found")
             await asyncio.to_thread(
-                _conversation_admission.require_current_persona, state.chat_db, owner_id=state.user_id, conversation=conversation,
+                _conversation_admission.require_current_persona,
+                state.chat_db,
+                owner_id=state.user_id,
+                conversation=conversation,
+                native_history=state.native_history_selection is not None,
             )
         if state.request_data.character_id:
             state.request_data.character_id = validate_character_id(state.request_data.character_id)

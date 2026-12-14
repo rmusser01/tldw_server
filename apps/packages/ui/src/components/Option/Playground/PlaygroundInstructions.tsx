@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import React from "react"
 
+import { resolveServerPromptApplication } from "@/components/Common/prompt-select-library"
 import { getPromptById, upsertServerLibraryPromptCopy } from "@/db/dexie/helpers"
 import type { Prompt } from "@/db/dexie/types"
 import { usePromptLocalAuthority } from "@/hooks/usePromptLocalAuthority"
@@ -18,6 +19,7 @@ import { InstructionsImprove, type InstructionsImproveProps } from "./Instructio
 import { InstructionsServerLibrary } from "./InstructionsServerLibrary"
 import { InstructionsSheet } from "./InstructionsSheet"
 import {
+  InstructionsSourceError,
   promptSystemText,
   type InstructionsPromptRef,
   type InstructionsWrite
@@ -35,7 +37,7 @@ export const openInstructionsFromRolePlaySetup = () =>
     returnFocusSelector: "[data-testid='role-play-behavior'] button"
   })
 
-type Sources = { key: string; library: InstructionsPromptRef | null; defaultText: string }
+type Sources = { key: string; readFailed: boolean; library: InstructionsPromptRef | null; defaultText: string }
 
 /**
  * What the sheet shows, read fresh on every open so an old copy of the
@@ -47,12 +49,13 @@ function useInstructionsSources(libraryId: string) {
   React.useEffect(() => {
     let current = true
     void Promise.all([
-      libraryId ? getPromptById(libraryId).catch(() => null) : null,
+      libraryId ? getPromptById(libraryId).catch(() => false as const) : null,
       systemPromptForNonRagOption().catch(() => "")
     ]).then(([prompt, defaultText]) => {
       if (!current) return
       setSources({
         key: libraryId,
+        readFailed: prompt === false,
         library: prompt
           ? { id: libraryId, title: prompt.title, content: promptSystemText(prompt) }
           : null,
@@ -65,6 +68,7 @@ function useInstructionsSources(libraryId: string) {
   }, [libraryId])
   const ready = sources && sources.key === libraryId ? sources : null
   return {
+    readFailed: ready?.readFailed ?? false,
     library: ready?.library ?? null,
     libraryResolving: ready === null,
     defaultText: ready?.defaultText ?? ""
@@ -123,10 +127,15 @@ const OpenInstructions: React.FC<PlaygroundInstructionsProps & { onClose: () => 
     [promptLibrary]
   )
   const onSave = async (write: InstructionsWrite) => {
+    if (sources.libraryResolving || sources.readFailed) throw new InstructionsSourceError("readFailed")
     let nextLibraryId = write.selectedSystemPrompt ?? undefined
     if (write.serverPromptId !== undefined) {
       // A server prompt becomes a local copy only now, so Cancel leaves nothing behind.
       const detail = await getServerPromptDetail(write.serverPromptId, ownerId)
+      const application = resolveServerPromptApplication(detail)
+      if (application.kind !== "system" || application.content !== write.previewedServerText) {
+        throw new InstructionsSourceError("serverChanged")
+      }
       nextLibraryId = (await upsertServerLibraryPromptCopy(detail, ownerId)).id
       for (const key of ["playgroundStartupPromptLibrary", "getAllPromptsForSelect", "fetchAllPrompts"]) {
         void queryClient.invalidateQueries({ queryKey: [key] })

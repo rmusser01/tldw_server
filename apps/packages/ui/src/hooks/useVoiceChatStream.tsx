@@ -11,11 +11,9 @@ import {
   normalizeVoiceConversationRuntimeError
 } from "@/services/tldw/voice-conversation"
 import { arrayBufferToBase64 } from "@/utils/compress"
-import {
-  DEFAULT_TLDW_TTS_MODEL,
-  DEFAULT_TLDW_TTS_VOICE,
-  DEFAULT_TTS_PROVIDER
-} from "@/services/tts"
+import { DEFAULT_TTS_PROVIDER } from "@/services/tts"
+import { readSavedTtsSelection } from "@/services/settings/tts-backend-preferences"
+import { getAuthConnectionRevision } from "@/services/tldw/auth-connection-target"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { getRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
 import { resolveApiProviderForModel } from "@/utils/resolve-api-provider"
@@ -159,9 +157,6 @@ export const useVoiceChatStream = ({
   } = useAudioSourceCatalog()
 
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
-  const [tldwTtsVoice] = useStorage("tldwTtsVoice", DEFAULT_TLDW_TTS_VOICE)
-  const [tldwTtsResponseFormat] = useStorage("tldwTtsResponseFormat", "mp3")
   const [tldwTtsSpeed] = useStorage("tldwTtsSpeed", 1)
   const [openAITTSModel] = useStorage("openAITTSModel", "tts-1")
   const [openAITTSVoice] = useStorage("openAITTSVoice", "alloy")
@@ -552,7 +547,10 @@ export const useVoiceChatStream = ({
     updateState("connecting")
 
     try {
+      const revision = getAuthConnectionRevision()
       const config = await tldwClient.getConfig()
+      const speech = await readSavedTtsSelection(undefined, "legacy")
+      if (revision !== getAuthConnectionRevision()) throw new Error("The voice account changed.")
       const token =
         config?.authMode === "multi-user"
           ? String(config?.accessToken || "").trim()
@@ -567,10 +565,10 @@ export const useVoiceChatStream = ({
         authSource: config?.authSource,
         requestedModel,
         ttsProvider,
-        tldwTtsModel,
-        tldwTtsVoice,
+        tldwTtsModel: speech.model,
+        tldwTtsVoice: speech.voice,
         tldwTtsSpeed,
-        tldwTtsResponseFormat,
+        tldwTtsResponseFormat: speech.format,
         openAITTSModel,
         openAITTSVoice,
         elevenLabsModel,
@@ -585,6 +583,7 @@ export const useVoiceChatStream = ({
       if (!isStartAttemptCurrent(attemptId)) {
         return
       }
+      if (revision !== getAuthConnectionRevision()) throw new Error("The voice account changed.")
       resolvedTtsFormatRef.current = isPlayableFormat(preflight.tts.format)
         ? preflight.tts.format
         : "mp3"
@@ -778,10 +777,7 @@ export const useVoiceChatStream = ({
     normalizeStartupErrorMessage,
     normalizeVoiceConversationRuntimeError,
     ttsProvider,
-    tldwTtsModel,
-    tldwTtsVoice,
     tldwTtsSpeed,
-    tldwTtsResponseFormat,
     openAITTSModel,
     openAITTSVoice,
     elevenLabsModel,
