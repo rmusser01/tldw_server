@@ -1257,6 +1257,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Embeddings/test_metrics*.py
               tldw_Server_API/tests/Embeddings/test_model_eviction_in_use_guard.py
+              tldw_Server_API/tests/Embeddings/test_model_budget_leases.py
               tldw_Server_API/tests/Embeddings/test_multi_tier_cache_sync_async_loop.py
               tldw_Server_API/tests/Embeddings/test_embeddings_orchestrator*.py
               tldw_Server_API/tests/Embeddings/test_orchestrator*.py
@@ -3082,6 +3083,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Embeddings/test_metrics*.py
               tldw_Server_API/tests/Embeddings/test_model_eviction_in_use_guard.py
+              tldw_Server_API/tests/Embeddings/test_model_budget_leases.py
               tldw_Server_API/tests/Embeddings/test_multi_tier_cache_sync_async_loop.py
               tldw_Server_API/tests/Embeddings/test_embeddings_orchestrator*.py
               tldw_Server_API/tests/Embeddings/test_orchestrator*.py
@@ -4626,6 +4628,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Embeddings/test_metrics*.py
               tldw_Server_API/tests/Embeddings/test_model_eviction_in_use_guard.py
+              tldw_Server_API/tests/Embeddings/test_model_budget_leases.py
               tldw_Server_API/tests/Embeddings/test_multi_tier_cache_sync_async_loop.py
               tldw_Server_API/tests/Embeddings/test_embeddings_orchestrator*.py
               tldw_Server_API/tests/Embeddings/test_orchestrator*.py
