@@ -784,25 +784,37 @@ def _run_wordcloud_job(
     wordcloud_id: str,
     text: str,
     options: WritingWordcloudOptions,
+    queued_version: str,
 ) -> None:
+    """Only a worker holding the current queued version can start and publish."""
     try:
-        db.set_writing_wordcloud_status(wordcloud_id, WORDCLOUD_STATUS_RUNNING)
+        running_version = db.set_writing_wordcloud_status(
+            wordcloud_id, WORDCLOUD_STATUS_RUNNING, expected_modified=queued_version
+        )
+    except _WRITING_NONCRITICAL_EXCEPTIONS:
+        logger.error("Failed to start wordcloud job")
+        return
+    if running_version is None:
+        return
+    try:
         words, meta = _compute_wordcloud(text, options)
         words_payload = [_model_dump(word) for word in words]
         meta_payload = _model_dump(meta)
         db.set_writing_wordcloud_result(
             wordcloud_id,
             status=WORDCLOUD_STATUS_READY,
+            expected_modified=running_version,
             words=words_payload,
             meta=meta_payload,
             error=None,
         )
-    except _WRITING_NONCRITICAL_EXCEPTIONS as exc:
+    except _WRITING_NONCRITICAL_EXCEPTIONS:
         logger.error("Wordcloud job failed")
         try:
             db.set_writing_wordcloud_result(
                 wordcloud_id,
                 status=WORDCLOUD_STATUS_FAILED,
+                expected_modified=running_version,
                 error=WORDCLOUD_GENERATION_FAILED_DETAIL,
             )
         except _WRITING_NONCRITICAL_EXCEPTIONS:
@@ -1894,37 +1906,40 @@ async def create_wordcloud(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Text cannot be empty")
 
     options = _normalize_wordcloud_options(payload.options)
+    return _submit_wordcloud(db, text, options, None if is_test_context() else background_tasks)
+
+
+def _submit_wordcloud(
+    db: CharactersRAGDB, text: str, options: WritingWordcloudOptions, background_tasks: BackgroundTasks | None
+) -> WritingWordcloudResponse | JSONResponse:
+    """Schedule only a winning claim, or compute it inline when no task queue is supplied."""
     options_payload = _wordcloud_options_payload(options)
     cache_key, _ = _hash_wordcloud_input(text, options_payload)
 
     try:
-        existing = db.get_writing_wordcloud(cache_key)
+        claim = db.writing_store.claim_wordcloud(cache_key, options_payload, input_chars=len(text))
     except _WRITING_NONCRITICAL_EXCEPTIONS as exc:
         _handle_db_errors(exc, "writing wordcloud")
 
-    if existing:
+    if isinstance(claim, dict):
+        existing = claim
         status_value = existing.get("status") or WORDCLOUD_STATUS_QUEUED
         words_payload = existing.get("words")
         meta_payload = existing.get("meta")
-        if status_value == WORDCLOUD_STATUS_READY and isinstance(words_payload, list) and isinstance(meta_payload, dict):
+        if (
+            status_value == WORDCLOUD_STATUS_READY
+            and isinstance(words_payload, list)
+            and isinstance(meta_payload, dict)
+        ):
             return _build_wordcloud_response_from_row(existing, cached=True)
         if status_value == WORDCLOUD_STATUS_FAILED:
             return _build_wordcloud_response_from_row(existing, cached=False)
         response = _build_wordcloud_response_from_row(existing, cached=False)
         return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=_model_dump(response))
 
-    try:
-        db.add_writing_wordcloud_job(
-            cache_key,
-            options_payload,
-            input_chars=len(text),
-            status=WORDCLOUD_STATUS_QUEUED,
-        )
-    except _WRITING_NONCRITICAL_EXCEPTIONS as exc:
-        _handle_db_errors(exc, "writing wordcloud")
-
-    if is_test_context():
-        _run_wordcloud_job(db, cache_key, text, options)
+    queued_version = claim
+    if background_tasks is None:
+        _run_wordcloud_job(db, cache_key, text, options, queued_version)
         try:
             refreshed = db.get_writing_wordcloud(cache_key)
             if refreshed:
@@ -1933,7 +1948,7 @@ async def create_wordcloud(
             _handle_db_errors(exc, "writing wordcloud")
         return WritingWordcloudResponse(id=cache_key, status=WORDCLOUD_STATUS_FAILED, error="Wordcloud job failed")
 
-    background_tasks.add_task(_run_wordcloud_job, db, cache_key, text, options)
+    background_tasks.add_task(_run_wordcloud_job, db, cache_key, text, options, queued_version)
     response = WritingWordcloudResponse(id=cache_key, status=WORDCLOUD_STATUS_QUEUED, cached=False)
     return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=_model_dump(response))
 

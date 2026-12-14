@@ -38,21 +38,22 @@ Response (202 when queued, 200 when cached/ready):
 `GET /api/v1/writing/wordclouds/{id}`
 
 ## Storage
-New table `writing_wordclouds` in ChaChaNotes DB:
-- `id` (TEXT, primary key; hash of text + options)
+ChaChaNotes stores wordclouds in `writing_wordclouds`.
+- `id` (TEXT primary key, scoped per owner on shared PostgreSQL)
 - `status` (queued|running|ready|failed)
 - `options_json`, `words_json`, `meta_json`, `error`
 - `input_chars` (INTEGER)
 - timestamps + `client_id`
 
-Cached results keyed by a stable SHA-256 hash of `text + options_json`.
+The public ID remains the SHA-256 hash of trimmed text, a newline and the sorted JSON options including the algorithm version. Each owner retains access to existing IDs. The cache does not store the original input text.
 
 ## Background Flow
-- POST computes hash and checks cache.
-- If ready, return 200 with cached result.
-- If queued/running, return 202.
-- If missing, insert row as queued and schedule background compute.
-- In tests, compute inline to avoid flakiness.
+
+A POST for new input claims a queued row and schedules one background task. Duplicate submissions receive HTTP 202 while the attempt is queued or running. A ready result returns HTTP 200 with `cached` set to true. GET reports the current state, including a terminal failure.
+
+After a failure, submit the same text and options to retry. If a process stops while a task is queued or running, resubmit after five minutes without a state change. Only the request that renews the claim schedules recovery. Polling does not supply the text needed to recompute the result.
+
+The worker verifies its claim before computing and before publishing success or failure. Tests may run the same worker inline. See [ADR-324](../ADR/324-writing-wordcloud-claims.md) for the ownership and retry rules.
 
 ## Tokenization/Weights
 - Normalize to lowercase.
