@@ -222,7 +222,7 @@ class TemplateProcessor:
         final_options = {**template.default_options, **options}
 
         # Initialize data that flows through pipeline
-        data = {"text": text, "chunks": [], "metadata": {}}
+        data: dict[str, Any] = {"text": text, "chunks": [], "metadata": {}}
 
         # Process each stage
         for stage in template.stages:
@@ -246,7 +246,7 @@ class TemplateProcessor:
         sections = document.pop("sections", None)
         if data["text"] != text:
             document["offset_reference"] = "preprocessed"
-        chunks = data["chunks"]
+        chunks: list[dict[str, Any]] = data["chunks"]
         for index, row in enumerate(chunks):
             metadata = {**document, **row["metadata"]}
             if sections is not None:

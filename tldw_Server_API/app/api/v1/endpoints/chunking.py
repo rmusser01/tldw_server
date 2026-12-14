@@ -31,7 +31,7 @@ from tldw_Server_API.app.core.Chunking import (
 )
 
 # Default chunking options
-default_chunk_options_from_lib = {
+default_chunk_options_from_lib: dict[str, Any] = {
     'method': 'words',
     'max_size': 400,
     'overlap': 200,
