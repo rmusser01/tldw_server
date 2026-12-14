@@ -7801,6 +7801,8 @@ describe("Character & scene through the real form", () => {
         serverChatId: savedChatId,
         characterId: "ada"
       })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
     } finally {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
       list.mockImplementation(listed!)
@@ -7840,6 +7842,8 @@ describe("Character & scene through the real form", () => {
         serverChatId: savedChatId,
         characterId: "ada"
       })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
     } finally {
       window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
       list.mockImplementation(listed!)

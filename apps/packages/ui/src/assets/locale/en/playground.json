@@ -509,6 +509,7 @@
     "streamErrorTitle": "Live captions unavailable",
     "workspacePlayground": "Multi-model compare",
     "insertSavedPrompt": "Insert saved prompt…",
+    "buildFromRecipe": "Build from recipe…",
     "insertSavedPromptHint": "/prompt"
   },
   "composer": {

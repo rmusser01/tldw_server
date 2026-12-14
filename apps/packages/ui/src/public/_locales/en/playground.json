@@ -5436,6 +5436,9 @@
   "actions_insertSavedPrompt": {
     "message": "Insert saved prompt…"
   },
+  "actions_buildFromRecipe": {
+    "message": "Build from recipe…"
+  },
   "actions_insertSavedPromptHint": {
     "message": "/prompt"
   },

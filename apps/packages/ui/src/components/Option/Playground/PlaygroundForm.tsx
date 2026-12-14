@@ -1112,6 +1112,8 @@ export const PlaygroundForm = ({
   const previousCharacterNameRef = React.useRef<string | null>(null);
   const [toolsPopoverOpen, setToolsPopoverOpen] = React.useState(false);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = React.useState(false);
+  // Bumped by the attach menu's Build from recipe…; the Improve action opens its recipe builder.
+  const [recipeRequest, setRecipeRequest] = React.useState(0);
   const [sendMenuOpen, setSendMenuOpen] = React.useState(false);
   const [documentGeneratorSeed, setDocumentGeneratorSeed] = React.useState<{
     conversationId?: string | null;
@@ -5915,6 +5917,7 @@ export const PlaygroundForm = ({
         setAttachmentMenuOpen(false);
         dispatchOpenPromptSelect({ source: "attachment-menu", returnFocusSelector: "#textarea-message" });
       }}
+      onBuildFromRecipe={() => { setAttachmentMenuOpen(false); setRecipeRequest((n) => n + 1); }}
       attachmentMenuOpen={attachmentMenuOpen} onAttachmentMenuChange={handleAttachmentMenuChange} t={t} />
     <PromptSelect variant="message" hiddenTrigger selectedSystemPrompt={selectedSystemPrompt}
       systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt}
@@ -5972,6 +5975,7 @@ export const PlaygroundForm = ({
         })
       }
       onReturnFocus={textAreaFocus}
+      recipeRequest={recipeRequest}
     />
   );
   // Beside Send while the draft has text; hidden, not unmounted, so its recipe Undo survives.
