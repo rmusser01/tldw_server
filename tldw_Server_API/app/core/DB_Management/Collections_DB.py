@@ -6528,6 +6528,36 @@ class CollectionsDatabase:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
 
+    def _postgres_schedule_value(self, connection: Any) -> str:
+        """Return a safe JSON extraction expression for the checked-out server."""
+        if connection.info.server_version >= 160000:
+            return (
+                "CASE WHEN pg_input_is_valid(metadata_json, 'jsonb') THEN "
+                "CASE WHEN jsonb_typeof(metadata_json::jsonb -> 'schedule_id') IN ('string', 'number') "
+                "THEN metadata_json::jsonb ->> 'schedule_id' END END"
+            )
+        # PostgreSQL 13–15 cannot validate JSON without attempting the cast.
+        # Keep the exception boundary local to this session, with no persistent schema change.
+        self.backend.execute(
+            """
+            CREATE OR REPLACE FUNCTION pg_temp.tldw_reading_schedule(raw_metadata text)
+            RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $body$
+            DECLARE schedule jsonb;
+            BEGIN
+                schedule := raw_metadata::jsonb -> 'schedule_id';
+                IF jsonb_typeof(schedule) IN ('string', 'number') THEN
+                    RETURN schedule #>> '{}';
+                END IF;
+                RETURN NULL;
+            EXCEPTION WHEN data_exception THEN
+                RETURN NULL;
+            END;
+            $body$
+            """,
+            connection=connection,
+        )
+        return "pg_temp.tldw_reading_schedule(metadata_json)"
+
     def list_output_artifacts(
         self,
         *,
@@ -6575,14 +6605,42 @@ class CollectionsDatabase:
         if workspace_tag:
             where.append("workspace_tag = ?")
             params.append(workspace_tag)
+        # Keep the server capability check, count and page on one checkout.
+        scope = (
+            self.transaction()
+            if schedule_id and self.backend_type == BackendType.POSTGRESQL and connection is None
+            else contextlib.nullcontext(connection)
+        )
+        with scope as conn:
+            return self._output_artifact_page(
+                where,
+                params,
+                limit=limit,
+                offset=offset,
+                schedule_id=schedule_id,
+                metadata_origin=metadata_origin,
+                metadata_presentation_id=metadata_presentation_id,
+                delivery_status=delivery_status,
+                connection=conn,
+            )
+
+    def _output_artifact_page(
+        self,
+        where: list[str],
+        params: list[Any],
+        *,
+        limit: int,
+        offset: int,
+        schedule_id: str | None,
+        metadata_origin: str | None,
+        metadata_presentation_id: str | None,
+        delivery_status: str | None,
+        connection: Any,
+    ) -> tuple[list[CollectionsDatabase.OutputArtifactRow], int]:
+        """Apply metadata filters before counting and materializing the page."""
         if schedule_id:
-            # Legacy metadata is untrusted text. Guard JSON extraction before casting.
             if self.backend_type == BackendType.POSTGRESQL:
-                schedule_value = (
-                    "CASE WHEN pg_input_is_valid(metadata_json, 'jsonb') THEN "
-                    "CASE WHEN jsonb_typeof(metadata_json::jsonb -> 'schedule_id') IN ('string', 'number') "
-                    "THEN metadata_json::jsonb ->> 'schedule_id' END END"
-                )
+                schedule_value = self._postgres_schedule_value(connection)
             else:
                 schedule_value = (
                     "CASE WHEN json_valid(metadata_json) THEN "
@@ -6598,10 +6656,12 @@ class CollectionsDatabase:
             if origin:
                 origin_expected = origin
                 where.append("(metadata_json LIKE ? OR metadata_json LIKE ?)")
-                params.extend([
-                    f'%\"origin\":\"{origin}\"%',
-                    f'%\"origin\": \"{origin}\"%',
-                ])
+                params.extend(
+                    [
+                        f'%"origin":"{origin}"%',
+                        f'%"origin": "{origin}"%',
+                    ]
+                )
         presentation_expected: str | None = None
         if metadata_presentation_id:
             presentation_id = str(metadata_presentation_id).strip()

@@ -383,6 +383,9 @@ Use `schedule_id` to filter the owner's active digest outputs before paging.
 and `offset` (default 0), newest first with larger IDs first on a tie.
 Outputs with missing or unreadable metadata remain in the unfiltered list.
 The legacy filter `schedule_id=None` includes outputs without a recorded schedule ID.
+On PostgreSQL 13–15, filtering by schedule requires PL/pgSQL and permission to
+create temporary objects. A session-local function handles malformed legacy
+metadata. PostgreSQL 16 and later use built-in validation.
 
 Response:
 ```

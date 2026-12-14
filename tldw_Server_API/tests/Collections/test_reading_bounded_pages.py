@@ -88,7 +88,9 @@ async def test_digest_page_only_decodes_and_builds_its_window(db, monkeypatch):
             assert all(item.download_url == f"/api/v1/outputs/{item.output_id}/download" for item in page.items)  # nosec B101
             assert all(item.schedule_id == (None if selected == "None" else selected) for item in page.items)  # nosec B101
             assert builds.call_count == len(ids) and loads.call_count <= len(ids)  # nosec B101
-            assert calls.call_count <= 2  # nosec B101
+            # Older PostgreSQL sessions also prepare the local JSON parser once per request.
+            setup = sum("CREATE OR REPLACE FUNCTION pg_temp." in call.args[0] for call in calls.call_args_list)
+            assert setup <= 1 and calls.call_count - setup <= 2  # nosec B101
 
 
 def _seed_items(db, count: int) -> None:
@@ -286,3 +288,31 @@ async def test_malformed_digest_fields_do_not_discard_other_metadata(db):
     [item] = response.items
     assert item.metadata == metadata  # nosec B101
     assert item.schedule_name is None and item.item_count is None  # nosec B101
+
+
+@pytest.mark.postgres
+async def test_pre16_digest_filter_handles_invalid_json_on_one_connection(pg_database_config, monkeypatch):
+    """Exercise the legacy SQL branch even when CI provides a newer PostgreSQL."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        store = CollectionsDatabase.from_backend(1, backend)
+        for title, metadata in (("invalid", "{"), ("weekly", '{"schedule_id":"weekly"}')):
+            store.create_output_artifact(
+                type_="reading_digest", title=title, format_="md", storage_path=title, metadata_json=metadata
+            )
+        with store.transaction() as conn:
+            monkeypatch.setattr(type(conn.info), "server_version", property(lambda self: 150000))
+        execute = backend.execute
+
+        def legacy_execute(query, *args, **kwargs):
+            if "pg_input_is_valid" in query:
+                pytest.fail("PostgreSQL before 16 has no pg_input_is_valid")
+            return execute(query, *args, **kwargs)
+
+        monkeypatch.setattr(backend, "execute", legacy_execute)
+        for schedule, title in (("weekly", "weekly"), ("None", "invalid")):
+            page = await reading.list_reading_digest_outputs(schedule, 1, 0, _OWNER, store)
+            assert page.total == 1 and page.items[0].title == title  # nosec B101
+    finally:
+        CollectionsDatabase._bootstrapped_backend_targets.discard(CollectionsDatabase._backend_target_key(backend))
+        backend.get_pool().close_all()
