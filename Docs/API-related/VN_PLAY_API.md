@@ -87,6 +87,10 @@ curl -X POST "http://127.0.0.1:8000/api/v1/vn/vn-play/sessions" \
   }'
 ```
 
+Freeform turns and Story starts, choices and retries use the configured chat provider. Set `settings.provider` and `settings.model` when creating a session to select a provider and model. Omitted values use the server's default provider and the selected provider's configured model. Story responses must offer two to five choices.
+
+Scripted generation uses the published profile's provider and model. The server sends the authored prompt with the JSON Schema for `narrative_dialogue`, `choice_set` or `scene_update` in the system message. The runtime validates the returned JSON before activating a revision. A schema mismatch leaves the scene unchanged.
+
 Story/CYOA session:
 
 ```bash

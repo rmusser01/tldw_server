@@ -1,3 +1,4 @@
+import json
 from collections.abc import Generator, Mapping
 from typing import Any
 
@@ -8,6 +9,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.VN_Play.adapters import (
+    ScriptedVNGenerationAdapter,
     VNGenerationAdapterError,
     VNGenerationCallRequest,
     VNGenerationCallResult,
@@ -54,6 +56,7 @@ def _profile_snapshot(
     chacha_db: CharactersRAGDB,
     *,
     batch_cap: int = 1,
+    provider: str = "fake",
     supported_output_schemas: list[str] | None = None,
 ) -> dict[str, Any]:
     return VNProfileSnapshotRepository.initialized(chacha_db).create_profile_snapshot(
@@ -64,7 +67,7 @@ def _profile_snapshot(
         resource_type="script_version",
         resource_id=200,
         definition={
-            "provider": "fake",
+            "provider": provider,
             "model": "fake-model",
             "moderation_required": False,
             "automatic_generation_batch_cap": batch_cap,
@@ -125,6 +128,73 @@ def _program_with_generates(*opcodes: Mapping[str, Any]) -> dict[str, Any]:
         "variables": {},
         "labels": {"start": [dict(opcode) for opcode in opcodes]},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("schema", "field", "cap", "item"),
+    [
+        ("narrative_dialogue", "narrative", 12, {"text": "The archive opens."}),
+        ("choice_set", "choices", 8, {"id": "enter", "text": "Step inside."}),
+        ("scene_update", "visual_directives", 12, {"asset_type": "background"}),
+    ],
+)
+async def test_generation_provider_contract(
+    chacha_db: CharactersRAGDB,
+    vn_transport: Any,
+    schema: str,
+    field: str,
+    cap: int,
+    item: dict[str, str],
+) -> None:
+    program = _program_with_generates({"op": "generate", "id": "intro", "prompt": "Continue", "output_schema": schema})
+    if schema == "choice_set":
+        program["labels"]["start"][0]["on_generated_choice"] = "branch"
+        program["labels"]["branch"] = [{"op": "end"}]
+    service, session, _, _ = _scripted_service(
+        chacha_db, program=program, profile_snapshot=_profile_snapshot(chacha_db, provider="openai")
+    )
+    service.generation_adapter = ScriptedVNGenerationAdapter()
+    vn_transport.replies.append({"schema": schema, field: [item]})
+    response = await service.advance_script(session.id, client_scene_version=0, idempotency_key="first")
+
+    event = next(e for e in response["events"] if e["event_type"] == "model_turn")
+    output = event["event_payload"]["generation_results"][0]["public_output"]
+    assert output[field] == [item]
+    (payload,) = vn_transport.payloads
+    assert payload["response_format"] == {"type": "json_object"}
+    system, user = payload["messages"]
+    assert user == {"role": "user", "content": "Continue"}
+    assert system["role"] == "system"
+    content = system["content"]
+    contract = json.loads(content[content.index("{") :])
+    assert contract["properties"]["schema"]["const"] == schema
+    assert "schema" in contract["required"]
+    assert contract["properties"][field]["maxItems"] == cap
+    assert contract["additionalProperties"] is False
+
+
+@pytest.mark.asyncio
+async def test_generation_provider_contract_mismatch_cannot_advance(
+    chacha_db: CharactersRAGDB, vn_transport: Any
+) -> None:
+    service, session, _, _ = _scripted_service(
+        chacha_db,
+        program=_program_with_generates(
+            {"op": "generate", "id": "intro", "prompt": "Continue", "output_schema": "scene_update"}
+        ),
+        profile_snapshot=_profile_snapshot(chacha_db, provider="openai"),
+    )
+    service.generation_adapter = ScriptedVNGenerationAdapter()
+    vn_transport.replies.append({"schema": "narrative_dialogue", "dialogue": [{"text": "Hi!"}]})
+    with pytest.raises(VNPlayTurnError, match="schema_mismatch"):
+        await service.advance_script(session.id, client_scene_version=0, idempotency_key="first")
+    assert service.get_session(session.id).scene_version == 0
+    generation = service.repo.get_generation_by_point(
+        session_id=session.id, owner_user_id=42, generation_point_key="start:0:intro"
+    )
+    assert generation is not None
+    assert generation["active_revision_id"] is None
 
 
 @pytest.mark.asyncio

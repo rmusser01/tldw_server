@@ -59,7 +59,9 @@ class _DialogueLine(_NarrativeLine):
 class _Choice(_StrictModel):
     id: str = Field(pattern=CHOICE_ID_PATTERN)
     text: str = Field(min_length=1, max_length=MAX_TEXT_LENGTH)
-    metadata: dict[str, Any] | None = None
+    metadata: dict[str, Any] | None = Field(
+        default=None, description=f"At most {MAX_METADATA_BYTES} UTF-8 bytes of compact JSON."
+    )
 
     @field_validator("id", "text", mode="before")
     @classmethod
@@ -77,7 +79,9 @@ class _Choice(_StrictModel):
 class _VisualDirective(_StrictModel):
     asset_type: Literal["background", "sprite", "depth_companion", "cg"]
     slot_key: str | None = Field(default=None, min_length=1, max_length=MAX_TEXT_LENGTH)
-    labels: dict[str, Any] | None = None
+    labels: dict[str, Any] | None = Field(
+        default=None, description=f"At most {MAX_VISUAL_LABELS_BYTES} UTF-8 bytes of compact JSON."
+    )
 
     @field_validator("slot_key", mode="before")
     @classmethod
@@ -93,6 +97,8 @@ class _VisualDirective(_StrictModel):
 
 
 class _NarrativeDialogueOutput(_StrictModel):
+    """Provide at least one narrative or dialogue line."""
+
     schema: Literal["narrative_dialogue"]
     narrative: list[_NarrativeLine] = Field(default_factory=list, max_length=DEFAULT_NARRATIVE_LINE_CAP)
     dialogue: list[_DialogueLine] = Field(default_factory=list, max_length=DEFAULT_DIALOGUE_LINE_CAP)
@@ -105,6 +111,8 @@ class _NarrativeDialogueOutput(_StrictModel):
 
 
 class _ChoiceSetOutput(_StrictModel):
+    """Use a unique id for each choice."""
+
     schema: Literal["choice_set"]
     lead_in: str | None = Field(default=None, max_length=MAX_TEXT_LENGTH)
     choices: list[_Choice] = Field(min_length=1, max_length=DEFAULT_CHOICE_CAP)
@@ -135,6 +143,21 @@ class _SceneUpdateOutput(_StrictModel):
     )
 
 
+_OUTPUT_MODELS: dict[str, type[_StrictModel]] = {
+    "narrative_dialogue": _NarrativeDialogueOutput,
+    "choice_set": _ChoiceSetOutput,
+    "scene_update": _SceneUpdateOutput,
+}
+
+
+def generation_output_contract(output_schema: str) -> str:
+    """Describe the selected runtime model for providers that only support text prompts."""
+    model = _OUTPUT_MODELS.get(output_schema)
+    if model is None:
+        return ""
+    return json.dumps(model.model_json_schema(), separators=(",", ":"))
+
+
 def parse_vn_generation_output(
     raw: Any,
     *,
@@ -146,15 +169,11 @@ def parse_vn_generation_output(
     if payload.get("schema") != output_schema:
         raise VNGenerationOutputParseError("schema_mismatch")
 
+    model = _OUTPUT_MODELS.get(output_schema)
+    if model is None:
+        raise VNGenerationOutputParseError("unsupported_generation_output_schema")
     try:
-        if output_schema == "narrative_dialogue":
-            parsed = _NarrativeDialogueOutput.model_validate(payload)
-        elif output_schema == "choice_set":
-            parsed = _ChoiceSetOutput.model_validate(payload)
-        elif output_schema == "scene_update":
-            parsed = _SceneUpdateOutput.model_validate(payload)
-        else:
-            raise VNGenerationOutputParseError("unsupported_generation_output_schema")
+        parsed = model.model_validate(payload)
     except ValidationError as exc:
         raise VNGenerationOutputParseError(_validation_error_code(exc)) from exc
 

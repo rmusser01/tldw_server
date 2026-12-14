@@ -45,6 +45,7 @@ from tldw_Server_API.app.api.v1.schemas.vn_play_schemas import (
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
+from tldw_Server_API.app.core.VN_Play.adapters import ChatVNPlayTurnAdapter
 from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_BRANCH_NOT_FOUND,
     ERROR_BRANCH_RESTORE_AMBIGUOUS,
@@ -107,6 +108,7 @@ def _service(
     return VNPlayService(
         repo=VNPlayRepository.initialized(db),
         owner_user_id=owner_user_id,
+        adapter=ChatVNPlayTurnAdapter(),
         visual_identity_service=VisualIdentityService(db, owner_user_id=owner_user_id),
     )
 
