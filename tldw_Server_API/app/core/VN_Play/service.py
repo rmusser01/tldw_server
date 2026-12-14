@@ -11,11 +11,18 @@ from typing import Any, Protocol
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.VNPlay_DB import VNPlayRepository
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNProfileSnapshotRepository
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.app.core.VN_Play.adapters import (
+    GenerationModerationAdapter,
+    ScriptedVNGenerationAdapter,
+    VNGenerationAdapterError,
+    VNGenerationCallRequest,
+)
 from tldw_Server_API.app.core.VN_Play.assets import (
+    SceneAssetIndex,
     is_visual_identity_directive,
     resolve_scene_directives,
     resolve_visual_directive,
@@ -33,12 +40,12 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_BRANCH_RESTORE_NOT_ALLOWED,
     ERROR_BRANCH_RESTORE_TARGET_UNAVAILABLE,
     ERROR_CHOICE_NOT_ALLOWED,
-    ERROR_IDEMPOTENCY_KEY_CONFLICT,
     ERROR_GENERATION_ATTEMPT_ABANDONED,
     ERROR_GENERATION_REQUEST_IN_PROGRESS,
     ERROR_GENERATION_REQUEST_NOT_PENDING,
     ERROR_GENERATION_REVISION_ACTIVATION_BLOCKED,
     ERROR_GENERATION_REVISION_NOT_FOUND,
+    ERROR_IDEMPOTENCY_KEY_CONFLICT,
     ERROR_INTERNAL_ERROR,
     ERROR_INVALID_CHOICE_ID,
     ERROR_RESTORE_ACTION_IN_PROGRESS,
@@ -49,9 +56,10 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     ERROR_STALE_SCENE_VERSION,
     ERROR_TURN_IN_PROGRESS,
     ERROR_TURN_LOCK_ABANDONED,
-    EVENT_CHOICE_SELECTED,
     EVENT_CHOICE_PRESENTED,
+    EVENT_CHOICE_SELECTED,
     EVENT_MODEL_TURN,
+    EVENT_MODEL_TURN_PARSE_FAILED,
     EVENT_SCENE_STATE_CHANGED,
     EVENT_SCRIPT_GENERATION_CANCELED,
     EVENT_SCRIPT_GENERATION_REVISION_ACTIVATED,
@@ -61,11 +69,10 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     EVENT_TURN_COMPLETED,
     EVENT_TURN_FAILED,
     EVENT_TURN_STARTED,
+    EVENT_USER_TURN,
     EVENT_VISUAL_DIRECTIVE_APPLIED,
     EVENT_VISUAL_DIRECTIVE_REJECTED,
     EVENT_VISUAL_DIRECTIVE_REQUESTED,
-    EVENT_USER_TURN,
-    EVENT_MODEL_TURN_PARSE_FAILED,
     MODE_FREEFORM,
     MODE_SCRIPTED_STORY,
     MODE_STORY,
@@ -79,8 +86,8 @@ from tldw_Server_API.app.core.VN_Play.constants import (
     TURN_STATUS_MODEL_CALLING,
     TURN_STATUS_MODEL_FAILED,
     TURN_STATUS_PARSE_FAILED,
-    TURN_STATUS_POLICY_REFUSED,
     TURN_STATUS_PENDING,
+    TURN_STATUS_POLICY_REFUSED,
 )
 from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayConflictError,
@@ -88,6 +95,12 @@ from tldw_Server_API.app.core.VN_Play.errors import (
     VNPlayNotFoundError,
     VNPlayTurnError,
 )
+from tldw_Server_API.app.core.VN_Play.generated_outputs import (
+    VNGenerationOutputParseError,
+    parse_vn_generation_output,
+)
+from tldw_Server_API.app.core.VN_Play.models import SceneState, TurnResult
+from tldw_Server_API.app.core.VN_Play.parser import VNPlayParseError, coerce_turn_result
 from tldw_Server_API.app.core.VN_Play.script_runtime import (
     MAX_SCRIPT_EXECUTION_STEPS,
     SCRIPT_GENERATION_SOURCE_LITERAL,
@@ -97,26 +110,14 @@ from tldw_Server_API.app.core.VN_Play.script_runtime import (
     _safe_debug_metadata,
     _script_execution_payload,
     _script_progress_token,
-    _script_public_choices,
     _script_public_choice,
+    _script_public_choices,
     _script_public_state_payload,
     _script_regeneration_result,
     _script_state_payload,
 )
-from tldw_Server_API.app.core.VN_Play.adapters import (
-    GenerationModerationAdapter,
-    ScriptedVNGenerationAdapter,
-    VNGenerationAdapterError,
-    VNGenerationCallRequest,
-)
-from tldw_Server_API.app.core.VN_Play.generated_outputs import (
-    VNGenerationOutputParseError,
-    parse_vn_generation_output,
-)
-from tldw_Server_API.app.core.VN_Policy.service import evaluate_character_safety_definition
-from tldw_Server_API.app.core.VN_Play.models import SceneState, TurnResult
-from tldw_Server_API.app.core.VN_Play.parser import VNPlayParseError, coerce_turn_result
 from tldw_Server_API.app.core.VN_Play.state import derive_scene_state
+from tldw_Server_API.app.core.VN_Policy.service import evaluate_character_safety_definition
 
 TURN_LOCK_LEASE_SECONDS = 300
 from tldw_Server_API.app.core.VN_Scripts.service import _character_safety_status
@@ -4245,7 +4246,7 @@ class VNPlayService:
         warnings: list[dict[str, Any]] = []
         scene_updates: dict[str, Any] = {}
         sprite_items: list[dict[str, Any]] = []
-        manifest: Mapping[str, Any] | None = None
+        scene_assets: SceneAssetIndex | None = None
         manifest_error: str | None = None
         default_rejection_reason = "manifest_unavailable"
         directive_payloads = [dict(directive) for directive in directives]
@@ -4258,7 +4259,7 @@ class VNPlayService:
 
         if needs_manifest:
             try:
-                manifest = self._build_pack_manifest(session.vn_asset_pack_id)
+                scene_assets = SceneAssetIndex(self._build_pack_manifest(session.vn_asset_pack_id))
             except Exception as exc:
                 logger.exception(
                     "Failed to build VN asset manifest for VN Play visual directives: "
@@ -4308,10 +4309,10 @@ class VNPlayService:
                         )
                         directive_error_type = exc.__class__.__name__
                         directive_rejection_reason = "resolver_error"
-            elif manifest is not None:
+            elif scene_assets is not None:
                 try:
                     resolution = resolve_visual_directive(
-                        manifest,
+                        scene_assets,
                         directive_payload,
                         seed=f"{seed}:{index}",
                     )
@@ -4885,7 +4886,6 @@ def _append_enrichment_warning(state: dict[str, Any], exc: Exception) -> None:
         }
     )
     state["warnings"] = warnings
-
 
 
 def _utc_now_iso() -> str:
