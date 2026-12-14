@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from tldw_Server_API.app.core.VN_Platform.choices import choice_id_errors, unique_choice
 from tldw_Server_API.app.core.VN_Play.constants import ERROR_INVALID_CHOICE_ID
 from tldw_Server_API.app.core.VN_Play.errors import VNPlayConflictError, VNPlayTurnError
 
@@ -209,23 +210,24 @@ def _execute_script_program(
 
 
 def _script_selected_choice(position: Mapping[str, Any], choice_id: str) -> dict[str, Any]:
-    choices = _list_of_dicts(position.get("waiting_choices"))
-    for choice in choices:
-        if str(choice.get("id")) == choice_id and choice.get("target"):
-            return choice
-    raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+    choice = unique_choice(position.get("waiting_choices"), choice_id)
+    if choice is None or not choice.get("target"):
+        raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
+    return choice
 
 
 def _script_visible_choices(opcode: Mapping[str, Any]) -> list[dict[str, Any]]:
-    choices = _list_of_dicts(opcode.get("choices"))
+    choices = opcode.get("choices")
+    if not isinstance(choices, list) or not choices or choice_id_errors(choices):
+        raise VNPlayTurnError(ERROR_INVALID_CHOICE_ID)
     return [
         {
-            "id": str(choice.get("id") or ""),
-            "text": str(choice.get("text") or choice.get("id") or ""),
-            "target": str(choice.get("target") or ""),
+            "id": choice["id"].strip(),
+            "text": str(choice.get("text") or choice["id"]),
+            "target": str(choice["target"]),
         }
         for choice in choices
-        if choice.get("id") and choice.get("target")
+        if choice.get("target")
     ]
 
 
