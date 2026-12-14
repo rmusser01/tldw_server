@@ -17,11 +17,11 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     extract_openai_content,
-    resolve_context_user_id,
+    resolve_workflow_cache_owner,
     workflow_chroma_manager,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -423,7 +423,8 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
 
     Config:
       - query: str (required, templated) - Query to check
-      - cache_collection: str = "semantic_cache" - ChromaDB collection for cache
+      - cache_collection: str = "semantic_cache" - ChromaDB collection for cache.
+        Producers in the former default directory must tag owner_user_id as a string.
       - similarity_threshold: float = 0.9 - Minimum similarity for cache hit
       - max_age_seconds: int = 3600 - Maximum age of cached results
     Output:
@@ -441,10 +442,8 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
     if not query:
         return {"cache_hit": False, "query": "", "error": "missing_query"}
 
-    user_id = resolve_context_user_id(context)
-    if not user_id:
-        # Without an account there is no cache partition to consult; the old
-        # default read and wrote user 1's store for everybody.
+    owner = resolve_workflow_cache_owner(context)
+    if owner is None:
         return {"cache_hit": False, "query": query, "error": "missing_user_id"}
 
     cache_collection = config.get("cache_collection", "semantic_cache")
@@ -454,15 +453,19 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
     try:
         import time
 
-        manager, collection = _get_semantic_cache_collection(cache_collection, user_id)
+        manager, collection = _get_semantic_cache_collection(cache_collection, owner.user_id)
         if not collection:
             return {"cache_hit": False, "query": query, "error": "chroma_unavailable"}
 
         query_embedding = await _build_semantic_cache_query_embedding(query, manager)
 
-        # Search for similar queries
+        # Any label in the retired default store could contain unowned answers.
+        # Apply ownership before nearest-neighbor selection so an unowned match
+        # cannot displace a valid hit. Other directories were always per account.
+        where = {"owner_user_id": owner.user_id} if owner.legacy_store else None
         results = collection.query(
             query_embeddings=[query_embedding],
+            where=where,
             n_results=1,
             include=["metadatas", "distances", "documents"],
         )
