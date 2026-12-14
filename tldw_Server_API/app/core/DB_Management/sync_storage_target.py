@@ -93,10 +93,10 @@ def parse_sync_storage_target(database_url: str, sqlite_path: str, default_path:
         if path.startswith("/./"):
             path = path[1:]
         if not path.startswith("/"):
-            path = safe_join(
-                str(default_path.parent), path or default_path.name,
-                error_factory=lambda _exc: SyncStoreError("Sync v2 SQLite URL path escapes default directory"),
-            )
+            joined = safe_join(str(default_path.parent), path or default_path.name)
+            if joined is None:
+                raise SyncStoreError("Sync v2 SQLite URL path escapes default directory")
+            path = joined
         return SyncStorageTarget(BackendType.SQLITE, str(path), True)
     if sqlite_path:
         path = sqlite_path if sqlite_path.startswith("file:") else os.path.expanduser(sqlite_path)
