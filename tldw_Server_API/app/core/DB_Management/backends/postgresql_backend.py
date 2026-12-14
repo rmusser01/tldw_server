@@ -12,6 +12,7 @@ core dependencies:
 
 import contextlib
 import os
+import selectors
 import time
 import weakref
 from collections.abc import Callable, Generator, Sequence
@@ -181,30 +182,31 @@ if PSYCOPG2_AVAILABLE:
 
         operation_deadline: float | None = None
 
-        def wait(self, gen: Any, interval: float = 0.1, *args: Any, **kwargs: Any) -> Any:
-            """Forward optional driver arguments, including newer notifies() timeouts."""
+        def wait(self, gen: Any, *args: Any, **kwargs: Any) -> Any:
+            """Bound synchronous protocol I/O without changing ordinary driver waits."""
             deadline = self.operation_deadline
             if deadline is None:
-                return super().wait(gen, interval, *args, **kwargs)
+                return super().wait(gen, *args, **kwargs)
 
-            def bounded() -> Generator[Any, Any, Any]:
-                # psycopg resumes the generator on readiness and at each poll
-                # interval. Never restart the timeout for a new statement.
-                ready = None
+            # psycopg 3.1 polls internally without resuming the generator on
+            # idle ticks. Its read/write requests use the selectors event mask.
+            ready = None
+            with selectors.DefaultSelector() as selector:
                 while time.monotonic() < deadline:
                     try:
                         waiting = gen.send(ready)
                     except StopIteration as done:
                         return done.value
-                    ready = yield waiting
-                raise TimeoutError("PostgreSQL operation deadline exceeded")
-
-            try:
-                return super().wait(bounded(), min(interval, 0.02), *args, **kwargs)
-            except TimeoutError:
-                # An interrupted exchange is not safe to reset or lend again.
-                self.close()
-                raise
+                    fd = self.fileno()
+                    selector.register(fd, waiting)
+                    events = selector.select(max(0.0, deadline - time.monotonic()))
+                    if not events:
+                        break
+                    selector.unregister(fd)
+                    ready = events[0][1]
+            # An interrupted exchange is not safe to reset or lend again.
+            self.close()
+            raise TimeoutError("PostgreSQL operation deadline exceeded")
 
 
 class PostgreSQLConnectionPool(ConnectionPool):

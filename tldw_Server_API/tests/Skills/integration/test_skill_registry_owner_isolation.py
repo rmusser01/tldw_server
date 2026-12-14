@@ -1,5 +1,6 @@
 """Shared Skill registry ownership must survive another user's filesystem sync."""
 
+import inspect
 import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
@@ -86,7 +87,9 @@ def test_successful_snapshot_resets_deadline_for_next_borrower(skill_owners, loa
     load_snapshot(skill_owners[0], "first", timeout=1)
     with pool.connection() as conn:
         assert conn.operation_deadline is None
-        assert not list(conn.notifies(timeout=0))
+        assert conn.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+        if "timeout" in inspect.signature(conn.notifies).parameters:
+            assert not list(conn.notifies(timeout=0))
 
 
 def test_registry_verified_once_per_snapshot(skill_owners, load_snapshot, monkeypatch):
