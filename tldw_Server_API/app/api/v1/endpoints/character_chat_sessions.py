@@ -3989,13 +3989,20 @@ def _collect_pinned_message_ids(
 
 def _build_deterministic_conversation_summary(
     messages_to_summarize: list[dict[str, Any]],
+    pinned_ids: set[str],
     primary_character_name: str,
     participant_aliases: set[str],
     char_name: str,
     user_name: str,
-) -> str:
+) -> tuple[str, set[int]]:
+    """Return the summary and positions of the turns represented by its lines."""
     lines: list[str] = []
-    for message in messages_to_summarize:
+    summarized_positions: set[int] = set()
+    remaining_chars = MAX_AUTO_SUMMARY_CONTENT_CHARS
+    for index, message in enumerate(messages_to_summarize):
+        message_id = message.get("id")
+        if message_id is not None and str(message_id).strip() in pinned_ids:
+            continue
         role = _map_sender_to_role_with_participants(
             message.get("sender"),
             primary_character_name,
@@ -4011,17 +4018,17 @@ def _build_deterministic_conversation_summary(
             continue
         if len(content) > MAX_AUTO_SUMMARY_LINE_CHARS:
             content = f"{content[: MAX_AUTO_SUMMARY_LINE_CHARS - 3].rstrip()}..."
-        lines.append(f"- {role}: {content}")
+        line = f"- {role}: {content}"
+        line_chars = len(line) + (1 if lines else 0)
+        if line_chars > remaining_chars:
+            break
+        lines.append(line)
+        summarized_positions.add(index)
+        remaining_chars -= line_chars
         if len(lines) >= MAX_AUTO_SUMMARY_LINES:
             break
 
-    if not lines:
-        return ""
-
-    summary_content = "\n".join(lines)
-    if len(summary_content) > MAX_AUTO_SUMMARY_CONTENT_CHARS:
-        summary_content = summary_content[:MAX_AUTO_SUMMARY_CONTENT_CHARS].rstrip()
-    return summary_content
+    return "\n".join(lines), summarized_positions
 
 
 def _summary_matches_existing(
@@ -4245,28 +4252,11 @@ def _apply_auto_summary_to_prompt_messages(
     pinned_ids = _collect_pinned_message_ids(
         db=db,
         settings=settings,
-        prompt_messages=prompt_messages,
+        prompt_messages=older_messages,
     )
-
-    compressible: list[dict[str, Any]] = []
-    compressible_ids: set[str] = set()
-    compressible_object_ids: set[int] = set()
-    for message in older_messages:
-        message_id_raw = message.get("id")
-        message_id = str(message_id_raw).strip() if message_id_raw is not None else ""
-        if message_id and message_id in pinned_ids:
-            continue
-        compressible.append(message)
-        if message_id:
-            compressible_ids.add(message_id)
-        else:
-            compressible_object_ids.add(id(message))
-
-    if not compressible:
-        return prompt_messages, ""
-
-    summary_content = _build_deterministic_conversation_summary(
-        messages_to_summarize=compressible,
+    summary_content, summarized_positions = _build_deterministic_conversation_summary(
+        messages_to_summarize=older_messages,
+        pinned_ids=pinned_ids,
         primary_character_name=primary_character_name,
         participant_aliases=participant_aliases,
         char_name=char_name,
@@ -4275,18 +4265,11 @@ def _apply_auto_summary_to_prompt_messages(
     if not summary_content:
         return prompt_messages, ""
 
-    summarized_messages: list[dict[str, Any]] = []
-    for message in prompt_messages:
-        message_id_raw = message.get("id")
-        message_id = str(message_id_raw).strip() if message_id_raw is not None else ""
-        if message_id and message_id in compressible_ids:
-            continue
-        if not message_id and id(message) in compressible_object_ids:
-            continue
-        summarized_messages.append(message)
-
-    first_id_raw = compressible[0].get("id")
-    last_id_raw = compressible[-1].get("id")
+    summarized_messages = [
+        message for index, message in enumerate(prompt_messages) if index not in summarized_positions
+    ]
+    first_id_raw = older_messages[min(summarized_positions)].get("id")
+    last_id_raw = older_messages[max(summarized_positions)].get("id")
     source_from_id = str(first_id_raw).strip() if first_id_raw is not None else ""
     source_to_id = str(last_id_raw).strip() if last_id_raw is not None else ""
     if source_from_id and source_to_id:
@@ -4299,7 +4282,7 @@ def _apply_auto_summary_to_prompt_messages(
             source_to_id=source_to_id,
             threshold=threshold,
             window=window,
-            compressed_count=len(compressible),
+            compressed_count=len(summarized_positions),
             expected_settings_version=(
                 (settings_row or {}).get("settings_version") or 0
             )
