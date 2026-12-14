@@ -197,7 +197,7 @@ def save_voice_session(
     db,
     session: VoiceSessionContext,
     *,
-    expected_activity: datetime | None = None,
+    expected_activity: str | None = None,
 ) -> str:
     """
     Save a voice session to the database.
@@ -205,7 +205,7 @@ def save_voice_session(
     Args:
         db: CharactersRAGDB instance
         session: VoiceSessionContext to save
-        expected_activity: Original timestamp for a claimed command
+        expected_activity: Original ISO timestamp for a claimed command
 
     Returns:
         The session ID
@@ -216,7 +216,7 @@ def save_voice_session(
     result = json.dumps(session.last_action_result) if session.last_action_result else None
     if expected_activity is not None:
         db.complete_voice_turn(
-            session.session_id, session.user_id, activity=expected_activity.isoformat(),
+            session.session_id, session.user_id, activity=expected_activity,
             state=session.state.value, context=context, history=history, pending=pending,
             result=result, last_activity=session.last_activity.isoformat(),
         )

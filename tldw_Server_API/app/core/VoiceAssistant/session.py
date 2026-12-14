@@ -191,32 +191,33 @@ class VoiceSessionManager:
         session.awaiting_first_save = False
         return session, True
 
-    async def claim_turn(self, session: VoiceSessionContext, db: Any) -> bool:
+    async def claim_turn(self, session: VoiceSessionContext, db: Any, activity: str) -> bool:
         """Claim the last observed snapshot, consuming any pending confirmation once."""
         if session.state == VoiceSessionState.PROCESSING:
             return False
-        claimed = await asyncio.to_thread(
+        claimed: bool = await asyncio.to_thread(
             chacha_operation()(db.transition_voice_session),
-            session.session_id, session.user_id, activity=session.last_activity.isoformat(),
+            session.session_id, session.user_id, activity=activity,
             previous=session.state.value, target=VoiceSessionState.PROCESSING.value,
         )
         if claimed:
             await self._remember(session)
         return claimed
 
-    async def release_cancelled_turn(self, session: VoiceSessionContext, db: Any, activity: datetime) -> None:
+    async def release_cancelled_turn(self, session: VoiceSessionContext, db: Any, activity: str) -> None:
         """Release our unfinished claim without restoring a consumed approval or overwriting a committed turn."""
+        session_id = session.session_id
         released = await asyncio.to_thread(
             chacha_operation()(db.transition_voice_session),
-            session.session_id,
+            session_id,
             session.user_id,
-            activity=activity.isoformat(),
+            activity=activity,
             previous=VoiceSessionState.PROCESSING.value,
             target=VoiceSessionState.IDLE.value,
         )
-        if released and self._sessions.get(session.session_id) is session:
+        if released and self._sessions.get(session_id) is session:
             # The cache may contain a partial user turn. Restore the durable history on next use.
-            await self.end_session(session.session_id)
+            await self.end_session(session_id)
 
     async def cancel_pending(self, session_id: str, user_id: int, db: Any) -> bool:
         """Cancel only a live owned confirmation, including one created on another worker."""
