@@ -67,7 +67,13 @@ def serialize_dialogue_tree_trace(
         },
         "metadata": _portable_mapping(metadata or {}),
     }
-    return redact_sensitive_payload(_redact_trace_raw_output_fields(trace))
+    return redact_dialogue_tree_output(trace)
+
+
+def redact_dialogue_tree_output(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Apply the same raw-output and sensitive-field filters to traces and selected candidates."""
+    filtered: dict[str, Any] = redact_sensitive_payload(_redact_trace_raw_output_fields(payload))
+    return filtered
 
 
 def _redact_trace_raw_output_fields(value: Any) -> Any:
@@ -189,4 +195,4 @@ def _node_sort_key(node_id: str) -> tuple[tuple[int, Any], ...]:
     return tuple(key_parts)
 
 
-__all__ = ["serialize_dialogue_tree_trace"]
+__all__ = ["redact_dialogue_tree_output", "serialize_dialogue_tree_trace"]
