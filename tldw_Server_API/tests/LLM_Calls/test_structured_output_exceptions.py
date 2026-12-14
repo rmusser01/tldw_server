@@ -140,3 +140,18 @@ def test_nested_think_and_quoted_closing_tag_do_not_expose_draft() -> None:
 def test_intact_json_with_fence_and_tags_keeps_literal_text() -> None:
     value = {"text": "<think>```[0]```</think>"}
     assert parse_structured_output(json.dumps(value)) == value  # nosec B101
+
+
+@pytest.mark.parametrize("prose", ['size 5"', 'write " for inches'])
+@pytest.mark.parametrize("draft", ["[0]", "```[0]```"])
+def test_unpaired_prose_quote_cannot_hide_the_end_of_reasoning(prose: str, draft: str) -> None:
+    """The first quote in the final object starts a JSON key, not a string in the draft."""
+    answer = {"final": "keep <think>literal</think>"}
+    payload = f"<think>{draft} {prose}</think>{json.dumps(answer)}"
+    assert parse_structured_output(payload) == answer  # nosec B101
+
+
+def test_quoted_closing_tag_in_reasoning_prose_keeps_draft_hidden() -> None:
+    """A balanced quotation in the reasoning must not cut the reasoning short."""
+    payload = '<think>The tag "</think>" means stop. Draft [0]</think>[1]'
+    assert parse_structured_output(payload) == [1]  # nosec B101
