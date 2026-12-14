@@ -22,14 +22,16 @@ Env flags:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import inspect
 import os
 import re
 import threading
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from loguru import logger
 
@@ -277,7 +279,7 @@ class CommandResult:
     metadata: dict[str, Any]
 
 
-Handler = Callable[[CommandContext, Optional[str]], CommandResult]
+Handler = Callable[[CommandContext, Optional[str]], CommandResult | Awaitable[CommandResult]]
 
 
 @dataclass
@@ -515,8 +517,8 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
 
     try:
         res = spec.handler(ctx, args)
-        if inspect.isawaitable(res):  # future-proof if handlers become async
-            res = await res  # type: ignore[assignment]
+        if inspect.isawaitable(res):
+            res = await res
         if not isinstance(res, CommandResult):
             raise TypeError(f"Command handler for /{cmd} returned {type(res)}")
         # annotate result metadata with RBAC info when applicable
@@ -588,28 +590,30 @@ def _time_handler(ctx: CommandContext, args: str | None) -> CommandResult:
         )
 
 
-def _weather_handler(ctx: CommandContext, args: str | None) -> CommandResult:
-    location = (args or "").strip()
-    if not location:
-        location = _cfg_str("DEFAULT_LOCATION", "default_location", "").strip()
-    # Obtain client via test seam so monkeypatches take effect
+def _lookup_weather(ctx: CommandContext, args: str | None) -> weather_providers.WeatherResult:
+    """Resolve configuration and call the synchronous provider on a worker."""
+    location = (args or "").strip() or _cfg_str("DEFAULT_LOCATION", "default_location", "").strip()
     try:
         client = get_weather_client(ctx)
     except TypeError:
-        # Backward-compatible: some tests patch a zero-arg seam
+        # Backward-compatible with zero-argument factories.
         client = get_weather_client()
+    return client.get_current(location=location or None)
+
+
+async def _weather_handler(ctx: CommandContext, args: str | None) -> CommandResult:
+    """Keep provider failures out of the general command error formatter."""
     try:
-        result = client.get_current(location=location or None)
-        metadata = dict(getattr(result, "metadata", {}) or {})
-        if result.ok:
-            return CommandResult(ok=True, command="weather", content=result.summary, metadata=metadata)
-        metadata.setdefault("error", "unavailable")
-        return CommandResult(ok=False, command="weather", content=result.summary, metadata=metadata)
-    except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Weather provider error: {e}", exc_info=True)
+        result = await asyncio.to_thread(_lookup_weather, ctx, args)
+    except weather_providers.WEATHER_PROVIDER_ERRORS:
+        logger.warning("Weather lookup failed")
         return CommandResult(
-            ok=False, command="weather", content=f"Weather unavailable: {e}", metadata={"error": "exception"}
+            ok=False, command="weather", content="Weather information is unavailable.", metadata={"error": "exception"}
         )
+    metadata = dict(getattr(result, "metadata", {}) or {})
+    if not result.ok:
+        metadata.setdefault("error", "unavailable")
+    return CommandResult(ok=result.ok, command="weather", content=result.summary, metadata=metadata)
 
 
 def _request_meta(ctx: CommandContext) -> dict[str, Any]:

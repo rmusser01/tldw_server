@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from time import perf_counter
 from typing import Optional
 
@@ -137,6 +138,57 @@ async def test_weather_stub(monkeypatch):
     res = await command_router.async_dispatch_command(ctx, "weather", "Boston")
     assert res.ok
     assert "Sunny" in res.content
+
+
+@pytest.mark.asyncio
+async def test_weather_provider_does_not_block_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A callback on the chat loop must be able to release a waiting provider."""
+    loop = asyncio.get_running_loop()
+    released = threading.Event()
+
+    class SlowClient:
+        def get_current(self, *, location: str) -> command_router.weather_providers.WeatherResult:
+            loop.call_soon_threadsafe(released.set)
+            return command_router.weather_providers.WeatherResult(
+                ok=released.wait(timeout=2), summary=f"Sunny at {location}", metadata={}
+            )
+
+    monkeypatch.setattr(command_router, "get_weather_client", lambda ctx: SlowClient())
+    result = await command_router.async_dispatch_command(
+        _authorized_ctx("weather-wait", "chat.commands.weather"), "weather", "Boston"
+    )
+    assert result.ok and result.content == "Sunny at Boston"  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_factory", [False, True])
+async def test_weather_failure_is_bounded_in_response_and_logs(
+    monkeypatch: pytest.MonkeyPatch, fail_factory: bool
+) -> None:
+    """Provider and factory failures must not echo the failed request."""
+    detail = "weather.invalid/?q=PrivatePlace&appid=example"
+    messages: list[str] = []
+
+    class FailingClient:
+        def get_current(self, *, location: str) -> None:
+            raise RuntimeError(detail)
+
+    def factory(ctx: command_router.CommandContext) -> FailingClient:
+        if fail_factory:
+            raise RuntimeError(detail)
+        return FailingClient()
+
+    monkeypatch.setattr(command_router, "get_weather_client", factory)
+    sink = command_router.logger.add(lambda message: messages.append(str(message)), format="{message}")
+    try:
+        result = await command_router.async_dispatch_command(
+            _authorized_ctx("weather-failure", "chat.commands.weather"), "weather", "PrivatePlace"
+        )
+    finally:
+        command_router.logger.remove(sink)
+    assert not result.ok and result.metadata["error"] == "exception"  # nosec B101
+    assert result.content == "Weather information is unavailable."  # nosec B101
+    assert "PrivatePlace" not in str((result.metadata, messages))  # nosec B101
 
 
 @pytest.mark.unit
