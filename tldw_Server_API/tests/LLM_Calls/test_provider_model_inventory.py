@@ -1223,3 +1223,73 @@ def test_discovery_failure_logs_one_sanitized_line(inventory):
     assert "host=gateway.example.com" in failures[0]
     for secret in ("synthetic-key", "/private/path", "secret_body", "?"):
         assert secret not in failures[0]
+
+
+@pytest.mark.parametrize(
+    "provider, endpoint",
+    [
+        ("huggingface", "https://router.huggingface.co/v1/models"),
+        ("together", "https://api.together.xyz/v1/models"),
+        ("novita", "https://api.novita.ai/openai/v1/models"),
+        ("poe", "https://api.poe.com/v1/models"),
+    ],
+)
+def test_chat_inventory_miss_stays_with_selected_provider(
+    inventory: Any, monkeypatch: pytest.MonkeyPatch, provider: str, endpoint: str
+) -> None:
+    """A matching basename or another router's listing cannot authorize a selection."""
+    from tldw_Server_API.app.core.Chat.chat_service import is_model_known_for_provider
+
+    selected = [{"id": "owner/alpha"}]
+    router = "https://openrouter.ai/api/v1/models/user"
+    calls: list[str] = []
+
+    def fetch(*, url: str, **kwargs: Any) -> Response:
+        calls.append(url)
+        if url == router:
+            return Response({"data": [{"id": "other/alpha"}, {"id": "router/only"}]})
+        return Response(selected if provider == "together" else {"data": selected})
+
+    monkeypatch.setattr(inventory, "_http_fetch", fetch)
+
+    # Hugging Face also offers model-specific endpoints without an inventory.
+    config = {"huggingface_api": {"api_base_url": "https://router.huggingface.co/v1"}}
+
+    def known(source: str, model: str) -> bool | None:
+        return is_model_known_for_provider(
+            source, model, api_key="synthetic-key", app_config=config, credentials_resolved=True
+        )
+
+    assert known(provider, "router/only") is False
+    assert known(provider, "other/alpha") is False
+    assert known(provider, "owner/alpha") is True
+    assert calls == [endpoint]
+    assert known("openrouter", "router/only") is True
+    assert calls == [endpoint, router]
+    assert known(provider, "router/only") is False
+    assert calls == [endpoint, router]
+
+
+def test_chat_openrouter_accepts_new_id_after_inventory_expiry(
+    inventory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A normal refresh can admit a new exact ID without fuzzy matching."""
+    from tldw_Server_API.app.core.Chat.chat_service import is_model_known_for_provider
+
+    now = 0.0
+    monkeypatch.setattr(inventory.time, "monotonic", lambda: now)
+    fetch = Fetcher(
+        Response({"data": [{"id": "owner/alpha-0127"}]}),
+        Response({"data": [{"id": "owner/alpha"}]}),
+    )
+    monkeypatch.setattr(inventory, "_http_fetch", fetch)
+
+    def available() -> bool | None:
+        return is_model_known_for_provider(
+            "openrouter", "owner/alpha", api_key="synthetic-key", app_config={}, credentials_resolved=True
+        )
+
+    assert available() is False
+    now = 300.0
+    assert available() is True
+    assert [call["url"] for call in fetch.calls] == ["https://openrouter.ai/api/v1/models/user"] * 2
