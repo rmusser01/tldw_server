@@ -135,6 +135,7 @@ const physical = vi.hoisted(() => {
     "historySelections",
     "historyProjections",
     "compareStates",
+    "chatToolStates",
     "forkOperations"
   ])
     tables[name] = table()

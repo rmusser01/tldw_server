@@ -9,9 +9,9 @@ import type { ChatResearchContext } from "@/services/tldw/TldwApiClient"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
-  getAllDefaultModelSettings,
-  getModelSettings
+  getAllDefaultModelSettings
 } from "@/services/model-settings"
+import { getSavedModelSettings } from "./chat-sampling-defaults"
 import { getDefaultApiProvider } from "@/services/tldw-server"
 import { tldwModels } from "@/services/tldw"
 import { normalizeProviderAvailabilityKey } from "@/services/tldw/model-provider-availability"
@@ -218,11 +218,8 @@ export const pageAssistModel = async ({
     extraBody ?? currentChatModelSettings.extraBody
   )
   const userDefaultModelSettings = await getAllDefaultModelSettings()
-  let modelSettings = await getModelSettings(model)
-  if (selectedModel.provider && Object.keys(modelSettings).length === 0) {
-    // Normal Chat previously stored these settings under the unqualified ID.
-    modelSettings = await getModelSettings(selectedModel.modelId)
-  }
+  // Normal Chat previously stored these settings under the unqualified ID.
+  const modelSettings = await getSavedModelSettings(model, selectedModel.provider ? selectedModel.modelId : null)
 
   // This chat's value wins; saved per-model settings are the starting point
   // when the chat sets nothing, then device defaults. `??` keeps a saved 0.

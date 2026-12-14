@@ -998,7 +998,8 @@ it("restores tab A's selected conversation even after the shared record was repl
   expect(restored.messages.map(row => [row.id, row.message])).toEqual([["a-selected", "A selected answer"]])
   expect(restored.queuedMessages).toEqual([])
   expect(restored.serverChatAssistantId).toBeNull()
-  expect(mocks.setSystemPrompt).toHaveBeenLastCalledWith("A prompt")
+  // Chat A's own instructions come from useChatToolState; the restore writes no prompt, B's or A's.
+  expect(mocks.setSystemPrompt).not.toHaveBeenCalled()
 })
 
 it("preserves the selected native capture when restoring without a local mirror", async () => {

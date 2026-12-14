@@ -64,7 +64,7 @@ export const PlaygroundAttachmentButton: React.FC<PlaygroundAttachmentButtonProp
             <span>
               {t("playground:actions.attachDocument", "Attach document")}
             </span>
-            <span className="text-[10px] text-text-muted">
+            <span className="text-caption text-text-muted">
               {t(
                 "playground:actions.attachDocumentHint",
                 "PDF/DOCX/TXT/CSV/MD"
@@ -398,7 +398,7 @@ export const PlaygroundSendControl: React.FC<PlaygroundSendControlProps> =
               {!compactMobileBlockerAction &&
               !activeCharacterSendBlocker &&
               !shouldQueuePrimaryAction &&
-              sendWhenEnter ? (
+              !isMobileViewport && sendWhenEnter ? (
                 <svg
                   xmlns="http://www.w3.org/2000/svg"
                   fill="none"

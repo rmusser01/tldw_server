@@ -1466,7 +1466,7 @@ test.describe("Packaged extension prompt improvement parity", () => {
       await selectModel.click()
       await expect(
         page.getByRole("dialog", {
-          name: /Current Chat Model Settings|currentChatModelSettings/i
+          name: /Advanced model settings|Current Chat Model Settings|currentChatModelSettings/i
         })
       ).toBeVisible({ timeout: 20_000 })
       expect(mock.improveRequests()).toHaveLength(0)

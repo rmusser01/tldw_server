@@ -129,9 +129,9 @@ export function useMcpToolsControl({
   const mcpChoiceLabel = React.useMemo(() => {
     switch (toolChoice) {
       case "required":
-        return t("playground:composer.toolChoiceRequired", "Required")
+        return t("playground:composer.toolChoiceRequired", "Always")
       case "none":
-        return t("playground:composer.toolChoiceNone", "None")
+        return t("playground:composer.toolChoiceNone", "Off")
       case "auto":
       default:
         return t("playground:composer.toolChoiceAuto", "Auto")

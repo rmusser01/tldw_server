@@ -25,6 +25,9 @@ import { useActorStore } from "@/store/actor";
 import { RolePlaySetupDrawer, type RolePlayApplyContext, type RolePlaySetupApplyPayload } from "../RolePlaySetupDrawer";
 import type { RolePlayState } from "../role-play-state";
 import { createStartupTemplateBundle } from "../startup-template-bundles";
+import { assistantSwitchStartsNewChat } from "../character-switch";
+import { useBuddyManagementStore } from "@/store/buddy-management";
+import { BuddyManagementModal } from "@/components/Common/PersonaBuddy/BuddyManagementModal";
 
 const mocks = vi.hoisted(() => ({
   setSelectedAssistant: vi.fn(async () => undefined),
@@ -57,7 +60,10 @@ vi.mock("@/hooks/chat/actor-scene-source", async (original) => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback || key,
+    // Avatar settings pass { defaultValue }; the sheet passes a string.
+    t: (key: string, fallback?: string | { defaultValue?: string }) =>
+      (typeof fallback === "string" ? fallback : fallback?.defaultValue) || key,
+    i18n: { resolvedLanguage: "en-US", language: "en" },
   }),
 }));
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -82,7 +88,30 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     listPersonaProfiles: async () => [
       { id: "persona-guide", name: "Guide Persona" },
     ],
+    // What Avatar settings read when they open.
+    listChats: async () => [],
+    listWorkspaces: async () => ({ items: [] }),
+    fetchWithAuth: async () => ({ ok: true, json: async () => ({ personas: [] }) }),
   },
+}));
+vi.mock("@/services/buddies", async (original) => ({
+  ...(await original<object>()),
+  createBuddy: vi.fn(),
+  previewBuddyArchive: vi.fn(),
+  importBuddyArchive: vi.fn(),
+  putBuddyAttachment: vi.fn(),
+  resolveBuddyConversationTarget: vi.fn(async (id: string) => ({ id, title: "Saved chat", workspace_id: null })),
+  buddyAssets: () => ({}),
+}));
+vi.mock("@/services/persona-visuals", async (original) => ({
+  ...(await original<object>()),
+  listPersonaVisualStarterPacks: async () => ({ starter_packs: [] }),
+}));
+vi.mock("@/components/Common/PersonaBuddy/SpriteFrameRenderer", () => ({
+  SpriteFrameRenderer: () => <span>Artwork preview</span>,
+}));
+vi.mock("@/components/PersonaGarden/BuddyStarterArtwork", () => ({
+  BuddyStarterArtwork: () => null,
 }));
 vi.mock("@/services/actor-settings", () => ({
   getActorSceneForChat: mocks.loadScene,
@@ -90,7 +119,6 @@ vi.mock("@/services/actor-settings", () => ({
 }))
 vi.mock("../playground-features", () => ({
   PRESETS: [],
-  SystemPromptTemplatesModal: () => null,
 }));
 
 const beforeState: RolePlayState = {
@@ -281,6 +309,17 @@ const choosePersona = async () => {
   return user;
 };
 
+const openPicker = async () => {
+  const user = userEvent.setup();
+  await user.click(await screen.findByTestId("character-select"));
+  return user;
+};
+const SWITCH_NOTE =
+  "Switching character starts a new chat. This one stays in History, and your draft comes with you.";
+// The fixture's own chat is saved (server-1) with Mira; these make it a loaded, non-temporary one.
+const savedChat = () =>
+  useStoreMessageOption.setState({ temporaryChat: false, serverChatMetaLoaded: true });
+
 describe("conversation setup identity", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -331,6 +370,34 @@ describe("conversation setup identity", () => {
     expect(mocks.saveScene).not.toHaveBeenCalled()
   })
 
+  it.each(["char-ada", "char-other"])("checks the character published before the Apply receipt (%s)", async published => {
+    let receipt!: RolePlayApplyContext
+    let resume!: () => void
+    const pending = new Promise<void>(resolve => { resume = resolve })
+    const props = {
+      characterId: "char-mira",
+      captureApplyGuard: () => Object.assign(() => true, { acceptNextAction: () => true }),
+      onApply: async (_payload: RolePlaySetupApplyPayload, context?: RolePlayApplyContext) => {
+        receipt = context!
+        if (!receipt.onActionStarted?.(1)) return false
+        await pending
+        return receipt.isCurrent?.()
+      }
+    }
+    const { rerender, onClose } = renderDrawer(props)
+    const user = await openPicker()
+    await user.click(await screen.findByRole("button", { name: "Ada" }))
+    await user.click(screen.getByRole("button", { name: "Apply" }))
+    expect(receipt.isCurrent?.()).toBe(true)
+    props.characterId = published
+    rerender()
+    const current = receipt.isCurrent?.()
+    await act(async () => { resume() })
+    expect(current).toBe(published === "char-ada")
+    expect(onClose).toHaveBeenCalledTimes(published === "char-ada" ? 1 : 0)
+    expect(mocks.saveScene).toHaveBeenCalledTimes(published === "char-ada" ? 1 : 0)
+  })
+
   it("captures the notified destination after deferred preparation before saving scene", async () => {
     let resume!: () => void
     const ready = new Promise<void>((resolve) => {
@@ -371,15 +438,11 @@ describe("conversation setup identity", () => {
     expect(destination.sceneTarget.isCurrent()).toBe(true)
   })
 
-  it("previews the staged Persona and applies it once without picker side effects", async () => {
+  it("stages the Persona and applies it once without picker side effects", async () => {
     const { onApply } = renderDrawer()
     const user = await choosePersona()
 
-    expect(
-      within(screen.getByRole("region", { name: "Role-play preview" })).getByText(
-        "Guide Persona"
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByTestId("character-select")).toHaveAccessibleName("Guide Persona")
     expect(mocks.setSelectedAssistant).not.toHaveBeenCalled()
     expect(mocks.setHistoryId).not.toHaveBeenCalled()
     expect(mocks.saveScene).not.toHaveBeenCalled()
@@ -473,7 +536,7 @@ describe("conversation setup identity", () => {
     );
     expect(onClose).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("dialog", { name: "Role-play setup" }),
+      screen.getByRole("dialog", { name: "Character & scene" }),
     ).toBeInTheDocument();
   });
 
@@ -507,6 +570,7 @@ describe("conversation setup identity", () => {
       onDeleteSavedSetup: vi.fn(),
     });
     const user = await choosePersona();
+    await user.click(await screen.findByRole("button", { name: "Saved setups" }));
     await user.click(
       screen.getByRole("button", { name: "Save setup" }),
     );
@@ -531,7 +595,7 @@ describe("conversation setup identity", () => {
     const user = await choosePersona()
     await user.click(screen.getByRole("button", { name: "Apply" }))
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /could not be saved/i
+      /couldn't be saved/i
     )
     expect(onApply).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
@@ -576,17 +640,189 @@ describe("conversation setup identity", () => {
     )
   })
 
-  it("applies a changed identity proposal after a partial scene failure", async () => {
+  it("offers No character first and stages clearing the character", async () => {
+    const { onApply } = renderDrawer();
+    const user = await openPicker();
+    const panel = await screen.findByRole("tabpanel");
+    const none = await within(panel).findByRole("button", { name: "No character" });
+    expect(within(panel).getAllByRole("button")[0]).toBe(none);
+    await user.click(none);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(onApply).toHaveBeenCalledOnce());
+    expect(onApply).toHaveBeenCalledWith(
+      expect.objectContaining({ clearIdentity: true }),
+      expect.anything()
+    );
+  });
+
+  it("names No character on the picker after it is staged", async () => {
+    renderDrawer();
+    expect(await screen.findByTestId("character-select")).toHaveAccessibleName("Mira");
+    const user = await openPicker();
+    await user.click(await screen.findByRole("button", { name: "No character" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("character-select")).toHaveAccessibleName("No character")
+    );
+    await user.click(screen.getByTestId("character-select"));
+    const panel = await screen.findByRole("tabpanel");
+    const none = await within(panel).findByRole("button", { name: "No character" });
+    expect(none).toHaveAttribute("aria-current", "true");
+  });
+
+  it("applies No character after a partial scene failure", async () => {
     mocks.saveScene.mockResolvedValueOnce(false);
     const { onApply, onClose } = renderDrawer();
     const user = await choosePersona();
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await screen.findByRole("alert");
-    await user.click(screen.getByRole("button", { name: "Clear identity" }));
+    await user.click(screen.getByTestId("character-select"));
+    await user.click(await screen.findByRole("button", { name: "No character" }));
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     expect(onApply).toHaveBeenCalledTimes(2);
-    expect(onApply).toHaveBeenLastCalledWith(expect.objectContaining({ clearIdentity: true }), expect.anything());
+    expect(onApply).toHaveBeenLastCalledWith(
+      expect.objectContaining({ clearIdentity: true }),
+      expect.anything()
+    );
+  });
+
+  // Finding 9b (Stage 4, Task 22): Avatar "Change" opens Avatar settings over the sheet, keeping its draft.
+  it("stacks Avatar settings above the sheet", async () => {
+    // Mirrors IndependentBuddyHost, the app-shell host: it mounts Avatar settings when the store opens them.
+    const AvatarHost = () => {
+      const open = useBuddyManagementStore((state) => state.open);
+      const target = useBuddyManagementStore((state) => state.target);
+      return open ? (
+        <BuddyManagementModal
+          profiles={[]}
+          attachment={{ client_slot: "default", version: 0, attachment: null }}
+          target={target}
+          onClose={() => useBuddyManagementStore.getState().close()}
+          onApplied={() => undefined}
+        />
+      ) : null;
+    };
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Duck" });
+    render(<AvatarHost />);
+    renderDrawer();
+    try {
+      const user = userEvent.setup();
+      const avatar = await screen.findByRole("region", { name: "Avatar" });
+      await user.click(within(avatar).getByRole("button", { name: "Change" }));
+      // By title: antd gives every Modal the same aria-labelledby id under test, so both dialogs share one name.
+      const settings = (await screen.findByText("Avatar settings")).closest('[role="dialog"]');
+      expect(settings).not.toBeNull();
+      const sheetRoot = screen.getByTestId("role-play-setup-drawer").closest(".ant-modal-root");
+      const avatarRoot = settings!.closest(".ant-modal-root");
+      expect(sheetRoot).not.toBeNull();
+      expect(avatarRoot).not.toBeNull();
+      expect(sheetRoot).not.toBe(avatarRoot);
+      // Later in the body paints on top at equal z-index; a lower z-index would hide it behind the sheet.
+      expect(sheetRoot!.compareDocumentPosition(avatarRoot!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const zIndex = (root: Element) =>
+        Number(getComputedStyle(root.querySelector(".ant-modal-wrap")!).zIndex) || 0;
+      expect(zIndex(avatarRoot!)).toBeGreaterThanOrEqual(zIndex(sheetRoot!));
+    } finally {
+      useBuddyManagementStore.getState().close();
+      useBuddyManagementStore.setState({ hostReady: false, currentName: null });
+    }
+  });
+
+  it("labels characters that would start a new chat in a saved chat", async () => {
+    savedChat();
+    mocks.historySelection = {
+      getSignal: () => undefined,
+      getCurrent: () => ({ owner: null, view: null })
+    };
+    renderDrawer();
+    // Not toBeVisible: antd's zoom-in motion never finishes in jsdom, so the real Modal stays at opacity 0.
+    expect(await screen.findByText(SWITCH_NOTE)).toBeInTheDocument();
+    await openPicker();
+    expect(await screen.findByRole("button", { name: "Ada" })).toHaveAccessibleDescription(
+      "Starts a new chat"
+    );
+  });
+
+  it("labels No character in a saved character chat", async () => {
+    savedChat();
+    renderDrawer();
+    await openPicker();
+    expect(
+      await screen.findByRole("button", { name: "No character" })
+    ).toHaveAccessibleDescription("Starts a new chat");
+  });
+
+  it("labels nothing in a fresh chat", async () => {
+    useStoreMessageOption.setState({
+      chatDraftAddress: freshChatDraftAddress(false),
+      historyId: null,
+      serverChatId: null,
+      temporaryChat: false,
+      serverChatMetaLoaded: false,
+      serverChatAssistantKind: null,
+      serverChatAssistantId: null,
+      serverChatCharacterId: null
+    });
+    renderDrawer({ historyId: null, serverChatId: null });
+    await openPicker();
+    await screen.findByRole("button", { name: "Ada" });
+    expect(screen.queryByText("Starts a new chat")).not.toBeInTheDocument();
+    expect(screen.queryByText(SWITCH_NOTE)).not.toBeInTheDocument();
+  });
+
+  it("keeps the current character when its own row is picked again", async () => {
+    // In a temporary chat, re-applying the character would start a new chat that no row labelled.
+    useStoreMessageOption.setState({ temporaryChat: true, serverChatMetaLoaded: true });
+    mocks.historySelection = {
+      getSignal: () => undefined,
+      getCurrent: () => ({ owner: null, view: null })
+    };
+    const { onApply, onClose } = renderDrawer({
+      beforeState: { ...beforeState, identity: { kind: "character", id: "char-ada", name: "Ada" } }
+    });
+    const user = await openPicker();
+    const panel = await screen.findByRole("tabpanel");
+    await user.click(await within(panel).findByRole("button", { name: "Ada" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    for (const [payload] of onApply.mock.calls as unknown as [RolePlaySetupApplyPayload][])
+      expect(payload.identitySelection).toBeUndefined();
+  });
+
+  it("says a temporary chat isn't kept when a switch starts a new chat", async () => {
+    useStoreMessageOption.setState({ temporaryChat: true, serverChatMetaLoaded: true });
+    mocks.historySelection = {
+      getSignal: () => undefined,
+      getCurrent: () => ({ owner: null, view: null })
+    };
+    renderDrawer();
+    expect(
+      await screen.findByText("Switching character starts a new chat, and this temporary chat isn't kept.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(SWITCH_NOTE)).not.toBeInTheDocument();
+  });
+
+  it("applies the same selection it labelled", async () => {
+    savedChat();
+    const { onApply } = renderDrawer();
+    const user = await openPicker();
+    const ada = await screen.findByRole("button", { name: "Ada" });
+    expect(ada).toHaveAccessibleDescription("Starts a new chat");
+    await user.click(ada);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
+    const chat = useStoreMessageOption.getState();
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(onApply).toHaveBeenCalledOnce());
+    const payload = (onApply.mock.calls[0] as unknown as [RolePlaySetupApplyPayload])[0];
+    expect(payload.identitySelection?.metadata?.selectionMode).toBe("tracked");
+    expect(
+      assistantSwitchStartsNewChat(payload.identitySelection ?? null, chat, {
+        present: false,
+        ownerKind: null
+      })
+    ).toBe(true);
   });
 
   it("reports a saved setup complete only after scene Retry is acknowledged", async () => {
@@ -623,6 +859,7 @@ describe("conversation setup identity", () => {
     mocks.saveScene.mockResolvedValueOnce(false)
     const { onClose } = renderDrawer(props)
     const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Saved setups" }))
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Apply {{name}}" })).toBeEnabled()
     )
@@ -701,6 +938,7 @@ describe("conversation setup identity", () => {
     const view = render(<Harness />)
     const user = userEvent.setup()
     try {
+      await user.click(await screen.findByRole("button", { name: "Saved setups" }))
       await waitFor(() =>
         expect(
           screen.getByRole("button", { name: "Apply {{name}}" })
@@ -813,6 +1051,7 @@ describe("conversation setup identity", () => {
     }
     const { onClose } = renderDrawer(props)
     const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: "Saved setups" }))
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Apply {{name}}" })).toBeEnabled()
     )
