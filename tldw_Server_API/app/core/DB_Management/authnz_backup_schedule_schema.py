@@ -110,7 +110,7 @@ async def install_backup_schedule_schema(conn: Any, *, postgres: bool) -> None:
     """Install required tables inside a migration transaction and propagate errors."""
     if postgres:
         await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('backup_schedules', 0))")
-        statements = _POSTGRES_BACKUP_SCHEDULES_DDL
+        statements: tuple[str, ...] = _POSTGRES_BACKUP_SCHEDULES_DDL
     else:
         # Migration 061 normally owns these tables. Shared in-memory databases
         # and legacy files may not have gone through the file migration runner.
