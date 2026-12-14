@@ -7199,7 +7199,6 @@ async def create_output(
     template_record = None
     output_template = None
     if template_name:
-        name_is_safe = bool(_TEMPLATE_NAME_RE.fullmatch(template_name))
         try:
             output_template = collections_db.get_output_template_by_name(template_name)
         except KeyError:
@@ -7212,21 +7211,8 @@ async def create_output(
                 raise HTTPException(status_code=400, detail="template_version_not_supported_for_outputs_template")
             if output_template.format not in {"md", "html"}:
                 raise HTTPException(status_code=400, detail="template_format_not_supported")
-        elif name_is_safe:
-            try:
-                template_record = template_store.load_template(
-                    template_name, version=template_version, owner_id=_template_owner(current_user)
-                )
-            except template_store.TemplateNotFoundError:
-                template_record = None
-            except template_store.TemplateVersionNotFoundError:
-                raise HTTPException(status_code=404, detail="template_version_not_found") from None
-            except TemplateValidationError as exc:
-                raise HTTPException(status_code=400, detail="invalid_template_name") from exc
-        if template_record is None and output_template is None:
-            if not name_is_safe:
-                raise HTTPException(status_code=400, detail="invalid_template_name")
-            raise HTTPException(status_code=404, detail="template_not_found")
+        else:
+            template_record = _load_owned_template(current_user, template_name, template_version)
     template_format = None
     if output_template:
         template_format = output_template.format
@@ -8075,6 +8061,20 @@ def _template_owner(current_user: User) -> int:
     return owner
 
 
+def _load_owned_template(current_user: User, template_name: str, version: int | None) -> template_store.TemplateRecord:
+    """Apply the same owner and revision lookup for rendering and direct reads."""
+    if not _TEMPLATE_NAME_RE.fullmatch(template_name):
+        raise HTTPException(status_code=400, detail="invalid_template_name")
+    try:
+        return template_store.load_template(template_name, version=version, owner_id=_template_owner(current_user))
+    except template_store.TemplateNotFoundError:
+        raise HTTPException(status_code=404, detail="template_not_found") from None
+    except template_store.TemplateVersionNotFoundError:
+        raise HTTPException(status_code=404, detail="template_version_not_found") from None
+    except TemplateValidationError as exc:
+        raise HTTPException(status_code=400, detail="invalid_template_name") from exc
+
+
 @router.get("/templates", response_model=WatchlistTemplateListResponse, summary="List available templates")
 async def list_templates(
     current_user: User = Depends(get_request_user),
@@ -8403,14 +8403,7 @@ async def get_template(
     version: int | None = Query(None, ge=1, description="Optional historical version to load"),
     current_user: User = Depends(get_request_user),
 ):
-    if not _TEMPLATE_NAME_RE.fullmatch(template_name):
-        raise HTTPException(status_code=400, detail="invalid_template_name")
-    try:
-        record = template_store.load_template(template_name, version=version, owner_id=_template_owner(current_user))
-    except template_store.TemplateNotFoundError:
-        raise HTTPException(status_code=404, detail="template_not_found") from None
-    except template_store.TemplateVersionNotFoundError:
-        raise HTTPException(status_code=404, detail="template_version_not_found") from None
+    record = _load_owned_template(current_user, template_name, version)
     return WatchlistTemplateDetail(
         name=record.name,
         format=record.format,
