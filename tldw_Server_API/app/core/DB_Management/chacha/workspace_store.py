@@ -6415,10 +6415,11 @@ class WorkspaceStore:
         try:
             with self._ctx.transaction() as conn:
                 self._ctx.db.ensure_note_exists_for_folder_sync(conn, note_id)
-                desired_pairs: list[tuple[str, int]] = []
+                desired_keys: dict[str, int] = {}
                 for folder_path in desired_paths:
-                    folder_id = self._ctx.db.ensure_note_folder_path_locked(conn, folder_path)
-                    desired_pairs.append((folder_path, folder_id))
+                    folder_key = self._ctx.db.note_folder_path_key(folder_path)
+                    if folder_key:
+                        desired_keys[folder_key] = self._ctx.db.ensure_note_folder_path_locked(conn, folder_path)
 
                 existing_rows = conn.execute(
                     f"""
@@ -6435,13 +6436,7 @@ class WorkspaceStore:
                     if existing_folder_id is None:
                         continue
                     existing_ids.add(int(existing_folder_id))
-                desired_ids = {folder_id for _, folder_id in desired_pairs}
-                desired_keys = {
-                    canonical_key
-                    for folder_path, _ in desired_pairs
-                    for canonical_key in [self._ctx.db.note_folder_path_key(folder_path)]
-                    if canonical_key is not None
-                }
+                desired_ids = set(desired_keys.values())
 
                 for folder_id in existing_ids - desired_ids:
                     conn.execute(
@@ -6454,20 +6449,33 @@ class WorkspaceStore:
 
                 existing_key_rows = conn.execute(
                     f"""
-                    SELECT folder_key
+                    SELECT folder_key, folder_id
                       FROM note_folder_source_keys
                      WHERE source_id = ?{key_scope}
                     """,  # nosec B608 - fixed owner SQL fragments; values stay bound.
                     (int(source_id),) + folder_params,
                 ).fetchall()
-                existing_keys: set[str] = set()
+                existing_keys: dict[str, int] = {}
                 for row in existing_key_rows:
                     record = self._ctx.db.coerce_mapping_row(row) or {}
-                    folder_key = record.get("folder_key")
-                    if folder_key is None:
+                    existing_keys[str(record["folder_key"])] = int(record["folder_id"])
+
+                # Keys belong to the entire source. Retire only this note's
+                # obsolete paths, keeping folders still used by sibling notes.
+                for folder_key in existing_keys.keys() - desired_keys.keys():
+                    folder_id = existing_keys[folder_key]
+                    if folder_id not in existing_ids:
                         continue
-                    existing_keys.add(str(folder_key))
-                for folder_key in existing_keys - desired_keys:
+                    if folder_id not in desired_ids:
+                        remaining = conn.execute(
+                            f"""
+                            SELECT 1 FROM note_folder_source_memberships
+                             WHERE source_id = ? AND folder_id = ?{folder_scope} LIMIT 1
+                            """,  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                            (int(source_id), folder_id) + folder_params,
+                        ).fetchone()
+                        if remaining:
+                            continue
                     conn.execute(
                         f"""
                         DELETE FROM note_folder_source_keys
@@ -6477,26 +6485,26 @@ class WorkspaceStore:
                     )
 
                 now = self._ctx.utc_now_iso()
-                for folder_path, folder_id in desired_pairs:
-                    folder_key = self._ctx.db.note_folder_path_key(folder_path)
-                    if not folder_key:
-                        continue
-                    conn.execute(
-                        f"""
-                        DELETE FROM note_folder_source_keys
-                         WHERE source_id = ? AND folder_key = ?{key_scope}
-                        """,  # nosec B608 - fixed owner SQL fragments; values stay bound.
-                        (int(source_id), folder_key) + folder_params,
-                    )
-                    conn.execute(
-                        """
-                        INSERT INTO note_folder_source_keys(source_id, folder_key, folder_id, created_at)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        (int(source_id), folder_key, folder_id, now),
-                    )
-                    if folder_id in existing_ids:
-                        continue
+                for folder_key, folder_id in desired_keys.items():
+                    previous_id = existing_keys.get(folder_key)
+                    if previous_id is None:
+                        conn.execute(
+                            """
+                            INSERT INTO note_folder_source_keys(source_id, folder_key, folder_id, created_at)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (int(source_id), folder_key, folder_id, now),
+                        )
+                    elif previous_id != folder_id:
+                        conn.execute(
+                            f"""
+                            UPDATE note_folder_source_keys SET folder_id = ?
+                             WHERE source_id = ? AND folder_key = ?{key_scope}
+                            """,  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                            (folder_id, int(source_id), folder_key) + folder_params,
+                        )
+
+                for folder_id in desired_ids - existing_ids:
                     conn.execute(
                         """
                         INSERT INTO note_folder_source_memberships(note_id, source_id, folder_id, created_at)
