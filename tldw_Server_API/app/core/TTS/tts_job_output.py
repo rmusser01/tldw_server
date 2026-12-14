@@ -137,10 +137,19 @@ class SpeechOutput(AudioSpool):
         if row.job_id != self.job_id or row.type != "tts_audio" or row.format != self.fmt:
             raise ValueError("Speech receipt mismatch")
         path = root / db.resolve_output_storage_path(row.storage_path)
+        if row.metadata_json is None:
+            raise ValueError("Missing speech receipt metadata")
         metadata = json.loads(row.metadata_json)
+        self._validate_recording(path, metadata)
+        return self._result(row, metadata)
+
+    @staticmethod
+    def _validate_recording(path: Path, metadata: dict[str, Any]) -> None:
+        """Require the nonempty file and integer size written by the spool."""
+        if not isinstance(metadata, dict) or type(metadata.get("bytes")) is not int or metadata["bytes"] <= 0:
+            raise ValueError("Invalid speech output size")
         if path.is_symlink() or not path.is_file() or path.stat().st_size != metadata["bytes"]:
             raise ValueError("Speech output missing or incomplete")
-        return self._result(row, metadata)
 
     @staticmethod
     def _result(row: Any, metadata: dict[str, Any]) -> dict[str, Any]:
@@ -155,8 +164,7 @@ class SpeechOutput(AudioSpool):
     def _register(self, db: CollectionsDatabase, ready: Path, metadata: dict[str, Any]) -> dict[str, Any]:
         source = ready / "audio"
         target = ready.parent / db.resolve_output_storage_path(self.filename)
-        if source.is_symlink() or not source.is_file() or source.stat().st_size != metadata["bytes"]:
-            raise ValueError("Invalid staged audio")
+        self._validate_recording(source, metadata)
         try:
             os.link(source, target)
         except FileExistsError:

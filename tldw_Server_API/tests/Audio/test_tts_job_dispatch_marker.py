@@ -543,3 +543,25 @@ async def test_cancellation_during_catalog_commit_retains_history_and_audio(publ
     assert [row["output_id"] for row in p.history] == [result["output_id"]]
     assert p.final.read_bytes() == b"firstsecond"
     assert p.calls == ["speech"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [None, '{"bytes": 11.0}', '[]'])
+async def test_invalid_receipt_never_replays_or_claims_success(publication, monkeypatch, metadata):
+    """A malformed receipt must preserve the published recording and fail recovery."""
+    p = publication
+    await tts_jobs_worker._handle_tts_job(p.job)
+    _expire(p.jm, p.job["id"])
+    retry = _acquire(p.jm, worker_id="retry")
+    row = SimpleNamespace(
+        id=1, job_id=p.job["id"], type="tts_audio", format="mp3",
+        storage_path=p.final.name, metadata_json=metadata,
+    )
+    monkeypatch.setattr(
+        tts_jobs_worker.CollectionsDatabase, "get_output_artifact_by_idempotency_key", lambda self, key: row
+    )
+    with pytest.raises(tts_jobs_worker.TTSJobError) as error:
+        await tts_jobs_worker._handle_tts_job(retry)
+    assert error.value.failure_code == "tts_output_persistence_failed"
+    assert p.calls == ["speech"]
+    assert p.final.read_bytes() == b"firstsecond"
