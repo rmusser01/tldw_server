@@ -11362,9 +11362,9 @@ class CharactersRAGDB:
         *,
         input_chars: int,
         status: str = "queued",
-    ) -> None:
+    ) -> str | None:
         """
-        Create or reset a writing wordcloud job entry.
+        Insert once and return the claim timestamp or None on a collision.
 
         Args:
             wordcloud_id: Deterministic cache key (hash).
@@ -11380,28 +11380,24 @@ class CharactersRAGDB:
         query = (
             "INSERT INTO writing_wordclouds "
             "(id, status, options_json, input_chars, created_at, last_modified, client_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET "
-            "status=excluded.status, "
-            "options_json=excluded.options_json, "
-            "input_chars=excluded.input_chars, "
-            "words_json=NULL, "
-            "meta_json=NULL, "
-            "error=NULL, "
-            "last_modified=excluded.last_modified, "
-            "client_id=excluded.client_id"
+            "SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS "
+            "(SELECT 1 FROM writing_wordclouds WHERE client_id = ? AND id = ?) "
+            "ON CONFLICT(id) DO NOTHING"
         )
         params = (
-            str(wordcloud_id),
+            self.writing_store.wordcloud_storage_id(str(wordcloud_id)),
             normalized_status,
             options_json,
             int(input_chars),
             now,
             now,
             self.client_id,
+            self.client_id,
+            str(wordcloud_id),
         )
         try:
-            self.execute_query(query, params, commit=True)
+            cursor = self.execute_query(query, params, commit=True)
+            return now if cursor.rowcount == 1 else None
         except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
@@ -11415,15 +11411,17 @@ class CharactersRAGDB:
         """
         if not wordcloud_id or not str(wordcloud_id).strip():
             raise InputError("Wordcloud ID cannot be empty.")  # noqa: TRY003
-        query = "SELECT * FROM writing_wordclouds WHERE id = ?"
+        query = "SELECT * FROM writing_wordclouds WHERE client_id = ? AND id IN (?, ?)"
+        keys = (self.client_id, self.writing_store.wordcloud_storage_id(str(wordcloud_id)), str(wordcloud_id))
         try:
-            cursor = self.execute_query(query, (str(wordcloud_id),))
+            cursor = self.execute_query(query, keys, read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
             item = self._deserialize_row_fields(row, ["options_json", "words_json", "meta_json"])
             if not item:
                 return None
+            item["id"] = str(wordcloud_id)
             item["options"] = item.pop("options_json", None)
             item["words"] = item.pop("words_json", None)
             item["meta"] = item.pop("meta_json", None)
@@ -11433,7 +11431,9 @@ class CharactersRAGDB:
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             raise CharactersRAGDBError(f"Failed to fetch wordcloud job: {exc}") from exc  # noqa: TRY003
 
-    def _update_writing_wordcloud_fields(self, wordcloud_id: str, update_data: dict[str, Any]) -> None:
+    def _update_writing_wordcloud_fields(
+        self, wordcloud_id: str, update_data: dict[str, Any], *, expected_modified: str | None = None
+    ) -> str | None:
         if not update_data:
             raise InputError("No data provided for wordcloud update.")  # noqa: TRY003
         allowed_fields = {
@@ -11444,7 +11444,11 @@ class CharactersRAGDB:
             "error",
             "input_chars",
         }
-        now = self._get_current_utc_timestamp_iso()
+        now = (
+            self.writing_store.next_wordcloud_version(expected_modified)
+            if expected_modified is not None
+            else self._get_current_utc_timestamp_iso()
+        )
         fields_sql: list[str] = []
         params: list[Any] = []
         for key, value in update_data.items():
@@ -11454,23 +11458,33 @@ class CharactersRAGDB:
             params.append(value)
         if not fields_sql:
             raise InputError("No valid fields provided for wordcloud update.")  # noqa: TRY003
-        fields_sql.extend(["last_modified = ?", "client_id = ?"])
-        params.extend([now, self.client_id, str(wordcloud_id)])
-        query = f"UPDATE writing_wordclouds SET {', '.join(fields_sql)} WHERE id = ?"  # nosec B608
+        fields_sql.append("last_modified = ?")
+        params.extend(
+            [now, self.client_id, self.writing_store.wordcloud_storage_id(str(wordcloud_id)), str(wordcloud_id)]
+        )
+        query = f"UPDATE writing_wordclouds SET {', '.join(fields_sql)} WHERE client_id = ? AND id IN (?, ?)"  # nosec B608
+        if expected_modified is not None:
+            query += " AND status = ? AND last_modified = ?"
+            params.extend(["queued" if update_data["status"] == "running" else "running", expected_modified])
         try:
             cursor = self.execute_query(query, tuple(params), commit=True)
-            if getattr(cursor, "rowcount", 0) == 0:
-                raise ConflictError("Wordcloud job not found.", entity="writing_wordclouds", entity_id=wordcloud_id)  # noqa: TRY003
+            if cursor.rowcount == 0:
+                if expected_modified is not None:
+                    return None
+                raise ConflictError("Wordcloud job not found.", entity="writing_wordclouds", entity_id=wordcloud_id)
+            return now
         except CharactersRAGDBError:
             raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             raise CharactersRAGDBError(f"Failed to update wordcloud job: {exc}") from exc  # noqa: TRY003
 
-    def set_writing_wordcloud_status(self, wordcloud_id: str, status: str, error: str | None = None) -> None:
+    def set_writing_wordcloud_status(
+        self, wordcloud_id: str, status: str, error: str | None = None, *, expected_modified: str | None = None
+    ) -> str | None:
         """Update wordcloud job status (and optional error)."""
         normalized_status = self._normalize_wordcloud_status(status)
         update_data: dict[str, Any] = {"status": normalized_status, "error": error}
-        self._update_writing_wordcloud_fields(wordcloud_id, update_data)
+        return self._update_writing_wordcloud_fields(wordcloud_id, update_data, expected_modified=expected_modified)
 
     def set_writing_wordcloud_result(
         self,
@@ -11480,7 +11494,8 @@ class CharactersRAGDB:
         words: list[dict[str, Any]] | None = None,
         meta: dict[str, Any] | None = None,
         error: str | None = None,
-    ) -> None:
+        expected_modified: str | None = None,
+    ) -> str | None:
         """Persist wordcloud results and status."""
         normalized_status = self._normalize_wordcloud_status(status)
         update_data: dict[str, Any] = {"status": normalized_status, "error": error}
@@ -11488,7 +11503,7 @@ class CharactersRAGDB:
             update_data["words_json"] = self._serialize_json_payload(words, "Wordcloud result")
         if meta is not None:
             update_data["meta_json"] = self._serialize_json_payload(meta, "Wordcloud meta")
-        self._update_writing_wordcloud_fields(wordcloud_id, update_data)
+        return self._update_writing_wordcloud_fields(wordcloud_id, update_data, expected_modified=expected_modified)
 
     def get_character_version_history(
         self,
