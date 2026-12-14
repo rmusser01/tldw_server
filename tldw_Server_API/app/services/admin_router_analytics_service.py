@@ -40,7 +40,6 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.DB_Management.router_quota import key_budget_query, scoped_key_filter
 from tldw_Server_API.app.services import admin_scope_service
 
 _ADMIN_ROUTER_ANALYTICS_NONCRITICAL_EXCEPTIONS = (
@@ -805,6 +804,8 @@ async def get_router_analytics_quota(
     token_id: int | None,
     granularity: RouterAnalyticsGranularity | None,
 ) -> RouterAnalyticsQuotaResponse:
+    from tldw_Server_API.app.core.DB_Management.router_quota import key_budget_query, scoped_key_filter
+
     _ = granularity  # reserved for future bucketing variants
     try:
         org_ids = await _resolve_admin_org_scope(principal, org_id)
