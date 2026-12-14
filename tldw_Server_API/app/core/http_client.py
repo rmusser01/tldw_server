@@ -2949,7 +2949,7 @@ def _instantiate_client(factory: Callable[..., _Client], kwargs: dict[str, Any])
 
     if options.get("http2"):
         try:
-            import h2  # noqa: F401
+            import h2  # noqa: F401 -- importing h2 verifies HTTP/2 support before client construction
         except ImportError:
             options["http2"] = False
 
