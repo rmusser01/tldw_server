@@ -53,7 +53,8 @@ async def _postgres_task_count(url: str) -> int | None:
             )
             if not exists:
                 return None
-            return await conn.fetchval("SELECT COUNT(*) FROM tasks")
+            count: int = await conn.fetchval("SELECT COUNT(*) FROM tasks")
+            return count
     finally:
         await conn.close()
 
