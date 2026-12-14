@@ -806,6 +806,7 @@ jobs:
           - name: admin-bundle-ops
             paths: >-
               tldw_Server_API/tests/Admin/test_bundle_ops.py
+              tldw_Server_API/tests/Admin/test_bundle_import_admission.py
               tldw_Server_API/tests/Admin/test_bundle_restore_backends.py
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
@@ -2678,6 +2679,7 @@ jobs:
           - name: admin-bundle-ops
             paths: >-
               tldw_Server_API/tests/Admin/test_bundle_ops.py
+              tldw_Server_API/tests/Admin/test_bundle_import_admission.py
               tldw_Server_API/tests/Admin/test_bundle_restore_backends.py
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
@@ -4222,6 +4224,7 @@ jobs:
           - name: admin-bundle-ops
             paths: >-
               tldw_Server_API/tests/Admin/test_bundle_ops.py
+              tldw_Server_API/tests/Admin/test_bundle_import_admission.py
               tldw_Server_API/tests/Admin/test_bundle_restore_backends.py
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
