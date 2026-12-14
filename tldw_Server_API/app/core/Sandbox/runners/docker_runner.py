@@ -84,7 +84,7 @@ class _DockerLogFollower:
         except _DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Docker log drain failed run_id={}, error={}", run_id, type(exc).__name__)
         finally:
-            with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                 self._process.wait()
 
     def finish(self) -> None:
@@ -92,11 +92,11 @@ class _DockerLogFollower:
         with self._lock:
             self._thread.join(timeout=1)
             if self._thread.is_alive():
-                with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                     self._process.terminate()
                 self._thread.join(timeout=0.5)
             if self._thread.is_alive():
-                with contextlib.suppress(_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_DOCKER_RUNNER_NONCRITICAL_EXCEPTIONS):
                     self._process.kill()
                 self._thread.join(timeout=1)
             if self._thread.is_alive():
