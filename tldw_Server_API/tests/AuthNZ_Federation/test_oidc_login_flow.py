@@ -551,6 +551,102 @@ def test_federation_callback_links_existing_user_and_returns_tokens(
     assert link["external_email"] == "alice@example.com"
 
 
+def test_federation_callback_asks_for_the_code_of_an_account_with_mfa_on(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-15901: SSO into an account with app MFA on answers 202 and opens no session until /auth/mfa/login."""
+    import pyotp
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
+    from tldw_Server_API.app.core.AuthNZ.mfa_service import MFAService
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    reset_settings()
+    secret = pyotp.random_base32()
+
+    async def _seed_user_with_mfa() -> int:
+        pool = await get_db_pool()
+        users_db = UsersDB(pool)
+        await users_db.initialize()
+        user = await users_db.create_user(
+            username="alice",
+            email="alice@example.com",
+            password_hash=PasswordService(get_settings()).hash_password("FedLink!7Qx"),
+            is_active=True,
+            is_verified=True,
+        )
+        uid = int(user["id"])
+        assert await MFAService(db_pool=pool).enable_mfa(uid, secret, ["backup-code-1"])
+        return uid
+
+    async def _session_count(uid: int) -> int:
+        pool = await get_db_pool()
+        return int(await pool.fetchval("SELECT count(*) FROM sessions WHERE user_id = ?", uid))
+
+    uid = asyncio.run(_seed_user_with_mfa())
+
+    create_response = federation_client.post(
+        "/api/v1/admin/identity/providers",
+        json={
+            "slug": "corp",
+            "provider_type": "oidc",
+            "owner_scope_type": "global",
+            "enabled": True,
+            "display_name": "Corp SSO",
+            "issuer": "https://issuer.example.com",
+            "authorization_url": "https://issuer.example.com/oauth2/authorize",
+            "token_url": "https://issuer.example.com/oauth2/token",
+            "jwks_url": "https://issuer.example.com/.well-known/jwks.json",
+            "client_id": "client-123",
+            "claim_mapping": {"subject": "sub", "email": "email", "username": "preferred_username"},
+            "provisioning_policy": {"jit_create": True, "allow_email_account_linking": True},
+        },
+    )
+    assert create_response.status_code == 200, create_response.text
+    login_response = federation_client.get("/api/v1/auth/federation/corp/login", follow_redirects=False)
+    assert login_response.status_code == 307, login_response.text
+    state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
+
+    async def _fake_exchange(self, **_kwargs: Any) -> dict:
+        return {
+            "sub": "external-subject-123",
+            "email": "alice@example.com",
+            "email_verified": True,
+            "iss": "https://issuer.example.com",
+        }
+
+    monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _fake_exchange, raising=False)
+
+    callback = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
+    assert callback.status_code == 202, callback.text
+    challenge = callback.json()
+    assert challenge["mfa_required"] is True
+    assert challenge["session_token"]
+    assert "access_token" not in challenge
+    assert asyncio.run(_session_count(uid)) == 0
+
+    wrong = federation_client.post(
+        "/api/v1/auth/mfa/login",
+        json={"session_token": challenge["session_token"], "mfa_token": "000000"},
+    )
+    assert wrong.status_code == 401, wrong.text
+    assert asyncio.run(_session_count(uid)) == 0
+
+    done = federation_client.post(
+        "/api/v1/auth/mfa/login",
+        json={"session_token": challenge["session_token"], "mfa_token": pyotp.TOTP(secret).now()},
+    )
+    assert done.status_code == 200, done.text
+    payload = JWTService(get_settings()).verify_token(done.json()["access_token"], token_type="access")
+    assert int(payload["sub"]) == uid
+
+
 def test_federation_callback_refuses_a_locked_account_before_linking_it(
     federation_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

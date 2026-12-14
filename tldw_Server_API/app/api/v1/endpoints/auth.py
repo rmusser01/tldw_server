@@ -666,19 +666,21 @@ async def federation_login(
 @router.get(
     "/federation/{provider_slug}/callback",
     name="federation_callback",
-    response_model=TokenResponse,
+    response_model=TokenResponse | MFAChallengeResponse,
     dependencies=[Depends(check_auth_rate_limit)],
+    responses={status.HTTP_202_ACCEPTED: {"model": MFAChallengeResponse}},
 )
 async def federation_callback(
     provider_slug: str,
     code: str,
     state: str,
     request: Request,
+    response: Response,
     jwt_service: JWTService = Depends(get_jwt_service_dep),
     session_manager: SessionManager = Depends(get_session_manager_dep),
     settings: Settings = Depends(get_settings),
     provisioning_service: FederationProvisioningService = Depends(get_federation_provisioning_service_dep),
-) -> TokenResponse:
+) -> TokenResponse | MFAChallengeResponse:
     await _get_admin_module_ensure_sqlite_authnz_ready_if_test_mode()()
     require_enterprise_federation()
 
@@ -805,6 +807,10 @@ async def federation_callback(
             user_id=int(user["id"]),
             mapped_claims=mapped_claims,
         )
+        if await _mfa_enabled_or_503(int(user["id"])):
+            return await _start_mfa_challenge(
+                response, session_manager, settings, user=user, issued_at=credential_checked_at
+            )
         db_pool = await get_db_pool()
         # Autocommit, like get_login_db_connection: the session manager writes on
         # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
