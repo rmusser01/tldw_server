@@ -249,6 +249,9 @@ def attach_execution_eval_metadata(
     """Attach safe eval metadata to a structured tool result copy when absent."""
     if not isinstance(result, dict) or isinstance(result.get("eval"), dict):
         return result
+    metadata = tool_def.get("metadata") if isinstance(tool_def, dict) else None
+    if isinstance(metadata, dict) and metadata.get("eval_envelope_only") is True:
+        return result
 
     enriched = dict(result)
     enriched["eval"] = execution_eval_metadata_from_tool_definition(

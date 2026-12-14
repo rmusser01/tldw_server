@@ -289,16 +289,28 @@ class OpenAICompletionTransport:
             "tools": None,
             self._policy.output_token_field: request.max_output_tokens,
         }
-        # No gateway here (R7): the user prompt is moderated before the POST. A refusal is a request-local
-        # failure like a quota refusal, so it cannot count against the shared transport.
+        # Unlike chat, the system message can contain user-authored instructions and arguments.
         try:
             messages = await moderate_input_messages_for_surface_async(
-                payload["messages"], surface=_SURFACE, user_id=current_llm_user_id()
+                payload["messages"], surface=_SURFACE, user_id=current_llm_user_id(), include_system=True
             )
         except LLMPolicyRefusal:
             _fail("model_policy_refused", ModelFailureDomain.REQUEST)
-        if messages is not payload["messages"]:
-            payload["messages"] = messages
+        # The caller bounded characters and reserved input bytes before moderation.
+        # Compare with the frozen request even when a hook modified messages in place.
+        original = (request.system_prompt, request.user_prompt)
+        if len(messages) != 2:
+            _fail("model_policy_refused", ModelFailureDomain.REQUEST)
+        for message, role, prompt in zip(messages, ("system", "user"), original, strict=True):
+            content = message.get("content")
+            if (
+                message.get("role") != role
+                or type(content) is not str
+                or len(content) > len(prompt)
+                or len(content.encode("utf-8")) > len(prompt.encode("utf-8"))
+            ):
+                _fail("model_policy_refused", ModelFailureDomain.REQUEST)
+        payload["messages"] = messages
         response_received = False
         response_rejected = False
 

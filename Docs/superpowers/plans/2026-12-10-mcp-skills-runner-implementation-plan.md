@@ -335,27 +335,59 @@ resolved, no new touched-scope security or lint findings.
 **Tests**: Focused Skills and MCP suites, PostgreSQL isolation, configuration
 and docs validation, lint, compile, and Bandit.
 
-**Status**: Not Started
+**Status**: In Progress
 
-- [ ] Run `python -m pytest -q tldw_Server_API/tests/Skills tldw_Server_API/app/core/MCP_unified/tests`
+- [x] Run `python -m pytest -q tldw_Server_API/tests/Skills tldw_Server_API/app/core/MCP_unified/tests`
   and the gateway subject/profile tests relevant to the mounted authorization
   surface. Run affected lock and cha-cha checkout regressions; ensure the
   PostgreSQL owner-isolation and checkout tests actually ran where required.
-- [ ] Run project Ruff lint/format checks on touched Python, compile those
+- [x] Run project Ruff lint/format checks on touched Python, compile those
   paths with `python -m compileall -q`, and run `python -m bandit -r` on the
   touched runtime scope with a JSON report outside the worktree. Review
   findings against the base and fix new issues; record real skips or blockers.
   Run the repo's backlog normalization check and `git diff --check`.
-- [ ] Request an independent security/correctness review of the exact
+- [x] Request an independent security/correctness review of the exact
   implementation range and use CodeRabbit on the PR when available. Verify
   and address findings, then rerun affected checks. Review the full trust path
   from authenticated context through snapshot, checkout, provider, and replay.
   Check that no new nested tool,
   retry/fallback, provider binding, or bypass was introduced.
-- [ ] Record evidence in `TASK-2294.3.3`, check criteria only after verification,
-  and link the ADR/spec and eventual PR. Before integration, follow the
+- [x] Record local evidence in `TASK-2294.3.3`, check criteria only after
+  verification, and link the ADR/spec.
+- [ ] Link the eventual PR. Before integration, follow the
   repo's human Change summary gate and require green applicable CI and review.
 
 **Task coverage:** Stage 1 covers #2 and the bounded capture in #4; Stage 2
 covers #3/#4, release in #5, and visibility precedence in #9; Stage 3 covers
 #5/#7/#9/#10; Stage 4 covers #1/#6/#7/#11; Stage 5 covers #8.
+
+Stage 5 review (2026-12-13): the HTTP execution wrapper forwards replay
+keys and discovery resolves the active scope. Evaluation metadata stays on
+the outer response. Provider policy refusals are breaker-neutral. Managed
+moderation covers both messages and rejects expansion beyond the original
+input budget. Diagnostics omit request/client IDs and WebSocket connections
+use opaque IDs. Snapshot checkout and SQLite lock waits use the remaining
+deadline. PostgreSQL uses transaction-local lock and statement timeouts.
+Independent follow-up approved the contention fix after the new test
+reproduced a blocked worker. No new architecture decision: proposed
+ADR-152 still applies.
+
+Local checks against the reviewed base: 51 changed Python files compiled;
+no new Ruff lint or format differences; Bandit scanned 35 runtime files
+with zero errors or findings. Operator links, policy example, configuration
+defaults and spec agree. The shared moderation suites passed 392 tests;
+269 additional model contract, lock, checkout, approval, Hub and HTTP tests
+passed with PostgreSQL required.
+
+The full local suite was split by file: 4,512 MCP tests including gateway
+profiles and subjects, 675 Skills and runner tests, and 39 serial model
+contract tests (included in the 269 above). No skips. Real parser and
+language-server dependencies ran from an isolated test directory. PostgreSQL
+used the repository fixtures with a loopback service and
+`TLDW_TEST_POSTGRES_REQUIRED=1`. After adding transaction-local timeouts,
+191 affected database, snapshot and execution tests passed, including the
+new PostgreSQL contention case. No paid model calls.
+
+Integration remains open: obtain hosted PostgreSQL evidence for Stage 2,
+CodeRabbit review on the eventual PR, and the human Change summary before
+merge. Local checks do not satisfy those gates.

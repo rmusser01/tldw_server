@@ -1,6 +1,8 @@
 """Shared Skill registry ownership must survive another user's filesystem sync."""
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock
 
 import pytest
 
@@ -9,7 +11,7 @@ from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrity
 from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from tldw_Server_API.app.core.Skills.execution_snapshot import load_skill_run_snapshot
+from tldw_Server_API.app.core.Skills.execution_snapshot import _SnapshotError, load_skill_run_snapshot
 from tldw_Server_API.app.core.Skills.skills_service import SkillsService
 
 pytestmark = pytest.mark.integration
@@ -42,13 +44,14 @@ def registry(service, name):
         return service.db.get_skill_registry(name, include_deleted=True)
 
 
-def test_execution_snapshots_keep_same_name_revisions_owner_scoped(skill_owners, pg_restricted_backend, monkeypatch):
-    alice, bob = skill_owners
+@pytest.fixture
+def load_snapshot(skill_owners, pg_restricted_backend, monkeypatch):
+    alice, _ = skill_owners
     monkeypatch.setenv("USER_DB_BASE_DIR", str(alice.base_path.parent.resolve()))
     monkeypatch.setattr(chacha, "get_content_backend", lambda config: pg_restricted_backend)
     resolver = ContextIntegrityResolver(ContextIntegrityBootState("enforce", False, None, None))
 
-    def load(service, content):
+    def load(service, content, timeout=5):
         directory = service.skills_dir / "review"
         directory.mkdir(exist_ok=True)
         raw = f"---\ncontext: fork\n---\n{content}".encode()
@@ -57,16 +60,52 @@ def test_execution_snapshots_keep_same_name_revisions_owner_scoped(skill_owners,
             service._skill_asset_id("review"), digest=service._skill_digest("review", {"SKILL.md": raw})
         )
         return load_skill_run_snapshot(
-            user_id=service.user_id, db_path=service.base_path.resolve() / "ChaChaNotes.db",
-            name="review", resolver=resolver, deadline=time.monotonic() + 5,
+            user_id=service.user_id,
+            db_path=service.base_path.resolve() / "ChaChaNotes.db",
+            name="review",
+            resolver=resolver,
+            deadline=time.monotonic() + timeout,
         )
 
+    return load
+
+
+def test_execution_snapshots_keep_same_name_revisions_owner_scoped(skill_owners, load_snapshot):
+    alice, bob = skill_owners
+    load = load_snapshot
     assert load(alice, "first").version == 1
     assert load(bob, "second").content == "second"
     before = registry(bob, "review")
     assert load(alice, "updated").version == 2
     assert registry(bob, "review") == before
     assert registry(alice, "review")["uuid"] != before["uuid"]
+
+
+def test_snapshot_releases_checkout_while_registry_row_is_locked(
+    skill_owners, load_snapshot, pg_restricted_backend, monkeypatch
+):
+    alice, _ = skill_owners
+    assert load_snapshot(alice, "first").version == 1
+    before = registry(alice, "review")
+    pool = pg_restricted_backend.get_pool()
+    returned = Mock(wraps=pool.return_connection)
+    monkeypatch.setattr(pool, "return_connection", returned)
+
+    class RollbackWriter(Exception):
+        """Release the competing writer without changing the original revision."""
+
+    with ThreadPoolExecutor(max_workers=1) as worker, pytest.raises(RollbackWriter):
+        with chacha_operation(independent=True), alice.db.transaction():
+            alice.db.update_skill_registry("review", {"description": "busy"}, expected_version=1)
+            returned.reset_mock()
+            pending = worker.submit(load_snapshot, alice, "updated", 0.5)
+            with pytest.raises(_SnapshotError, match="unavailable"):
+                pending.result(timeout=3)
+            returned.assert_called_once()
+            raise RollbackWriter
+
+    assert registry(alice, "review") == before
+    assert load_snapshot(alice, "updated").version == 2
 
 
 @pytest.mark.asyncio

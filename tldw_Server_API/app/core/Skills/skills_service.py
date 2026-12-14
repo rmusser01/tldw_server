@@ -153,8 +153,10 @@ def skill_asset_id(user_id: int, name: str) -> str:
 def skill_digest(user_id: int, name: str, files: dict[str, bytes]) -> str:
     """Bind the exact file map to the owner and canonical Skill name."""
     return canonical_filesystem_digest(
-        source_type="skill_file", asset_id=skill_asset_id(user_id, name),
-        files=files, metadata={"skill_name": name},
+        source_type="skill_file",
+        asset_id=skill_asset_id(user_id, name),
+        files=files,
+        metadata={"skill_name": name},
     )
 
 

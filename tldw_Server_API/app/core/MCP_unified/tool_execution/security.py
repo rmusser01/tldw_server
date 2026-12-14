@@ -1196,6 +1196,19 @@ class ToolExecutionSecurity:
             metadata["_mcp_effective_tool_policy"] = policy
         return policy
 
+    async def discovery_policy_for_tool(
+        self,
+        tool_name: str,
+        context: RequestContext,
+        default_policy: dict[str, Any] | None,
+        normalize: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+    ) -> dict[str, Any] | None:
+        """Use the execution scope for runner discovery without changing other tools' policy."""
+        if tool_name != RUNNER_TOOL:
+            return default_policy
+        policy = await self._resolve_effective_tool_policy(context, runner=True)
+        return normalize(policy)
+
     def _is_tool_allowed_by_effective_policy(
         self,
         tool_name: str,

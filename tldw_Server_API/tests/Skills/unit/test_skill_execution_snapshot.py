@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from hypothesis import given
@@ -17,6 +18,8 @@ from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Context_Integrity.models import ContextIntegrityBootState
 from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityResolver
+from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha
+from tldw_Server_API.app.core.DB_Management.chacha import skill_execution
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 from tldw_Server_API.app.core.Skills import execution_snapshot as snapshot
@@ -54,7 +57,7 @@ def _load(service, resolver, seconds=5):
         db_path=service.base_path / "ChaChaNotes.db",
         name="review",
         resolver=resolver,
-        deadline=time.monotonic() + seconds,
+        deadline=snapshot.time.monotonic() + seconds,
     )
 
 
@@ -160,6 +163,93 @@ def test_existing_mutation_lock_blocks_capture_until_deadline(registry):
     assert registry.db.get_skill_registry("review") is None
 
 
+@pytest.mark.parametrize("late_checkout", [False, True])
+def test_postgres_checkout_uses_remaining_snapshot_budget(registry, monkeypatch, late_checkout):
+    now = 10.0
+    monkeypatch.setattr(snapshot, "time", SimpleNamespace(monotonic=lambda: now))
+    backend = MagicMock(backend_type=chacha.BackendType.POSTGRESQL)
+    pool = backend.get_pool.return_value
+    conn = pool.get_connection.return_value
+
+    def get_pool():
+        nonlocal now
+        now += 0.75
+        return pool
+
+    def checkout(**kwargs):
+        nonlocal now
+        if not late_checkout:
+            raise TimeoutError("private checkout detail")
+        now += 0.5
+        return conn
+
+    backend.get_pool.side_effect = get_pool
+    pool.get_connection.side_effect = checkout
+    monkeypatch.setattr(chacha, "get_content_backend", lambda config: backend)
+    with pytest.raises(snapshot._SnapshotError, match="^unavailable$"):
+        _load(registry, _approved(registry), seconds=1)
+    pool.get_connection.assert_called_once_with(timeout=0.25)
+    conn.cursor.assert_not_called()
+    if late_checkout:
+        pool.return_connection.assert_called_once_with(conn)
+    else:
+        pool.return_connection.assert_not_called()
+
+
+def test_sqlite_writer_contention_uses_budget_left_after_verification(registry, monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(snapshot, "time", SimpleNamespace(monotonic=lambda: now))
+    verify = skill_execution._verify_sqlite
+    transaction = CharactersRAGDB.transaction
+    observed = []
+
+    def verify_schema(db, remaining):
+        nonlocal now
+        verify(db, remaining)
+        observed.append(db.get_connection().execute("PRAGMA busy_timeout").fetchone()[0])
+        now += 0.1095
+
+    def begin(db):
+        wait_ms = db.get_connection().execute("PRAGMA busy_timeout").fetchone()[0]
+        observed.append(wait_ms)
+        if wait_ms > 15:
+            pytest.fail(f"Refusing to wait {wait_ms} ms on a held writer lock")
+        return transaction(db)
+
+    writer = registry.db.get_connection()
+    original = writer.execute("PRAGMA busy_timeout").fetchone()[0]
+    monkeypatch.setattr(skill_execution, "_verify_sqlite", verify_schema)
+    monkeypatch.setattr(CharactersRAGDB, "transaction", begin)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(snapshot._SnapshotError, match="^unavailable$"):
+            _load(registry, _approved(registry), seconds=0.125)
+    finally:
+        writer.rollback()
+    assert observed == [125, 15]
+    assert writer.execute("PRAGMA busy_timeout").fetchone()[0] == original
+    assert registry.db.get_skill_registry("review") is None
+
+
+def test_sqlite_commit_cannot_reuse_transaction_start_budget(registry, monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(snapshot, "time", SimpleNamespace(monotonic=lambda: now))
+    transaction = CharactersRAGDB.transaction
+    observed = []
+
+    @contextmanager
+    def delayed(db):
+        nonlocal now
+        with transaction(db) as conn:
+            now += 0.75
+            yield conn
+            observed.append(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+
+    monkeypatch.setattr(CharactersRAGDB, "transaction", delayed)
+    _load(registry, _approved(registry), seconds=1)
+    assert observed == [250]
+
+
 def test_lock_must_be_regular_and_not_linked(registry):
     registry.trash_lock_path.symlink_to(registry.skills_dir / "review" / "SKILL.md")
     with pytest.raises(snapshot._SnapshotError, match="unavailable"):
@@ -217,13 +307,11 @@ def test_path_resolution_warning_omits_fallback_path(monkeypatch):
 
 
 def test_failed_checkout_release_cannot_publish_capture(registry, monkeypatch):
-    from tldw_Server_API.app.core.DB_Management.chacha import skill_execution
-
     real_db = skill_execution.skill_execution_database
 
     @contextmanager
-    def failed_release(*args):
-        with real_db(*args) as db:
+    def failed_release(*args, **kwargs):
+        with real_db(*args, **kwargs) as db:
             yield db
         raise RuntimeError("private-release-detail")
 

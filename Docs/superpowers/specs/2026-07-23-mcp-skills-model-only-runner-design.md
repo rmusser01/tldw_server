@@ -4,7 +4,7 @@
 
 - Task: `TASK-2294.3`
 - Parent: `TASK-2294`
-- Status: `TASK-2294.3.3` mounted authorization approved; default-off runner, Stage 2 hosted CI pending
+- Status: `TASK-2294.3.3` Stage 5 qualification; default-off runner, hosted PostgreSQL CI pending
 - Last reviewed: 2026-12-13
 - Plan: [Strict snapshot loader and opt-in runner](../plans/2026-12-10-mcp-skills-runner-implementation-plan.md)
 
@@ -1290,6 +1290,9 @@ Implementation follows TDD with fakes at the new ports.
   credential resolution, quota reservation, or provider dispatch;
 - dispatches at most once and disables every server-controlled retry/fallback
   layer;
+- applies input moderation to both the rendered system message and the user
+  message; refuses redactions that would exceed the original character or
+  UTF-8 byte counts before opening a provider client;
 - client and Skill cannot override provider, model, endpoint, or key;
 - spoofed client metadata cannot affect membership, billing, credentials,
   provider, or model;

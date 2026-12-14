@@ -1,6 +1,7 @@
 """Mounted authorization and dispatch for the opt-in Skills runner."""
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -138,7 +139,7 @@ def host(tmp_path, monkeypatch):
 @pytest.fixture
 async def running(host):
     h = host
-    h.deps.skill_integrity_resolver = h.resolver
+    h.deps.module_config_provider.skill_integrity_resolver = h.resolver
     await h.start(_entry())
     try:
         h.factory.assert_called_once()
@@ -187,6 +188,17 @@ async def running(host):
         await h.server.shutdown()
 
 
+def test_host_resolver_observes_late_lifespan_publication(monkeypatch):
+    from tldw_Server_API.app.core.Context_Integrity import resolver
+
+    publication = Mock(side_effect=[None, object()])
+    monkeypatch.setattr(resolver, "get_global_context_integrity_resolver", publication)
+    provider = build_default_runtime_dependencies().module_config_provider
+    publication.assert_not_called()
+    assert provider.skill_integrity_resolver() is None
+    assert provider.skill_integrity_resolver() is not None
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -221,6 +233,17 @@ async def test_enabled_mounted_catalog_and_replay(running):
         first = await h.call(key="one")
         assert "result" in first
         assert "private-output" in json.dumps(first["result"])
+        assert set(first["result"]["content"][0]["json"]) == {
+            "status",
+            "skill_name",
+            "skill_version",
+            "execution_mode",
+            "output",
+            "tools_used",
+            "supporting_files_used",
+            "dry_run",
+        }
+        assert first["result"]["eval"]["tool_name"] == "skills.run"
         replay = await h.call(key="one")
         assert replay["result"] == first["result"]
         post = h.deps.tool_call_hook_manager.after_tool_call
@@ -369,6 +392,72 @@ async def test_failed_result_not_replayed_and_resolver_is_late_bound(running):
     assert h.port.complete.await_count == 2
 
 
+async def test_http_execution_replays_original_version_until_new_key(running):
+    h = running
+    body = {"tool_name": "skills.run", "arguments": {"skill_name": "review"}, "idempotencyKey": "one"}
+
+    async def execute(payload):
+        response = await h.client.post("/api/v1/mcp/tools/execute", json=payload)
+        assert response.status_code == 200
+        return response.json()["result"]["content"][0]["json"]
+
+    first = await execute(body)
+    raw = b"---\ncontext: fork\n---\nrevised instructions"
+    (h.path.parent / "skills" / "review" / "SKILL.md").write_bytes(raw)
+    from tldw_Server_API.app.core.Skills.skills_service import skill_asset_id, skill_digest
+
+    h.resolver.return_value.approve_asset_digest(
+        skill_asset_id(42, "review"), digest=skill_digest(42, "review", {"SKILL.md": raw})
+    )
+    assert await execute(body) == first
+    h.port.complete.assert_awaited_once()
+    conflict = await h.client.post(
+        "/api/v1/mcp/tools/execute", json=body | {"arguments": {"skill_name": "review", "arguments": "different"}}
+    )
+    assert conflict.status_code == 400
+    latest = await execute(body | {"idempotencyKey": "two"})
+    assert latest["skill_version"] == first["skill_version"] + 1
+    assert h.port.complete.await_count == 2
+
+
+async def test_request_identifiers_are_not_logged_or_traced(running, monkeypatch):
+    from tldw_Server_API.app.core.MCP_unified import MCPRequest
+
+    h = running
+    observed = []
+
+    def trace(name, attributes):
+        observed.append((name, attributes))
+        return nullcontext(Mock())
+
+    monkeypatch.setattr(h.server.protocol.telemetry, "trace_context", trace)
+    sink = logger.add(lambda msg: observed.append((str(msg), msg.record["extra"])), level="DEBUG")
+    try:
+        result = await h.server.handle_http_request(
+            MCPRequest(
+                method="tools/call",
+                id="private-request-id",
+                params={"name": "skills.run", "arguments": {"skill_name": "review"}},
+            ),
+            client_id="private-client-id",
+            user_id="42",
+            metadata={"mcp_policy_context_enabled": True},
+        )
+        assert result.id == "private-request-id" and result.result
+        with TestClient(h.app) as client:
+            with client.websocket_connect(
+                "/api/v1/mcp/ws?client_id=private-client-id", headers={"Authorization": "Bearer test"}
+            ) as ws:
+                ws.send_json({"jsonrpc": "2.0", "method": "ping", "id": "private-request-id"})
+                assert ws.receive_json()["id"] == "private-request-id"
+        assert any("WebSocket cleanup complete" in name for name, _ in observed)
+    finally:
+        logger.remove(sink)
+    assert {"mcp.request", "mcp.tool_call"} <= {name for name, _ in observed}
+    assert "private-request-id" not in repr(observed)
+    assert "private-client-id" not in repr(observed)
+
+
 async def test_execute_preserves_approval_challenge(running):
     h = running
     h.rules[0]["outcome"] = "ask"
@@ -502,8 +591,15 @@ async def test_hub_assignment_uses_authenticated_active_scope_only(running):
     resolver = _load_mcp_hub_policy_resolver_module().McpHubPolicyResolver(repo)
     h.deps.effective_policy_resolver.resolve_for_context.side_effect = resolver.resolve_for_context
     h.auth.execution_scope = AuthenticatedExecutionScope(active_team_id=7)
+
+    async def listed():
+        catalog = await h.rpc("tools/list", {})
+        return next(item["canExecute"] for item in catalog["result"]["tools"] if item["name"] == "skills.run")
+
+    assert await listed() is True
     assert "result" in await h.call(key="active")
     h.auth.execution_scope = AuthenticatedExecutionScope(active_team_id=8)
+    assert await listed() is False
     assert (await h.call(key="active"))["error"]["code"] == -32001
     context = RequestContext(
         "runner",

@@ -23,7 +23,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
@@ -182,6 +182,9 @@ class ToolExecutionRequest(BaseModel):
 
     tool_name: str = Field(..., min_length=1, max_length=100)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = Field(
+        default=None, validation_alias=AliasChoices("idempotencyKey", "idempotency_key")
+    )
 
 
 class ToolExecutionResponse(BaseModel):
@@ -1450,9 +1453,12 @@ async def execute_tool(
 
     start_time = time.time()
 
+    params = {"name": request.tool_name, "arguments": request.arguments}
+    if request.idempotency_key is not None:
+        params["idempotencyKey"] = request.idempotency_key
     mcp_request = MCPRequest(
         method="tools/call",
-        params={"name": request.tool_name, "arguments": request.arguments},
+        params=params,
         id=f"http-tools-execute:{request.tool_name}",
     )
 

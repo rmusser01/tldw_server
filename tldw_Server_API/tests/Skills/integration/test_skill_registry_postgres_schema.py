@@ -33,7 +33,9 @@ def registry_db(pg_restricted_backend, tmp_path):
         db.close_all_connections()
 
 
-def test_registered_upgrade_preserves_unowned_rows_and_never_assigns_first_opener(pg_restricted_backend, tmp_path, monkeypatch):
+def test_registered_upgrade_preserves_unowned_rows_and_never_assigns_first_opener(
+    pg_restricted_backend, tmp_path, monkeypatch
+):
     class Legacy(CharactersRAGDB):
         _POSTGRES_SCHEMA_VERSION = 90
 
@@ -90,8 +92,11 @@ def test_registered_upgrade_preserves_unowned_rows_and_never_assigns_first_opene
             skill_asset_id(3, "legacy-7"), digest=skill_digest(3, "legacy-7", {"SKILL.md": raw})
         )
         result = load_skill_run_snapshot(
-            user_id=3, db_path=root / "ChaChaNotes.db", name="legacy-7",
-            resolver=resolver, deadline=time.monotonic() + 5,
+            user_id=3,
+            db_path=root / "ChaChaNotes.db",
+            name="legacy-7",
+            resolver=resolver,
+            deadline=time.monotonic() + 5,
         )
         assert result.version == 1
         with chacha_operation(independent=True), db.transaction() as conn:

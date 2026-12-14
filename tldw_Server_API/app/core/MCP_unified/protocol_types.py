@@ -94,11 +94,9 @@ class RequestContext:
         self.start_time = datetime.now(timezone.utc)
         self.db_paths = dict(db_paths or {})
         self.server_auth_scope = server_auth_scope
-        # Build a bound logger for this request
+        # JSON-RPC IDs and client labels are caller-controlled, not tracing IDs.
         self.logger = logger.bind(
-            request_id=request_id,
             user_id=user_id,
-            client_id=client_id,
             session_id=session_id,
         )
 

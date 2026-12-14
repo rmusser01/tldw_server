@@ -1,5 +1,6 @@
 """Ownership and release of a single skill registry checkout."""
 
+import hashlib
 import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
@@ -117,6 +118,46 @@ def test_sqlite_close_failure_blocks_result(path, monkeypatch):
     monkeypatch.setattr(SQLiteConnectionPool, "_create_connection", broken)
     with pytest.raises((sqlite3.Error, chacha.CharactersRAGDBError)), skill_execution_database(7, path):
         pass
+
+
+def test_budgeted_sqlite_checkout_keeps_pool_functions(path):
+    provision(path)
+    with skill_execution_database(7, path, remaining=lambda: 0.25) as db:
+        row = (
+            db.get_connection()
+            .execute("SELECT h1_sha256('abc'), tldw_unicode_lower('ABC'), tldw_utc_timestamp('2026-01-01T00:00:00Z')")
+            .fetchone()
+        )
+        assert row[0] == hashlib.sha256(b"abc").hexdigest()  # nosec B101 - pytest assertion
+        assert row[1] == "abc"  # nosec B101 - pytest assertion
+        assert row[2] == "2026-01-01T00:00:00.000000+00:00"  # nosec B101 - pytest assertion
+
+
+def test_sqlite_budget_applies_before_exclusive_lock_and_closes_checkout(path, monkeypatch):
+    provision(path)
+    writer = sqlite3.connect(path)
+    connect = sqlite3.connect
+    opened = []
+
+    def bounded_connect(*args, **kwargs):
+        if kwargs.get("timeout", 5) > 0.01:
+            pytest.fail("Unbounded SQLite setup under an exclusive lock")
+        conn = connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    try:
+        writer.execute("PRAGMA journal_mode=DELETE")
+        writer.execute("BEGIN EXCLUSIVE")
+        monkeypatch.setattr(sqlite3, "connect", bounded_connect)
+        with pytest.raises(chacha.CharactersRAGDBError, match="Skill registry unavailable"):
+            with skill_execution_database(7, path, remaining=lambda: 0.01):
+                pytest.fail("Exclusive lock should block schema verification")
+    finally:
+        writer.close()
+    (checkout,) = opened
+    with pytest.raises(sqlite3.ProgrammingError):
+        checkout.execute("SELECT 1")
 
 
 @pytest.fixture

@@ -228,6 +228,9 @@ async def test_snapshot_mapping(module, ctx, capture, port, reason, public, coun
     ("code", "domain", "issue", "public"),
     [
         ("model_policy_refused", "REQUEST", None, "llm_policy_refused"),
+        ("provider_disabled", "CREDENTIAL_SCOPE", None, "llm_policy_refused"),
+        ("model_denied", "CREDENTIAL_SCOPE", None, "llm_policy_refused"),
+        ("model_not_allowed", "CREDENTIAL_SCOPE", None, "llm_policy_refused"),
         ("model_quota_exceeded", "REQUEST", None, "skill_run_quota_exceeded"),
         ("model_egress_denied", "REQUEST", None, "skill_run_egress_denied"),
         ("model_completion_timeout", "REQUEST", None, "skill_run_timeout"),

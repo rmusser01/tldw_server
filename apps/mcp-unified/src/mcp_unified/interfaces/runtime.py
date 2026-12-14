@@ -317,6 +317,8 @@ class ModuleConfigProvider(Protocol):
 
     def default_media_db_path(self) -> str: ...
 
+    def skill_integrity_resolver(self) -> Any | None: ...
+
 
 class PolicyContextProvider(Protocol):
     """Host feature flag provider for MCP policy-context metadata."""
@@ -398,4 +400,3 @@ class MCPRuntimeDependencies:
     tool_use_recorder: ToolUseRecorder = field(default_factory=NoopToolUseRecorder)
     tool_call_hook_manager: ToolCallHookManager = field(default_factory=NoopToolCallHookManager)
     model_completion_port_factory: ModelCompletionPortFactory | None = None
-    skill_integrity_resolver: Callable[[], Any | None] | None = None

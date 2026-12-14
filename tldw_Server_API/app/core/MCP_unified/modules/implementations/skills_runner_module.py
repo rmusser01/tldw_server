@@ -55,6 +55,12 @@ def _model_reason(error: ModelCompletionFailure) -> Reason:
     """Only the port's explicit shared failure domain can count against the breaker."""
     if error.domain is ModelFailureDomain.SHARED_INFRASTRUCTURE:
         return Reason.SKILL_RUN_PROVIDER_UNAVAILABLE_SHARED
+    if error.domain is ModelFailureDomain.CREDENTIAL_SCOPE and error.code in {
+        "provider_disabled",
+        "model_denied",
+        "model_not_allowed",
+    }:
+        return Reason.LLM_POLICY_REFUSED
     if error.domain is not ModelFailureDomain.REQUEST:
         return Reason.SKILL_RUN_PROVIDER_UNAVAILABLE
     if error.code == "invalid_model_output":
@@ -186,6 +192,7 @@ class SkillsRunnerModule(BaseModule):
             },
             metadata={
                 "category": "model_execution",
+                "eval_envelope_only": True,
                 "write_capable": True,
                 "uses_network": True,
                 "rate_limit_fail_closed": True,

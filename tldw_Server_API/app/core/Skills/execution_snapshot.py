@@ -510,7 +510,7 @@ def load_skill_run_snapshot(
     stop: Event | None = None,
 ) -> SkillRunSnapshot:
     """Capture, verify, reconcile and release synchronously on one worker."""
-    from tldw_Server_API.app.core.DB_Management.chacha.skill_execution import skill_execution_database
+    from tldw_Server_API.app.core.DB_Management.chacha.skill_execution import skill_execution_transaction
 
     if type(user_id) is not int or user_id <= 0:
         raise _SnapshotError(_SnapshotFailure.UNAVAILABLE)
@@ -526,7 +526,7 @@ def load_skill_run_snapshot(
                 raise _SnapshotError(_SnapshotFailure.NOT_FOUND)
             _verify_digest(resolver, user_id, captured)
             _remaining(deadline, stop)
-            with skill_execution_database(user_id, db_path) as db, db.transaction():
+            with skill_execution_transaction(user_id, db_path, remaining=lambda: _remaining(deadline, stop)) as db:
                 result = _reconcile(db, captured, owner / "skills" / name, deadline, stop)
             captured.revalidate()
         _remaining(deadline, stop)

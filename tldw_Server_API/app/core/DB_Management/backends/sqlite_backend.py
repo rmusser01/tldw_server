@@ -130,8 +130,8 @@ class SQLiteConnectionPool(ConnectionPool):
                         conn.close()
                 self._thread_refs.pop(tid, None)
 
-    def get_connection(self) -> sqlite3.Connection:
-        """Get a thread-local connection."""
+    def get_connection(self, *, nonblocking_setup: bool = False) -> sqlite3.Connection:
+        """Get a thread-local connection, optionally avoiding setup waits on a fresh handle."""
         if self._closed:
             raise DatabaseError("Connection pool is closed")
         thread_id = threading.get_ident()
@@ -141,7 +141,11 @@ class SQLiteConnectionPool(ConnectionPool):
         if not hasattr(self._local, 'connection') or self._local.connection is None:
             with self._lock:
                 if thread_id not in self._connections or self._connections[thread_id] is None:
-                    conn = self._create_connection()
+                    conn = (
+                        self._create_connection(nonblocking_setup=True)
+                        if nonblocking_setup
+                        else self._create_connection()
+                    )
                     self._connections[thread_id] = conn
                     self._local.connection = conn
                     self._thread_refs[thread_id] = weakref.ref(threading.current_thread())
@@ -151,7 +155,7 @@ class SQLiteConnectionPool(ConnectionPool):
         connection: sqlite3.Connection = self._local.connection
         return connection
 
-    def _create_connection(self) -> sqlite3.Connection:
+    def _create_connection(self, *, nonblocking_setup: bool = False) -> sqlite3.Connection:
         """Create a new SQLite connection with optimal settings."""
         # Ensure database directory exists for file-backed DBs
         if not self._is_memory and _sqlite_allows_creation(self.db_path):
@@ -167,19 +171,23 @@ class SQLiteConnectionPool(ConnectionPool):
             check_same_thread=False,
             isolation_level=None,  # Autocommit mode
             uri=self._use_uri,
+            **({"timeout": 0.0} if nonblocking_setup else {}),
         )
 
         try:
             # Set row factory for dict-like access
             conn.row_factory = sqlite3.Row
 
+            # WAL, synchronous and cache pragmas can wait on locks before the
+            # caller gets a chance to install its remaining busy timeout.
+            use_wal = bool(self.config.sqlite_wal_mode) and not nonblocking_setup
             configure_sqlite_connection(
                 conn,
-                use_wal=bool(self.config.sqlite_wal_mode),
-                synchronous="NORMAL" if self.config.sqlite_wal_mode else None,
+                use_wal=use_wal,
+                synchronous="NORMAL" if use_wal else None,
                 foreign_keys=bool(self.config.sqlite_foreign_keys),
-                busy_timeout_ms=10000,
-                cache_size=-2000,
+                busy_timeout_ms=0 if nonblocking_setup else 10000,
+                cache_size=None if nonblocking_setup else -2000,
             )
 
             def history_sha256(value: Any) -> str | None:

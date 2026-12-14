@@ -4245,7 +4245,10 @@ class CharactersRAGDB:
             with self.transaction() as conn:
                 if not self._skill_execution:
                     current_db_version = self._get_current_db_version(
-                        conn, "skill_registry", "name", name,
+                        conn,
+                        "skill_registry",
+                        "name",
+                        name,
                         owner_client_id=OwnerScope.NOT_APPLICABLE,  # OwnerScope.NOT_APPLICABLE: skill_registry has no client_id
                     )
                     if current_db_version != expected_version:

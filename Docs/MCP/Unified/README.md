@@ -74,7 +74,10 @@ success response**, including model output that may reproduce sensitive
 inputs. Protect Redis and process-local fallback storage accordingly.
 `MCP_IDEMPOTENCY_TTL_SECONDS` defaults to 300 (1–604800). Authorization is
 checked again before replay. A changed argument set conflicts with a bound
-key; expected failures are not replayed. A degraded cache or uncertain
+key; expected failures are not replayed. An edit to the Skill or a change
+to the model configuration does **not** invalidate a cached success. Use a
+new key for a fresh run. On `/tools/execute`, send `idempotencyKey` beside
+`tool_name` and `arguments`, not inside the arguments. A degraded cache or uncertain
 finalization does not trigger an automatic second dispatch. Eviction, expiry,
 process-local fallback and requests without keys can permit repeat charges.
 This is neither durable storage nor exactly-once execution.

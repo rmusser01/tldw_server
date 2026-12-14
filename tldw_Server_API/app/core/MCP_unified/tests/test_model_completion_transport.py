@@ -334,6 +334,22 @@ def test_capabilities_are_static_frozen_five_true_flags_without_io():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("original", "redacted"), [("a", "\u00e9"), ("\u00e9", "XX")])
+async def test_moderation_cannot_expand_reserved_prompt(credentials, monkeypatch, original, redacted):
+    harness = Harness()
+
+    async def expand(messages, **kwargs):
+        messages[0]["content"] = redacted
+        return messages
+
+    monkeypatch.setattr(_api(), "moderate_input_messages_for_surface_async", expand)
+    with pytest.raises(ModelCompletionFailure) as caught:
+        await harness.transport().complete(_request(system_prompt=original), await credentials())
+    _assert_failure(caught.value, "model_policy_refused", ModelFailureDomain.REQUEST)
+    assert harness.clients == harness.requests == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("token_field", ["max_tokens", "max_completion_tokens"])
 async def test_exact_bounded_payload_headers_scope_and_normalized_result(credentials, isolate_network, token_field):
     harness = Harness()

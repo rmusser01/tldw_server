@@ -1315,7 +1315,7 @@ class MCPServer:
                 max_concurrent=entry.get("max_concurrent", 2),
                 timeout_seconds=entry.get("timeout_seconds", 75),
                 circuit_breaker_factory=self.dependencies.circuit_breaker_factory,
-                skill_integrity_resolver=self.dependencies.skill_integrity_resolver,
+                skill_integrity_resolver=self.module_config_provider.skill_integrity_resolver,
             )
             validated = validate_runner_config(config)
             port = factory(
@@ -1562,7 +1562,7 @@ class MCPServer:
             client_id: Optional client identifier
             auth_token: Optional authentication token
         """
-        connection_id = f"ws_{client_id or 'anonymous'}_{datetime.now().timestamp()}"
+        connection_id = f"ws_{secrets.token_hex(16)}"
         websocket_state = getattr(websocket, "state", None)
         cookie_session_id = getattr(websocket_state, "single_user_session_id", None)
         user_id = (
@@ -1628,7 +1628,7 @@ class MCPServer:
             with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
                 logger.warning(
                     "Rejecting MCP WebSocket connection from disallowed IP",
-                    extra={"audit": True, "ip": resolved_ip or "unknown", "client_id": client_id},
+                    extra={"audit": True, "ip": resolved_ip or "unknown"},
                 )
             await websocket.close(code=1008, reason="IP not allowed")
             return
@@ -1898,8 +1898,8 @@ class MCPServer:
             with suppress(_MCP_SERVER_NONCRITICAL_EXCEPTIONS):
                 self.metrics_collector.update_connection_count("websocket", len(self.connections))
 
-        logger.bind(connection_id=connection_id, user_id=user_id, client_id=client_id, client_ip=client_ip).info(
-            f"WebSocket connected: {connection_id} (client={client_id}, user={user_id}, ip={client_ip})"
+        logger.bind(connection_id=connection_id, user_id=user_id, client_ip=client_ip).info(
+            f"WebSocket connected: {connection_id} (user={user_id}, ip={client_ip})"
         )
 
         # Initialize unified WS lifecycle (ping/idle/error) and accept the socket

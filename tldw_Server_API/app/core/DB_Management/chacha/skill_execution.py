@@ -2,7 +2,7 @@
 
 import sqlite3
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from os.path import samestat
 from pathlib import Path
@@ -17,13 +17,21 @@ from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 
-def _verify_sqlite(db: chacha.CharactersRAGDB) -> None:
+def _refresh_busy_timeout(conn: sqlite3.Connection, remaining: Callable[[], float] | None) -> None:
+    """Bound the next SQLite lock wait; sub-millisecond budgets must not round up."""
+    if remaining is not None:
+        conn.execute(f"PRAGMA busy_timeout={int(remaining() * 1000)}")
+
+
+def _verify_sqlite(db: chacha.CharactersRAGDB, remaining: Callable[[], float] | None) -> None:
     """Check the installed schema without running lazy table creation or migrations."""
     conn = db.get_connection()
     try:
+        _refresh_busy_timeout(conn, remaining)
         version = conn.execute(
             "SELECT version FROM db_schema_version WHERE schema_name = ?", (db._SCHEMA_NAME,)
         ).fetchone()
+        _refresh_busy_timeout(conn, remaining)
         conn.execute(
             "SELECT id, name, description, argument_hint, disable_model_invocation, "
             "user_invocable, allowed_tools, model, context, directory_path, last_modified, "
@@ -35,12 +43,12 @@ def _verify_sqlite(db: chacha.CharactersRAGDB) -> None:
         raise chacha.CharactersRAGDBError("Skill registry requires migration.")
 
 
-def _prepare_postgres(db: chacha.CharactersRAGDB) -> None:
+def _prepare_postgres(db: chacha.CharactersRAGDB, remaining: Callable[[], float] | None) -> None:
     """Pin a checkout before setting RLS so setup failure also releases it."""
     state = current_connection_state(db)
     backend = db.backend
     pool = backend.get_pool()
-    conn = pool.get_connection()
+    conn = pool.get_connection() if remaining is None else pool.get_connection(timeout=remaining())
 
     def release() -> None:
         if isinstance(pool, PostgreSQLConnectionPool):
@@ -51,6 +59,8 @@ def _prepare_postgres(db: chacha.CharactersRAGDB) -> None:
     if state is None or not attach_prepared_checkout(db, state, backend, conn, return_pin=release):
         release()
         raise chacha.CharactersRAGDBError("Cannot own skill registry checkout.")
+    if remaining is not None:
+        remaining()
     # Unlike ordinary best-effort session setup, a failed SET must abort the run.
     with conn.cursor() as cursor:
         cursor.execute(
@@ -66,7 +76,9 @@ def _prepare_postgres(db: chacha.CharactersRAGDB) -> None:
 
 
 @contextmanager
-def skill_execution_database(user_id: int, db_path: Path) -> Iterator[chacha.CharactersRAGDB]:
+def skill_execution_database(
+    user_id: int, db_path: Path, *, remaining: Callable[[], float] | None = None
+) -> Iterator[chacha.CharactersRAGDB]:
     """Yield a private wrapper on this worker and fail the operation on release errors."""
     if type(user_id) is not int or user_id <= 0:
         raise ValueError("Invalid skill owner.")
@@ -97,7 +109,9 @@ def skill_execution_database(user_id: int, db_path: Path) -> Iterator[chacha.Cha
             expected, client_id=str(user_id), backend=backend, require_existing_sqlite=True, _skill_execution=True
         )
         if postgres:
-            _prepare_postgres(db)
+            _prepare_postgres(db, remaining)
+            if remaining is not None:
+                remaining()
             yield db
             return
 
@@ -117,11 +131,36 @@ def skill_execution_database(user_id: int, db_path: Path) -> Iterator[chacha.Cha
 
         pool = backend.get_pool()
         try:
-            db._local.conn = pool.get_connection()
-            _verify_sqlite(db)
+            if remaining is not None:
+                remaining()
+            db._local.conn = pool.get_connection(nonblocking_setup=remaining is not None)
+            _verify_sqlite(db, remaining)
             check_target()
+            _refresh_busy_timeout(db.get_connection(), remaining)
             yield db
         finally:
             db._local.conn = None
             pool.clear_thread_local_connection(strict=True)
         check_target()
+
+
+@contextmanager
+def skill_execution_transaction(
+    user_id: int, db_path: Path, *, remaining: Callable[[], float]
+) -> Iterator[chacha.CharactersRAGDB]:
+    """Recheck the budget after acquiring the write lock and before committing."""
+    with skill_execution_database(user_id, db_path, remaining=remaining) as db, db.transaction() as conn:
+        budget = remaining()
+        if db.backend_type == chacha.BackendType.POSTGRESQL:
+            # Zero disables PostgreSQL timeouts. Scope both limits to this
+            # transaction so the next pool borrower keeps its normal settings.
+            timeout_ms = str(max(1, int(budget * 1000)))
+            conn.execute(
+                "SELECT set_config('lock_timeout', %s, true), set_config('statement_timeout', %s, true)",
+                (timeout_ms, timeout_ms),
+            )
+        yield db
+        if db.backend_type == chacha.BackendType.SQLITE:
+            _refresh_busy_timeout(db.get_connection(), remaining)
+        else:
+            remaining()
