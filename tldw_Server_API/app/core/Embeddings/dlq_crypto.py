@@ -122,7 +122,7 @@ def encrypt_payload_if_configured(payload_obj: dict[str, Any]) -> str | None:
         salt = os.urandom(16)
         key, kdf_used = _derive_key_from_passphrase(key_str, salt)
         raw = json.dumps(payload_obj, default=str).encode("utf-8")
-        obj = _aesgcm_encrypt(raw, key)
+        obj: dict[str, Any] = _aesgcm_encrypt(raw, key)
         if obj.get("alg") != "AESGCM":
             raise DLQEncryptionError("DLQ encryption unavailable: AES-GCM support is required")
         obj["kdf"] = kdf_used
@@ -165,6 +165,7 @@ def decrypt_payload_if_present(enc_json: str | None) -> dict[str, Any] | None:
         obj = json.loads(enc_json)
         if not isinstance(obj, dict):
             return None
+        raw: bytes | None
         if obj.get("alg") == "none" and obj.get("b64") and "kdf" not in obj:
             raw = base64.b64decode(obj["b64"], validate=True)
         elif obj.get("alg") == "AESGCM" and obj.get("ct") and obj.get("nonce"):

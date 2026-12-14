@@ -72,7 +72,8 @@ async def read_states(client: Any, stream: str, entries: list[Entry]) -> list[di
         pipe = client.pipeline()
         for entry_id, _ in entries:
             pipe.hgetall(f"dlqstate:{stream}:{entry_id}")
-        return await pipe.execute()
+        states: list[dict[str, str]] = await pipe.execute()
+        return states
     except (AttributeError, OSError, RedisError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("DLQ preview sidecars unavailable ({})", type(exc).__name__)
         return [{} for _ in entries]
