@@ -174,6 +174,31 @@ def test_load_companion_context_does_not_suppress_unexpected_errors(
         load_companion_context(user_id=user_id)
 
 
+def test_companion_filters_strip_unicode_spaces_before_limiting(companion_context_env):
+    """Unicode-padded reflection markers must not displace explicit captures."""
+    db = PersonalizationDB.for_path(companion_context_env / "spaces.db")
+    for key, source, event, mode in [
+        ("saved", "note", "note_saved", "\u2003Explicit\u3000"),
+        ("reflected", "companion_reflection\u00a0", "note_seen", "explicit"),
+        ("generated", "note", "\u202fcompanion_reflection_generated", "explicit"),
+    ]:
+        db.insert_companion_activity_event(
+            user_id="1",
+            source_type=source,
+            event_type=event,
+            source_id=key,
+            surface="notes",
+            dedupe_key=key,
+            provenance={"capture_mode": mode},
+        )
+    goal = db.create_companion_goal(
+        user_id="1", title="Reading", description=None, goal_type="manual", status="\u2002paused"
+    )
+    assert [row["source_id"] for row in db.list_explicit_companion_activity("1", limit=1)] == ["saved"]
+    assert [row["source_id"] for row in db.list_companion_reflections("1", limit=1)] == ["reflected"]
+    assert [row["id"] for row in db.list_companion_context_goals("1", limit=1)] == [goal]
+
+
 def test_context_limits_eligible_rows_before_decoding(companion_context_env, monkeypatch):
     db = PersonalizationDB.for_path(companion_context_env / "windows.db")
     db.update_profile("1", enabled=1)

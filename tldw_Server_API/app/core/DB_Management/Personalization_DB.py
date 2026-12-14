@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     require_trusted_database_parent_exists,
 )
-from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
+from tldw_Server_API.app.core.DB_Management.sql_utils import STRIP_CHARS, split_sql_statements
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
@@ -1278,26 +1278,27 @@ class PersonalizationDB:
 
     def list_explicit_companion_activity(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
         """Only confirmed captures qualify. Reflections may inherit explicit provenance."""
-        # SQLite trim defaults to spaces. Also strip ASCII control whitespace as in the context loader.
         sql = _COMPANION_ACTIVITY + """
-            AND lower(trim(source_type, char(9,10,11,12,13,32))) <> 'companion_reflection'
-            AND lower(trim(event_type, char(9,10,11,12,13,32))) <> 'companion_reflection_generated'
+            AND lower(trim(source_type, ?)) <> 'companion_reflection'
+            AND lower(trim(event_type, ?)) <> 'companion_reflection_generated'
             AND CASE WHEN json_valid(provenance_json)
-                THEN lower(trim(json_extract(provenance_json, '$.capture_mode'), char(9,10,11,12,13,32)))
+                THEN lower(trim(json_extract(provenance_json, '$.capture_mode'), ?))
             END = 'explicit'
             ORDER BY created_at DESC, rowid ASC LIMIT ?
         """
+        params = (str(user_id), STRIP_CHARS, STRIP_CHARS, STRIP_CHARS, max(0, int(limit)))
         with self._lock, closing(self._connect()) as conn:
-            return [_companion_activity(row) for row in conn.execute(sql, (str(user_id), max(0, int(limit))))]
+            return [_companion_activity(row) for row in conn.execute(sql, params)]
 
     def list_companion_reflections(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
         """Return the latest reflections, including suppressed deliveries."""
         sql = _COMPANION_ACTIVITY + """
-            AND trim(source_type, char(9,10,11,12,13,32)) = 'companion_reflection'
+            AND trim(source_type, ?) = 'companion_reflection'
             ORDER BY created_at DESC, rowid ASC LIMIT ?
         """
+        params = (str(user_id), STRIP_CHARS, max(0, int(limit)))
         with self._lock, closing(self._connect()) as conn:
-            return [_companion_activity(row) for row in conn.execute(sql, (str(user_id), max(0, int(limit))))]
+            return [_companion_activity(row) for row in conn.execute(sql, params)]
 
     def list_companion_activity_events(
         self,
@@ -1661,11 +1662,12 @@ class PersonalizationDB:
     def list_companion_context_goals(self, user_id: str, *, limit: int) -> list[dict[str, Any]]:
         """Filter before limiting and decoding goal configurations for ranking."""
         sql = _COMPANION_GOALS + """
-            AND lower(trim(status, char(9,10,11,12,13,32))) IN ('active', 'paused')
+            AND lower(trim(status, ?)) IN ('active', 'paused')
             ORDER BY updated_at DESC, rowid ASC LIMIT ?
         """
+        params = (str(user_id), STRIP_CHARS, max(0, int(limit)))
         with self._lock, closing(self._connect()) as conn:
-            return [_companion_goal(row) for row in conn.execute(sql, (str(user_id), max(0, int(limit))))]
+            return [_companion_goal(row) for row in conn.execute(sql, params)]
 
     def list_companion_goals(self, user_id: str, status: str | None = None) -> list[dict[str, Any]]:
         sql = _COMPANION_GOALS
