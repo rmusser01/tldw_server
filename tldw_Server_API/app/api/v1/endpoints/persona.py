@@ -7592,11 +7592,26 @@ async def persona_stream(
         while True:
             raw = await st.stream.receive_text()
             try:
-                st.msg = json.loads(raw)
-            except Exception:
-                st.msg = {"type": "unknown", "raw": raw}
+                frame = json.loads(raw)
+            except (ValueError, RecursionError):
+                frame = None
 
-            st.mtype = st.msg.get("type") or st.msg.get("event") or "unknown"
+            event_name = None
+            if isinstance(frame, dict):
+                event_name = frame.get("type")
+                if event_name is None or event_name == "":
+                    event_name = frame.get("event", "unknown")
+            if not isinstance(event_name, str):
+                await _emit_notice(
+                    session_id=st.default_session_id,
+                    level="error",
+                    reason_code="INVALID_FRAME",
+                    message="Expected a JSON object with a string event name.",
+                )
+                continue
+
+            st.msg = frame
+            st.mtype = event_name or "unknown"
             admission_session_id = _normalize_ws_identifier(st.msg.get("session_id"), fallback=st.default_session_id)
             try:
                 admitted = await run_quiescent_operation(
