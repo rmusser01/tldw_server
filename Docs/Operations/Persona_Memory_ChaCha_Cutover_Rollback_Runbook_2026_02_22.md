@@ -5,7 +5,7 @@ Cut over persona memory reads/writes from legacy `PersonalizationDB` to `ChaChaN
 
 ## Safety Invariants
 - Personalization opt-in remains the write/read gate for persona memory behavior.
-- Use `dual_write` during rollout to keep rollback lossless.
+- Keep `dual_write` active during rollout and reconcile incomplete writes before switching stores.
 - Keep `chacha_first_fallback_legacy` until backfill and parity checks are complete.
 
 ## Runtime Flags
@@ -25,12 +25,31 @@ Allowed values:
 2. Safe cutover (recommended)
 - Read: `chacha_first_fallback_legacy`
 - Write: `dual_write`
-- Outcome: new writes land in both stores; reads prefer ChaCha and fall back to legacy.
+- Successful writes reach both stores. Only unscoped reads can fall back to legacy. A missed persistent or session scope returns no memories, since legacy search covers the entire user. An explicit `legacy_only` rollback restores owner-wide search.
 
 3. Final cutover
 - Read: `chacha_only`
 - Write: `chacha_only`
 - Do this only after parity checks are stable.
+
+## Recover an interrupted turn
+
+In `dual_write`, a successful turn requires both stores to acknowledge the usage event and any requested summary. A failed store does not prevent the other attempt once opt-in is confirmed. Each store commits its own records together. The boolean `persist_persona_turn` reports false on incomplete delivery.
+
+For retryable callers, retain the original arguments and a unique turn ID before the first attempt. Live voice and tool turns reuse their transcript ID. Supply the same arguments and ID on retry, including the original namespace, metadata and summary choice. Never reuse the ID for a new turn with identical text.
+
+```python
+from tldw_Server_API.app.core.Persona.memory_integration import persist_persona_turn_result
+
+result = persist_persona_turn_result(**turn, turn_id=transcript_turn_id)
+if result.partial:
+    # After restoring the failed store, replay the original turn in dual_write.
+    result = persist_persona_turn_result(**turn, turn_id=result.turn_id)
+```
+
+Inspect `legacy_ok` and `chacha_ok` or the structured warning `Persona memory dual write incomplete`. A skipped destination reports `None`. When the caller omits the ID, use the returned `turn_id` or the warning's `generated_turn_id`. Replay requires the original inputs and remains subject to opt-in. There is no automatic retry queue.
+
+If only legacy committed, a backfill from the beginning also repairs the matching persona and preserves that turn's scope. Backfill and replay share deterministic row IDs. If only ChaCha committed, replay the turn before rollback. Verify the recovered content in both stores.
 
 ## Backfill (Idempotent + Resumable)
 Run from repo root:
@@ -87,5 +106,5 @@ Immediate rollback:
 3. Re-run the Stage 0 regression checks above.
 
 Lossless rollback guarantee:
-- Guaranteed while rollout uses `dual_write`.
+- Verify all dual writes succeeded or were reconciled before reverting. Unresolved ChaCha-only successes will be missing from legacy reads.
 - If you run `chacha_only` writes for a period, reverting to legacy-only can exclude those writes unless reverse backfill is performed.

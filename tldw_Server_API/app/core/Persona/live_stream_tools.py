@@ -426,7 +426,7 @@ async def _emit_and_persist_tool_step_result(
     scope_snapshot_id: str | None,
 ) -> None:
     """Retain a tool result before acknowledging it to the client."""
-    await st._record_turn(
+    turn = await st._record_turn(
         session_id=session_id,
         role="tool",
         content=_summarize_tool_result_for_retention(result),
@@ -448,6 +448,7 @@ async def _emit_and_persist_tool_step_result(
     )
     _ = await asyncio.to_thread(
         _memory_integration.persist_tool_outcome,
+        turn_id=turn["turn_id"],
         user_id=st.authenticated_user_id,
         session_id=session_id,
         persona_id=persona_id,

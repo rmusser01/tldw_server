@@ -357,3 +357,181 @@ def test_backfill_sanitizes_unexpected_error_and_logs_structured_warning(legacy,
     assert record["extra"]["persona_id"] == PERSONA  # nosec B101
     assert "secret-token-999" not in rendered  # nosec B101
     assert "/private/chacha.db" not in rendered  # nosec B101
+
+
+@pytest.fixture
+def dual_turn(monkeypatch):
+    monkeypatch.setattr(memory, "_get_persona_memory_write_mode", lambda: "dual_write")
+    monkeypatch.setattr(memory, "_get_persona_memory_read_mode", lambda: "chacha_first_fallback_legacy")
+    return {
+        "user_id": OWNER,
+        "persona_id": PERSONA,
+        "session_id": "cutover-session",
+        "runtime_mode": "persistent_scoped",
+        "scope_snapshot_id": "scope-a",
+        "role": "assistant",
+        "turn_type": "reply",
+        "store_as_memory": True,
+        "content": "Unique cutover marker.",
+        "metadata": {"sequence": 3},
+    }
+
+
+def _turn_counts(legacy, destination):
+    rows = destination.list_persona_memory_entries(
+        user_id=OWNER, persona_id=PERSONA, include_archived=True, include_deleted=True
+    )
+    return (
+        len(legacy.list_recent_events(OWNER)),
+        legacy.memory_counts(OWNER),
+        sorted(row["memory_type"] for row in rows),
+    )
+
+
+@pytest.mark.parametrize("failed", ["legacy", "chacha"])
+def test_dual_write_cannot_report_partial_success_as_persisted(legacy, destination, dual_turn, failed, monkeypatch):
+    def fail(**kwargs):
+        if failed == "legacy":
+            raise sqlite3.OperationalError("unavailable")
+        return False
+
+    with monkeypatch.context() as fault:
+        fault.setattr(memory, f"_write_{failed}_persona_turn", fail)
+        assert memory.persist_persona_turn(**dual_turn) is False  # nosec B101
+        if failed == "legacy":
+            assert _turn_counts(legacy, destination) == (0, 0, ["summary", "usage_event"])  # nosec B101
+        else:
+            assert _turn_counts(legacy, destination) == (1, 1, [])  # nosec B101
+
+
+@pytest.mark.parametrize("failed", ["legacy", "chacha"])
+def test_dual_replay_keeps_one_copy_per_destination(legacy, destination, dual_turn, failed, monkeypatch):
+    with monkeypatch.context() as fault:
+        fault.setattr(memory, f"_write_{failed}_persona_turn", lambda **kwargs: False)
+        result = memory.persist_persona_turn_result(**dual_turn)
+        assert result.partial and not result.persisted  # nosec B101
+        assert result.legacy_ok == (failed != "legacy")  # nosec B101
+        assert result.chacha_ok == (failed != "chacha")  # nosec B101
+
+    for _ in range(2):
+        assert memory.persist_persona_turn(**dual_turn, turn_id=result.turn_id) is True  # nosec B101
+    assert _turn_counts(legacy, destination) == (1, 1, ["summary", "usage_event"])  # nosec B101
+    assert (
+        read_contents("legacy_only", monkeypatch) == read_contents("chacha_only", monkeypatch) == [dual_turn["content"]]
+    )  # nosec B101
+    assert backfill().completed  # nosec B101
+    assert _turn_counts(legacy, destination) == (1, 1, ["summary", "usage_event"])  # nosec B101
+
+
+def test_scoped_cutover_miss_never_reads_unscoped_legacy(legacy, destination, dual_turn, monkeypatch):
+    assert memory.persist_persona_turn(**dual_turn)  # nosec B101
+    assert memory.persist_persona_turn(**{**dual_turn, "scope_snapshot_id": "scope-b", "content": "B marker"})  # nosec B101
+    options = {"user_id": OWNER, "persona_id": PERSONA, "query_text": "", "top_k": 5}
+    for mode in ["persistent_scoped", "session_scoped"]:
+        assert (
+            memory.retrieve_top_memories(  # nosec B101
+                **options, runtime_mode=mode, scope_snapshot_id="empty", session_id="unseen"
+            )
+            == []
+        )
+    assert memory.retrieve_top_memories(**options, scope_snapshot_id="empty") == []  # nosec B101
+    alternate = {**options, "persona_id": "other"}
+    assert (
+        memory.retrieve_top_memories(**alternate, runtime_mode="persistent_scoped", scope_snapshot_id="scope-a") == []
+    )  # nosec B101
+    assert {m.content for m in memory.retrieve_top_memories(**alternate)} == {dual_turn["content"], "B marker"}  # nosec B101
+    legacy.update_profile(OWNER, enabled=0)
+    assert memory.retrieve_top_memories(**options) == []  # nosec B101
+    assert memory.retrieve_top_memories(**alternate) == []  # nosec B101
+
+
+def test_retrieval_selects_eligible_matches_before_limit(legacy, destination, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import PersonaStateStore
+
+    monkeypatch.setattr(memory, "_get_persona_memory_read_mode", lambda: "chacha_only")
+    owner = {"user_id": OWNER, "persona_id": PERSONA}
+    destination.create_persona_profile({"id": PERSONA, "user_id": OWNER, "name": "Reader"})
+    options = {**owner, "scope_snapshot_id": "scope-a"}
+    old = "2024-01-01T00:00:00Z"
+    fresh = "2025-01-01T00:00:00Z"
+    batch = [
+        dict(options, id="old", memory_type="Semantic", content="ÉCHO 100%_ok", last_modified=old),
+        dict(options, id="first", memory_type="legacy_semantic", content="Top A", last_modified=fresh),
+        dict(options, id="second", memory_type="summary", content="Top B", last_modified=fresh),
+        dict(options, memory_type="summary", content="ÉCHO 100xxok", last_modified=old),
+        dict(options, memory_type="summary", content="ÉCHO 100%_ok hidden", archived=True),
+        dict(options, memory_type="summary", content="ÉCHO 100%_ok deleted", deleted=True),
+        dict(options, memory_type="summary", content="ÉCHO 100%_ok outside", scope_snapshot_id="scope-b"),
+    ]
+    batch.extend(
+        dict(options, memory_type="summary", content=f"Other {index}", last_modified=old) for index in range(60)
+    )
+    batch.extend(dict(options, memory_type="usage_event", content=f"latest {index}") for index in range(510))
+    destination.persona_state_store.add_persona_memory_entries(batch)
+    # Historic imports could contain blank records before the current writer stripped them.
+    destination.execute_query(
+        "UPDATE persona_memory_entries SET memory_type = ?, content = ? WHERE memory_type = ? AND content = ?",
+        ("summary", " \t\n\u2003", "usage_event", "latest 0"),
+        commit=True,
+    )
+    decoded = []
+    decode = PersonaStateStore._persona_memory_row_to_dict
+
+    def count(self, row):
+        item = decode(self, row)
+        if item:
+            decoded.append(item["id"])
+        return item
+
+    monkeypatch.setattr(PersonaStateStore, "_persona_memory_row_to_dict", count)
+    for query, expected in [("écho 100%_ok", ["old"]), ("no-match", ["first", "second"]), ("", ["first", "second"])]:
+        decoded.clear()
+        rows = memory.retrieve_top_memories(**options, runtime_mode="persistent_scoped", query_text=query, top_k=2)
+        assert [row.memory_id for row in rows] == expected  # nosec B101
+        assert len(decoded) <= 2  # nosec B101
+
+
+def test_summary_insert_failure_recovers_through_backfill_then_live_replay(legacy, destination, dual_turn, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha.persona_state_store import PersonaStateStore
+
+    add_entry = PersonaStateStore.add_persona_memory_entry
+
+    def fault(self, entry, **kwargs):
+        if entry["memory_type"] == "summary":
+            raise RuntimeError("Interrupted after the usage event")
+        return add_entry(self, entry, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PersonaStateStore, "add_persona_memory_entry", fault)
+        result = memory.persist_persona_turn_result(**dual_turn)
+    assert result.partial and result.legacy_ok  # nosec B101
+    assert _turn_counts(legacy, destination) == (1, 1, [])  # nosec B101
+    other = memory.backfill_persona_memory_from_legacy(user_id=OWNER, persona_id="other")
+    assert other.inserted_semantic == other.inserted_usage_events == 0  # nosec B101
+    assert backfill(include_usage_events=False).inserted_semantic == 1  # nosec B101
+    assert memory.persist_persona_turn(**dual_turn, turn_id=result.turn_id)  # nosec B101
+    assert backfill().inserted_usage_events == 0  # nosec B101
+    assert _turn_counts(legacy, destination) == (1, 1, ["summary", "usage_event"])  # nosec B101
+    copies = entries(destination)
+    assert {row["scope_snapshot_id"] for row in copies.values()} == {"scope-a"}  # nosec B101
+    assert read_contents("legacy_only", monkeypatch) == read_contents("chacha_only", monkeypatch)  # nosec B101
+
+
+def test_legacy_rollback_leaves_no_unpaired_usage_event(legacy):
+    with pytest.raises(sqlite3.IntegrityError):
+        legacy.write_persona_turn_once("test", UsageEvent(OWNER, "persona.turn"), SemanticMemory(OWNER, None))
+    assert legacy.list_recent_events(OWNER) == []  # nosec B101
+    with pytest.raises(ValueError, match="owners"):
+        legacy.write_persona_turn_once("test", UsageEvent(OWNER, "persona.turn"), SemanticMemory("other", "mismatched"))
+
+
+def test_concurrent_telemetry_replay_and_distinct_identical_turns(legacy, destination, dual_turn):
+    from concurrent.futures import ThreadPoolExecutor
+
+    destination.create_persona_profile({"id": PERSONA, "user_id": OWNER, "name": "Reader"})
+    turn = {**dual_turn, "store_as_memory": False}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(memory.persist_persona_turn, **turn, turn_id="retry") for _ in range(2)]
+        assert all(future.result() for future in futures)  # nosec B101
+    assert memory.persist_persona_turn(**turn)  # nosec B101
+    assert _turn_counts(legacy, destination) == (2, 0, ["usage_event", "usage_event"])  # nosec B101
