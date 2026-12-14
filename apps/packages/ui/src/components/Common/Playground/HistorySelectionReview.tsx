@@ -838,13 +838,13 @@ export function HistorySelectionReview({
           <p className="font-medium">
             {entry.turn.stopped_before_reply
               ? text("stoppedBeforeReplyTitle", "Stopped before a reply")
-              : entry.turn.state === "generated_unsaved"
-              ? text("recoveryUnsavedReplyTitle", "Reply not saved")
               : entry.turn.persistence === "server" && entry.turn.admission
                 ? questionAnswered(entry.turn)
                   ? text("recoveryAnsweredTitle", "Earlier reply not confirmed")
                   : text("recoveryUnconfirmedTitle", "Reply not confirmed")
-                : text("recoveryTitle", "No reply to this message")}
+                : entry.turn.state === "generated_unsaved"
+                  ? text("recoveryUnsavedReplyTitle", "Reply not saved")
+                  : text("recoveryTitle", "No reply to this message")}
           </p>
           {entry.turn.failure_reason && <p role="alert">{entry.turn.failure_reason}</p>}
           {entry.turn.failure_provider && (
