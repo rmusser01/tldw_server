@@ -291,8 +291,16 @@ async def test_socket_resume_at_capacity_never_allocates_a_spare_session(ws_voic
 
 async def test_text_before_config_uses_announced_id_once(ws_voice, monkeypatch):
     db, _ = ws_voice
-    monkeypatch.setattr(voice_assistant, "_stream_tts_response", AsyncMock())
+
+    async def generate_speech(**kwargs):
+        yield b"voice"
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+        AsyncMock(return_value=Mock(generate_speech=generate_speech)),
+    )
     frames = await socket_frames({"type": "text", "text": "cobalt sky"}, {"type": "config"})
+    assert [frame["type"] for frame in frames if frame["type"].startswith("tts_")] == ["tts_chunk", "tts_end"]
     stored, = db_helpers.get_user_voice_sessions(db, 1)
     assert frames[0]["session_id"] == stored.session_id == frames[-1]["session_id"]
     assert len(stored.conversation_history) == 2
