@@ -246,6 +246,10 @@ Validation errors returned as HTTP 400 include:
 - `invalid_choice_id`: Story `choice_id` is not in the persisted current `visible_choices`.
 - `retry_last_turn_not_failed`: no latest failed accepted turn is available to retry.
 
+## Scripted Story Revision History
+
+`GET /sessions/{session_id}/script/generations` lists revisions across generation points, newest revision ID first. Append `/{generation_id}/revisions` to limit the history to one generation. Both endpoints accept `offset` and `limit`. The total counts matching revisions before pagination. An offset at or beyond the total returns an empty page with no next offset.
+
 ## Events And Scene State
 
 `GET /sessions/{session_id}/events` returns append-only ordered events. Scene state is derived from these events and persisted for fast reads. Omitting branch filter query parameters preserves the legacy unbounded event list behavior.
@@ -255,7 +259,7 @@ Optional branch filter query parameters:
 - `branch_id`: filter events to one Story branch.
 - `after_sequence`: return only events after a sequence number.
 - `limit`: bounded page size, maximum `250`. For branch-filtered requests the default is `100`; for unfiltered requests omission means unbounded.
-- `include_descendants`: include descendant branch events when `true`.
+- `include_descendants`: include descendant branch events when `true`. One limit applies across the entire selected tree in sequence order. Pass the last returned sequence number as `after_sequence` for the next page.
 
 Example:
 

@@ -423,6 +423,20 @@ class VNProfileSnapshotRepository:
             raise RuntimeError("created_profile_snapshot_not_found")
         return row
 
+    def get_profile_snapshots(self, snapshot_ids: set[int], *, owner_user_id: int) -> dict[int, dict[str, Any]]:
+        """Read the distinct owned snapshots referenced by a generation page."""
+        if not snapshot_ids:
+            return {}
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT * FROM vn_profile_snapshots
+            WHERE owner_user_id = ? AND id IN (SELECT value FROM json_each(?))
+            """,
+            (owner_user_id, _json_dump(sorted(snapshot_ids))),
+        )
+        return {int(row["id"]): _decode_snapshot(row) for row in cursor.fetchall()}
+
     def get_profile_snapshot(self, snapshot_id: int, *, owner_user_id: int) -> dict[str, Any] | None:
         """Return a profile snapshot owned by a user."""
         self._ensure_schema_initialized()
