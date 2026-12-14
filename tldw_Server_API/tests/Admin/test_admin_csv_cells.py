@@ -3,6 +3,7 @@
 import csv
 from decimal import Decimal
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -46,8 +47,8 @@ async def test_llm_usage_exports_literal_text_and_quoted_carriage_returns(monkey
         1,
         "@request",
     )
-    db = AsyncMock()
-    db._is_sqlite = True
+    # A bare mock also exposes fetch(), so the report reader would bypass the SQLite cursor.
+    db = SimpleNamespace(_is_sqlite=True, execute=AsyncMock())
     db.execute.return_value.fetchall.return_value = [record]
     result = await usage.export_llm_usage_csv(
         principal=AsyncMock(),
