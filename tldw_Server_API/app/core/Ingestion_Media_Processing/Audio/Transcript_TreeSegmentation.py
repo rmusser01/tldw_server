@@ -208,7 +208,8 @@ def _retryable(exc: BaseException) -> bool:
 
 def _batch_retry(attempts: int) -> Callable:
     """Use the same bounded policy for native async and blocking provider calls."""
-    return retry(stop=stop_after_attempt(attempts), retry=retry_if_exception(_retryable), reraise=True)
+    decorate: Callable = retry(stop=stop_after_attempt(attempts), retry=retry_if_exception(_retryable), reraise=True)
+    return decorate
 
 
 def _append_batch(embeddings: list[list[float]], vectors: list[list[float]], expected: int) -> None:
@@ -318,7 +319,7 @@ class TreeSegmenter:
         async def run_batch(chunks: list[str]) -> list[list[float]]:
             return await embed(chunks)
 
-        embeddings = []
+        embeddings: list[list[float]] = []
         for chunks in self._embedding_batches():
             vectors = await run_batch(chunks)
             _append_batch(embeddings, vectors, len(chunks))
@@ -339,7 +340,7 @@ class TreeSegmenter:
 
         provider, model = self._default_target()
         run_batch = _batch_retry(2)(create_embeddings_batch_blocking)
-        embeddings = []
+        embeddings: list[list[float]] = []
         for chunks in self._embedding_batches():
             vectors = run_batch(chunks, provider, model)
             _append_batch(embeddings, vectors, len(chunks))
