@@ -47,13 +47,14 @@ async def run_inference(
     async def dispatch() -> dict[str, Any]:
         while True:
             try:
-                return await await_bounded_daemon_with_timeout(
+                result: dict[str, Any] = await await_bounded_daemon_with_timeout(
                     invoke,
                     pool=_MODEL_POOL,
                     name="workflow-speech",
                     timeout_seconds=timeout,
                     timeout_message="Workflow speech inference timed out",
                 )
+                return result
             except DaemonCapacityError:
                 # Contention between workflow loops is safe to retry only
                 # before admission. Never replay work inside a provider.
