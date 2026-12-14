@@ -98,3 +98,48 @@ async def test_the_denylist_round_trips_through_the_repo_postgres(test_db_pool) 
     )
     listed = await repo.list_overrides("openai")
     assert (stored["denied_models"], listed[0]["denied_models"]) == ('["gpt-4o"]', '["gpt-4o"]')
+
+
+@pytest.mark.asyncio
+async def test_provider_policy_patch_and_credential_clear_postgres(test_db_pool) -> None:
+    """Independent updates survive either order and a stale write cannot undo a clear."""
+    import asyncio
+    import json
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.Provider_Credentials.repos.llm_provider_overrides_repo import (
+        AuthnzLLMProviderOverridesRepo,
+    )
+
+    assert await ensure_llm_provider_overrides_pg(test_db_pool) is True
+    repo = AuthnzLLMProviderOverridesRepo(test_db_pool)
+    now = datetime.now(timezone.utc)
+    original = await repo.patch_override(
+        provider="openai",
+        fields={"secret_blob": json.dumps({"v": 1}), "api_key_hint": "hint", "is_enabled": True},
+        updated_at=now,
+    )
+    await asyncio.gather(
+        repo.patch_override(
+            provider="openai",
+            fields={"is_enabled": False, "allowed_models": '["model-a"]'},
+            updated_at=now,
+        ),
+        repo.patch_override(
+            provider="openai",
+            fields=dict.fromkeys(("secret_blob", "api_key_hint")),
+            updated_at=now,
+        ),
+    )
+    stale = await repo.patch_override(
+        provider="openai",
+        fields={"secret_blob": original["secret_blob"]},
+        updated_at=now,
+        compare_secret_blob=True,
+        expected_secret_blob=original["secret_blob"],
+    )
+    assert stale is None
+    stored = await repo.fetch_override("openai")
+    assert stored["is_enabled"] is False
+    assert stored["allowed_models"] == '["model-a"]'
+    assert stored["secret_blob"] is stored["api_key_hint"] is None

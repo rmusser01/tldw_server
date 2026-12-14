@@ -977,6 +977,7 @@ class _ProviderListingCredentials:
 
     own_keys: Mapping[str, Any] | None = None
     local_only: bool = False
+    overrides: Mapping[str, _llm_provider_overrides.LLMProviderOverride] | None = None
 
 
 def get_configured_providers(
@@ -992,13 +993,13 @@ def get_configured_providers(
     """
     try:
         config_parser = _config.load_comprehensive_config()
-        provider_overrides = {}
+        provider_overrides = credentials.overrides
         local_only = credentials.local_only
-        if not local_only:
+        if provider_overrides is None:
             try:
-                provider_overrides = _llm_provider_overrides.get_llm_provider_overrides_snapshot()
+                provider_overrides = {} if local_only else _llm_provider_overrides.get_llm_provider_overrides_snapshot()
             except ByokResolutionError:
-                local_only = True
+                local_only, provider_overrides = True, {}
         runtime_context = _build_runtime_context(config_parser)
         providers = []
         warnings: list[str] = []
@@ -1918,27 +1919,6 @@ async def listing_user_id(request: Request, response: Response) -> int | None:
     return user_id
 
 
-def _own_key_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    """A provider entry listed on the requesting user's own key, held only to what every key refuses (TASK-15583).
-
-    The owner's 2026-11-21 decision (TASK-15582): a disabled provider and a model on ``denied_models`` are refused
-    on every key, a model off ``allowed_models`` only on the server's, so it stays. The override's ``config`` (its
-    model list, default and ranking) shapes the server key's offer and is not applied.
-    """
-    snapshot = _llm_provider_overrides.capture_provider_override_call_snapshot(str(entry.get("name") or ""))
-    models = [m for m in entry.get("models") or [] if snapshot.policy_error(m, allowlist=False) is None]
-    default_model = entry.get("default_model")
-    return {
-        **entry,
-        "enabled": snapshot.policy_error(None, allowlist=False) is None,
-        "models": models,
-        "models_info": [
-            info for info in entry.get("models_info") or [] if isinstance(info, dict) and info.get("name") in models
-        ],
-        "default_model": default_model if default_model in models else (models[0] if models else None),
-    }
-
-
 async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     """Return only providers whose current credential policy could be resolved."""
     try:
@@ -1957,39 +1937,27 @@ async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     Each commercial provider the user's own stored key serves (``users_own_key_credentials``: BYOK on, the provider
     allowlisted, an active key, the vendor's host) is listed on that key: its readiness and models come from that
     key's own model list. The handle is asked for without the override check (``policy=False``): this listing applies
-    the override itself (``_resolve_commercial_listing`` skips a disabled provider; ``_own_key_entry`` refuses what
-    every key refuses), so a denied default model cannot hide the provider. Every other entry, and the whole listing
-    for a request with no user (anonymous, or a direct call), is the server's, exactly as before.
+    the override itself from one snapshot for both discovery and publication, so a denied default model
+    cannot hide the provider. All other entries use the server's policy.
     """
+    overrides = _llm_provider_overrides.get_llm_provider_overrides_snapshot()
     own_keys: dict[str, Any] = {}
     if isinstance(user_id, int):
-        # ponytail: one own-key lookup per cloud provider (a store read each when BYOK is on); list the user's
-        # stored providers once if listings show up in profiles.
         for provider in sorted(CLOUD_MODEL_PROVIDERS):
-            try:
-                snapshot = _llm_provider_overrides.capture_provider_override_call_snapshot(provider)
-                disabled = snapshot.policy_error(None, allowlist=False) is not None
-            except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
-                disabled = True
-            if disabled:
-                continue  # a disabled provider's stored key is never touched (a lookup can refresh an OAuth token)
+            override = overrides.get(_normalize_catalog_provider_for_chat(provider))
+            if override is not None and override.is_enabled is False:
+                continue  # A lookup can refresh an OAuth token. Never touch a disabled provider's key.
             handle = await _usage_quota_deps.users_own_key_credentials(user_id, provider, policy=False)
             if handle is not None:
                 own_keys[provider] = handle
     listing = await get_configured_providers_async(
-        **options, credentials=_ProviderListingCredentials(own_keys=own_keys),
+        **options, credentials=_ProviderListingCredentials(own_keys=own_keys, overrides=overrides),
     )
     try:
-        if not own_keys:
-            return _llm_provider_overrides.apply_llm_provider_overrides_to_listing(listing)
-        providers: list[Any] = []
-        for entry in listing.get("providers", []):
-            if isinstance(entry, dict) and entry.get("name") in own_keys:
-                providers.append(_own_key_entry(entry))
-            else:
-                applied = _llm_provider_overrides.apply_llm_provider_overrides_to_listing({"providers": [entry]})
-                providers += applied["providers"]
-        return {**listing, "providers": providers}
+        _llm_provider_overrides.ensure_catalog_snapshot_healthy()
+        return _llm_provider_overrides.apply_llm_provider_overrides_to_listing(
+            listing, overrides=overrides, own_key_providers=frozenset(own_keys),
+        )
     except ByokResolutionError as error:
         if error.code != _CATALOG_CREDENTIAL_STORE_UNAVAILABLE:
             raise
