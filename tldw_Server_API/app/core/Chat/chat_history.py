@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Utils.Utils import generate_unique_filename, logging
@@ -173,7 +174,7 @@ def save_chat_history_to_db_wrapper(
             conv_version_for_update: int | None = None
             conv_title_for_update: str | None = None
 
-            with db.transaction():
+            with db.transaction() if is_new_conversation else db._keyword_publication():
                 if not is_new_conversation:
                     existing_conv_details = db.get_conversation_by_id(current_conversation_id)
                     if not existing_conv_details:
@@ -345,26 +346,28 @@ def save_chat_history_to_db_wrapper(
                                     max_retries,
                                 )
 
-                if message_save_count > 0:
-                    try:
-                        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
-
-                        if owner_user_id is not None:
-                            schedule_auto_tagging(
-                                db,
-                                current_conversation_id,
-                                owner_user_id=owner_user_id,
-                            )
-                    except Exception as exc:
-                        logging.debug(
-                            "Auto-tagging trigger skipped for conversation %s: %s",
-                            current_conversation_id,
-                            exc,
-                        )
-
+        except KeywordPublicationCommittedCleanupError:
+            logging.warning("Chat history committed but publication cleanup failed.")
         except (InputError, ConflictError, CharactersRAGDBError) as exc:
             logging.error("Error saving messages to conversation %s: %s", current_conversation_id, exc, exc_info=True)
             return current_conversation_id, f"Error saving messages: {exc}"
+
+        if message_save_count > 0:
+            try:
+                from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+
+                if owner_user_id is not None:
+                    schedule_auto_tagging(
+                        db,
+                        current_conversation_id,
+                        owner_user_id=owner_user_id,
+                    )
+            except Exception as exc:
+                logging.debug(
+                    "Auto-tagging trigger skipped for conversation %s: %s",
+                    current_conversation_id,
+                    exc,
+                )
 
         save_duration = time.time() - start_time
         log_histogram("save_chat_history_to_db_duration", save_duration)

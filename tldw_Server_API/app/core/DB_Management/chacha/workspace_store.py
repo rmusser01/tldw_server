@@ -12,7 +12,7 @@ import time
 import unicodedata
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Callable, Literal, overload
@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_notes
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_migration_records import (
     parse_workspace_migration_json,
     serialize_workspace_migration_json,
@@ -49,6 +50,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
     WorkspaceSourceSavedViewConflictError,
     WorkspaceSourceSavedViewNotFoundError,
 )
@@ -902,7 +904,9 @@ class WorkspaceStore:
             now,
             now,
             client_id,
-            initial_assistant_opt_out,
+            int(initial_assistant_opt_out)
+            if self._ctx.backend_type == BackendType.SQLITE
+            else initial_assistant_opt_out,
             bool(archived),
         )
         try:
@@ -1318,7 +1322,9 @@ class WorkspaceStore:
     def _require_outermost_workspace_delete(self, workspace_id: str) -> None:
         """A staged delete must be able to commit admission closure on its own."""
         if self._ctx.backend_type == BackendType.SQLITE:
-            nested = bool(self._ctx.get_connection().in_transaction)
+            # Do not let checkout health SQL interrupt or discard a caller's work.
+            connection = getattr(self._ctx.connection_state(), "conn", None)
+            nested = bool(getattr(connection, "in_transaction", False))
         else:
             connection = self._ctx.get_connection()
             raw = connection._connection
@@ -1349,30 +1355,39 @@ class WorkspaceStore:
     ) -> bool:
         """Durably fence new native admissions before enumerating conversations."""
         self._require_outermost_workspace_delete(workspace_id)
-        with self._ctx.transaction() as conn:
-            workspace = self._lock_native_workspace_delete(conn, workspace_id)
-            if workspace is None and hard:
-                return False
-            if workspace is None or (not hard and workspace["deleted"]):
-                raise ConflictError(  # noqa: TRY003
-                    f"Workspace '{workspace_id}' not found.", entity="workspaces", entity_id=workspace_id
-                )
-            if expected_version is not None and workspace["version"] != expected_version:
-                raise ConflictError(  # noqa: TRY003
-                    f"Workspace '{workspace_id}' version mismatch.", entity="workspaces", entity_id=workspace_id
-                )
-            if not workspace["native_chat_admission_closed"]:
-                conn.execute(
-                    "UPDATE workspaces SET native_chat_admission_closed = ? "
-                    "WHERE id = ? AND client_id = ?",
-                    (True, workspace_id, self._ctx.client_id),
-                )
+        try:
+            with keyword_publication(self._ctx.db) as conn:
+                workspace = self._lock_native_workspace_delete(conn, workspace_id)
+                if workspace is None and hard:
+                    return False
+                if workspace is None or (not hard and workspace["deleted"]):
+                    raise ConflictError(  # noqa: TRY003
+                        f"Workspace '{workspace_id}' not found.", entity="workspaces", entity_id=workspace_id
+                    )
+                if expected_version is not None and workspace["version"] != expected_version:
+                    raise ConflictError(  # noqa: TRY003
+                        f"Workspace '{workspace_id}' version mismatch.", entity="workspaces", entity_id=workspace_id
+                    )
+                if not workspace["native_chat_admission_closed"]:
+                    changed = conn.execute(
+                        "UPDATE workspaces SET native_chat_admission_closed = ? "
+                        "WHERE id = ? AND client_id = ?",
+                        (self._workspace_closed_admission_value(), workspace_id, self._ctx.client_id),
+                    )
+                    if changed.rowcount != 1:
+                        raise self._workspace_delete_incomplete(workspace_id)
+        except KeywordPublicationCommittedCleanupError as exc:
+            # Only admission closure committed. The cascade has not started.
+            raise self._workspace_delete_incomplete(workspace_id) from exc
         return True
 
-    def _finish_native_workspace_delete(
-        self, conn: Any, workspace_id: str, *, expected_version: int | None, hard: bool, now: str | None = None
+    def _workspace_closed_admission_value(self) -> bool | int:
+        return True if self._ctx.backend_type == BackendType.POSTGRESQL else 1
+
+    def _claim_closed_workspace_delete(
+        self, conn: Any, workspace_id: str, *, expected_version: int | None, hard: bool,
     ) -> None:
-        """Stop a final transition if a protected scoped chat escaped the cascade."""
+        """Hold the exclusive parent claim from enumeration through final mutation."""
         workspace = self._lock_native_workspace_delete(conn, workspace_id)
         if workspace is None or not workspace["native_chat_admission_closed"]:
             raise self._workspace_delete_incomplete(workspace_id)
@@ -1380,10 +1395,16 @@ class WorkspaceStore:
             raise self._workspace_delete_incomplete(workspace_id)
         if not hard and workspace["deleted"]:
             raise self._workspace_delete_incomplete(workspace_id)
+
+    def _finish_native_workspace_delete(
+        self, conn: Any, workspace_id: str, *, expected_version: int | None, hard: bool, now: str | None = None
+    ) -> None:
+        """Stop a final transition if a protected scoped chat escaped the cascade."""
+        self._claim_closed_workspace_delete(conn, workspace_id, expected_version=expected_version, hard=hard)
         deleted_clause = "" if hard else " AND deleted = ?"
         params: tuple[Any, ...] = (workspace_id,)
         if not hard:
-            params += (False,)
+            params += (self._workspace_active_deleted_value(),)
         residual = conn.execute(
             "SELECT id FROM conversations WHERE workspace_id = ? "  # nosec B608 - only a fixed deleted predicate is appended.
             "AND scope_type = 'workspace'" + deleted_clause + " "
@@ -1402,7 +1423,10 @@ class WorkspaceStore:
             cursor = conn.execute(
                 "UPDATE workspaces SET deleted = 1, last_modified = ?, version = ? "
                 "WHERE id = ? AND client_id = ? AND version = ? AND native_chat_admission_closed = ?",
-                (now, expected_version + 1, workspace_id, self._ctx.client_id, expected_version, True),
+                (
+                    now, expected_version + 1, workspace_id, self._ctx.client_id, expected_version,
+                    self._workspace_closed_admission_value(),
+                ),
             )
             if cursor.rowcount == 0:
                 raise self._workspace_delete_incomplete(workspace_id)
@@ -1411,6 +1435,18 @@ class WorkspaceStore:
     def _workspace_delete_incomplete(workspace_id: str) -> ConflictError:
         """Return the retryable conflict for a fenced but unfinished cascade."""
         return ConflictError("workspace_delete_incomplete", entity="workspaces", entity_id=workspace_id)
+
+    @contextlib.contextmanager
+    def _workspace_delete_cascade(
+        self, workspace_id: str, *, expected_version: int | None, hard: bool,
+    ) -> Iterator[Any]:
+        """Translate cascade body failures without relabeling admission or settlement failures."""
+        with keyword_publication(self._ctx.db) as conn:
+            try:
+                self._claim_closed_workspace_delete(conn, workspace_id, expected_version=expected_version, hard=hard)
+                yield conn
+            except Exception as exc:
+                raise self._workspace_delete_incomplete(workspace_id) from exc
 
     def delete_workspace(
         self,
@@ -1426,54 +1462,24 @@ class WorkspaceStore:
             ConflictError: If not found or version mismatch.
         """
         self._begin_native_workspace_delete(workspace_id, expected_version=expected_version, hard=False)
-
-        try:
-            return self._cascade_and_finish_soft_workspace_delete(workspace_id, expected_version)
-        except Exception as exc:
-            raise self._workspace_delete_incomplete(workspace_id) from exc
+        return self._cascade_and_finish_soft_workspace_delete(workspace_id, expected_version)
 
     def _cascade_and_finish_soft_workspace_delete(self, workspace_id: str, expected_version: int) -> bool:
-        """Run the existing per-chat cascade after durable admission closure."""
-        # read_only: settle this read's own PostgreSQL transaction, so a failed
-        # cascade does not leave the connection INTRANS and have the retry
-        # rejected by _require_outermost_workspace_delete.
-        conversations = self._ctx.execute_query(
-            "SELECT id, version FROM conversations WHERE workspace_id = ? AND scope_type = ? AND deleted = 0",
-            (workspace_id, "workspace"),
-            read_only=True,
-        ).fetchall()
-        for conversation in conversations:
-            conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
-            conversation_version = conversation["version"] if isinstance(conversation, dict) else conversation[1]
-            failed_message_ids: set[str] = set()
-            while True:
-                # Settle this page's reads before invoking independently owned deletes.
-                with self._ctx.transaction():
-                    batch = self._ctx.db.get_messages_for_conversation(conversation_id, limit=100, offset=0)
-                batch = [m for m in batch if m.get("id") not in failed_message_ids]
-                if not batch:
-                    break
-                deleted_this_batch = 0
-                for message in batch:
-                    message_id = message.get("id")
-                    if not message_id:
-                        continue
-                    try:
-                        self._ctx.db.soft_delete_message(message_id, message.get("version", 1))
-                        deleted_this_batch += 1
-                    except _CHACHA_NONCRITICAL_EXCEPTIONS:
-                        logger.warning(
-                            "Failed to soft-delete message {} during workspace delete {}.",
-                            message_id,
-                            workspace_id,
-                        )
-                        failed_message_ids.add(str(message_id))
-                if deleted_this_batch == 0:
-                    break
-            self._ctx.db.soft_delete_conversation(conversation_id, int(conversation_version))
+        """Trash children, detach study resources and delete the parent atomically."""
+        with self._workspace_delete_cascade(workspace_id, expected_version=expected_version, hard=False) as conn:
+            conversations = self._ctx.execute_query(
+                "SELECT id, version FROM conversations WHERE workspace_id = ? AND scope_type = ? AND deleted = 0 "
+                "ORDER BY id",
+                (workspace_id, "workspace"),
+                read_only=True,
+            ).fetchall()
+            for conversation in conversations:
+                if not self._ctx.db.conversation_store._soft_delete_conversation(
+                    conversation["id"], int(conversation["version"]), cascade_history=True,
+                ):
+                    raise self._workspace_delete_incomplete(workspace_id)
 
-        now = self._ctx.utc_now_iso()
-        with self._ctx.transaction() as conn:
+            now = self._ctx.utc_now_iso()
             conn.execute(
                 "UPDATE quizzes "
                 "SET workspace_id = NULL, last_modified = ?, version = version + 1, client_id = ? "
@@ -1495,26 +1501,25 @@ class WorkspaceStore:
         """Permanently delete a workspace row. FK CASCADE handles sub-resources."""
         if not self._begin_native_workspace_delete(workspace_id, expected_version=None, hard=True):
             return
-        try:
-            self._cascade_and_finish_hard_workspace_delete(workspace_id)
-        except Exception as exc:
-            raise self._workspace_delete_incomplete(workspace_id) from exc
+        self._cascade_and_finish_hard_workspace_delete(workspace_id)
 
     def _cascade_and_finish_hard_workspace_delete(self, workspace_id: str) -> None:
-        """Purge scoped chats before deleting their workspace row."""
-        conversations = self._ctx.execute_query(
-            "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = ?",
-            (workspace_id, "workspace"),
-            read_only=True,
-        ).fetchall()
-        for conversation in conversations:
-            conversation_id = conversation["id"] if isinstance(conversation, dict) else conversation[0]
-            self._ctx.db.hard_delete_conversation(str(conversation_id))
-        with self._ctx.transaction() as conn:
+        """Purge scoped chats and their workspace in one transaction."""
+        with self._workspace_delete_cascade(workspace_id, expected_version=None, hard=True) as conn:
+            conversations = self._ctx.execute_query(
+                "SELECT id FROM conversations WHERE workspace_id = ? AND scope_type = ? ORDER BY id",
+                (workspace_id, "workspace"),
+                read_only=True,
+            ).fetchall()
+            for conversation in conversations:
+                if not self._ctx.db.hard_delete_conversation(str(conversation["id"])):
+                    raise self._workspace_delete_incomplete(workspace_id)
             self._finish_native_workspace_delete(conn, workspace_id, expected_version=None, hard=True)
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
-            conn.execute("DELETE FROM workspaces WHERE id = ? AND client_id = ?", (workspace_id, self._ctx.client_id))
+            deleted = conn.execute("DELETE FROM workspaces WHERE id = ? AND client_id = ?", (workspace_id, self._ctx.client_id))
+            if deleted.rowcount != 1:
+                raise self._workspace_delete_incomplete(workspace_id)
 
     @staticmethod
     def _normalize_workspace_source_saved_view_name(name: str) -> tuple[str, str]:

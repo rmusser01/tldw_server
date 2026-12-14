@@ -12,6 +12,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    MergedKeywordIdentityConflict,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.owner_isolation]
@@ -87,7 +88,7 @@ def test_merge_caller_rollback_preserves_original_links(keywords):
     note = db.add_note("Rollback note", "Body")
     db.link_note_to_keyword(note, source["id"])
     with pytest.raises(RuntimeError, match="caller abort"):
-        with db.transaction():
+        with db._keyword_publication():
             _merge(db, source, target)
             raise RuntimeError("caller abort")
     assert db.get_keyword_by_id(source["id"]) == source
@@ -104,41 +105,74 @@ def test_resolver_follows_chain_and_current_live_identity(keywords):
     assert resolved["sync_id"] == c["sync_id"]
     reopened.keyword_store.rename_keyword(c["id"], "Renamed C", c["version"])
     assert reopened.keyword_store.resolve_merge_survivor(a["sync_id"])["keyword"] == "Renamed C"
-    reopened.add_keyword("B")
-    assert reopened.keyword_store.resolve_merge_survivor(a["sync_id"])["sync_id"] == b["sync_id"]
+    assert reopened.keyword_store.resolve_merge_survivor(b["sync_id"])["sync_id"] == c["sync_id"]
 
 
-@pytest.mark.parametrize("restore", ["ordinary", "organization", "flashcard"])
-def test_all_restore_writers_clear_redirect_before_later_delete(keywords, restore):
+@pytest.mark.parametrize("merged", [False, True], ids=["ordinary-delete", "merged"])
+def test_organization_restore_preserves_keyword_identity_and_merge_redirect(keywords, merged):
     db = keywords.db
-    a, b = _keyword(db, "Restore A"), _keyword(db, "Restore B")
-    _merge(db, a, b)
-    if restore == "ordinary":
-        assert db.add_keyword("Restore A") == a["id"]
-    elif restore == "organization":
-        NotesOrganizationSyncStore(db).apply_resource(
-            domain="notes.keyword", object_id=a["sync_id"], operation="upsert", payload={"keyword": "Restore A"}
-        )
-    else:
-        card = db.flashcard_store.add_flashcard({"front": "Restore tag", "back": "Answer"})
-        assert db.flashcard_store.set_flashcard_tags(card, ["Restore A"])
-    restored = db.get_keyword_by_id(a["id"])
-    assert restored["sync_id"] == a["sync_id"] and restored["version"] == 3
+    source = _keyword(db, "Restore A")
+    store = NotesOrganizationSyncStore(db)
+    restore = {
+        "domain": "notes.keyword",
+        "object_id": source["sync_id"],
+        "operation": "upsert",
+        "payload": {"keyword": "Restore A"},
+    }
+    if merged:
+        survivor = _keyword(db, "Restore B")
+        _merge(db, source, survivor)
+        before = _row(db, source["id"])
+
+        with pytest.raises(MergedKeywordIdentityConflict, match="Keyword identity was merged"):
+            store.apply_resource(**restore)
+
+        reopened = keywords.reopen()
+        assert _row(reopened, source["id"]) == before
+        assert reopened.keyword_store.resolve_merge_survivor(source["sync_id"])["sync_id"] == survivor["sync_id"]
+        return
+
+    assert db.soft_delete_keyword(source["id"], source["version"])
+    store.apply_resource(**restore)
+    restored = db.get_keyword_by_id(source["id"])
+    assert restored["sync_id"] == source["sync_id"] and restored["version"] == 3
     assert restored.get("merged_into_sync_id") is None
-    db.soft_delete_keyword(a["id"], restored["version"])
-    assert db.keyword_store.resolve_merge_survivor(a["sync_id"]) is None
+    db.soft_delete_keyword(source["id"], restored["version"])
+    assert db.keyword_store.resolve_merge_survivor(source["sync_id"]) is None
 
 
-def test_remerge_restored_source_and_idempotent_delete(keywords):
+def test_merged_source_remains_deleted_and_merge_chain_can_advance(keywords):
     db = keywords.db
     a, b, c = (_keyword(db, name) for name in ("Remerge A", "Remerge B", "Remerge C"))
     _merge(db, a, b)
     before = _row(db, a["id"])
     assert db.soft_delete_keyword(a["id"], 1)
     assert _row(db, a["id"]) == before
-    db.add_keyword("Remerge A")
-    _merge(db, db.get_keyword_by_id(a["id"]), c)
+    _merge(db, b, c)
     assert db.keyword_store.resolve_merge_survivor(a["sync_id"])["sync_id"] == c["sync_id"]
+
+
+@pytest.mark.parametrize("command", ["create", "rename"])
+def test_explicit_merged_identity_conflicts_without_changing_tombstone(keywords, command):
+    db = keywords.db
+    a, b = _keyword(db, "Stra\u00dfe"), _keyword(db, "Survivor")
+    _merge(db, a, b)
+    tombstone = _row(db, a["id"])
+    with pytest.raises(MergedKeywordIdentityConflict, match="Keyword identity was merged"):
+        if command == "create":
+            db.add_keyword(" STRASSE ")
+        else:
+            db.rename_keyword(a["id"], "Fresh label", tombstone["version"])
+    assert _row(keywords.reopen(), a["id"]) == tombstone
+
+
+def test_ordinary_restore_preserves_identity_under_canonical_spelling(keywords):
+    db = keywords.db
+    row = _keyword(db, "Caf\u00e9")
+    assert db.soft_delete_keyword(row["id"], row["version"])
+    assert db.add_keyword(" CAFE\u0301 ") == row["id"]
+    restored = keywords.reopen().get_keyword_by_id(row["id"])
+    assert (restored["sync_id"], restored["version"], restored["merged_into_sync_id"]) == (row["sync_id"], 3, None)
 
 
 @pytest.mark.parametrize("invalid", ["missing", "plain-deleted", "malformed", "cycle", "too-long"])
@@ -155,13 +189,14 @@ def test_resolver_fails_closed_for_invalid_chain(keywords, invalid):
         target = _keyword(db, "Invalid chain target")
         _merge(db, source, target)
         identity = source["sync_id"]
-        with db.transaction() as conn:
+        with db._keyword_publication() as conn:
+            deleted = True if keywords.backend else 1
             if invalid == "malformed":
                 conn.execute(f"UPDATE {table} SET merged_into_sync_id = ? WHERE id = ?", ("invalid", source["id"]))  # nosec B608
             elif invalid == "cycle":
                 conn.execute(
                     f"UPDATE {table} SET deleted = ?, merged_into_sync_id = ? WHERE id = ?",  # nosec B608
-                    (True, identity, target["id"]),
+                    (deleted, identity, target["id"]),
                 )
             else:
                 current = target
@@ -169,13 +204,16 @@ def test_resolver_fails_closed_for_invalid_chain(keywords, invalid):
                     following = _keyword(db, f"Long chain {index}")
                     conn.execute(
                         f"UPDATE {table} SET deleted = ?, merged_into_sync_id = ? WHERE id = ?",  # nosec B608
-                        (True, following["sync_id"], current["id"]),
+                        (deleted, following["sync_id"], current["id"]),
                     )
                     current = following
     assert db.keyword_store.resolve_merge_survivor(identity) is None
 
 
-@pytest.mark.parametrize("invalid", [None, "", "not-a-uuid", str(uuid4()).upper(), 7])
+@pytest.mark.parametrize(
+    "invalid",
+    [None, "", "not-a-uuid", pytest.param("E12A989D-3E7C-49F8-9AA9-631C7987DE55", id="uppercase-uuid"), 7],
+)
 def test_invalid_input_identity_is_not_guessed(keywords, invalid):
     assert keywords.db.keyword_store.resolve_merge_survivor(invalid) is None
 
@@ -187,7 +225,7 @@ def test_for_update_requires_explicit_transaction_and_preserves_caller_rollback(
     with pytest.raises(InputError):
         db.keyword_store.resolve_merge_survivor(a["sync_id"], for_update=True)
     with pytest.raises(RuntimeError, match="caller abort"):
-        with db.transaction() as conn:
+        with db._keyword_publication() as conn:
             assert db.keyword_store.resolve_merge_survivor(a["sync_id"], conn=conn, for_update=True)["id"] == b["id"]
             db.add_keyword("Uncommitted unrelated")
             raise RuntimeError("caller abort")
@@ -201,8 +239,8 @@ def test_selected_owner_and_sqlite_device_labels(keywords):
     other = keywords.reopen(client_id="3")
     if keywords.backend is None:
         assert other.keyword_store.resolve_merge_survivor(a["sync_id"])["id"] == b["id"]
-        other.add_keyword("Owner A")
-        assert other.get_keyword_by_id(a["id"])["client_id"] == "3"
+        with other._keyword_publication() as conn:
+            assert other.keyword_store.resolve_desired_keywords(conn, ["Owner A"])[0]["id"] == b["id"]
     else:
         assert other.keyword_store.resolve_merge_survivor(a["sync_id"]) is None
         foreign = _keyword(other, "Owner B")
@@ -210,6 +248,9 @@ def test_selected_owner_and_sqlite_device_labels(keywords):
         with db.transaction() as conn:
             conn.execute(f"UPDATE {table} SET merged_into_sync_id = ? WHERE id = ?", (foreign["sync_id"], a["id"]))  # nosec B608
         assert db.keyword_store.resolve_merge_survivor(a["sync_id"]) is None
+        with pytest.raises(MergedKeywordIdentityConflict):
+            with db._keyword_publication() as conn:
+                db.keyword_store.resolve_desired_keywords(conn, ["Owner A"])
 
 
 @pytest.mark.parametrize("parent", ["source", "target"])
@@ -228,6 +269,7 @@ def test_stale_merge_versions_preserve_original_rows(keywords, parent):
     assert _row(db, a["id"]) == a and _row(db, b["id"]) == b
 
 
+@pytest.mark.postgres
 @pytest.mark.parametrize("keywords", ["postgres"], indirect=True)
 def test_opposite_merges_serialize_without_deadlock(keywords, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
@@ -247,20 +289,20 @@ def test_opposite_merges_serialize_without_deadlock(keywords, monkeypatch):
         first_call = thread not in seen and table == "keywords"
         if first_call:
             seen.add(thread)
-            pids[thread] = conn.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
-            if thread.endswith("_1"):
-                second_started.set()
         result = original(conn, table, item_id, owner, **kwargs)
         if first_call:
             if thread.endswith("_0"):
                 first_locked.set()
-                assert release_first.wait(5)
+                assert release_first.wait(8)
             else:
                 second_locked.set()
         return result
 
     def run(source, target):
         try:
+            if source == b:
+                pids["second"] = db.get_connection()._connection.info.backend_pid
+                second_started.set()
             return _merge(db, source, target)
         except (ConflictError, CharactersRAGDBError) as error:
             return error
@@ -275,12 +317,14 @@ def test_opposite_merges_serialize_without_deadlock(keywords, monkeypatch):
         try:
             assert second_started.wait(5)
             until = monotonic() + 5
-            while not second_locked.is_set():
+            while True:
                 waiting = db.backend.execute(
-                    "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s", (pids["merge_1"],)
+                    "SELECT 1 FROM pg_locks WHERE pid = %s AND locktype = 'advisory' AND NOT granted",
+                    (pids["second"],),
                 ).rows
-                if waiting and waiting[0]["wait_event_type"] == "Lock":
+                if waiting:
                     break
+                assert not second_locked.is_set(), "second merge reached subordinate row locks before admission"
                 assert monotonic() < until
                 sleep(0.01)
         finally:
@@ -292,6 +336,7 @@ def test_opposite_merges_serialize_without_deadlock(keywords, monkeypatch):
     ]
 
 
+@pytest.mark.postgres
 @pytest.mark.parametrize("keywords", ["postgres"], indirect=True)
 @pytest.mark.parametrize("mutation", ["merge", "delete", "restore", "rename"])
 def test_locked_resolver_revalidates_chain_changed_before_locks(keywords, monkeypatch, mutation):
@@ -304,15 +349,20 @@ def test_locked_resolver_revalidates_chain_changed_before_locks(keywords, monkey
 
     def mutate():
         try:
-            with db.transaction() as worker_conn:
-                worker_conn.execute("SET LOCAL lock_timeout = '2s'")
-                worker_conn.execute("SET LOCAL statement_timeout = '3s'")
+            if mutation == "restore":
+                # Model a historical, nonparticipating storage update, not a local restore command.
+                with db.transaction() as worker_conn:
+                    worker_conn.execute(
+                        "UPDATE chacha_keywords SET deleted = FALSE, merged_into_sync_id = NULL, "
+                        "version = version + 1 WHERE id = ? AND client_id = ?",
+                        (a["id"], db.client_id),
+                    )
+                return
+            with db._keyword_publication():
                 if mutation == "merge":
                     _merge(db, b, c)
                 elif mutation == "delete":
                     db.soft_delete_keyword(b["id"], 1)
-                elif mutation == "restore":
-                    db.add_keyword("Race A")
                 else:
                     db.keyword_store.rename_keyword(b["id"], "Race B renamed", 1)
         finally:
@@ -334,34 +384,24 @@ def test_locked_resolver_revalidates_chain_changed_before_locks(keywords, monkey
     assert reached == [True]
 
 
-@pytest.mark.parametrize("keywords", ["postgres"], indirect=True)
-def test_restricted_runtime_owner_can_merge_and_resolve_only_owned_keywords(keywords):
-    db = keywords.db
-    a, b = _keyword(db, "Restricted A"), _keyword(db, "Restricted B")
-    other = keywords.reopen(client_id="3")
-    foreign = _keyword(other, "Restricted B")
-    other.close_connection()
-    role = db.backend.escape_identifier(f"uat168_{uuid4().hex[:12]}")
+@pytest.mark.postgres
+def test_restricted_runtime_owner_can_merge_and_resolve_only_owned_keywords(pg_restricted_backend, tmp_path):
+    path = tmp_path / "restricted.db"
+    db = CharactersRAGDB(path, client_id="2", backend=pg_restricted_backend)
+    other = CharactersRAGDB(path, client_id="3", backend=pg_restricted_backend)
     try:
-        with db.backend.transaction() as conn:
-            db.backend.execute(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS", connection=conn)
-            db.backend.execute(f"GRANT USAGE ON SCHEMA public TO {role}", connection=conn)
-            db.backend.execute(
-                f"GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO {role}", connection=conn
-            )
-            db.backend.execute(f"GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}", connection=conn)
-            db.backend.execute(f"GRANT {role} TO CURRENT_USER", connection=conn)
-        with db.transaction() as conn:
-            conn.execute(f"SET LOCAL ROLE {role}")
+        a, b = _keyword(db, "Restricted A"), _keyword(db, "Restricted B")
+        foreign = _keyword(other, "Restricted B")
+        other.close_connection()
+        with db._keyword_publication() as conn:
             flags = conn.execute("SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone()
             assert not flags["rolsuper"] and not flags["rolbypassrls"]
             _merge(db, a, b)
             assert db.keyword_store.resolve_merge_survivor(a["sync_id"], conn=conn, for_update=True)["id"] == b["id"]
             assert db.keyword_store.resolve_merge_survivor(foreign["sync_id"], conn=conn) is None
     finally:
-        with db.backend.transaction() as conn:
-            db.backend.execute(f"DROP OWNED BY {role}", connection=conn)
-            db.backend.execute(f"DROP ROLE {role}", connection=conn)
+        db.close_all_connections()
+        other.close_all_connections()
 
 
 @pytest.mark.parametrize("fail_after_links", [False, True])

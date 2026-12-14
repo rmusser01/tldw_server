@@ -10,7 +10,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, NoteAlreadyExistsError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, KeywordPublicationCommittedCleanupError, NoteAlreadyExistsError
 from tldw_Server_API.app.core.DB_Management.chacha.note_store import CapturedNoteSourceChanged, NoteAdoptionRequired
 
 from ..errors import SyncMaterializationContractError, SyncNoteAlreadyExistsError
@@ -25,7 +25,7 @@ from ..models import (
     validate_notes_note_upsert_payload,
 )
 from ..store import SyncV2Store
-from .base import MaterializationResult
+from .base import MaterializationResult, require_outside_product_publication
 from .guarded_product_mutation import (
     GuardedProductMutation,
     ResearchNoteMembershipConflict,
@@ -122,6 +122,7 @@ class NotesMaterializer:
             guarded_mutation.require_identity(envelope.domain, envelope.object_id)
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
+        require_outside_product_publication(self.note_db)
         if envelope.server_cursor is None:
             return MaterializationResult(
                 status="failed",
@@ -193,16 +194,19 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            first_create_receipt = self.first_create_receipt(envelope, store, object_revision) if current_state is None else None
-            if guarded_mutation is None:
-                self.project_product(envelope, object_revision=object_revision, conn=None, store=store, first_create_receipt=first_create_receipt)
-            else:
-                with self.note_db.savepoint_transaction() as conn:
-                    guarded_mutation.before(conn)
-                    if not self.verify_research_receipt(conn, envelope, object_revision, guarded_mutation):
-                        self.project_product(envelope, object_revision=object_revision, conn=conn, store=store, first_create_receipt=first_create_receipt)
-                        if guarded_mutation.after is not None:
-                            guarded_mutation.after(conn, object_id)
+            try:
+                first_create_receipt = self.first_create_receipt(envelope, store, object_revision) if current_state is None else None
+                if guarded_mutation is None:
+                    self.project_product(envelope, object_revision=object_revision, conn=None, store=store, first_create_receipt=first_create_receipt)
+                else:
+                    with self.note_db._keyword_publication() as conn:
+                        guarded_mutation.before(conn)
+                        if not self.verify_research_receipt(conn, envelope, object_revision, guarded_mutation):
+                            self.project_product(envelope, object_revision=object_revision, conn=conn, store=store, first_create_receipt=first_create_receipt)
+                            if guarded_mutation.after is not None:
+                                guarded_mutation.after(conn, object_id)
+            except KeywordPublicationCommittedCleanupError:
+                logger.warning("Notes product projection committed but checkout cleanup failed")
             deleted = envelope.operation == "tombstone"
 
             store.upsert_object_state(
@@ -326,16 +330,21 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, None)
         object_hash = envelope.payload_hash or ""
         try:
-            outcome = unheld_tombstone_outcome(
-                store,
-                envelope,
-                delete_copy=lambda: self.note_db.tombstone_unsynced_note_from_sync(
-                    note_id=object_id,
-                    sync_client_id=_projection_client_id(self.note_db),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                ),
-            )
+            try:
+                outcome = unheld_tombstone_outcome(
+                    store,
+                    envelope,
+                    delete_copy=lambda: self.note_db.tombstone_unsynced_note_from_sync(
+                        note_id=object_id,
+                        sync_client_id=_projection_client_id(self.note_db),
+                        object_revision=object_revision,
+                        object_hash=object_hash,
+                    ),
+                )
+            except KeywordPublicationCommittedCleanupError:
+                # Only the local delete settles a publication, after the other-dataset check.
+                logger.warning("Notes product tombstone committed but checkout cleanup failed")
+                outcome = "deleted"
             if outcome == "foreign":
                 conflict = _conflict_result(reason="missing_server_object", envelope=envelope, current_state=None)
                 store.mark_envelope_apply_status(
@@ -428,7 +437,7 @@ class NotesMaterializer:
             parent.payload_hash,
         )
         first_link = parent.routing_metadata.get("bootstrap_id") == f"notes-first-link:{envelope.dataset_id}"
-        with nullcontext(conn) if conn is not None else self.note_db.transaction() as transaction:
+        with nullcontext(conn) if conn is not None else self.note_db._keyword_publication() as transaction:
             with self.note_db.note_store.guard_captured_note_successor(
                 transaction,
                 note_id=parent.object_id,

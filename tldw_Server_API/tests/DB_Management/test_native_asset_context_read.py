@@ -233,7 +233,7 @@ async def test_workspace_context_denies_after_actual_closure_without_mutation(na
         conn.execute("UPDATE native_chat_operations SET scope_type = 'workspace',workspace_id = 'workspace'")
     assert len(read(db, cid, authorized=authorized).asset_manifest) == 2
     monkeypatch.setattr(
-        db, "soft_delete_conversation", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("held cascade"))
+        db.conversation_store, "_soft_delete_conversation", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("held cascade"))
     )
     with pytest.raises(Exception, match="workspace_delete_incomplete"):
         db.workspace_store.delete_workspace("workspace", expected_version=1)
@@ -307,8 +307,9 @@ async def test_actual_restore_preserves_shared_context_metadata_and_burned_key(n
     db = native_fork_db
     _, cid, _, _ = await reference_case(db, tmp_path, monkeypatch)
     original = read(db, cid)
-    claims = [dict(row) for row in db.execute_query("SELECT * FROM native_chat_asset_claims").fetchall()]
-    version = db.get_conversation_by_id(cid)["version"]
+    with db.transaction() as conn:
+        claims = [dict(row) for row in conn.execute("SELECT * FROM native_chat_asset_claims").fetchall()]
+        version = db.get_conversation_by_id(cid)["version"]
     assert db.soft_delete_conversation(cid, version)
     with pytest.raises(ValueError):
         read(db, cid)

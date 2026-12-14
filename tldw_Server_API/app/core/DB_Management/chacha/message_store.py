@@ -1778,6 +1778,7 @@ class MessageStore:
                 "SELECT message_id, position, image_data, image_mime_type FROM message_images "
                 "WHERE message_id = ? ORDER BY position ASC",
                 (message_id,),
+                read_only=True,
             )
             rows = cursor.fetchall()
             columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -2054,7 +2055,7 @@ class MessageStore:
         """Return the conversation_id for a message if it exists and is not deleted."""
         query = "SELECT conversation_id FROM messages WHERE id = ? AND deleted = FALSE"
         try:
-            cursor = self._ctx.execute_query(query, (message_id,))
+            cursor = self._ctx.execute_query(query, (message_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -2094,7 +2095,7 @@ class MessageStore:
             f"WHERE m.id = ? {deleted_clause}"  # nosec B608
         )
         try:
-            cursor = self._ctx.execute_query(query, (message_id,))
+            cursor = self._ctx.execute_query(query, (message_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -3893,7 +3894,7 @@ class MessageStore:
             "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT 1"
         )
         try:
-            cursor = self._ctx.execute_query(query, (conversation_id,))
+            cursor = self._ctx.execute_query(query, (conversation_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None

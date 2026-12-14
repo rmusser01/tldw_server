@@ -1570,8 +1570,12 @@ def _organization_labels(note: dict) -> tuple[list[str], list[str]]:
     [
         ({"keywords": ["Alpha"]}, {"keywords": ["Beta"]}),
         ({"folder_paths": ["Work"]}, {"folder_paths": ["Home"]}),
+        (
+            {"keywords": ["Alpha"], "folder_paths": ["Work"]},
+            {"keywords": ["Beta"], "folder_paths": ["Home"]},
+        ),
     ],
-    ids=["keywords", "folders"],
+    ids=["keywords", "folders", "combined"],
 )
 def test_organization_only_patch_bumps_version_so_a_stale_patch_conflicts(
     monkeypatch: pytest.MonkeyPatch,
@@ -1581,7 +1585,7 @@ def test_organization_only_patch_bumps_version_so_a_stale_patch_conflicts(
     first_body: dict,
     stale_body: dict,
 ) -> None:
-    """Two clients that read the same version must not both win a tags-only edit (#3157)."""
+    """Two clients that read the same version cannot both replace organization links (#3157)."""
     if not sync_active:
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
@@ -1599,6 +1603,8 @@ def test_organization_only_patch_bumps_version_so_a_stale_patch_conflicts(
     )
     assert first.status_code == 200, first.text
     assert first.json()["version"] == read_version + 1
+    expected_labels = (first_body.get("keywords", []), first_body.get("folder_paths", []))
+    assert _organization_labels(first.json()) == expected_labels
 
     stale = client.patch(
         f"/api/v1/notes/{note_id}",
@@ -1612,7 +1618,7 @@ def test_organization_only_patch_bumps_version_so_a_stale_patch_conflicts(
     assert stored["version"] == read_version + 1
     reread = client.get(f"/api/v1/notes/{note_id}")
     assert reread.status_code == 200, reread.text
-    assert _organization_labels(reread.json()) == _organization_labels(first.json())
+    assert _organization_labels(reread.json()) == expected_labels
 
 
 def test_local_patch_with_unchanged_keywords_keeps_version(

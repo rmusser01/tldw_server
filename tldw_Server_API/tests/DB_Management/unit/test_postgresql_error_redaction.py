@@ -6,7 +6,9 @@ from typing import Any
 
 import pytest
 from loguru import logger
+from psycopg import errors as psycopg_errors
 
+from tldw_Server_API.app.core.DB_Management.backends import base as backend_errors
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
     DatabaseConfig,
@@ -44,20 +46,25 @@ class _FailingCursor:
     rowcount = -1
     statusmessage = None
 
-    @staticmethod
-    def execute(_query: str, _params: Any = None) -> None:
-        raise RuntimeError(f"driver could not decode {_QUERY_SECRET}")
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error or RuntimeError(f"driver could not decode {_QUERY_SECRET}")
+
+    def execute(self, _query: str, _params: Any = None) -> None:
+        raise self.error
 
 
 class _FailingConnection:
     closed = False
 
-    @staticmethod
-    def cursor() -> _FailingCursor:
-        return _FailingCursor()
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.rollback_calls = 0
 
-    @staticmethod
-    def rollback() -> None:
+    def cursor(self) -> _FailingCursor:
+        return _FailingCursor(self.error)
+
+    def rollback(self) -> None:
+        self.rollback_calls += 1
         raise RuntimeError(f"rollback failed near {_ROLLBACK_SECRET}")
 
 
@@ -101,6 +108,61 @@ def _capture_messages() -> tuple[list[str], int]:
     messages: list[str] = []
     sink_id = logger.add(messages.append, level="DEBUG", format="{message}")
     return messages, sink_id
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("external_connection", [False, True])
+@pytest.mark.parametrize(
+    ("driver_error", "expected_type", "expected_message"),
+    [
+        (
+            psycopg_errors.LockNotAvailable,
+            backend_errors.LockWaitTimeoutError,
+            "PostgreSQL query execution failed",
+        ),
+        (psycopg_errors.SerializationFailure, backend_errors.TransientContentionError, "PostgreSQL query execution failed"),
+        (psycopg_errors.DeadlockDetected, backend_errors.TransientContentionError, "PostgreSQL query execution failed"),
+        (psycopg_errors.QueryCanceled, BackendDatabaseError, "PostgreSQL query execution failed"),
+        (psycopg_errors.InternalError, BackendDatabaseError, "PostgreSQL query execution failed"),
+        (psycopg_errors.UniqueViolation, backend_errors.UniqueConstraintError, "PostgreSQL query execution failed"),
+        (psycopg_errors.CheckViolation, backend_errors.ConstraintViolationError, "PostgreSQL query execution failed"),
+        (
+            psycopg_errors.InsufficientPrivilege,
+            backend_errors.AuthorizationDeniedError,
+            "PostgreSQL denied the statement: row-level security policy "
+            "or insufficient privilege (SQLSTATE 42501)",
+        ),
+    ],
+)
+def test_postgres_classifies_real_driver_errors_without_leaking_secrets(
+    driver_error: type[Exception],
+    expected_type: type[BackendDatabaseError],
+    expected_message: str,
+    external_connection: bool,
+) -> None:
+    connection = _FailingConnection(driver_error(f"driver exposed {_QUERY_SECRET}"))
+    backend, pool = _backend(connection)
+    messages, sink_id = _capture_messages()
+    try:
+        with pytest.raises(BackendDatabaseError) as caught:
+            backend.execute(
+                f"SELECT {_QUERY_SECRET}",
+                params={"private_marker": _QUERY_SECRET},
+                connection=connection if external_connection else None,
+            )
+    finally:
+        logger.remove(sink_id)
+
+    assert type(caught.value) is expected_type
+    assert str(caught.value) == expected_message
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    combined = "\n".join(messages) + _exception_chain_text(caught.value)
+    assert _QUERY_SECRET not in combined
+    assert _ROLLBACK_SECRET not in combined
+    assert "private_marker" not in combined
+    assert connection.rollback_calls == (0 if external_connection else 1)
+    assert pool.returned == ([] if external_connection else [connection])
 
 
 @pytest.mark.unit
@@ -162,12 +224,6 @@ def test_chacha_redacted_query_reaches_postgres_backend() -> None:
         @staticmethod
         def _prepare_backend_statement(query: str, params: Any = None) -> tuple[str, Any]:
             return query, params
-
-        @staticmethod
-        def _connection_state() -> None:
-            # execute_query is wrapped by _owned_database_call (84a2c51934); no
-            # operation-owned checkout here, so it runs without one.
-            return None
 
         def get_connection(self) -> BackendConnectionWrapper:
             return BackendConnectionWrapper(self, connection, backend)

@@ -14,12 +14,13 @@ rename into a Unicode-only variant of another keyword is not refused.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 
 NON_ASCII_VARIANTS = [
     pytest.param("Straße", "STRASSE", id="sharp-s"),
@@ -199,6 +200,127 @@ def test_conversation_keyword_replace_links_case_variants_once(db) -> None:
     assert db.count_keywords() == 2
 
 
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def local_mcp_notes(tmp_path, request, monkeypatch):
+    from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+    from tldw_Server_API.app.core.MCP_unified.modules.implementations import notes_module
+
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    database = CharactersRAGDB(str(tmp_path / "mcp.db"), client_id="1", backend=backend)
+    request.addfinalizer(database.close_all_connections)
+    module = notes_module.NotesModule(ModuleConfig(name="notes"))
+    monkeypatch.setattr(module, "_open_db", lambda _: database)
+    monkeypatch.setattr(database, "close_all_connections", lambda: None)
+    monkeypatch.setattr(notes_module, "active_coordinator", lambda *args, **kwargs: None)
+    context = SimpleNamespace(metadata={"roles": []}, user_id="1")
+    return database, module, context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["add", "remove", "set"])
+async def test_mcp_tag_edit_is_atomic(local_mcp_notes, monkeypatch, operation):
+    database, module, context = local_mcp_notes
+    note_id = database.add_note("Original", "Body")
+    for tag in ("First", "Second"):
+        assert database.link_note_to_keyword(note_id, database.add_keyword(tag))
+    initial = {"First", "Second"}
+    requested = ["First", "Second"] if operation == "remove" else ["Alpha", "Beta"]
+    expected = {"add": initial | {"Alpha", "Beta"}, "remove": set(), "set": {"Alpha", "Beta"}}[operation]
+
+    async def edit(tags):
+        return await module.execute_tool(
+            f"notes.tags.{operation}", {"note_id": note_id, "tags": tags}, context=context,
+        )
+
+    method = "unlink_note_from_keyword" if operation == "remove" else "link_note_to_keyword"
+    write = getattr(database, method)
+    pending = []
+
+    def interrupt(note_id, keyword_id):
+        assert write(note_id, keyword_id)
+        pending.append(set(_note_keywords(database, note_id)))
+        if len(pending) == 2:
+            raise CharactersRAGDBError("Injected after second write")
+        return True
+
+    for fault in (interrupt, lambda *args: False):
+        with monkeypatch.context() as patch:
+            patch.setattr(database, method, fault)
+            with pytest.raises(CharactersRAGDBError):
+                await edit(requested)
+        assert pending[-1] == expected
+        with database.transaction():
+            assert set(_note_keywords(database, note_id)) == initial
+            assert database.count_keywords() == 2
+
+    for _ in range(2):
+        result = await edit(requested)
+        assert result["success"] and set(result["tags"]) == expected
+        with database.transaction():
+            assert set(_note_keywords(database, note_id)) == expected
+
+    alias = database.add_keyword("Alias")
+    survivor = database.add_keyword("Canonical")
+    database.merge_keywords(source_keyword_id=alias, target_keyword_id=survivor, expected_source_version=1)
+    if operation == "remove":
+        assert database.link_note_to_keyword(note_id, survivor)
+        deleted = database.add_keyword("Retired")
+        assert database.soft_delete_keyword(deleted, expected_version=1)
+        assert (await edit(["Alias", "Unknown", "Retired"]))["tags"] == []
+        assert database.get_keyword_by_text("Unknown") is None
+        assert database.get_keyword_by_id(deleted) is None
+    else:
+        result = await edit(["Alias", "Canonical"])
+        assert result["tags"].count("Canonical") == 1
+        if operation == "set":
+            assert (await edit([]))["tags"] == []
+    assert database.get_keyword_by_id(alias) is None
+
+
+@pytest.mark.asyncio
+async def test_mcp_create_settles_note_and_tags(local_mcp_notes, monkeypatch):
+    database, module, context = local_mcp_notes
+    args = {"title": "Research", "content": "Body", "tags": ["Alpha", "Beta"]}
+    link = database.link_note_to_keyword
+    pending = []
+
+    def interrupt(note_id, keyword_id):
+        assert link(note_id, keyword_id)
+        if len(_note_keywords(database, note_id)) == 2:
+            pending.append(database.get_note_by_id(note_id))
+            raise CharactersRAGDBError("Injected after second link")
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "link_note_to_keyword", interrupt)
+        with pytest.raises(CharactersRAGDBError):
+            await module.execute_tool("notes.create", args, context=context)
+    assert len(pending) == 1 and pending[0]["content"] == "Body"
+    with database.transaction():
+        assert database.get_note_by_id(pending[0]["id"]) is None
+        assert _note_keywords(database, pending[0]["id"]) == []
+        assert database.count_keywords() == 0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(database, "link_note_to_keyword", lambda *args: False)
+        with pytest.raises(CharactersRAGDBError):
+            await module.execute_tool("notes.create", args, context=context)
+    with database.transaction():
+        assert database.count_notes() == database.count_keywords() == 0
+
+    alias = database.add_keyword("Alpha")
+    survivor = database.add_keyword("Canonical")
+    database.merge_keywords(source_keyword_id=alias, target_keyword_id=survivor, expected_source_version=1)
+    result = await module.execute_tool("notes.create", args, context=context)
+    assert result["success"] and result["meta"]["title"] == "Research"
+    assert set(result["meta"]["tags"]) == {"Canonical", "Beta"}
+    with database.transaction():
+        assert database.count_notes() == 1
+        assert database.get_note_by_id(result["note_id"])["content"] == "Body"
+        assert set(_note_keywords(database, result["note_id"])) == {"Canonical", "Beta"}
+        assert database.get_keyword_by_id(alias) is None
+
+
 @pytest.mark.asyncio
 async def test_mcp_note_tags_keep_display_casing(db, monkeypatch) -> None:
     from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
@@ -219,6 +341,127 @@ async def test_mcp_note_tags_keep_display_casing(db, monkeypatch) -> None:
     assert await tool("notes.tags.set", ["foo", "STRASSE", "Bar"]) == ["Bar", "Foo", "Straße"]
     assert await tool("notes.tags.remove", ["BAR", "strasse"]) == ["Foo"]
     assert sorted(row["keyword"] for row in db.list_keywords()) == ["Bar", "Foo", "Straße"]
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def local_mcp_cards(tmp_path, request, monkeypatch):
+    from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+    from tldw_Server_API.app.core.MCP_unified.modules.implementations.flashcards_module import FlashcardsModule
+
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    database = CharactersRAGDB(str(tmp_path / "cards.db"), client_id="1", backend=backend)
+    request.addfinalizer(database.close_all_connections)
+    module = FlashcardsModule(ModuleConfig(name="flashcards"))
+    monkeypatch.setattr(module, "_open_db", lambda _: database)
+    monkeypatch.setattr(database, "close_all_connections", lambda: None)
+    context = SimpleNamespace(metadata={}, user_id="1")
+    return database, module, context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+async def test_mcp_card_create_settles_with_ack(local_mcp_cards, monkeypatch, bulk):
+    database, module, context = local_mcp_cards
+    store = database.flashcard_store
+    deck = store.add_deck("Research")
+    alias = database.add_keyword("Alias")
+    survivor = database.add_keyword("Canonical")
+    database.merge_keywords(source_keyword_id=alias, target_keyword_id=survivor, expected_source_version=1)
+    card = {"front": "Final", "back": "Answer", "deck_id": deck, "tags": ["New", "Alias", "canonical"]}
+    cards = [card]
+    expected = [("Final", ["New", "Canonical"], {"New", "Canonical"})]
+    if bulk:
+        cards = [
+            {**card, "front": "First", "tags": ["Shared", "New"]},
+            {"front": "Plain", "back": "Answer", "deck_id": deck},
+            card,
+        ]
+        expected = [("First", ["Shared", "New"], {"Shared", "New"}), ("Plain", None, set()), *expected]
+    tool = "flashcards.create_bulk" if bulk else "flashcards.create"
+    args = {"cards": cards} if bulk else card
+    method = "add_flashcards_bulk" if bulk else "add_flashcard"
+    write = getattr(store, method)
+    attempted = []
+
+    def snapshot(uid):
+        row = store.get_flashcard(uid)
+        tags = json.loads(row["tags_json"]) if row["tags_json"] is not None else None
+        return row["front"], tags, {k["keyword"] for k in store.get_keywords_for_flashcard(uid)}
+
+    def interrupt(data):
+        result = write(data)
+        attempted.extend(result if bulk else [result])
+        assert [snapshot(uid) for uid in attempted] == expected
+        raise CharactersRAGDBError("Injected after card writes")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, method, interrupt)
+        with pytest.raises(CharactersRAGDBError, match="Injected"):
+            await module.execute_tool(tool, args, context=context)
+    with database.transaction():
+        assert all(store.get_flashcard(uid) is None for uid in attempted)
+        assert all(store.get_keywords_for_flashcard(uid) == [] for uid in attempted)
+        assert database.get_keyword_by_text("New") is None
+        assert database.get_keyword_by_text("Shared") is None
+        assert database.get_keyword_by_id(survivor)["keyword"] == "Canonical"
+
+    result = await module.execute_tool(tool, args, context=context)
+    ids = result["card_uuids"] if bulk else [result["card_uuid"]]
+    assert result["success"] and len(ids) == len(cards)
+    if bulk:
+        assert result["count"] == len(cards)
+    else:
+        assert json.loads(result["card"]["tags_json"]) == expected[0][1]
+    with database.transaction():
+        assert [snapshot(uid) for uid in ids] == expected
+        assert database.get_keyword_by_id(alias) is None
+
+
+@pytest.mark.asyncio
+async def test_mcp_flashcard_tag_replacement_settles_with_ack(local_mcp_cards, monkeypatch):
+    database, module, context = local_mcp_cards
+    store = database.flashcard_store
+    card = store.add_flashcard({"front": "Q", "back": "A", "tags_json": '["Original"]'})
+    alias = database.add_keyword("Alias")
+    survivor = database.add_keyword("Canonical")
+    database.merge_keywords(source_keyword_id=alias, target_keyword_id=survivor, expected_source_version=1)
+
+    async def replace(tags):
+        return await module.execute_tool("flashcards.tags.set", {"card_uuid": card, "tags": tags}, context=context)
+
+    def snapshot():
+        row = store.get_flashcard(card)
+        links = {item["keyword"] for item in store.get_keywords_for_flashcard(card)}
+        return row["version"], json.loads(row["tags_json"]), links
+
+    with database.transaction():
+        original = snapshot()
+    requested = ["New", "Alias", "canonical"]
+    expected = (original[0] + 1, ["New", "Canonical"], {"New", "Canonical"})
+    pending = []
+    write = store.set_flashcard_tags
+
+    def interrupt(card_uuid, tags):
+        assert write(card_uuid, tags)
+        pending.append(snapshot())
+        raise CharactersRAGDBError("Injected after tag replacement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "set_flashcard_tags", interrupt)
+        with pytest.raises(CharactersRAGDBError, match="Injected"):
+            await replace(requested)
+    assert pending == [expected]
+    with database.transaction():
+        assert snapshot() == original
+        assert database.get_keyword_by_text("New") is None
+    result = await replace(requested)
+    assert result["success"] and result["tags"] == expected[1]
+    with database.transaction():
+        assert snapshot() == expected
+        assert database.get_keyword_by_id(alias) is None
+    assert (await replace([]))["tags"] == []
+    with database.transaction():
+        assert snapshot() == (expected[0] + 1, [], set())
 
 
 @pytest.mark.asyncio

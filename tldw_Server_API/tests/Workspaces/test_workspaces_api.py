@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.Sandbox.store import IdempotencyConflict, InMemoryStore
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
@@ -410,10 +411,12 @@ def test_workspace_api_accepts_and_returns_study_materials_policy(workspace_fast
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("committed_cleanup_error", [False, True])
 def test_delete_workspace_invokes_sharing_cleanup_hook(
     workspace_fastapi_app,
     db,
     monkeypatch,
+    committed_cleanup_error,
 ):
     async def _allow_rate_limit() -> None:
         return None
@@ -424,6 +427,14 @@ def test_delete_workspace_invokes_sharing_cleanup_hook(
         cleanup_calls.append((workspace_id, owner_user_id))
 
     db.workspace_store.upsert_workspace("ws-delete-hook", "Delete Hook")
+    if committed_cleanup_error:
+        delete = db.workspace_store.delete_workspace
+
+        def delete_then_report_cleanup(workspace_id: str, expected_version: int) -> bool:
+            assert delete(workspace_id, expected_version)
+            raise KeywordPublicationCommittedCleanupError("Keyword publication committed but cleanup failed")
+
+        monkeypatch.setattr(db.workspace_store, "delete_workspace", delete_then_report_cleanup)
     workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
@@ -442,6 +453,7 @@ def test_delete_workspace_invokes_sharing_cleanup_hook(
 
     assert response.status_code == 204, response.text
     assert cleanup_calls == [("ws-delete-hook", 1)]
+    assert db.workspace_store.get_workspace("ws-delete-hook") is None
 
 
 @pytest.mark.integration

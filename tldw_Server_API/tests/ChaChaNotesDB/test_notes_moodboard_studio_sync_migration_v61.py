@@ -1891,10 +1891,13 @@ def test_postgres_v60_keeps_legacy_product_and_authority_sql_without_v61_columns
 
     queries: list[str] = []
 
-    def execute_query(query: str, params: tuple[object, ...] = ()) -> _Cursor:
+    def execute_query(
+        query: str, params: tuple[object, ...] = (), *, read_only: bool = False,
+    ) -> _Cursor:
         del params
         queries.append(query)
         if "note_task_scope_authority" in query:
+            assert read_only  # nosec B101
             return _Cursor([{"owner_user_id": OWNER, "dataset_id": DATASET_A}])
         return _Cursor()
 

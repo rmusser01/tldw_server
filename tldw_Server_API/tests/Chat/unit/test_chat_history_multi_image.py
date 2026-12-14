@@ -79,6 +79,10 @@ class ExistingConversationDB(DummyDB):
         finally:
             self.active_transaction_id = previous
 
+    def _keyword_publication(self):
+        return self.transaction()
+
+
     def get_conversation_by_id(self, _conversation_id):
         return {"id": "conv-1", "character_id": 1, "version": 1, "title": "Existing"}
 

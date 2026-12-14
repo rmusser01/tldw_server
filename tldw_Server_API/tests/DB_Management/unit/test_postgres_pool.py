@@ -268,7 +268,7 @@ def test_native_connect_retains_dsn_factory_identity_and_scope(monkeypatch):
     def _apply_scope(self, connection):
         scoped.append(connection)
 
-    monkeypatch.setattr(pg_backend.psycopg, "connect", _connect)
+    monkeypatch.setattr(pg_backend._PublicationPostgreSQLConnection, "connect", _connect)
     monkeypatch.setattr(pg_backend.PostgreSQLBackend, "_apply_scope_settings", _apply_scope)
     cfg = DatabaseConfig(
         backend_type=BackendType.POSTGRESQL,

@@ -153,6 +153,23 @@ M1_SYNC_OPERATIONS: dict[SyncDomain, list[SyncOperation]] = {
     "chat.message": ["append", "tombstone"],
     "attachment.ref": ["upsert", "tombstone"],
 }
+WORKSPACE_TAG_DOMAINS: tuple[SyncDomain, ...] = (
+    "chat.conversation", "notes.keyword", "notes.keyword_link",
+)
+
+
+def workspace_tags_ready(dataset: SyncDatasetCreate | SyncDataset) -> bool:
+    """Recognize only the server-provisioned, isolated Workspace capture profile."""
+    return (
+        dataset.scope_type == "workspace"
+        and bool((dataset.workspace_id or "").strip())
+        and dataset.archived_at is None
+        and dataset.encryption_policy == DEFAULT_M1_ENCRYPTION_POLICY
+        and set(dataset.domains) == set(WORKSPACE_TAG_DOMAINS)
+        and dataset.metadata.get("workspace_tag_capture_v1") == {"state": "ready"}
+    )
+
+
 NOTES_ORGANIZATION_DOMAINS: tuple[SyncDomain, ...] = (
     "notes.keyword",
     "notes.keyword_link",
@@ -2225,6 +2242,8 @@ __all__ = [
     "M1_SYNC_DOMAINS",
     "M1_SYNC_OPERATIONS",
     "NOTES_ORGANIZATION_DOMAINS",
+    "WORKSPACE_TAG_DOMAINS",
+    "workspace_tags_ready",
     "NOTES_ORGANIZATION_SYNC_OPERATIONS",
     "NOTES_LINK_DOMAINS",
     "NOTES_LINK_SYNC_OPERATIONS",

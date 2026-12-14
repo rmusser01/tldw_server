@@ -25,7 +25,12 @@ from tldw_Server_API.app.api.v1.schemas.study_suggestions import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management import db_errors
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+    CharactersRAGDB,
+    CharactersRAGDBError,
+    ConflictError,
+    KeywordPublicationCommittedCleanupError,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
@@ -351,41 +356,41 @@ def _persist_flashcard_deck(
     selected_topics: list[str],
     raw_flashcards: list[Any],
 ) -> str:
-    """Synchronous: create deck and insert generated flashcards."""
-
-    # Retry deck creation on name conflict (TOCTOU race under concurrent workers).
-    max_retries = 3
-    deck_id = None
-    for attempt in range(max_retries):
+    """Publish the deck, generated cards and keyword links in one transaction."""
+    snapshot_id = int(snapshot_row["id"])
+    retries_left = 2
+    while True:
         deck_name = build_follow_up_flashcard_deck_name(
-            note_db,
-            snapshot_id=int(snapshot_row["id"]),
-            selected_topics=selected_topics,
+            note_db, snapshot_id=snapshot_id, selected_topics=selected_topics,
         )
+        deck_id = None
+        result = None
         try:
-            with note_db.savepoint_transaction():
+            with note_db._keyword_publication():
                 deck_id = note_db.flashcard_store.add_deck(
                     deck_name,
-                    description=f"Generated from study suggestion snapshot {int(snapshot_row['id'])}.",
+                    description=f"Generated from study suggestion snapshot {snapshot_id}.",
                 )
-            break
-        except ConflictError:
-            if attempt == max_retries - 1:
+                payloads = build_flashcard_generation_payload(
+                    deck_id=deck_id, selected_topics=selected_topics, raw_flashcards=raw_flashcards,
+                )
+                if not payloads:
+                    raise CharactersRAGDBError("No valid follow-up flashcards")  # noqa: TRY003
+                card_ids = note_db.flashcard_store.add_flashcards_bulk(payloads)
+                if len(card_ids) != len(payloads):
+                    raise CharactersRAGDBError("Incomplete follow-up flashcard batch")  # noqa: TRY003
+                result = str(deck_id)
+            return result
+        except KeywordPublicationCommittedCleanupError:
+            if result is None:
                 raise
-            continue
-    if deck_id is None:
-        raise ConflictError(  # noqa: TRY003
-            "Failed to create deck after retries",
-            entity="decks",
-            identifier=f"snapshot:{int(snapshot_row['id'])}",
-        )
-    flashcard_payloads = build_flashcard_generation_payload(
-        deck_id=int(deck_id),
-        selected_topics=selected_topics,
-        raw_flashcards=raw_flashcards,
-    )
-    note_db.flashcard_store.add_flashcards_bulk(flashcard_payloads)
-    return str(deck_id)
+            logger.warning("Study Suggestions deck committed but keyword publication cleanup failed")
+            return result
+        except ConflictError as exc:
+            # Only retry a concurrent deck-name claim, after the failed scope has exited.
+            if deck_id is not None or exc.entity != "decks" or not retries_left:
+                raise
+            retries_left -= 1
 
 
 async def _dispatch_follow_up_action(

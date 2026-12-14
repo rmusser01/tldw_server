@@ -1012,17 +1012,16 @@ def test_postgres_guarded_normalized_keyword_collision_converges_without_alias_s
     boundary = Barrier(2)
 
     def guard_for(plan) -> GuardedProductMutation:
-        def before(_conn: Any) -> None:
-            boundary.wait(timeout=10)
-
         return GuardedProductMutation(
             expected_domain="notes.keyword",
             expected_object_id=plan.steps[0].object_id,
-            before=before,
+            before=lambda _conn: None,
             after=None,
         )
 
     def capture(coordinator, plan, key: str):
+        # Same-owner publication serializes the callbacks, so align before capture.
+        boundary.wait(timeout=10)
         return coordinator.capture(
             steps=plan.steps,
             source="notes_graph_suggestion",
@@ -1056,6 +1055,25 @@ def test_postgres_guarded_normalized_keyword_collision_converges_without_alias_s
             store.get_object_state(DATASET_ID, "notes.keyword", superseded.object_id) is None
             for store in state_stores
         )
+        alias_index = envelopes.index(superseded)
+        coordinator, plan, key = (
+            (coordinator_a, plan_a, "normalized-a"),
+            (coordinator_b, plan_b, "normalized-b"),
+        )[alias_index]
+        before_keywords = note_db_a.keyword_store.list_keywords()
+        replay = coordinator.capture(
+            steps=plan.steps,
+            source="notes_graph_suggestion",
+            idempotency_key=key,
+            guarded_mutation=replace(
+                guard_for(plan), before=lambda _conn: pytest.fail("superseded alias entered product projection"),
+            ),
+        )
+        assert replay.fully_applied
+        assert replay.envelopes == (superseded,)
+        assert state_stores[alias_index].get_envelope_by_server_cursor(superseded.server_cursor) == superseded
+        assert state_stores[alias_index].get_object_state(DATASET_ID, "notes.keyword", superseded.object_id) is None
+        assert note_db_a.keyword_store.list_keywords() == before_keywords
     finally:
         note_db_a.close_all_connections()
         note_db_b.close_all_connections()
