@@ -46,7 +46,7 @@ def _install_legacy_attachment_parser(db: SyncDatabase, *, connection: Any) -> s
         """,
         connection=connection,
     ).rows[0]
-    qualified_name = row["schema_name"] + ".sync_restore_attachment_json"
+    qualified_name: str = row["schema_name"] + ".sync_restore_attachment_json"
     if not row["installed"]:
         # Schema bootstrap holds the same advisory transaction lock as table creation.
         db.execute(
@@ -122,7 +122,7 @@ def list_restore_attachment_heads(
                 docs = f"{parse}(payload_json) AS primary_doc, {parse}(payload_clear_json) AS clear_doc"
             empty = """primary_doc IN ('{}'::jsonb,'[]'::jsonb,'null'::jsonb,'false'::jsonb,'0'::jsonb,'""'::jsonb)"""
             wanted = "SELECT jsonb_array_elements_text(CAST(? AS jsonb))"
-            fields = "doc->>'attachment_id'", "doc->>'payload_hash'", "doc->>'blob_hash'", "doc->>'parent_object_id'"
+            fields: tuple[str, ...] = "doc->>'attachment_id'", "doc->>'payload_hash'", "doc->>'blob_hash'", "doc->>'parent_object_id'"
             trim = "btrim"
         else:
             docs = (

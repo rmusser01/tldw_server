@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from time import monotonic_ns
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import RFC_4122, UUID, uuid4
 
 from loguru import logger
@@ -409,6 +409,11 @@ def _authority_envelope_tag(
         canonical_json_bytes(list(fields)),
         hashlib.sha256,
     ).hexdigest()
+
+
+def _restore_object_identity(envelope: SyncEnvelope) -> tuple[SyncDomain, str]:
+    """SyncEnvelope.__post_init__ requires an ID and fills object_id from legacy entity_id."""
+    return envelope.domain, cast(str, envelope.object_id)
 
 
 def _require_client_device_id(device_id: str) -> None:
@@ -5831,7 +5836,7 @@ class SyncV2Service:
             )
             if len(selected_envelopes) > remaining_actions:
                 raise SyncStoreError("sync_restore_action_limit_exceeded")
-            latest_object_envelopes = {(e.domain, e.object_id): e for e in selected_envelopes}
+            latest_object_envelopes = {_restore_object_identity(e): e for e in selected_envelopes}
             try:
                 restore_envelopes = self._expand_restore_mutation_groups(
                     dataset_id=dataset.dataset_id,
@@ -5853,11 +5858,10 @@ class SyncV2Service:
             restore_fingerprints: list[tuple[int | None, str | None, bool]] = []
             final_plan_index_by_identity: dict[tuple[SyncDomain, str], int] = {}
             states = self.store.restore_object_states(
-                dataset.dataset_id, [(e.domain, e.object_id) for e in ordered_restore_envelopes],
+                dataset.dataset_id, [_restore_object_identity(e) for e in ordered_restore_envelopes],
             )
             for plan_index, envelope in enumerate(ordered_restore_envelopes):
-                domain = envelope.domain
-                object_id = envelope.object_id
+                domain, object_id = _restore_object_identity(envelope)
                 object_state = states.get((domain, object_id))
                 server_revision = (
                     object_state.object_revision
@@ -11350,7 +11354,7 @@ class SyncV2Service:
                         mutation_plan_hash=None,
                     )
                 candidates[(member.server_cursor, member.client_envelope_id)] = restore_member
-                latest = latest_object_envelopes.get((member.domain, member.object_id))
+                latest = latest_object_envelopes.get(_restore_object_identity(member))
                 if latest is None or latest.server_cursor == member.server_cursor:
                     continue
                 key = (latest.server_cursor, latest.client_envelope_id)

@@ -868,6 +868,29 @@ def test_restore_preview_only_blocks_pending_research_placements(
     assert preview.datasets[0].latest_cursors["notes.note"] == 1
 
 
+def test_restore_preview_uses_the_legacy_entity_id(
+    sync_service: SyncV2Service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A legacy ID supplies the same lookup key and action as an explicit object ID."""
+    _push(sync_service, _note_envelope())
+    read_heads = sync_service.store.list_restore_object_heads
+
+    def legacy_heads(*args: Any, **kwargs: Any) -> list[SyncEnvelope]:
+        return [replace(row, object_id=None) for row in read_heads(*args, **kwargs)]
+
+    monkeypatch.setattr(sync_service.store, "list_restore_object_heads", legacy_heads)
+    preview = sync_service.restore_preview(user_id="user-1", dataset_ids=["dataset-1"], local_inventory=[])
+    assert [item.object_id for item in preview.safe_applies] == ["note-1"]
+
+
+def test_restore_head_requires_at_least_one_identity(sync_service: SyncV2Service) -> None:
+    """Both ID spellings can be optional inputs but only one can be absent."""
+    _push(sync_service, _note_envelope())
+    heads = sync_service.store.list_restore_object_heads("dataset-1", {"notes.note": [1]}, set(), limit=1)
+    with pytest.raises(ValueError, match="object_id is required"):
+        replace(heads[0], object_id=None, entity_id=None)
+
+
 def test_restore_preview_empty_inventory_returns_safe_applies_ranges_counts_and_key_status(
     sync_service: SyncV2Service,
 ) -> None:
