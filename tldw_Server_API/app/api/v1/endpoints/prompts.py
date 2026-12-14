@@ -934,6 +934,7 @@ async def improve_prompt_endpoint(
 async def prompts_health():
     """Lightweight health endpoint for the Prompts subsystem."""
     import importlib
+
     from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 
     health = {
