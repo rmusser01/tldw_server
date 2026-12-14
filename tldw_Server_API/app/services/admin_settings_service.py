@@ -171,7 +171,8 @@ async def set_risk_weights(weights: dict[str, Any]) -> dict[str, Any]:
             return json.dumps(_validate_risk_weights(existing), sort_keys=True)
 
         updated = await admin_settings_repository.modify_setting(pool, _RISK_WEIGHTS_SETTING_KEY, merge)
-        return json.loads(updated)
+        saved_weights: dict[str, Any] = json.loads(updated)
+        return saved_weights
     except HTTPException:
         raise
     except Exception as exc:
