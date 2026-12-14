@@ -211,6 +211,24 @@ You can also set a default config path:
 export MCP_UNIFIED_GATEWAY_CONFIG=./gateway.json
 ```
 
+### Gateway store lifetime
+
+For an embedded gateway, create one bootstrap per application. Pass it to
+`create_gateway_app` and enable ASGI lifespan handling so the gateway can close
+its SQLite stores after external transports stop.
+
+```python
+bootstrap = await bootstrap_profile_gateway_from_config(backend, config)
+app = create_gateway_app(bootstrap.runtime, profile_bootstrap=bootstrap)
+```
+
+The bootstrap owns the profile, policy grant and reporting stores it creates.
+A profile store shared with the external registry closes once. You retain
+ownership of any stores you supply. If you use the bootstrap directly or mount
+`create_gateway_router` in another app, call `await bootstrap.aclose()` in
+your own shutdown or `finally` block. Synchronous callers can use
+`bootstrap.close()`. Both methods are safe to call again.
+
 ## 3. Work With Profiles
 
 Profiles define which tools, capabilities, external servers, credentials, and

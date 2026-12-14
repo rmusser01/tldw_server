@@ -84,8 +84,13 @@ class SQLiteMCPStore:
         self._metadata = MetaData()
         self._tables = self._build_tables(self._metadata)
         self._engine = self._create_engine()
-        event.listen(self._engine, "connect", self._enable_foreign_keys)
-        self._initialize_schema()
+        try:
+            event.listen(self._engine, "connect", self._enable_foreign_keys)
+            self._initialize_schema()
+        except BaseException:
+            # Construction failed before a caller could take ownership of this engine.
+            self.close()
+            raise
 
     def close(self) -> None:
         """Dispose the underlying database engine."""

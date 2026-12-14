@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from json import JSONDecodeError
 from pathlib import Path
@@ -423,6 +424,13 @@ class ExternalRuntimeConfigurationError(ValueError):
     reason_code = "external_runtime_store_unavailable"
 
 
+def _register_owned_store(cleanup: ExitStack, store: object) -> None:
+    """Register the acquired store only, never its assignment, registry or audit aliases."""
+    close = getattr(store, "close", None)
+    if callable(close):
+        cleanup.callback(close)
+
+
 async def bootstrap_profile_gateway_from_config(
     backend: GatewayRuntime,
     config: GatewayProfileBootstrapConfig | Mapping[str, Any] | None = None,
@@ -448,63 +456,70 @@ async def bootstrap_profile_gateway_from_config(
         assignment_store=assignment_store,
         audit_store=audit_store,
     )
-    external_registry_manager: GatewayExternalRegistryManager | None = None
-    external_storage: GatewayExternalRegistryStorageBundle | None = None
-    credential_grant_manager: GatewayCredentialGrantManager | None = None
-    if _supports_external_registry_store(storage.profile_store):
-        external_storage = build_gateway_external_registry_storage(
-            resolved_config.store,
-            external_registry_store=cast(ExternalRegistryStore, storage.profile_store),
-            audit_store=storage.audit_store,
-        )
-        external_registry_manager = external_registry_manager_from_storage(
-            external_storage,
-        )
-        if external_storage.credential_grant_store is not None:
-            credential_grant_manager = credential_grant_manager_from_storage(
+    with ExitStack() as cleanup:
+        if profile_store is None:
+            _register_owned_store(cleanup, storage.profile_store)
+        external_registry_manager: GatewayExternalRegistryManager | None = None
+        external_storage: GatewayExternalRegistryStorageBundle | None = None
+        credential_grant_manager: GatewayCredentialGrantManager | None = None
+        if _supports_external_registry_store(storage.profile_store):
+            external_storage = build_gateway_external_registry_storage(
+                resolved_config.store,
+                external_registry_store=cast(ExternalRegistryStore, storage.profile_store),
+                audit_store=storage.audit_store,
+            )
+            external_registry_manager = external_registry_manager_from_storage(
                 external_storage,
-                profile_storage=storage,
+            )
+            if external_storage.credential_grant_store is not None:
+                credential_grant_manager = credential_grant_manager_from_storage(
+                    external_storage,
+                    profile_storage=storage,
+                )
+
+        resolved_external_runtime_manager = external_runtime_manager
+        if (
+            resolved_external_runtime_manager is None
+            and resolved_config.external_runtime.enabled
+        ):
+            if external_storage is None:
+                raise ExternalRuntimeConfigurationError(
+                    "external runtime management requires sqlite or an injected "
+                    "external registry-capable profile store"
+                )
+            resolved_external_runtime_manager = external_runtime_manager_from_storage(
+                external_storage,
+                transport_factory=external_transport_factory,
+                process_policy=resolved_config.external_runtime.process_policy,
+                process_policy_configured=resolved_config.external_runtime.process_policy_configured,
+                credential_broker=credential_broker,
+                installer=external_installer,
             )
 
-    resolved_external_runtime_manager = external_runtime_manager
-    if (
-        resolved_external_runtime_manager is None
-        and resolved_config.external_runtime.enabled
-    ):
-        if external_storage is None:
-            raise ExternalRuntimeConfigurationError(
-                "external runtime management requires sqlite or an injected "
-                "external registry-capable profile store"
-            )
-        resolved_external_runtime_manager = external_runtime_manager_from_storage(
-            external_storage,
-            transport_factory=external_transport_factory,
-            process_policy=resolved_config.external_runtime.process_policy,
-            process_policy_configured=resolved_config.external_runtime.process_policy_configured,
-            credential_broker=credential_broker,
-            installer=external_installer,
+        policy_store = build_gateway_policy_grant_store(resolved_config.policy_grants)
+        _register_owned_store(cleanup, policy_store)
+        bootstrap = await bootstrap_profile_gateway(
+            backend,
+            profile_store=storage.profile_store,
+            assignment_store=storage.assignment_store,
+            audit_store=storage.audit_store,
+            store_metadata=storage.metadata,
+            profiles=resolved_config.profiles,
+            default_profile_id=resolved_config.default_profile_id,
+            default_preset_id=resolved_config.default_preset_id,
+            external_registry_manager=external_registry_manager,
+            external_runtime_manager=resolved_external_runtime_manager,
+            external_runtime_lifecycle=resolved_config.external_runtime.lifecycle_config(),
+            credential_grant_manager=credential_grant_manager,
+            admin_auth=resolved_config.admin_auth.runtime_config(),
+            policy_grant_store=policy_store,
         )
-
-    bootstrap = await bootstrap_profile_gateway(
-        backend,
-        profile_store=storage.profile_store,
-        assignment_store=storage.assignment_store,
-        audit_store=storage.audit_store,
-        store_metadata=storage.metadata,
-        profiles=resolved_config.profiles,
-        default_profile_id=resolved_config.default_profile_id,
-        default_preset_id=resolved_config.default_preset_id,
-        external_registry_manager=external_registry_manager,
-        external_runtime_manager=resolved_external_runtime_manager,
-        external_runtime_lifecycle=resolved_config.external_runtime.lifecycle_config(),
-        credential_grant_manager=credential_grant_manager,
-        admin_auth=resolved_config.admin_auth.runtime_config(),
-        policy_grant_store=build_gateway_policy_grant_store(resolved_config.policy_grants),
-    )
-    return _wrap_bootstrap_tool_use_reporting(
-        bootstrap,
-        resolved_config.tool_use_reporting,
-    )
+        bootstrap = _wrap_bootstrap_tool_use_reporting(
+            bootstrap,
+            resolved_config.tool_use_reporting,
+            cleanup,
+        )
+        return replace(bootstrap, _owned_stores=cleanup.pop_all())
 
 
 def build_gateway_policy_grant_store(
@@ -759,15 +774,20 @@ def gateway_config_snapshot_manager_from_storage(
 
 def build_gateway_tool_use_recorder(
     config: GatewayToolUseReportingConfig | Mapping[str, Any],
+    *,
+    cleanup: ExitStack | None = None,
 ) -> ToolUseRecorder:
-    """Build the configured gateway tool-use recorder."""
+    """Build a recorder and optionally register its store with the caller's cleanup stack."""
 
     if isinstance(config, Mapping):
         config = GatewayToolUseReportingConfig(**config)
     from mcp_unified.tool_use_reporting import StoreBackedToolUseRecorder
 
+    store = build_gateway_tool_use_event_store(config.store)
+    if cleanup is not None:
+        _register_owned_store(cleanup, store)
     return StoreBackedToolUseRecorder(
-        build_gateway_tool_use_event_store(config.store),
+        store,
         timeout_seconds=config.write_timeout_seconds,
     )
 
@@ -775,6 +795,7 @@ def build_gateway_tool_use_recorder(
 def _wrap_bootstrap_tool_use_reporting(
     bootstrap: GatewayProfileBootstrap,
     config: GatewayToolUseReportingConfig,
+    cleanup: ExitStack,
 ) -> GatewayProfileBootstrap:
     """Wrap the runtime when gateway tool-use reporting is enabled."""
 
@@ -786,7 +807,7 @@ def _wrap_bootstrap_tool_use_reporting(
         bootstrap,
         runtime=ToolUseReportingGatewayRuntime(
             bootstrap.runtime,
-            recorder=build_gateway_tool_use_recorder(config),
+            recorder=build_gateway_tool_use_recorder(config, cleanup=cleanup),
             write_timeout_seconds=config.write_timeout_seconds,
         ),
     )
