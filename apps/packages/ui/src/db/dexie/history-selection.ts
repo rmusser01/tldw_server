@@ -267,6 +267,7 @@ const tables = () => [
   db.userSettings,
   db.sessionFiles,
   db.compareStates,
+  db.chatToolStates,
   db.historySelections,
   db.historyProjections,
   db.searchTokens

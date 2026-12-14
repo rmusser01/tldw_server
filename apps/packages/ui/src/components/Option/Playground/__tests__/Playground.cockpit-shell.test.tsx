@@ -108,6 +108,7 @@ const storageState = vi.hoisted(() => ({
 }));
 const connectionState = vi.hoisted(() => ({ isConnected: true, phase: "connected" }))
 vi.mock("@/hooks/useConnectionState", () => ({
+  useIsConnected: () => connectionState.isConnected,
   useConnectionState: (select?: (state: typeof connectionState) => unknown) =>
     select ? select(connectionState) : connectionState
 }))
@@ -2163,12 +2164,9 @@ describe("Playground cockpit shell", () => {
     });
     expect(screen.queryByTestId("playground-cockpit-left-rail")).toBeNull();
     expect(screen.queryByTestId("playground-cockpit-right-rail")).toBeNull();
-    expect(
-      screen.getByTestId("playground-cockpit-left-rail-restore"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTestId("playground-cockpit-right-rail-restore"),
-    ).toBeInTheDocument();
+    expect(screen.queryByTestId("playground-cockpit-left-rail-restore")).toBeNull();
+    expect(screen.queryByTestId("playground-cockpit-right-rail-restore")).toBeNull();
+    expect(screen.getByTestId("playground-workbench-inspect-trigger")).toBeInTheDocument();
     expect(storageState.values.get("playgroundChatContextRailVisible")).toBe(
       false,
     );
@@ -2232,27 +2230,14 @@ describe("Playground cockpit shell", () => {
     expect(screen.getByTestId("playground-chat")).toBeInTheDocument();
     expect(screen.getByTestId("playground-form")).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /show context/i }),
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: /show runtime/i }),
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("playground-cockpit-left-rail"),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByTestId("playground-cockpit-right-rail"),
-      ).toBeInTheDocument();
-    });
-    expect(storageState.values.get("playgroundChatContextRailVisible")).toBe(
-      true,
-    );
-    expect(storageState.values.get("playgroundChatRuntimeRailVisible")).toBe(
-      true,
-    );
+    // ADR-151 restores access through Inspect once both legacy rails are closed.
+    fireEvent.click(screen.getByTestId("playground-workbench-inspect-trigger"));
+    const inspector = within(await screen.findByTestId("playground-conversation-inspector"));
+    expect(inspector.getByTestId("playground-context-rail")).toBeInTheDocument();
+    fireEvent.click(inspector.getByTestId("inspector-view-tab-usage"));
+    expect(inspector.getByTestId("playground-runtime-inspector")).toBeInTheDocument();
+    expect(storageState.values.get("playgroundChatContextRailVisible")).toBe(false);
+    expect(storageState.values.get("playgroundChatRuntimeRailVisible")).toBe(false);
   });
 
   it("persists sidechannel collapse and restore from rail-local controls", async () => {

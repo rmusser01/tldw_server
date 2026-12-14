@@ -61,6 +61,7 @@ import {
 } from "./PlaygroundContextRail";
 import {
   PlaygroundRuntimeInspector,
+  runtimeSettingSource,
   type RuntimeSettingSummary,
   type RuntimeToolChoice,
 } from "./PlaygroundRuntimeInspector";
@@ -89,7 +90,6 @@ import {
   toggleWebSearchFromCockpit,
 } from "./playground-cockpit-actions";
 import {
-  formatCockpitMessageCount,
   getCockpitMessageCount,
 } from "./playground-cockpit-state";
 import { buildPlaygroundCompositionPreviewSummary } from "./playground-composition-preview";
@@ -109,6 +109,7 @@ import {
   getRecentChatFromWebUI,
 } from "@/db/dexie/helpers";
 import {
+  CHAT_LEVEL_SETTING_KEYS,
   type ChatModelSettings,
   useStoreChatModelSettings,
 } from "@/store/model";
@@ -144,6 +145,7 @@ import {
 import { usePlaygroundDropTarget } from "./hooks/usePlaygroundDropTarget";
 import { useTranslation } from "react-i18next";
 import { useStoreMessageOption, type Message } from "@/store/option";
+import { useChatToolState } from "@/hooks/chat/useChatToolState";
 import { useArtifactsStore } from "@/store/artifacts";
 import { DEGRADED_STATE_LABEL, READY_STATE_LABEL } from "@/design-system";
 import { useSetting } from "@/hooks/useSetting";
@@ -718,7 +720,17 @@ const PlaygroundContent = () => {
     activeSettingsScope,
     setActiveSettingsScope,
     scopedSettingsByModelKey,
+    globalSettings,
+    chatLevelKeys,
+    setChatLevelKeys,
   } = useStoreChatModelSettings();
+  React.useEffect(() => {
+    // In /chat, Instructions and Style belong to the chat; the side panel keeps them per model.
+    setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS);
+    return () => setChatLevelKeys([]);
+  }, [setChatLevelKeys]);
+  // The one owner of each chat's web search, model tools, instructions and style.
+  useChatToolState();
   const [selectedSystemPromptRecord, setSelectedSystemPromptRecord] =
     React.useState<{ id?: string; title?: string; name?: string } | null>(null);
   const [selectedSystemPromptStatus, setSelectedSystemPromptStatus] =
@@ -1913,22 +1925,6 @@ const PlaygroundContent = () => {
             setMessages(formatToMessage(recentChat.messages));
           }
 
-          const lastUsedPrompt = recentChat?.history?.last_used_prompt;
-          if (lastUsedPrompt) {
-            if (lastUsedPrompt.prompt_id) {
-              const prompt = await getPromptById(lastUsedPrompt.prompt_id);
-              if (!canPublish()) return;
-              if (prompt) {
-                setSelectedSystemPrompt(lastUsedPrompt.prompt_id);
-                if (!lastUsedPrompt.prompt_content?.trim()) {
-                  setSystemPrompt(prompt.content);
-                }
-              }
-            }
-            if (lastUsedPrompt.prompt_content?.trim()) {
-              setSystemPrompt(lastUsedPrompt.prompt_content);
-            }
-          }
         }
       } finally {
         snapshot.release();
@@ -3327,7 +3323,7 @@ const PlaygroundContent = () => {
             detail: toText(
               t(
                 "playground:cockpit.webSearchPlanned",
-                "On until you turn it off.",
+                "On for this chat.",
               ),
             ),
             state: "active" as const,
@@ -3500,21 +3496,8 @@ const PlaygroundContent = () => {
       })),
     ] satisfies Array<PlaygroundContextSource | null>
   ).filter(isPlaygroundContextSource);
-  const activeScopedModelSettings =
-    activeSettingsScope && scopedSettingsByModelKey
-      ? scopedSettingsByModelKey[activeSettingsScope]
-      : undefined;
-  const getRuntimeSettingSource = (
-    key: keyof ChatModelSettings,
-  ): RuntimeSettingSummary["source"] =>
-    activeSettingsScope
-      ? Object.prototype.hasOwnProperty.call(
-          activeScopedModelSettings || {},
-          key,
-        )
-        ? "override"
-        : "default"
-      : undefined;
+  const getRuntimeSettingSource = (key: keyof ChatModelSettings) =>
+    runtimeSettingSource(key, { activeSettingsScope, scopedSettingsByModelKey, chatLevelKeys, globalSettings });
   const runtimeSettingSummaryItems: Array<RuntimeSettingSummary | null> = [
     typeof temperature === "number"
       ? {
@@ -4049,15 +4032,6 @@ const PlaygroundContent = () => {
       setupRecoveryMode={setupRecoveryMode}
     />
   );
-  const composerMessageCount = cockpitMessageCount;
-  const composerMessageCountLabel = formatCockpitMessageCount(
-    t("playground:status.messageCount", {
-      defaultValue:
-        composerMessageCount === 1 ? "{{count}} message" : "{{count}} messages",
-      count: composerMessageCount,
-    } as any),
-    composerMessageCount,
-  );
   const nonLatestBranchState = React.useMemo(() => {
     if (historySelection?.capture?.status !== "captured") {
       return { isNonLatest: false, latestTipId: null as string | null };
@@ -4350,7 +4324,7 @@ const PlaygroundContent = () => {
               </div>
             )}
             {!focusModeActive && (
-              <div className="border-b border-border/60 px-2 py-1 sm:px-4">
+              <div className="border-b border-border/60 px-2 py-1 sm:px-4 [@media(max-height:320px)]:py-0">
               <div
                 role="group"
                 aria-label={toText(t("playground:regions.viewToolbar", "Conversation view"))}
@@ -4726,7 +4700,7 @@ const PlaygroundContent = () => {
                 data-testid={
                   stickyChatInput ? "playground-chat-transcript" : undefined
                 }
-                className={`custom-scrollbar flex-1 min-h-[20%] w-full overflow-x-hidden overflow-y-auto px-2 sm:px-4 [@media(max-height:500px)]:min-h-[min(42dvh,45%)] ${
+                className={`custom-scrollbar flex-1 min-h-[20%] w-full overflow-x-hidden overflow-y-auto px-2 sm:px-4 [@media(max-height:500px)]:min-h-[min(42dvh,max(100px,45%))] ${
                   exitFocusPillVisible ? "pt-14 scroll-pt-14" : ""
                 }`}
               >
@@ -4782,7 +4756,7 @@ const PlaygroundContent = () => {
                   ? "playground-chat-composer-dock"
                   : "playground-chat-composer-region"
               }
-              className={`relative flex max-h-[60%] min-h-0 w-full shrink flex-col [@media(max-height:500px)]:min-h-[4.5rem] ${
+              className={`relative flex max-h-[60%] min-h-0 w-full shrink flex-col [@media(max-height:500px)]:min-h-[4.5rem] [@media(max-height:320px)]:!min-h-[3.75rem] ${
                 stickyChatInput
                   ? "sticky bottom-0 z-20 border-t border-border bg-surface/95 backdrop-blur"
                   : ""
@@ -4829,8 +4803,6 @@ const PlaygroundContent = () => {
                     handleSelectAttachedResearchContextHistory
                   }
                   onDraftPresenceChange={handleComposerDraftPresenceChange}
-                  composerMessageCount={composerMessageCount}
-                  composerMessageCountLabel={composerMessageCountLabel}
                   characterWorkflowActive={characterWorkflowActive}
                   characterChatSendBlocker={characterChatSendBlocker}
                   characterChatModelUsability={activeChatModelUsability}

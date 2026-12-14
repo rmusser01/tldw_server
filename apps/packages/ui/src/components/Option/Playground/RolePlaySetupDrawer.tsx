@@ -5,6 +5,7 @@ import { useShallow } from "zustand/react/shallow"
 import { X } from "lucide-react"
 
 import { AssistantSelect } from "@/components/Common/AssistantSelect"
+import { dispatchOpenAssistantSelect, type AssistantSelectOpenDetail } from "@/utils/assistant-select-events"
 import { useStoreMessageOption } from "@/store/option"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useActorStore } from "@/store/actor"
@@ -34,6 +35,7 @@ import { useBuddyManagementStore } from "@/store/buddy-management"
 import { PRESETS, type PresetKey } from "./playground-features"
 import {
   clearRolePlayScene,
+  countHiddenSceneDetails,
   resetRolePlayScene,
   summarizeRolePlayScene
 } from "./role-play-scene"
@@ -76,6 +78,7 @@ export type RolePlayApplyContext = {
 }
 
 type RolePlaySetupDrawerProps = {
+  trackedSelectionLoading?: boolean
   open: boolean
   beforeState: RolePlayState
   historyId: string | null
@@ -100,6 +103,9 @@ type RolePlaySetupDrawerProps = {
   onRenameSavedSetup?: (id: string, name: string) => void
   onDeleteSavedSetup?: (id: string) => void
   returnFocusRef?: React.RefObject<HTMLElement>
+  /** A request to open the assistant picker that opened this sheet; its picker opens once mounted. */
+  openPickerRequest?: AssistantSelectOpenDetail | null
+  onPickerRequestHandled?: () => void
   /** Lets Behavior say "{{name}}'s own prompt" when a saved character chat sends the character's. */
   instructionsCharacter?: InstructionsCharacter | null
 }
@@ -124,6 +130,7 @@ const isPresetKey = (value: string | null | undefined): value is PresetKey =>
 
 export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   open,
+  trackedSelectionLoading = false,
   beforeState,
   historyId,
   serverChatId,
@@ -145,19 +152,32 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   onRenameSavedSetup,
   onDeleteSavedSetup,
   returnFocusRef,
+  openPickerRequest = null,
+  onPickerRequestHandled,
   instructionsCharacter
 }) => {
   const { t } = useTranslation(["playground", "common", "option"])
   const personaGuidanceId = React.useId()
   const savedSetupsId = React.useId()
   const [savedSetupsOpen, setSavedSetupsOpen] = React.useState(false)
-  // False when the sheet closes so another surface (the Scene Director) can take focus.
-  const returnFocusOnCloseRef = React.useRef(true)
+  // Opened to start a character chat (a request with applyAs): the first pick applies at once,
+  // through Apply. Opened from its row, picks stay staged until Apply.
+  const applyOnPickRef = React.useRef(Boolean(openPickerRequest?.applyAs))
+  const [applyPick, setApplyPick] = React.useState(false)
+  const applyIfRequested = React.useCallback(() => {
+    if (!applyOnPickRef.current) return
+    applyOnPickRef.current = false
+    setApplyPick(true)
+  }, [])
   React.useEffect(() => {
-    if (!open) return
-    setSavedSetupsOpen(false)
-    returnFocusOnCloseRef.current = true
-  }, [open])
+    if (!openPickerRequest) return
+    onPickerRequestHandled?.()
+    // After this render, so the sheet's own picker is listening.
+    const frame = window.requestAnimationFrame(() => dispatchOpenAssistantSelect(openPickerRequest))
+    return () => window.cancelAnimationFrame(frame)
+    // Once, on mount: the request belongs to the open that mounted the sheet.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const applyScene = useActorStore(state => state.applyScene)
   const [modal, modalContextHolder] = Modal.useModal()
   const editRevisionRef = React.useRef(0)
@@ -187,6 +207,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     destination: NonNullable<typeof applyingDestinationRef.current> | null
   } | null>(null)
   const activeAttemptRef = React.useRef<object | null>(null)
+  const pendingCharacterRef = React.useRef<{
+    attempt: object
+    source: typeof characterId
+    expected: string | null
+  } | null>(null)
   const mountedRef = React.useRef(true)
   const lifetimeRef = React.useRef({ open, revision: 0 })
   if (lifetimeRef.current.open !== open) {
@@ -206,7 +231,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  const contentRef = React.useRef<HTMLFieldSetElement>(null)
+  const contentRef = React.useRef<HTMLDivElement>(null)
   const [sceneDraft, setSceneDraft] = React.useState<ActorSettings | null>(null)
   const [stagedIdentity, setStagedIdentity] =
     React.useState<AssistantSelection | null>(null)
@@ -253,11 +278,20 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   historySelectionRef.current = historySelection
   const selectionSignal = historySelection?.getSignal()
   const captureSelectionFence = historySelection?.fence
+  // Identity storage can publish before Apply receives its destination.
+  // Keep the source scene only for this attempt's expected character.
+  const pendingCharacter = pendingCharacterRef.current
+  const sceneCharacterId =
+    pendingCharacter &&
+    pendingCharacter.attempt === activeAttemptRef.current &&
+    pendingCharacter.expected === (characterId == null ? null : String(characterId))
+      ? pendingCharacter.source
+      : characterId
   const sceneView = {
     open,
     historyId: sceneHistoryId,
     serverChatId,
-    characterId,
+    characterId: sceneCharacterId,
     draftRevision,
     restoreRevision,
     selectionRevision,
@@ -291,7 +325,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
 
   const closeAndReturnFocus = React.useCallback((returnFocus = true) => {
     if (applyingRef.current) return
-    returnFocusOnCloseRef.current = returnFocus
     onClose()
     // The parent can unmount the drawer immediately; restore after its portal
     // has released background focus suppression.
@@ -488,7 +521,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       try {
         const read = await getActorSceneForChat({
           target,
-          characterId,
+          characterId: sceneCharacterId,
           validate_lease: isCurrent
         })
         if (!isCurrent()) return
@@ -498,6 +531,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         baselineSceneRef.current = JSON.stringify(read.settings)
         setSceneDraft(read.settings)
       } catch (error) {
+        // A retired owner invalidates its pending read when the sheet closes
+        // or the chat changes. Only that cancellation is expected.
+        if (
+          !isCurrent() &&
+          error instanceof Error &&
+          error.cause instanceof Error &&
+          error.cause.message === "actor_settings_scope_changed"
+        ) return
         console.error("Failed to load role-play scene settings", error)
         if (isCurrent()) {
           setSceneLoadError(
@@ -519,7 +560,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       if (!applyingDestinationRef.current?.isCurrent()) cancelled = true
     }
   }, [
-    characterId,
+    sceneCharacterId,
     sceneHistoryId,
     isSceneHistoryIdCurrent,
     open,
@@ -736,7 +777,15 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                       )
                         return false
                       accepted = true
-                      return Boolean(isCurrent())
+                      if (!isCurrent()) return false
+                      if (expectedCharacterId !== undefined) {
+                        pendingCharacterRef.current = {
+                          attempt,
+                          source: characterId,
+                          expected: expectedCharacterId
+                        }
+                      }
+                      return true
                     }
                   })()
                 }
@@ -816,7 +865,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             (settingsAccepted
               ? t(
                   "playground:composer.rolePlayScenePartialSaveError",
-                  "Identity and behavior were applied, but scene settings could not be saved. Your draft is still here; retry Apply."
+                  "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
                 )
               : t(
                   "playground:composer.rolePlayApplyError",
@@ -824,6 +873,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                 ))
         )
       } finally {
+        if (pendingCharacterRef.current?.attempt === attempt) pendingCharacterRef.current = null
         if (activeAttemptRef.current === attempt) {
           activeAttemptRef.current = null
           applyingDestinationRef.current =
@@ -878,6 +928,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
     sceneDraft,
     stagedIdentity
   ])
+
+  // The requested pick applies once Apply could be pressed (the same conditions as its button).
+  const applyAllowed = !personaIdentityUnavailable && !loading && !reviewingScene && !sceneLoadError
+  React.useEffect(() => {
+    if (!applyPick || !applyAllowed || !loadedSceneRef.current?.()) return
+    setApplyPick(false)
+    void handleApply()
+  }, [applyAllowed, applyPick, handleApply])
 
   const reviewSavedScene = React.useCallback(async () => {
     const accepted = acceptedSettingsRef.current
@@ -1062,6 +1120,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
   )
 
   const draft = getDraft(sceneDraft)
+  // The character and scene draft lock while loading, saving or after a failed scene read; Avatar, Behavior and the Scene Director don't edit it.
+  const draftLocked = saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()
+  const hiddenSceneDetails = countHiddenSceneDetails(draft)
   const selectedIdentity: AssistantSelection | null = clearIdentity
     ? null
     : stagedIdentity ??
@@ -1084,9 +1145,6 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       onCancel={() => requestClose()}
       maskClosable={false}
       keyboard={!saving}
-      afterClose={() => {
-        if (returnFocusOnCloseRef.current) returnFocusRef?.current?.focus()
-      }}
       footer={
         <div className="space-y-2">
           {personaIdentityUnavailable && (
@@ -1157,11 +1215,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       }
       title={t("playground:composer.characterScene", "Character & scene")}>
       {modalContextHolder}
-      <fieldset
-        ref={contentRef}
-        disabled={saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()}
-        className="min-w-0 space-y-4"
-        data-testid="role-play-setup-drawer">
+      <div ref={contentRef} className="min-w-0 space-y-4" data-testid="role-play-setup-drawer">
         {loading && !sceneDraft ? (
           <div role="status" aria-live="polite">
             <Skeleton active />
@@ -1184,16 +1238,22 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
             "Character defaults are unavailable. You can still edit and save this scene.")}</p>
         ) : null}
         <section
-          aria-label={t("playground:composer.rolePlayLayers", "Role-play layers")}
-          className="space-y-2 rounded-md border border-border bg-surface p-3">
-          <div className="grid gap-3">
-            <div className="space-y-1">
-              <div className="text-xs font-medium text-text">
+          aria-label={t("playground:composer.characterSceneSections", "Character & scene sections")}
+          className="space-y-4">
+          <section
+            aria-label={t("playground:composer.context.character", "Character")}
+            className="rounded-md border border-border bg-surface p-3">
+            <fieldset disabled={draftLocked} className="min-w-0 space-y-1">
+              <h3 className="text-sm font-semibold text-text">
                 {t("playground:composer.context.character", "Character")}
-              </div>
+              </h3>
               <AssistantSelect
                 variant="dropdown"
                 selection={selectedIdentity}
+                allowPersonaOverlay
+                trackedSelectionLoading={trackedSelectionLoading}
+                markSelected
+                labelOverride={clearIdentity ? t("playground:composer.noCharacter", "No character") : undefined}
                 onSelectionChange={(selection) => stage(() => {
                   // The chat's own character keeps it as it is; re-applying it as tracked could start a new chat no row labelled.
                   const current = beforeState.identity
@@ -1202,6 +1262,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   )
                   setStagedIdentity(same ? null : selection)
                   setClearIdentity(false)
+                  applyIfRequested()
                 })}
                 noneOption={{
                   label: t("playground:composer.noCharacter", "No character"),
@@ -1210,6 +1271,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                   onSelect: () => stage(() => {
                     setStagedIdentity(null)
                     setClearIdentity(Boolean(beforeState.identity))
+                    applyIfRequested()
                   })
                 }}
                 entryNote={(candidate) => (startsNewChat(candidate) ? newChatNote : null)}
@@ -1232,98 +1294,114 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                       )}
                 </p>
               ) : null}
-            </div>
-            <div className="space-y-1" data-testid="role-play-behavior">
-              <div className="text-xs font-medium text-text">
-                {t("playground:composer.context.behavior", "Behavior")}
-              </div>
-              <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
-                {instructionsSummary ? (
-                  <span className="flex min-w-0 items-center gap-1 text-sm text-text">
-                    <span className="truncate">{instructionsSourceLabel(instructionsSummary, t, instructionsCharacter)}</span>
-                    {instructionsSummary.edited ? (
-                      <span className="shrink-0 text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
-                    ) : null}
-                  </span>
-                ) : <span />}
-                {onEditInstructions ? (
-                  <Button size="small" onClick={onEditInstructions}>
-                    {t("playground:composer.editInInstructions", "Edit in Instructions")}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {avatarHostReady ? (
+            </fieldset>
+          </section>
           <section
-            aria-label={t("playground:composer.avatar", "Avatar")}
-            className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
-              <p className="truncate text-sm text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
-              <p className="text-xs text-text-muted">
-                {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
-              </p>
-            </div>
-            {/* Opens over the sheet, so the draft here stays. */}
-            <Button
-              onClick={() =>
-                useBuddyManagementStore
-                  .getState()
-                  .show(serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null, null)
-              }>
-              {t("playground:composer.avatarChange", "Change")}
+            aria-label={t("playground:composer.context.scene", "Scene")}
+            className="space-y-3 rounded-md border border-border bg-surface p-3">
+            <fieldset disabled={draftLocked} className="min-w-0 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-text">
+                    {t("playground:composer.context.scene", "Scene")}
+                  </h3>
+                  <p className="text-xs text-text-muted">
+                    {scenePreview.tokenCount > 0
+                      ? `${scenePreview.tokenCount} tokens`
+                      : scenePreview.active
+                        ? t("playground:composer.sceneDraftEnabled", "Scene draft enabled")
+                        : t("playground:composer.sceneInactive", "No scene draft")}
+                  </p>
+                </div>
+                <Switch
+                  checked={draft.isEnabled}
+                  onChange={updateSceneEnabled}
+                  aria-label={t("playground:composer.sceneEnabled", "Scene enabled")}
+                />
+              </div>
+
+              <Input.TextArea
+                  aria-label={t("playground:composer.sceneNotes", "Scene notes")}
+                  value={draft.notes}
+                  onChange={updateSceneNotes}
+                  rows={3}
+                  placeholder={t(
+                    "playground:composer.sceneNotesPlaceholder",
+                    "Describe the current scene context."
+                  )}
+                />
+
+                <div className="flex flex-wrap gap-2">
+                  <Button onClick={() => stage(() => setSceneDraft(clearRolePlayScene(sceneDraft)))}>
+                    {t("playground:composer.clearScene", "Clear scene")}
+                  </Button>
+                  <Button onClick={() => stage(() => setSceneDraft(resetRolePlayScene()))}>
+                    {t("playground:composer.resetScene", "Reset scene")}
+                  </Button>
+                </div>
+                {hiddenSceneDetails > 0 ? (
+                  <p className="text-xs text-text-subtle">
+                    {t(
+                      "playground:composer.sceneAlsoClears",
+                      hiddenSceneDetails === 1
+                        ? "Also clears {{count}} Scene Director detail."
+                        : "Also clears {{count}} Scene Director details.",
+                      { count: hiddenSceneDetails }
+                    )}
+                  </p>
+                ) : null}
+            </fieldset>
+            <Button type="link" disabled={saving} onClick={() => requestClose(openActorSettings)}>
+              {t("playground:composer.openSceneDirector", "Open Scene Director")}
             </Button>
           </section>
-        ) : null}
+          {avatarHostReady ? (
+            <section
+              aria-label={t("playground:composer.avatar", "Avatar")}
+              className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface p-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-text">{t("playground:composer.avatar", "Avatar")}</h3>
+                <p className="truncate text-sm text-text">{avatarName ?? t("playground:composer.avatarNone", "No avatar")}</p>
+                <p className="text-xs text-text-muted">
+                  {t("playground:composer.avatarDecoration", "Decoration only; doesn't change the conversation")}
+                </p>
+              </div>
+              {/* Opens over the sheet, so the draft here stays. */}
+              <Button
+                disabled={saving}
+                onClick={() =>
+                  useBuddyManagementStore
+                    .getState()
+                    .show(serverChatId ? { scope_type: "conversation", scope_id: serverChatId } : null, null)
+                }>
+                {t("playground:composer.avatarChange", "Change")}
+              </Button>
+            </section>
+          ) : null}
 
-        <section
-          aria-label={t("playground:composer.context.scene", "Scene")}
-          className="space-y-3 rounded-md border border-border bg-surface p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-text">
-                {t("playground:composer.context.scene", "Scene")}
-              </h3>
-              <p className="text-xs text-text-muted">
-                {scenePreview.tokenCount > 0
-                  ? `${scenePreview.tokenCount} tokens`
-                  : scenePreview.active
-                    ? t("playground:composer.sceneDraftEnabled", "Scene draft enabled")
-                    : t("playground:composer.sceneInactive", "No scene draft")}
-              </p>
+          <section
+            aria-label={t("playground:composer.context.behavior", "Behavior")}
+            className="space-y-1 rounded-md border border-border bg-surface p-3"
+            data-testid="role-play-behavior">
+            <h3 className="text-sm font-semibold text-text">
+              {t("playground:composer.context.behavior", "Behavior")}
+            </h3>
+            <div className="flex min-h-9 items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-1.5">
+              {instructionsSummary ? (
+                <span className="flex min-w-0 items-center gap-1 text-sm text-text">
+                  <span className="truncate">{instructionsSourceLabel(instructionsSummary, t, instructionsCharacter)}</span>
+                  {instructionsSummary.edited ? (
+                    <span className="shrink-0 text-text-muted">{t("playground:instructions.edited", "(edited)")}</span>
+                  ) : null}
+                </span>
+              ) : <span />}
+              {onEditInstructions ? (
+                <Button size="small" disabled={saving} onClick={onEditInstructions}>
+                  {t("playground:composer.editInInstructions", "Edit in Instructions")}
+                </Button>
+              ) : null}
             </div>
-            <Switch
-              checked={draft.isEnabled}
-              onChange={updateSceneEnabled}
-              aria-label={t("playground:composer.sceneEnabled", "Scene enabled")}
-            />
-          </div>
-
-          <Input.TextArea
-              aria-label={t("playground:composer.sceneNotes", "Scene notes")}
-              value={draft.notes}
-              onChange={updateSceneNotes}
-              rows={3}
-              placeholder={t(
-                "playground:composer.sceneNotesPlaceholder",
-                "Describe the current scene context."
-              )}
-            />
-
-            <div className="flex flex-wrap gap-2">
-              <Button onClick={() => stage(() => setSceneDraft(clearRolePlayScene(sceneDraft)))}>
-                {t("playground:composer.clearScene", "Clear scene")}
-              </Button>
-              <Button onClick={() => stage(() => setSceneDraft(resetRolePlayScene()))}>
-                {t("playground:composer.resetScene", "Reset scene")}
-              </Button>
-              <Button type="link" onClick={() => requestClose(openActorSettings)}>
-                {t("playground:composer.openSceneDirector", "Open Scene Director")}
-              </Button>
-            </div>
+          </section>
         </section>
 
         {onSaveRolePlaySetup &&
@@ -1333,7 +1411,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         onRenameSavedSetup &&
         onDeleteSavedSetup &&
         savedSetupsOpen ? (
-          <div id={savedSetupsId} className="space-y-2">
+          <fieldset id={savedSetupsId} disabled={draftLocked} className="min-w-0 space-y-2">
             <SavedRolePlaySetupsPanel
               setups={savedRolePlaySetups}
               draftName={savedSetupDraftName}
@@ -1346,9 +1424,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               onDeleteSetup={onDeleteSavedSetup}
               t={t}
             />
-          </div>
+          </fieldset>
         ) : null}
-      </fieldset>
+      </div>
     </Modal>
   )
 }
