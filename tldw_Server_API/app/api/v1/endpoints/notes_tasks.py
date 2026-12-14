@@ -135,8 +135,7 @@ def _projection_response(projection: dict[str, Any] | None) -> TaskProjectionRes
     )
 
 
-def _note_summary(db: CharactersRAGDB, note_id: str) -> TaskNoteSummaryResponse | None:
-    note = db.get_note_by_id(note_id)
+def _note_summary(note: dict[str, Any] | None) -> TaskNoteSummaryResponse | None:
     if not note:
         return None
     return TaskNoteSummaryResponse(
@@ -193,6 +192,15 @@ def _task_response(
         dataset_id=scope.dataset_id,
         task_id=str(task["id"]),
     ) if include_projection else None
+    return _render_task(task, db.get_note_by_id(str(task["note_id"])), projection)
+
+
+def _render_task(
+    task: dict[str, Any],
+    note: dict[str, Any] | None,
+    projection: dict[str, Any] | None,
+) -> TaskResponse:
+    """Render a detail or list row without further database access."""
     return TaskResponse(
         id=str(task["id"]),
         note_id=str(task["note_id"]),
@@ -204,7 +212,7 @@ def _task_response(
         created_at=_timestamp_response(task.get("created_at")),
         updated_at=_timestamp_response(task.get("updated_at")),
         completed_at=_timestamp_response(task.get("completed_at")),
-        note=_note_summary(db, str(task["note_id"])),
+        note=_note_summary(note),
         projection=_projection_response(projection),
     )
 
@@ -248,6 +256,7 @@ def _stale_reconciliation_response(
     *,
     scope: TaskStoreScope,
     note_id: str | None = None,
+    note_version: int | None = None,
 ) -> TaskReconciliationSummaryResponse:
     remaining = db.count_candidate_notes_for_task_discovery(
         owner_user_id=scope.owner_user_id,
@@ -255,11 +264,10 @@ def _stale_reconciliation_response(
         note_id=note_id,
     )
     if remaining:
-        note = db.get_note_by_id(note_id) if note_id is not None else None
         return TaskReconciliationSummaryResponse(
             status="incomplete",
             note_id=str(note_id) if note_id is not None else None,
-            note_version=int(note["version"]) if note is not None else None,
+            note_version=note_version,
             processed_notes=0,
             remaining_stale_notes=remaining,
         )
@@ -289,7 +297,8 @@ async def list_tasks(
         scope = resolve_task_compatibility_scope(
             db, authenticated_owner_user_id=str(current_user.id)
         )
-        tasks = db.list_tasks(
+        tasks = db.task_store.list_tasks(
+            include_details=True,
             owner_user_id=scope.owner_user_id,
             dataset_id=scope.dataset_id,
             status=status_filter,
@@ -297,7 +306,7 @@ async def list_tasks(
             limit=limit,
         )
         return TaskListResponse(
-            tasks=[_task_response(db, task, scope=scope) for task in tasks],
+            tasks=[_render_task(task, task["note"], task["projection"]) for task in tasks],
             reconciliation=_stale_reconciliation_response(db, scope=scope),
         )
     except Exception as exc:
@@ -663,17 +672,21 @@ def _list_note_tasks_response(
     scope = resolve_task_compatibility_scope(
         db, authenticated_owner_user_id=owner_user_id
     )
-    if db.get_note_by_id(note_id) is None:
+    note = db.note_store.get_note_by_id(note_id, summary_only=True)
+    if note is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
-    tasks = db.list_tasks(
+    tasks = db.task_store.list_tasks(
+        include_details=True,
         owner_user_id=scope.owner_user_id,
         dataset_id=scope.dataset_id,
         note_id=note_id,
         limit=limit,
     )
     return TaskListResponse(
-        tasks=[_task_response(db, task, scope=scope) for task in tasks],
-        reconciliation=_stale_reconciliation_response(db, scope=scope, note_id=note_id),
+        tasks=[_render_task(task, task["note"], task["projection"]) for task in tasks],
+        reconciliation=_stale_reconciliation_response(
+            db, scope=scope, note_id=note_id, note_version=int(note["version"])
+        ),
     )
 
 
