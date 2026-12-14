@@ -1612,6 +1612,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_avatar_transparency.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
             paths: >-
@@ -3468,6 +3469,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_avatar_transparency.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
             paths: >-
@@ -5136,6 +5138,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_avatar_transparency.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
             paths: >-
