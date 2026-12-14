@@ -4716,7 +4716,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
         """Page through authoritative eligible IDs without holding a DB lock during vector queries."""
         label_sql, label_values = self._search_label_filter(label_ids)
         conditions = ["b.user_id = ?", "b.deleted = 0", "l.deleted = 0", "c.deleted = 0", "c.id > ?"]
-        values = []
+        values: list[int | str] = []
         if board_id is not None:
             conditions.append("c.board_id = ?")
             values.append(board_id)

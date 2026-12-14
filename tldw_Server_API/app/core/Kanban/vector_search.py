@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from functools import lru_cache
 
@@ -26,6 +26,10 @@ from loguru import logger
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import is_test_mode
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
 
 # ChromaDB components are resolved on first use rather than at import time.
 # Importing ChromaDB_Library here loaded chromadb (~0.25 s) in every process
@@ -385,7 +389,7 @@ class KanbanVectorSearch:
     @staticmethod
     def _where(board_id: int | None, priority: str | None, card_ids: list[int] | None = None) -> dict[str, Any] | None:
         """Build a native Chroma predicate with one top-level operator."""
-        clauses = []
+        clauses: list[dict[str, Any]] = []
         if board_id is not None:
             clauses.append({"board_id": board_id})
         if priority:
@@ -396,11 +400,19 @@ class KanbanVectorSearch:
             return {"$and": clauses}
         return clauses[0] if clauses else None
 
+    def _require_manager(self) -> ChromaDBManager:
+        """Keep one manager for a ranked operation or let the caller fall back to FTS."""
+        manager: ChromaDBManager | None = self._manager
+        if manager is None:
+            raise RuntimeError("Kanban vector search is unavailable")
+        return manager
+
     def embed_query(self, query: str) -> list[float]:
         """Prepare one query embedding for the entire ranked search."""
         from tldw_Server_API.app.core.Embeddings.provider_runtime import REQUEST_TIMEOUT
 
-        return self._manager.embed_search_query(query, self._manager.default_embedding_model_id, REQUEST_TIMEOUT)
+        manager = self._require_manager()
+        return manager.embed_search_query(query, manager.default_embedding_model_id, REQUEST_TIMEOUT)
 
     def score_card_ids(
         self,
@@ -410,7 +422,7 @@ class KanbanVectorSearch:
         priority: str | None,
     ) -> dict[int, float]:
         """Score the indexed subset of a bounded group of live card IDs."""
-        result = self._manager.query_collection_with_precomputed_embeddings(
+        result = self._require_manager().query_collection_with_precomputed_embeddings(
             [embedding],
             n_results=len(card_ids),
             where_clause=self._where(board_id, priority, card_ids),
@@ -424,7 +436,7 @@ class KanbanVectorSearch:
 
     def count_indexed_cards(self, card_ids: list[int], board_id: int | None, priority: str | None) -> int:
         """Count indexed candidates without calculating distances after the ranking bound is met."""
-        collection = self._manager.get_or_create_collection(self._collection_name)
+        collection = self._require_manager().get_or_create_collection(self._collection_name)
         return len(collection.get(where=self._where(board_id, priority, card_ids), include=[])["ids"])
 
     def search(
