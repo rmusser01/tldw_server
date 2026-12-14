@@ -67,8 +67,11 @@ new server-generated ID. Use the returned ID for subsequent turns.
 
 Only one command may act on a stored session at a time. A competing turn
 returns `success: false` without executing. Wait for the first result before
-continuing. If the worker dies mid-turn, start a new session. The interrupted
-session remains busy until its inactivity timeout.
+continuing. Cancelling an unfinished turn releases its claim and consumes any
+confirmation it claimed. Check whether an external action already ran before
+trying it again. A result already saved stays in the history. If the worker
+dies mid-turn, start a new session. The interrupted session remains busy
+until its inactivity timeout.
 
 - GET `/api/v1/voice/sessions`
   - Query:

@@ -247,11 +247,19 @@ class VoiceCommandRouter:
                 logger.warning(f"Failed to refresh voice commands from DB: {e}")
 
         parsed: Optional[ParsedIntent] = None
+        claimed = False
+        expected_activity = session.last_activity
+
+        async def claim() -> None:
+            """Record ownership inside the drained operation even if the caller is cancelled."""
+            nonlocal claimed
+            claimed = await self.session_manager.claim_turn(session, db)
 
         try:
             previous_state = session.state
-            expected_activity = session.last_activity
-            if db and not await self.session_manager.claim_turn(session, db):
+            if db:
+                await run_quiescent_operation(claim())
+            if db and not claimed:
                 return ActionResult(
                     success=False, action_type=ActionType.CUSTOM,
                     response_text="This session is busy or changed. The command was not run.",
@@ -366,6 +374,15 @@ class VoiceCommandRouter:
 
             return result, session.session_id
 
+        except asyncio.CancelledError:
+            if claimed:
+                try:
+                    await run_quiescent_operation(
+                        self.session_manager.release_cancelled_turn(session, db, expected_activity)
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve cancellation if storage went offline
+                    logger.warning("Could not release cancelled voice turn ({})", type(exc).__name__)
+            raise
         except Exception as e:
             logger.error(f"Error processing voice command: {e}")
             await self.session_manager.update_state(

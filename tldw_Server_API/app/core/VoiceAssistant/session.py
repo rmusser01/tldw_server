@@ -204,6 +204,20 @@ class VoiceSessionManager:
             await self._remember(session)
         return claimed
 
+    async def release_cancelled_turn(self, session: VoiceSessionContext, db: Any, activity: datetime) -> None:
+        """Release our unfinished claim without restoring a consumed approval or overwriting a committed turn."""
+        released = await asyncio.to_thread(
+            chacha_operation()(db.transition_voice_session),
+            session.session_id,
+            session.user_id,
+            activity=activity.isoformat(),
+            previous=VoiceSessionState.PROCESSING.value,
+            target=VoiceSessionState.IDLE.value,
+        )
+        if released and self._sessions.get(session.session_id) is session:
+            # The cache may contain a partial user turn. Restore the durable history on next use.
+            await self.end_session(session.session_id)
+
     async def cancel_pending(self, session_id: str, user_id: int, db: Any) -> bool:
         """Cancel only a live owned confirmation, including one created on another worker."""
         if db is not None:

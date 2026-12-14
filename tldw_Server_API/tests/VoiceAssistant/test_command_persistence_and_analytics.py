@@ -368,3 +368,69 @@ async def test_deleting_a_saved_blank_session_prevents_resume_even_before_first_
     result = await command(client, "help", session.session_id)
     assert result["session_id"] != session.session_id
     assert db_helpers.get_voice_session(db, session.session_id) is None
+
+
+@pytest.mark.parametrize("phase", ["claim", "action", "lost_claim"])
+async def test_cancelled_confirmation_releases_only_its_own_unfinished_turn(voice, monkeypatch, phase):
+    """A stopped owner can resume, while a losing worker must leave the winner alone."""
+    client, db, router = voice
+    register(db, "turquoise", confirm=True)
+    session_id = (await command(client, "turquoise"))["session_id"]
+    before = db_helpers.get_voice_session(db, session_id)
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    transition = db.transition_voice_session
+    executed = []
+
+    def block_claim(*args, **kwargs):
+        if kwargs["target"] == "processing":
+            loop.call_soon_threadsafe(started.set)
+            try:
+                assert release.wait(5)
+                return transition(*args, **kwargs)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+        return transition(*args, **kwargs)
+
+    async def act(intent, session, *, persona_id=None):
+        executed.append(intent.command_id)
+        if not release.is_set():
+            started.set()
+            await asyncio.Event().wait()
+        return ActionResult(success=True, action_type=ActionType.LLM_CHAT, response_text="done")
+
+    router._execute_llm_chat.side_effect = act
+    if phase != "action":
+        monkeypatch.setattr(db, "transition_voice_session", block_claim)
+    request = asyncio.create_task(command(client, "yes", session_id))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        if phase == "lost_claim":
+            assert transition(
+                session_id,
+                1,
+                activity=before.last_activity.isoformat(),
+                previous="awaiting_confirmation",
+                target="processing",
+            )
+        request.cancel()
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        (outcome,) = await asyncio.gather(request, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError)
+    if phase != "action":
+        await asyncio.wait_for(finished.wait(), 5)
+    stored = db_helpers.get_voice_session(db, session_id)
+    assert stored.pending_intent is None
+    assert stored.conversation_history == before.conversation_history
+    assert stored.last_action_result == before.last_action_result
+    if phase == "lost_claim":
+        assert stored.state.value == "processing"
+        return
+    assert stored.state.value == "idle"
+    cached = await router.session_manager.get_session(session_id, touch=False)
+    assert cached is None or (cached.pending_intent is None and cached.state.value == "idle")
+    assert (await command(client, "yes", session_id))["success"]
+    assert executed.count("turquoise") == (1 if phase == "action" else 0)

@@ -111,8 +111,11 @@ A conditional update claims the observed state and activity timestamp before
 parsing. It marks the row as processing and clears the stored confirmation.
 Completion updates only that claimed row, so concurrent commands cannot
 replay a confirmation and a late result cannot recreate a deleted session.
-An interrupted claim remains busy until the inactivity timeout. Each database
-step releases its checkout before external calls (ADR-080).
+Cancellation waits for a queued claim or save, then releases only the same
+unfinished processing row. It discards partial cached history and never restores
+a consumed confirmation. A worker crash can leave a claim busy until the
+inactivity timeout. Each database step releases its checkout before external
+calls (ADR-080).
 
 ### Router + Action Execution (`router.py`)
 
