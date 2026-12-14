@@ -357,6 +357,9 @@ def parse_textgen_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any
         if 'example_dialogue' in card_data and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['example_dialogue']
 
+        if 'context' in card_data and 'greeting' in card_data:
+            card_data.setdefault('mes_example', "")
+
         return parse_v1_card(card_data)
     except Exception as e:
         logger.error(f"Error parsing TextGen card: {e}", exc_info=True)
@@ -413,6 +416,12 @@ def parse_alpaca_card(card_data_json: dict[str, Any]) -> Optional[dict[str, Any]
 
         if 'example_dialogue' in card_data and 'mes_example' not in card_data:
             card_data['mes_example'] = card_data['example_dialogue']
+
+        # A dataset row may contain only the instruction or only the input.
+        # Supply absent V1 fields here so direct V1 parsing remains strict.
+        if 'instruction' in card_data or 'input' in card_data:
+            for field in ('description', 'scenario', 'first_mes', 'mes_example'):
+                card_data.setdefault(field, "")
 
         return parse_v1_card(card_data)
     except Exception as e:
@@ -547,7 +556,7 @@ def validate_character_book_entry(entry: dict[str, Any], idx: int, entry_ids: se
                         f"Entry '{entry_name}' (index {idx}): 'keys[{key_idx}]' must be a string.")
 
     # Check for unique ID if present
-    if 'id' in entry and entry['id'] is not None:
+    if isinstance(entry.get('id'), optional_fields['id']):
         if entry['id'] in entry_ids:
             validation_messages.append(f"Entry '{entry_name}' (index {idx}): Duplicate entry ID '{entry['id']}'.")
         else:
