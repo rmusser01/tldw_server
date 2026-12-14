@@ -595,7 +595,7 @@ class SileroTurnDetector:
     ) -> None:
         self.available = False
         self.unavailable_reason: Optional[str] = None
-        self._iterator = None
+        self._iterator: Optional[Callable[..., Any]] = None
         self._samples = 0
         self._started: Optional[int] = None
         self._last_voice: Optional[int] = None
@@ -760,6 +760,8 @@ class SileroTurnDetector:
                 audio = torch_mod.from_numpy(audio)
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 pass
+        if self._iterator is None:
+            raise RuntimeError("Silero iterator unavailable")
         result = self._iterator(audio, return_seconds=False)
         return self._saw_speech(result), result if isinstance(result, dict) else {}
 

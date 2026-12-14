@@ -1080,6 +1080,7 @@ class DiarizationService:
                         raise
                     return _fallback_full_span()
 
+            speech_timestamps: list[dict]
             if streaming and self._vad_utils and 'VADIterator' in self._vad_utils:
                 try:
                     from copy import deepcopy
