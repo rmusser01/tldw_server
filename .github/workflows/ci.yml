@@ -1032,6 +1032,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/ChaChaNotesDB/test_character_*.py
               tldw_Server_API/tests/ChaChaNotesDB/test_conversation_*.py
+              tldw_Server_API/tests/ChaChaNotesDB/test_mcp_chat_pages.py
           - name: chacha-content-persona
             paths: >-
               tldw_Server_API/tests/ChaChaNotesDB/test_flashcard*.py
@@ -2885,6 +2886,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/ChaChaNotesDB/test_character_*.py
               tldw_Server_API/tests/ChaChaNotesDB/test_conversation_*.py
+              tldw_Server_API/tests/ChaChaNotesDB/test_mcp_chat_pages.py
           - name: chacha-content-persona
             paths: >-
               tldw_Server_API/tests/ChaChaNotesDB/test_flashcard*.py
@@ -4553,6 +4555,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/ChaChaNotesDB/test_character_*.py
               tldw_Server_API/tests/ChaChaNotesDB/test_conversation_*.py
+              tldw_Server_API/tests/ChaChaNotesDB/test_mcp_chat_pages.py
           - name: chacha-content-persona
             paths: >-
               tldw_Server_API/tests/ChaChaNotesDB/test_flashcard*.py
