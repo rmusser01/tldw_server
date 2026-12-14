@@ -20,6 +20,7 @@ from tldw_Server_API.app.api.v1.endpoints.admin import (
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.settings import Settings
+from tldw_Server_API.app.services import admin_budgets_service, admin_router_analytics_service, admin_usage_service
 
 
 @pytest.mark.parametrize("module", [admin_usage, admin_router_analytics, admin_system])
@@ -76,9 +77,9 @@ async def test_reports_overlap_wal_commit_and_rollback(tmp_path: Path, monkeypat
         return {"org_id": 2, "org_name": "A", "plan_name": "a", "plan_display_name": "A"}
 
     monkeypatch.setattr(auth_deps, "get_db_pool", get_pool)
-    monkeypatch.setattr(admin_usage.admin_usage_service, "get_usage_top", report)
-    monkeypatch.setattr(admin_router_analytics.admin_router_analytics_service, "get_router_analytics_meta", report)
-    monkeypatch.setattr(admin_budgets.admin_budgets_service, "upsert_budget", update)
+    monkeypatch.setattr(admin_usage_service, "get_usage_top", report)
+    monkeypatch.setattr(admin_router_analytics_service, "get_router_analytics_meta", report)
+    monkeypatch.setattr(admin_budgets_service, "upsert_budget", update)
 
     try:
         async with pool.transaction() as db:
