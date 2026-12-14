@@ -1714,7 +1714,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             self._check_card_capacity(conn, list_id)
         except InputError as exc:
             if strict:
-                raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card["id"]) from exc  # noqa: TRY003
+                raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card["id"]) from exc
             return
 
         projected = conn.execute(
@@ -1726,7 +1726,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
             (list_id, now, card["id"], card["board_id"]),
         )
         if projected.rowcount != 1 and strict:
-            raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card["id"])  # noqa: TRY003
+            raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card["id"])
 
     def transition_card_workflow(
         self,
@@ -3547,14 +3547,14 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 (board_id,),
             ).fetchone()[0]
             if board_count + incoming > self.MAX_CARDS_PER_BOARD:
-                raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")  # noqa: TRY003
+                raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")
 
         list_count = conn.execute(
             "SELECT COUNT(*) FROM kanban_cards WHERE list_id = ? AND deleted = 0",
             (list_id,),
         ).fetchone()[0]
         if list_count + incoming > self.MAX_CARDS_PER_LIST:
-            raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")  # noqa: TRY003
+            raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")
 
     def create_card(
         self,
@@ -7589,7 +7589,7 @@ CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_typ
                 )
                 updated = {row["id"]: self._row_to_card_dict(row) for row in rows}
                 if len(updated) != len(card_ids):
-                    raise KanbanDBError("Moved cards could not be loaded")  # noqa: TRY003
+                    raise KanbanDBError("Moved cards could not be loaded")
                 moved_cards = [updated[card_id] for card_id in card_ids]
 
         self._sync_vector_index_for_card_ids(card_ids)
