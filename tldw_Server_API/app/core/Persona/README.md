@@ -210,7 +210,11 @@ checksum ledger and asset metadata share a digest for each normalized member.
   policy flow before tool execution.
 - Runtime explorer inputs pass through redaction and truncation boundaries.
 - Dialogue-tree traces and reports must not contain raw secrets, raw memory
-  rows, raw tool output, local paths, or provider secrets.
+  rows, raw tool output, local paths, or provider secrets. Selected candidates
+  and trace nodes share the same filters, including nested signature fields.
+- Offline robustness runs include traces by default. Setting
+  `include_trace_artifacts=false` skips trace serialization and yields zero
+  artifacts with empty references. Case selection and scoring are unchanged.
 - Connection secrets are stored as redacted memory content and responses expose
   only bounded metadata.
 - Red-team and offline robustness fixtures must not write into Persona memory,
