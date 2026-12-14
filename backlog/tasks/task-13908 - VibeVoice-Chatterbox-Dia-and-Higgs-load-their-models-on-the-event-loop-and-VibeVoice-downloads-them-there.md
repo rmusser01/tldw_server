@@ -2,7 +2,7 @@
 id: TASK-13908
 title: VibeVoice, Chatterbox, Dia and Higgs load their models on the event loop (and
   VibeVoice downloads them there)
-status: In Progress
+status: Done
 labels:
 - tts
 - bug
@@ -27,11 +27,13 @@ Four local adapters load model weights synchronously on the event loop, so each 
 Revised design supersedes initial assessment. ADR check: ADR required: yes. ADR path: Docs/ADR/319-local-tts-engine-retirement.md (Proposed). Shared engine retirement and ordered lifecycle ownership outlive request cancellation. See revised plan: Docs/superpowers/plans/2026-12-14-tts-runtime-reliability.md.
 Stage 4 started. Rechecked #4923 and #4991 (registration and Dia loader changes still open), #4921 and #4981 (streaming and reference handling). Baseline: 133 offline tests passed. Work from current dev adapter contracts; retain local build results and check identity after registration.
 Stage 4 complete: worker-only Dia/Higgs model construction, shared load locks through cancellation, off-loop Torch preflight, MPS tokenizer metadata, close invalidation and registration identity checks. Red: all four native sites ran on-loop, both adapters could resurrect after close or eviction, Dia retained a partial processor. Verified different-key progress, retries and late failures; corrected Higgs memory monitor test mock. 156 targeted and 250 combined offline tests passed with RuntimeWarning treated as error. Ruff and Bandit clean (test B101 excluded), diff check passed. #4923 and #4991 still open at same heads; reconcile before integration. Keep In Progress pending Stage 5 (Chatterbox and VibeVoice).
+Stage 5: #4981, #4921 and #4946 still open, no loader collision. Observed 24 failing cold-load/getter cases, five cache/switch failures, two interrupted registrations and two import ownership failures before fixes. Stage 5 plus registry checks: 258 passed offline, excluding a separate Qwen3 same-name regression tracked under TASK-13906. Runtime Ruff and Bandit clean. Native calls finish under loop-local ownership; no real downloads or GPU tests.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Dia, Higgs, Chatterbox and VibeVoice loads now run off-loop with cancellation-safe ownership. Managed VibeVoice snapshots require validated completion; switches recover after cancellation.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
