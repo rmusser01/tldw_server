@@ -13,8 +13,9 @@ import tempfile
 import threading
 import time
 import zipfile
+from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -41,6 +42,7 @@ from tldw_Server_API.app.core.exceptions import (
     BundleSchemaIncompatibleError,
     UnsupportedBackupBackendError,
 )
+from tldw_Server_API.app.core.Utils.app_services import app_services
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.services.admin_data_ops_service import (
     _backup_base_dir,
@@ -560,8 +562,8 @@ def create_bundle(
         stat = os.stat(zip_path)
         os.replace(zip_path, final_path)
         _publish_sidecar(final_path, manifest_path)
-        with _inventory_lock:
-            _index_bundle(final_path)
+        with _locked_inventory() as inventory:
+            _index_bundle(inventory, final_path)
 
         if retention_hours is not None:
             try:
@@ -654,9 +656,22 @@ class _InventoryEntry:
     metadata: BundleMetadata | None
 
 
-_inventory_lock = threading.Lock()
-_inventory: dict[str, _InventoryEntry] = {}
-_ordered_bundles: tuple[BundleMetadata, ...] | None = None
+@dataclass
+class BundleInventory:
+    """Archive metadata and its ordered view share the application lifetime."""
+
+    entries: dict[str, _InventoryEntry] = field(default_factory=dict)
+    ordered: tuple[BundleMetadata, ...] | None = None
+
+
+@contextmanager
+def _locked_inventory() -> Iterator[BundleInventory]:
+    """Serialize initialization and reconciliation across backup worker threads."""
+    services = app_services()
+    with services.bundle_inventory_lock:
+        if services.bundle_inventory is None:
+            services.bundle_inventory = BundleInventory()
+        yield services.bundle_inventory
 
 
 def _signature(stat: os.stat_result) -> tuple[int, ...]:
@@ -666,19 +681,17 @@ def _signature(stat: os.stat_result) -> tuple[int, ...]:
 
 def _forget_bundle(path: str) -> None:
     """Release deleted rows even when there are no listing requests."""
-    global _ordered_bundles
-    with _inventory_lock:
-        _inventory.pop(path, None)
-        _ordered_bundles = None
+    with _locked_inventory() as inventory:
+        inventory.entries.pop(path, None)
+        inventory.ordered = None
 
 
-def _index_bundle(path: str) -> None:
+def _index_bundle(inventory: BundleInventory, path: str) -> None:
     """Under the inventory lock, index only stable ZIPs via the canonical reader."""
-    global _ordered_bundles
     try:
         stat = os.stat(path)
         signature = _signature(stat)
-        cached = _inventory.get(path)
+        cached = inventory.entries.get(path)
         if cached is not None and cached.signature == signature:
             return
         name = os.path.basename(path)
@@ -691,13 +704,13 @@ def _index_bundle(path: str) -> None:
             metadata = None
         # Do not associate an old owner with a concurrently replaced archive.
         if _signature(os.stat(path)) == signature:
-            _inventory[path] = _InventoryEntry(signature, metadata)
+            inventory.entries[path] = _InventoryEntry(signature, metadata)
         else:
-            _inventory.pop(path, None)
+            inventory.entries.pop(path, None)
     except OSError as exc:
         logger.bind(error_type=type(exc).__name__).debug("Bundle inventory entry unavailable")
-        _inventory.pop(path, None)
-    _ordered_bundles = None
+        inventory.entries.pop(path, None)
+    inventory.ordered = None
 
 
 def _inventory_snapshot(base: str) -> tuple[BundleMetadata, ...]:
@@ -707,9 +720,8 @@ def _inventory_snapshot(base: str) -> tuple[BundleMetadata, ...]:
     Keep only list fields and cache invalid archives until they change. Transient
     filesystem errors are retried on the next request. Sidecars never confer scope.
     """
-    global _ordered_bundles
-    with _inventory_lock:
-        unseen = set(_inventory)
+    with _locked_inventory() as inventory:
+        unseen = set(inventory.entries)
         with os.scandir(base) as entries:
             for entry in entries:
                 if not entry.name.endswith(".zip"):
@@ -719,15 +731,15 @@ def _inventory_snapshot(base: str) -> tuple[BundleMetadata, ...]:
                         continue
                 except OSError:
                     continue
-                _index_bundle(entry.path)
+                _index_bundle(inventory, entry.path)
                 unseen.discard(entry.path)
 
         for path in unseen:
-            del _inventory[path]
-            _ordered_bundles = None
+            del inventory.entries[path]
+            inventory.ordered = None
 
-        if _ordered_bundles is None:
-            rows = [item.metadata for item in _inventory.values() if item.metadata is not None]
+        if inventory.ordered is None:
+            rows = [item.metadata for item in inventory.entries.values() if item.metadata is not None]
             rows.sort(key=lambda row: row.bundle_id)
             rows.sort(
                 key=lambda row: (
@@ -735,8 +747,8 @@ def _inventory_snapshot(base: str) -> tuple[BundleMetadata, ...]:
                 ),
                 reverse=True,
             )
-            _ordered_bundles = tuple(rows)
-        return _ordered_bundles
+            inventory.ordered = tuple(rows)
+        return inventory.ordered
 
 
 def list_bundles(
