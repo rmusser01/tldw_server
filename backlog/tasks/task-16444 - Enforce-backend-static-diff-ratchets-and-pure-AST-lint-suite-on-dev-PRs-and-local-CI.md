@@ -35,6 +35,7 @@ Track A of inner-loop engineering guardrails: enforce diff-gated ruff and mypy r
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: yes; ADR path: Docs/ADR/319-dev-pr-backend-static-ratchets.md (amends ADR-106 dev PR backend sanity check scope while keeping bare-Python, no-Postgres/FFmpeg/heavy-uv budget).
 Renumbered from TASK-16426 to TASK-16444 (and ADR-319 to ADR-324) to avoid collisions with open PRs.
+PR #5125 review under ADR-324. Reproduced a false assignment regression on a comment-only edit because unchanged imports were absent from the base. Materialize Python imports, package markers and stubs for mypy at the base and staged revisions. A second real type error still fails in the index and working tree. Verified 15 ratchet and manifest tests, 444 workflow and task checks, 117 static checks and direct mypy, Ruff and Bandit on the fix. Only test assertions reported on the final edited pair.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

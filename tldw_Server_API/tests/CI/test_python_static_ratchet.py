@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-import subprocess
+import shutil
+import subprocess  # nosec B404 - local Git fixture only
 from pathlib import Path
 
 from Helper_Scripts.ci import check_python_static_ratchet as ratchet
 
 
 def _git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", *args],
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("Git is required for the static ratchet fixtures")
+    proc = subprocess.run(  # nosec B603 - fixed fixture arguments without a shell
+        [git, *args],
         cwd=cwd,
         check=True,
         capture_output=True,
@@ -181,3 +185,23 @@ def test_tool_crash_fails_closed(tmp_path: Path) -> None:
     f = repo / "tldw_Server_API" / "app" / "x.py"
     f.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
     assert ratchet.run_ratchet("ruff", repo, base_ref=base_sha) != 0
+
+
+def test_mypy_compares_imported_types_from_each_revision(tmp_path: Path) -> None:
+    """Imported types must survive a comment edit without hiding a new regression."""
+    repo = _init_repo(tmp_path, DEFAULT_PYPROJECT)
+    app = repo / "tldw_Server_API" / "app"
+    provider = app / "provider.py"
+    provider.write_text('answer: str = "old"\n', encoding="utf-8")
+    consumer = app / "consumer.py"
+    code = "from tldw_Server_API.app.provider import answer\nlegacy: int = answer\n"
+    consumer.write_text(code, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "legacy cross-module type error")
+
+    consumer.write_text(code + "# Comment only.\n", encoding="utf-8")
+    assert ratchet.run_ratchet("mypy", repo, base_ref="HEAD") == 0
+    consumer.write_text(code + "another: int = answer\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    assert ratchet.run_ratchet("mypy", repo, base_ref="HEAD", staged=True) == 1
+    assert ratchet.run_ratchet("mypy", repo, base_ref="HEAD") == 1

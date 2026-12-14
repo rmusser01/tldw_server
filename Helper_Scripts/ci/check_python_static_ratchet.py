@@ -22,6 +22,7 @@ import shutil
 import subprocess  # nosec: B404
 import sys
 import tempfile
+import zipfile
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -367,19 +368,31 @@ def _run_tool(tool: ToolName, workdir: Path, rel_paths: Sequence[str], python_ex
 def _materialize_snapshot(
     repo_root: Path,
     tmp_dir: Path,
-    file_contents: Sequence[tuple[str, bytes]],
+    paths: Sequence[str],
+    revision: str,
+    tool: ToolName,
 ) -> list[str]:
+    """Keep local imports at the same revision as the modules mypy checks."""
     pyproject = repo_root / "pyproject.toml"
     if pyproject.is_file():
         (tmp_dir / "pyproject.toml").write_bytes(pyproject.read_bytes())
 
-    written: list[str] = []
-    for rel_path, content in file_contents:
-        dest = tmp_dir / rel_path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(content)
-        written.append(rel_path)
-    return written
+    if tool == "mypy":
+        # Missing modules become Any under --ignore-missing-imports. Export
+        # package markers, stubs and sources together, including unchanged imports.
+        tree = revision or _run_git(repo_root, ["write-tree"]).stdout.strip()
+        archive = tmp_dir / "sources.zip"
+        _run_git(repo_root, ["archive", "--format=zip", "-0", f"--output={archive}", tree, "--", "*py*"])
+        with zipfile.ZipFile(archive) as sources:
+            for name in sources.namelist():
+                if name.endswith((".py", ".pyi", "/py.typed")):
+                    sources.extract(name, tmp_dir)
+    else:
+        for rel_path in paths:
+            dest = tmp_dir / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(_run_git_bytes(repo_root, ["show", f"{revision}:{rel_path}"]))
+    return list(paths)
 
 
 def compare_counts(
@@ -474,12 +487,10 @@ def run_ratchet(
             return 0
 
         if staged:
-            staged_entries = [
-                (item.new_path, _run_git_bytes(repo_root, ["show", f":{item.new_path}"]))
-                for item in changed
-            ]
             with tempfile.TemporaryDirectory(prefix=f"tldw-{tool}-staged-") as staged_dir:
-                staged_paths = _materialize_snapshot(repo_root, Path(staged_dir), staged_entries)
+                staged_paths = _materialize_snapshot(
+                    repo_root, Path(staged_dir), [item.new_path for item in changed], "", tool
+                )
                 head_findings = _run_tool(tool, Path(staged_dir), staged_paths, python_exe)
         else:
             head_paths = [item.new_path for item in changed]
@@ -499,13 +510,10 @@ def run_ratchet(
         ]
         base_findings: list[Finding] = []
         if base_candidates and merge_base:
-            base_entries = [
-                (item.old_path, _run_git_bytes(repo_root, ["show", f"{merge_base}:{item.old_path}"]))
-                for item in base_candidates
-                if item.old_path is not None
-            ]
             with tempfile.TemporaryDirectory(prefix=f"tldw-{tool}-base-") as base_dir:
-                base_paths = _materialize_snapshot(repo_root, Path(base_dir), base_entries)
+                base_paths = _materialize_snapshot(
+                    repo_root, Path(base_dir), [item.old_path for item in base_candidates if item.old_path], merge_base, tool
+                )
                 base_findings = _run_tool(tool, Path(base_dir), base_paths, python_exe)
 
         regressions = compare_counts(changed, base_findings, head_findings)
