@@ -11,7 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from typing import Any, Optional
@@ -363,20 +363,16 @@ def _get_mfa_service():
 
 
 async def _is_mfa_backend_supported() -> bool:
-    """Return True when MFA storage is supported by the active AuthNZ backend."""
-    try:
-        mfa_service = _get_mfa_service()
-        initializer = getattr(mfa_service, "initialize", None)
-        if callable(initializer):
-            await initializer()
-        supports_backend = getattr(mfa_service, "supports_backend", None)
-        if callable(supports_backend):
-            return bool(supports_backend())
-        # Test stubs may omit supports_backend(); fall back to canonical backend detection.
-        return await is_postgres_backend()
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        logger.debug("Failed to resolve MFA service backend support flag", exc_info=True)
-    return False
+    """Return True when MFA storage is supported by the active AuthNZ backend; a failure to reach it propagates."""
+    mfa_service = _get_mfa_service()
+    initializer = getattr(mfa_service, "initialize", None)
+    if callable(initializer):
+        await initializer()
+    supports_backend = getattr(mfa_service, "supports_backend", None)
+    if callable(supports_backend):
+        return bool(supports_backend())
+    # Test stubs may omit supports_backend(); fall back to canonical backend detection.
+    return await is_postgres_backend()
 
 
 async def _ensure_mfa_available():
@@ -387,10 +383,15 @@ async def _ensure_mfa_available():
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="MFA is only available in multi-user deployments",
         )
-    if not await _is_mfa_backend_supported():
+    try:
+        supported = await _is_mfa_backend_supported()
+    except _AUTH_NONCRITICAL_EXCEPTIONS:
+        logger.debug("MFA backend could not be reached", exc_info=True)
+        supported = False
+    if not supported:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="MFA requires a PostgreSQL database backend",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Two-factor authentication is temporarily unavailable",
         )
 
 
@@ -428,6 +429,53 @@ def _get_mfa_login_ttl_seconds() -> int:
     except (TypeError, ValueError):
         ttl = 600
     return max(ttl, 60)
+
+
+async def _mfa_enabled_or_503(user_id: int) -> bool:
+    """Whether the user has MFA on; a read that fails refuses the sign-in instead of skipping the second factor."""
+    try:
+        return bool((await _get_mfa_service().get_user_mfa_status(user_id, strict=True))["enabled"])
+    except Exception as exc:
+        logger.error("Sign-in: the MFA status of user {} could not be read ({})", user_id, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Sign-in is temporarily unavailable"
+        ) from exc
+
+
+async def _start_mfa_challenge(
+    response: Response,
+    session_manager: SessionManager,
+    settings: Settings,
+    *,
+    user: Mapping[str, Any],
+    issued_at: int | None,
+    login_lockout_key: str | None = None,
+) -> MFAChallengeResponse:
+    """Cache an MFA challenge and answer 202. No session row (and no cap eviction) until mfa_login verifies the code."""
+    await _ensure_mfa_cache_available(session_manager, settings)
+    session_token = secrets.token_urlsafe(32)
+    ttl_seconds = _get_mfa_login_ttl_seconds()
+    payload: dict[str, Any] = {"user_id": int(user["id"]), "issued_at": issued_at}
+    if login_lockout_key is not None:
+        payload["login_lockout_key"] = login_lockout_key
+    try:
+        await session_manager.store_ephemeral_value(
+            _mfa_login_cache_key(session_token), json.dumps(payload), ttl_seconds
+        )
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Failed to cache MFA login session: {}", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to initiate MFA login",
+        ) from exc
+    response.status_code = status.HTTP_202_ACCEPTED
+    log_counter("auth_login_mfa_required")
+    return MFAChallengeResponse(
+        session_token=session_token,
+        mfa_required=True,
+        expires_in=ttl_seconds,
+        message="MFA required. Submit your TOTP or backup code.",
+    )
 
 
 def _normalize_magic_email(email: str) -> str:
@@ -1930,18 +1978,7 @@ async def login(
         except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Failed to set request.state.user_id during login: {}", exc)
 
-        # Determine whether MFA is required (multi-user + PostgreSQL only).
-        mfa_required = False
-        if settings.AUTH_MODE == "multi_user" and await _is_mfa_backend_supported():
-            try:
-                mfa_service = _get_mfa_service()
-                mfa_status = await mfa_service.get_user_mfa_status(int(user["id"]))
-                mfa_required = bool(mfa_status.get("enabled"))
-            except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    "MFA status lookup failed during login; treating as disabled: {}",
-                    exc,
-                )
+        mfa_required = settings.AUTH_MODE == "multi_user" and await _mfa_enabled_or_503(int(user["id"]))
 
         user_agent = request.headers.get("User-Agent", "Unknown")
 
@@ -1966,37 +2003,17 @@ async def login(
             access_token = single_user_key
             refresh_token = single_user_key
         elif mfa_required:
-            # No session row (and no cap eviction) until mfa_login verifies the second factor.
-            await _ensure_mfa_cache_available(session_manager, settings)
-            session_token = secrets.token_urlsafe(32)
-            ttl_seconds = _get_mfa_login_ttl_seconds()
-            payload = {
-                "user_id": int(user["id"]),
-                "login_lockout_key": client_login_lockout_key,
-                "issued_at": credential_checked_at,
-            }
-            try:
-                await session_manager.store_ephemeral_value(
-                    _mfa_login_cache_key(session_token),
-                    json.dumps(payload),
-                    ttl_seconds,
-                )
-            except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error("Failed to cache MFA login session: {}", exc)
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to initiate MFA login",
-                ) from exc
-            response.status_code = status.HTTP_202_ACCEPTED
-            log_counter("auth_login_mfa_required")
+            challenge = await _start_mfa_challenge(
+                response,
+                session_manager,
+                settings,
+                user=user,
+                login_lockout_key=client_login_lockout_key,
+                issued_at=credential_checked_at,
+            )
             with contextlib.suppress(*_AUTH_NONCRITICAL_EXCEPTIONS):
                 _finalize_login_diag(request, response)
-            return MFAChallengeResponse(
-                session_token=session_token,
-                mfa_required=True,
-                expires_in=ttl_seconds,
-                message="MFA required. Submit your TOTP or backup code.",
-            )
+            return challenge
         else:
             # For multi-user mode, create a temporary session first
             # Use unique placeholders to avoid duplicate token hash constraints
@@ -3894,14 +3911,13 @@ async def mfa_login(
                 detail="MFA session expired or invalid",
             ) from None
 
-        mfa_service = _get_mfa_service()
-        mfa_status = await mfa_service.get_user_mfa_status(user_id)
-        if not mfa_status.get("enabled"):
+        if not await _mfa_enabled_or_503(user_id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="MFA is not enabled for this account",
             )
 
+        mfa_service = _get_mfa_service()
         if not await _mfa_code_valid(mfa_service, user_id, data.mfa_token):
             log_counter("auth_mfa_login_invalid_token")
             raise HTTPException(
