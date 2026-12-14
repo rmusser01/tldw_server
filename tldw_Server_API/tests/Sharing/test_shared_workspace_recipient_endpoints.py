@@ -723,7 +723,8 @@ def test_preview_resolves_canonical_source_membership_and_focus(api_factory, mon
         events.append("sources")
         return [_source(1)]
 
-    async def _preview(context, source, *, max_chars, chunk_limit, chunk_index):
+    async def _preview(context, source, *, workspace_sources, max_chars, chunk_limit, chunk_index):
+        assert workspace_sources == [source]
         events.append(f"preview:{source['id']}:{chunk_index}:{max_chars}:{chunk_limit}")
         return {
             "source_id": source["id"],

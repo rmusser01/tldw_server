@@ -1422,6 +1422,7 @@ async def _build_recipient_source_preview(
     context: Any,
     source: dict[str, Any],
     *,
+    workspace_sources: list[dict[str, Any]],
     max_chars: int,
     chunk_limit: int,
     chunk_index: int | None,
@@ -1447,6 +1448,7 @@ async def _build_recipient_source_preview(
             status_payload = build_source_status_projection(
                 workspace_id=context.workspace_id,
                 sources=[source],
+                workspace_sources=workspace_sources,
                 media_db=media_db,
                 jobs=jobs,
             )
@@ -2321,6 +2323,7 @@ async def preview_shared_workspace_source(
     payload = await _build_recipient_source_preview(
         context,
         source,
+        workspace_sources=sources,
         max_chars=max_chars,
         chunk_limit=chunk_limit,
         chunk_index=chunk_index,
