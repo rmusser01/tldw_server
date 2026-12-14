@@ -885,19 +885,16 @@ def _chunk_persona_audio_bytes(
     chunk_size_bytes: int,
     max_chunks: int,
     max_total_bytes: int,
-) -> list[bytes]:
-    if not audio_bytes:
-        return []
-    data = bytes(audio_bytes)
-    if max_total_bytes > 0:
-        data = data[:max_total_bytes]
-    if not data:
-        return []
+) -> list[memoryview]:
+    """Slice only the frames that can be sent, without copying their payloads."""
     size = max(1, int(chunk_size_bytes))
-    chunks = [data[i : i + size] for i in range(0, len(data), size)]
+    end = len(audio_bytes)
+    if max_total_bytes > 0:
+        end = min(end, max_total_bytes)
     if max_chunks > 0:
-        chunks = chunks[:max_chunks]
-    return chunks
+        end = min(end, size * max_chunks)
+    data = memoryview(audio_bytes)[:end]
+    return [data[i : i + size] for i in range(0, end, size)]
 
 
 async def _send_persona_live_audio_pair(
