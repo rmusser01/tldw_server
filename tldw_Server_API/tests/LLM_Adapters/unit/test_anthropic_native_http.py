@@ -164,3 +164,90 @@ def test_anthropic_adapter_keeps_speed_and_inference_geo(monkeypatch):
     r = AnthropicAdapter().chat({"messages": [{"role": "user", "content": "hi"}], "model": "claude-opus-5", "api_key": "k", "max_tokens": 32})
 
     assert (r["usage"]["speed"], r["usage"]["inference_geo"]) == ("fast", "us")
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_anthropic_stream_reports_one_merged_usage_before_done(monkeypatch, stop):
+    import json
+
+    import tldw_Server_API.app.core.LLM_Calls.providers.anthropic_adapter as anth_mod
+    from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage, _usage_tokens
+    from tldw_Server_API.app.core.Usage.llm_usage_normalizer import normalize_llm_usage
+
+    initial = {
+        "input_tokens": 100,
+        "output_tokens": 1,
+        "cache_read_input_tokens": 70,
+        "cache_creation_input_tokens": 10,
+        "cache_creation": {"ephemeral_1h_input_tokens": 2},
+    }
+    events = [
+        {"type": "message_start", "message": {"usage": initial}},
+        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ok"}},
+        {"type": "message_delta", "usage": {"output_tokens": 15}},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn"} if stop else {},
+            "usage": {"input_tokens": None, "cache_read_input_tokens": None, "output_tokens": 25},
+        },
+    ]
+    lines = ["data: " + json.dumps(event) for event in events] + ["data: [DONE]"]
+
+    class CachedClient(_FakeClient):
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCtx(_FakeResponse(lines=lines))
+
+    monkeypatch.setattr(anth_mod, "http_client_factory", lambda *a, **k: CachedClient())
+    request = {"messages": [{"role": "user", "content": "hi"}], "model": "claude-sonnet", "api_key": "k"}
+    chunks = list(anth_mod.AnthropicAdapter().stream(request))
+    assert "[DONE]" in chunks[-1]
+    recorder = _StreamUsage()
+    for chunk in chunks:
+        recorder.feed(chunk)
+    assert recorder.usage is not None
+    assert sum('"usage"' in chunk and '"prompt_tokens"' in chunk for chunk in chunks) == 1
+    assert _usage_tokens(recorder.usage) == (180, 25)
+    usage = normalize_llm_usage(provider="anthropic", usage=recorder.usage)
+    assert (usage.total_tokens, usage.billable_input_tokens, usage.cache_write_1h_input_tokens) == (205, 100, 2)
+
+
+def test_anthropic_stream_reports_usage_before_provider_failure(monkeypatch):
+    import tldw_Server_API.app.core.LLM_Calls.providers.anthropic_adapter as anth_mod
+    from tldw_Server_API.app.core.exceptions import ChatAPIError
+    from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage, _usage_tokens
+
+    lines = [
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":20}}}',
+        'data: {"type":"error","error":{"type":"overloaded_error","message":"provider error"}}',
+    ]
+
+    class FailedClient(_FakeClient):
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCtx(_FakeResponse(lines=lines))
+
+    monkeypatch.setattr(anth_mod, "http_client_factory", lambda *a, **k: FailedClient())
+    request = {"messages": [{"role": "user", "content": "hi"}], "model": "claude-sonnet", "api_key": "k"}
+    recorder = _StreamUsage()
+    with pytest.raises(ChatAPIError):
+        for chunk in anth_mod.AnthropicAdapter().stream(request):
+            recorder.feed(chunk)
+    assert recorder.usage is not None and _usage_tokens(recorder.usage) == (30, 0)
+
+
+def test_malformed_stream_counts_do_not_break_visible_deltas(monkeypatch):
+    import tldw_Server_API.app.core.LLM_Calls.providers.anthropic_adapter as anth_mod
+
+    lines = [
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":"bad","cache_read_input_tokens":false}}}',
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}',
+        'data: {"type":"message_delta","usage":{"output_tokens":"bad"}}',
+    ]
+
+    class InvalidClient(_FakeClient):
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCtx(_FakeResponse(lines=lines))
+
+    monkeypatch.setattr(anth_mod, "http_client_factory", lambda *a, **k: InvalidClient())
+    request = {"messages": [{"role": "user", "content": "hi"}], "model": "claude-sonnet", "api_key": "k"}
+    chunks = list(anth_mod.AnthropicAdapter().stream(request))
+    assert len(chunks) == 2 and "ok" in chunks[0] and "[DONE]" in chunks[1]

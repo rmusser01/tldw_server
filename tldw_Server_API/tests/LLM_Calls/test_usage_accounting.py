@@ -783,3 +783,14 @@ async def test_a_gemini_stream_is_recorded_from_the_usage_chunk_the_adapter_emit
         "cachedContentTokenCount": 50,
     }
     assert (row["estimated"], row["estimate_source"]) == (None, None)
+
+
+def test_provider_recorder_treats_nested_input_details_as_already_totaled():
+    usage = {
+        "input_tokens": 180,
+        "input_tokens_details": {"cached_tokens": 70, "cache_creation_tokens": 10},
+        "cache_read_input_tokens": 70,
+        "cache_creation_input_tokens": 10,
+        "output_tokens": 25,
+    }
+    assert usage_accounting._usage_tokens(usage) == (180, 25)
