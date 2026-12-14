@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -617,15 +618,27 @@ def test_commit_failure_does_not_publish_receipt_or_observers(workflow_case, mon
     observer.assert_not_called()
 
 
+def _schedule_at_offset(now: datetime, offset: int) -> datetime:
+    """Apply elapsed seconds in UTC so local arithmetic cannot reset the fold."""
+    return _as_utc_datetime(now) + timedelta(seconds=offset)
+
+
+@pytest.mark.parametrize("offset,minute", [(-60, 29), (60, 31)])
+def test_schedule_offset_preserves_second_occurrence_of_repeated_hour(offset: int, minute: int) -> None:
+    """The second 01:30 in Los Angeles is 09:30 UTC, not 08:30 UTC."""
+    now = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/Los_Angeles"), fold=1)
+    assert _schedule_at_offset(now, offset) == datetime(2026, 11, 1, 9, minute, tzinfo=timezone.utc)
+
+
 @pytest.mark.parametrize("offset,due", [(-60, 1), (60, 0)])
 def test_original_schedule_uses_jobs_database_time_comparison(workflow_case, offset, due):
     from tldw_Server_API.app.core.DB_Management.jobs_workflow_store import workflow_store
 
     workflow_case.admit()
     with workflow_case.connection() as conn:
-        now = _as_utc_datetime(workflow_store(workflow_case.manager.backend).database_now(conn))
+        now = workflow_store(workflow_case.manager.backend).database_now(conn)
     effect = replace(
-        workflow_case.effect("a" * 64, WorkflowAction.CONTINUE), not_before_at=now + timedelta(seconds=offset)
+        workflow_case.effect("a" * 64, WorkflowAction.CONTINUE), not_before_at=_schedule_at_offset(now, offset)
     )
     workflow_case.apply(effect, workflow_case.acquire())
     with workflow_case.connection() as conn:
