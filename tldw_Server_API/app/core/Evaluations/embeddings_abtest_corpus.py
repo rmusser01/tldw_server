@@ -5,10 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
-from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import ABTestChunking, EmbeddingsABTestConfig
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbReadLike
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
 
@@ -24,10 +24,10 @@ class CorpusSnapshot:
     digest: str
 
 
-def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbLike, user_id: str) -> CorpusSnapshot:
+def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, user_id: str) -> CorpusSnapshot:
     """Read and digest each source once, independent of arm count and selection order."""
     texts = []
-    manifest = []
+    manifest: list[tuple[object, ...]] = []
     for mid in sorted(set(config.media_ids)):
         item = media_db.get_media_by_id(mid)
         if not item or item.get("deleted") or item.get("is_trash"):
@@ -69,11 +69,13 @@ def collection_hash(
         endpoint = settings.get("LOCAL_API_URL")
         if not endpoint and str(embedding.get("embedding_provider")).strip().lower() == "local_api":
             endpoint = embedding.get("embedding_api_url")
+    # with_default_chunking fills the optional field on historical configurations.
+    chunking = cast(ABTestChunking, config.with_default_chunking().chunking)
     return _digest(
         {
             "format": 2,
             "corpus": corpus_hash or sorted(config.media_ids),
-            "chunking": config.with_default_chunking().chunking.model_dump(),
+            "chunking": chunking.model_dump(),
             "arm": arm.model_dump(),
             "revision": revision,
             "endpoint": str(endpoint or ""),

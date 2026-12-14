@@ -30,7 +30,7 @@ from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
 )
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import ABTestCleanupResult, EvaluationsDatabase
 from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike, MediaDbReadLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
     collection_hash as _compute_collection_hash,
@@ -284,7 +284,7 @@ async def _embed_texts(
         create_embeddings_batch_async,
     )
     try:
-        vectors = await create_embeddings_batch_async(
+        batch = await create_embeddings_batch_async(
             texts=texts,
             provider=provider,
             model_id=model,
@@ -296,7 +296,7 @@ async def _embed_texts(
         raise
     from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
 
-    vectors = validated_embedding_vectors(vectors, expected=len(texts))
+    vectors = validated_embedding_vectors(batch, expected=len(texts))
     if vectors is None:
         raise EmbeddingsABTestRunError("Invalid embedding batch or inconsistent vector dimensions", retryable=False)
     out: list[list[float]] = []
@@ -408,7 +408,7 @@ async def build_collections_vector_only(
     config: EmbeddingsABTestConfig,
     test_id: str,
     user_id: str,
-    media_db: MediaDbLike,
+    media_db: MediaDbReadLike,
     *,
     manager_factory: Any | None = None,
 ) -> list[dict[str, str]]:
@@ -912,7 +912,7 @@ async def run_abtest_full(
     config: EmbeddingsABTestConfig,
     test_id: str,
     user_id: str,
-    media_db: MediaDbLike,
+    media_db: MediaDbReadLike,
     *,
     execution_id: str | None = None,
 ) -> None:
