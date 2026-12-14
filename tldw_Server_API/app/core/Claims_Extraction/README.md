@@ -18,6 +18,20 @@ signals and evidence while an answer is being produced.
   `app/api/v1/schemas/claims_schemas.py` (the FVA result models are defined in this package's `claims_schemas.py`; the api module re-exports them).
 - Tests: `tests/Claims/`.
 
+## Claim extraction prompts
+
+Both answer and ingestion extraction use `claims_extractor_prompt` in
+`Config_Files/Prompts/ingestion.prompts.yaml`. Keep `{max_claims}` and
+`{answer}` in custom templates for preflight validation. The renderer also
+accepts `{chunk}` for the same input text. The `{context}` field is empty for
+answers. During ingestion it holds the configured tail of the previous chunk,
+when available. Literal JSON examples and braces inside source text survive
+rendering.
+
+Set `TLDW_PROMPT_FILE_INGESTION__CLAIMS_EXTRACTOR_PROMPT` to use a separate
+template file. The loader checks overrides and verifies file contents on each
+lookup. It reuses the parsed index for unchanged YAML and JSON catalogs.
+
 ## Responsibilities
 
 - Extract claims with LLM-backed, heuristic, or configured extractor paths.
