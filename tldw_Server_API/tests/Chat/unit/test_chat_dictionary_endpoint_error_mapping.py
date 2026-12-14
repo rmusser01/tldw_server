@@ -984,58 +984,42 @@ async def test_import_dictionary_json_sanitizes_unexpected_error_log(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_bulk_dictionary_entry_operations_treats_input_error_as_partial_failure(
+@pytest.mark.parametrize("failure", [InputError("entry failed"), _database_failure()])
+async def test_bulk_dictionary_entry_operations_reports_sanitized_partial_failure(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    failure: Exception,
 ):
-    def _update_entry(self, entry_id, **_kwargs):
-        if entry_id == 2:
-            raise InputError("entry failed")
-        return True
+    from tldw_Server_API.app.core.Character_Chat import chat_dictionary
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    _patch_service(monkeypatch, update_entry=_update_entry)
+    db = CharactersRAGDB(str(tmp_path / "partial.db"), client_id="1")
+    try:
+        service = chat_dictionary.ChatDictionaryService(db)
+        parent = service.create_dictionary("Partial")
+        ids = [service.add_entry(parent, key, "value") for key in ("one", "two", "three")]
+        lookup = chat_dictionary.ChatDictionaryService._entry_for_write
 
-    response = await chat_dictionary_endpoints.bulk_dictionary_entry_operations(
-        operation=chat_dictionary_endpoints.BulkEntryOperation(
-            entry_ids=[1, 2],
-            operation="activate",
-        ),
-        db=object(),
-    )
+        def fail_one(self, conn, entry_id):
+            if entry_id == ids[1]:
+                raise failure
+            return lookup(self, conn, entry_id)
 
-    assert response.success is False
-    assert response.affected_count == 1
-    assert response.failed_ids == [2]
+        logger_stub = _LoggerStub()
+        monkeypatch.setattr(chat_dictionary.logger, "warning", logger_stub.warning)
+        monkeypatch.setattr(chat_dictionary.ChatDictionaryService, "_entry_for_write", fail_one)
+        response = await chat_dictionary_endpoints.bulk_dictionary_entry_operations(
+            operation=chat_dictionary_endpoints.BulkEntryOperation(entry_ids=ids, operation="deactivate"),
+            db=db,
+        )
 
-
-@pytest.mark.asyncio
-async def test_bulk_dictionary_entry_operations_treats_db_error_as_partial_failure(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    logger_stub = _patch_endpoint_logger(monkeypatch)
-
-    def _update_entry(self, entry_id, **_kwargs):
-        if entry_id == 2:
-            raise _database_failure()
-        return True
-
-    _patch_service(monkeypatch, update_entry=_update_entry)
-
-    response = await chat_dictionary_endpoints.bulk_dictionary_entry_operations(
-        operation=chat_dictionary_endpoints.BulkEntryOperation(
-            entry_ids=[1, 2],
-            operation="activate",
-        ),
-        db=object(),
-    )
-
-    assert response.success is False
-    assert response.affected_count == 1
-    assert response.failed_ids == [2]
-    _assert_sanitized_log_call(
-        logger_stub,
-        "Bulk dictionary entry operation failed",
-        level="warning",
-    )
+        assert response.success is False
+        assert response.affected_count == 2
+        assert response.failed_ids == [ids[1]]
+        assert [e["enabled"] for e in service.get_entries(parent, active_only=False)] == [0, 1, 0]
+        _assert_sanitized_log_call(logger_stub, "Bulk dictionary entry operation failed", level="warning")
+    finally:
+        db.close_all_connections()
 
 
 @pytest.mark.asyncio

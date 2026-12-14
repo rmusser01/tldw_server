@@ -943,29 +943,8 @@ async def bulk_dictionary_entry_operations(
     """Perform bulk operations on dictionary entries with partial-failure reporting."""
     service = _chat_dictionary.ChatDictionaryService(db)
     try:
-        affected_count = 0
-        failed_ids: list[int] = []
-
-        for entry_id in operation.entry_ids:
-            try:
-                if operation.operation == "delete":
-                    success = service.delete_entry(entry_id)
-                elif operation.operation == "activate":
-                    success = service.update_entry(entry_id, enabled=True)
-                elif operation.operation == "deactivate":
-                    success = service.update_entry(entry_id, enabled=False)
-                elif operation.operation == "group":
-                    success = service.update_entry(entry_id, group=operation.group_name)
-                else:
-                    success = False
-
-                if success:
-                    affected_count += 1
-                else:
-                    failed_ids.append(entry_id)
-            except Exception as e:
-                logger.warning("Bulk dictionary entry operation failed")
-                failed_ids.append(entry_id)
+        failed_ids = service.bulk_edit_entries(operation.entry_ids, operation.operation, operation.group_name)
+        affected_count = len(operation.entry_ids) - len(failed_ids)
 
         message = (
             f"Operation '{operation.operation}' completed: {affected_count} entries affected"
