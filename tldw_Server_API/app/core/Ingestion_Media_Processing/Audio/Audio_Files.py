@@ -57,6 +57,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     resolve_safe_local_path,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import extract_metadata
+from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_limits import DownloadBudget, selected_size
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
@@ -1658,8 +1659,11 @@ def download_youtube_audio(
         # Create a temporary directory
         with tempfile.TemporaryDirectory() as temp_dir:
             # Extract information about the video
-            with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
+            budget = DownloadBudget(MAX_FILE_SIZE)
+            metadata_options = {"quiet": True, "noplaylist": True, "playlist_items": "1", "format": "bestaudio/best"}
+            with yt_dlp.YoutubeDL(metadata_options) as ydl:
                 info_dict = ydl.extract_info(url, download=False)
+                budget.check(selected_size(info_dict) or 0)
                 raw_title = info_dict.get('title') or "youtube_audio"
                 sanitized_title = sanitize_filename(raw_title) or "youtube_audio"
                 video_id = sanitize_filename(info_dict.get("id") or "") or uuid.uuid4().hex[:UUID_LENGTH]
@@ -1670,7 +1674,7 @@ def download_youtube_audio(
             temp_audio_path = Path(temp_dir) / f"{filename_stem}.mp3"
 
             # Initialize yt-dlp with options for downloading and extracting audio
-            ydl_opts = {
+            ydl_opts: dict[str, Any] = {
                 'format': 'bestaudio/best',  # Prefer best audio quality
                 'ffmpeg_location': ffmpeg_path,
                 'outtmpl': str(Path(temp_dir) / f"{filename_stem}.%(ext)s"),
@@ -1690,6 +1694,7 @@ def download_youtube_audio(
                 if cookie_header:
                     ydl_opts.setdefault('http_headers', {})['Cookie'] = cookie_header
 
+            budget.configure(ydl_opts)
             # Execute yt-dlp to download and convert to audio
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.download([url])
@@ -1698,6 +1703,7 @@ def download_youtube_audio(
             if not temp_audio_path.exists():
                 raise FileNotFoundError(f"Expected audio file was not found: {temp_audio_path}")
 
+            budget.check(temp_audio_path.stat().st_size)
             destination_dir: Optional[Path] = None
             if output_dir is not None:
                 destination_dir = Path(output_dir)
