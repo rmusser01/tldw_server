@@ -84,7 +84,10 @@ def _make_recipe_definition_payload() -> dict:
 
 
 @pytest.mark.asyncio
-async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
+@pytest.mark.parametrize("name", ["input", " input "])
+async def test_structured_prompt_preview_matches_executor_assembly(isolated_db, name):
+    definition = _make_prompt_definition_payload()
+    definition["variables"][0]["name"] = name
     project = isolated_db.create_project(
         name="Structured Preview Project",
         user_id="test-user",
@@ -101,16 +104,14 @@ async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
         name="Structured Preview Prompt",
         prompt_format="structured",
         prompt_schema_version=1,
-        prompt_definition=_make_prompt_definition_payload(),
+        prompt_definition=definition,
         few_shot_examples=[
             {
                 "inputs": {"input": "Indexes"},
                 "outputs": {"answer": "Use the covering index."},
             }
         ],
-        modules_config=[
-            {"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}
-        ],
+        modules_config=[{"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}],
     )
 
     preview_response = await preview_prompt(
@@ -119,16 +120,14 @@ async def test_structured_prompt_preview_matches_executor_assembly(isolated_db):
             signature_id=signature["id"],
             prompt_format="structured",
             prompt_schema_version=1,
-            prompt_definition=_make_prompt_definition_payload(),
+            prompt_definition=definition,
             few_shot_examples=[
                 {
                     "inputs": {"input": "Indexes"},
                     "outputs": {"answer": "Use the covering index."},
                 }
             ],
-            modules_config=[
-                {"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}
-            ],
+            modules_config=[{"type": "style_rules", "enabled": True, "config": {"tone": "concise"}}],
             variables={"input": "SQLite FTS"},
         ),
         db=isolated_db,

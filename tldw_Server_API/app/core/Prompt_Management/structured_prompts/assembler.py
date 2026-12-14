@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from .legacy_renderer import render_legacy_snapshot
+from .models import TEMPLATE_VARIABLE_PATTERN as _TEMPLATE_VARIABLE_PATTERN
 from .models import (
     PromptAssemblyResult,
     PromptDefinition,
@@ -20,7 +21,6 @@ from .single_text_renderer import (
 )
 from .validator import validate_prompt_definition
 
-_TEMPLATE_VARIABLE_PATTERN = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
 _LEGACY_VERSION_ADAPTER = TypeAdapter(int)
 
 
