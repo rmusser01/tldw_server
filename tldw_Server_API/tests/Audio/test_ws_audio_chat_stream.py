@@ -4069,3 +4069,44 @@ async def test_audio_chat_ws_records_metrics(monkeypatch: pytest.MonkeyPatch) ->
     assert any(name == "audio_stream_underruns_total" for name, _, _ in reg.increments)
     assert any(name == "voice_to_voice_seconds" for name, _, _ in reg.observes)
     assert ws.closed is True
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("allow", [True, False])
+async def test_chat_resumed_minute_meter(monkeypatch, allow):
+    """Check the negotiated resume path while keeping the public v1 handshake unchanged."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.ws_control_protocol import WSControlSession
+
+    configure = WSControlSession.apply_config
+
+    def negotiated(session, frame):
+        session.config.ws_control_v2_enabled = True
+        return configure(session, {"protocol_version": 2})
+
+    monkeypatch.setattr(WSControlSession, "apply_config", negotiated)
+    ws = DummyWebSocket(
+        [
+            _strict_chat_config(),
+            {"type": "control", "action": "pause"},
+            {"type": "audio", "data": _pcm16_audio()},
+            {"type": "control", "action": "resume"},
+            {"type": "control", "action": "resume"},
+            {"type": "stop"},
+        ]
+    )
+    calls = []
+
+    async def charge(*args, operation_id, **kwargs):
+        calls.append([frame.get("state") for frame in ws.sent_json if frame.get("type") == "status"])
+        return allow, 0
+
+    process = AsyncMock(return_value=None)
+    monkeypatch.setattr(_DummyTranscriber, "process_audio_chunk", process)
+    monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", charge)
+    await audio.websocket_audio_chat_stream(ws, token=None)
+    assert len(calls) == 1 and "resumed" in calls[0]  # nosec B101
+    assert process.await_count == int(allow)  # nosec B101
+    if not allow:
+        assert ws.close_code in {4003, 1008}  # nosec B101

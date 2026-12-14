@@ -218,6 +218,7 @@ def test_audio_transcriptions_minutes_op_id_ignores_client_request_id(
             )
             assert resp.status_code == 200, resp.text
     assert operation_ids and not any("replayed-req-id" in str(op) for op in operation_ids), operation_ids
+    assert len(set(operation_ids)) == 2 and all(operation_ids)  # nosec B101
     charges = [call.kwargs for call in cost.await_args_list]
     assert len(charges) == 2 and len({call["op_id"] for call in charges}) == 2
     assert all("replayed-req-id" not in call["op_id"] for call in charges)

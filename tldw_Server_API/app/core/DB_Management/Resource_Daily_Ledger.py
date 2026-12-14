@@ -199,11 +199,11 @@ class ResourceDailyLedger:
         self,
         entry: LedgerEntry,
         *,
-        daily_cap: int,
+        daily_cap: int | None,
         day_utc: str | None = None,
     ) -> DailyCapConsumeResult:
         """
-        Idempotently insert ``entry`` only when the daily cap has headroom.
+        Insert once when the daily cap has headroom, or unconditionally for None.
 
         The check and insert are serialized per (day, scope, value, category):
         Postgres uses an advisory transaction lock, while SQLite uses the
@@ -212,7 +212,7 @@ class ResourceDailyLedger:
         if not self._initialized:
             await self.initialize()
 
-        cap = int(daily_cap)
+        cap = int(daily_cap) if daily_cap is not None else None
         units = max(0, int(entry.units))
         day = str(day_utc or self._to_day_utc(entry.occurred_at))
         is_pg = await self._using_postgres_backend()
@@ -243,7 +243,7 @@ class ResourceDailyLedger:
                 used = int(await conn.fetchval(total_q, *params) or 0)
                 if existing is not None:
                     return DailyCapConsumeResult(allowed=True, used=used, inserted=False)
-                if max(0, cap - used) < units:
+                if cap is not None and max(0, cap - used) < units:
                     return DailyCapConsumeResult(allowed=False, used=used, inserted=False)
                 entry_id = await conn.fetchval(
                     insert_q,
@@ -277,7 +277,7 @@ class ResourceDailyLedger:
             used = int(await self._fetchval_from_conn(conn, total_q, *params, is_pg=False) or 0)
             if existing is not None:
                 return DailyCapConsumeResult(allowed=True, used=used, inserted=False)
-            if max(0, cap - used) < units:
+            if cap is not None and max(0, cap - used) < units:
                 return DailyCapConsumeResult(allowed=False, used=used, inserted=False)
             result = await conn.execute(
                 insert_q,

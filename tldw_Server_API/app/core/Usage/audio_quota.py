@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import configparser
 import contextlib
+import math
 import os
 import uuid
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from weakref import WeakKeyDictionary, WeakSet
@@ -26,7 +28,7 @@ from weakref import WeakKeyDictionary, WeakSet
 from loguru import logger
 
 from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, await_cancellation_safe_cleanup, get_db_pool
 from tldw_Server_API.app.core.config import usage_quotas_enabled
 from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
 from tldw_Server_API.app.core.Usage import concurrency_quota
@@ -555,12 +557,91 @@ async def add_daily_minutes(
     # solely via ResourceDailyLedger for new events.
 
 
+@dataclass
+class AudioMinutesReservation:
+    """Only the inserting attempt owns the right to undo its pre-charge."""
+
+    _charge: tuple[ResourceDailyLedger, LedgerEntry, int] | None = None
+
+    def settle(self) -> None:
+        """Keep the durable admission charge without writing it a second time."""
+        self._charge = None
+
+    async def release(self) -> None:
+        """Undo a failed attempt, pinned to its original UTC day and row ID."""
+        if self._charge is None:
+            return
+        ledger, entry, entry_id = self._charge
+        try:
+            await await_cancellation_safe_cleanup(
+                ledger.discard_unpublished(entry, day_utc=entry.occurred_at.date().isoformat(), entry_id=entry_id)
+            )
+        except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
+            logger.warning("Could not release transcription minute reservation")
+            return
+        self._charge = None
+
+
+async def reserve_daily_minutes(
+    user_id: int, minutes: float, *, operation_id: str
+) -> tuple[bool, AudioMinutesReservation | None]:
+    """Pre-charge HTTP work, returning a refund handle only for a new charge."""
+    # The ledger stores whole seconds. A short upload still uses a second.
+    minutes = math.ceil(round(minutes * 60.0, 9)) / 60.0
+    reservation = AudioMinutesReservation()
+    try:
+        # Cancellation can race a committed insertion. Finish publishing its
+        # row ID into the handle before unwinding the request.
+        allowed, _ = await await_cancellation_safe_cleanup(
+            consume_daily_minutes(user_id, minutes, operation_id=operation_id, reservation=reservation)
+        )
+    except asyncio.CancelledError:
+        await reservation.release()
+        raise
+    return allowed, reservation if reservation._charge is not None else None
+
+
+class StreamMinuteMeter:
+    """Charge each started second once across sequential frames of one connection."""
+
+    def __init__(self, user_id: int) -> None:
+        self.user_id = user_id
+        self.stream_id = uuid.uuid4().hex
+        self.sequence = 0
+        self.day: date | None = None
+        self.credit_seconds = 0.0
+
+    async def consume(self, seconds: float) -> tuple[bool, float | None]:
+        """Allocate a server-owned operation ID and carry unused fractions forward."""
+        today = datetime.now(timezone.utc).date()
+        if self.day != today:
+            self.day = today
+            self.credit_seconds = 0.0
+        self.sequence += 1
+        # Round away floating point noise at whole-second boundaries.
+        needed = round(float(seconds) - self.credit_seconds, 9)
+        units = max(0, math.ceil(needed))
+        if not units:
+            self.credit_seconds = -needed
+            return True, None
+        # Bounded fail-open consumes the frame too, so a DB outage must
+        # not let a later frame reuse the preceding fraction.
+        self.credit_seconds = 0.0
+        allowed, remaining = await consume_daily_minutes(
+            self.user_id, units / 60.0, operation_id=f"audio-frame:{self.stream_id}:{self.sequence}"
+        )
+        if allowed:
+            self.credit_seconds = units - needed
+        return allowed, remaining
+
+
 async def consume_daily_minutes(
     user_id: int,
     minutes_requested: float,
     *,
     operation_id: str | None = None,
     op_id: str | None = None,
+    reservation: AudioMinutesReservation | None = None,
 ) -> tuple[bool, float | None]:
     """
     Atomically enforce and record audio daily-minute usage.
@@ -583,37 +664,40 @@ async def consume_daily_minutes(
 
     limits = await get_limits_for_user(user_id)
     limit = limits.get("daily_minutes")
-    if await _monthly_minutes_exhausted(user_id, limits.get("monthly_minutes"), minutes_requested):
+    monthly_exhausted = await _monthly_minutes_exhausted(user_id, limits.get("monthly_minutes"), minutes_requested)
+    if monthly_exhausted and not (operation_id or op_id):
         _metrics_increment("audio_quota_violations_total", {"type": "monthly_minutes"})
         return False, 0.0
     ledger = await _require_daily_ledger()
     entry = _build_audio_minutes_entry(user_id=int(user_id), units=units, operation_id=operation_id or op_id)
-
-    if limit is None:
-        try:
-            await ledger.add(entry)
-            return True, None
-        except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Audio quotas unlimited daily-minute add failed")
-            raise AudioQuotaStoreUnavailable("audio quota daily ledger add failed") from exc
-
-    cap_units = _audio_minutes_units(float(limit))
-    if cap_units <= 0:
-        _metrics_increment("audio_quota_violations_total", {"type": "daily_minutes"})
-        return False, 0.0
+    cap_units = _audio_minutes_units(float(limit)) if limit is not None else None
 
     try:
-        consume_if_available = getattr(ledger, "consume_if_available", None)
-        if callable(consume_if_available):
-            allowed, remaining_units = await consume_if_available(entry, daily_cap=cap_units)
-            if not allowed:
-                _metrics_increment("audio_quota_violations_total", {"type": "daily_minutes"})
-            return bool(allowed), float(max(0, int(remaining_units))) / 60.0
+        if cap_units is None and reservation is None and not monthly_exhausted:
+            await ledger.add(entry)
+            return True, None
 
-        # Compatibility fallback for tests/lightweight fakes. Real
-        # ResourceDailyLedger provides consume_if_available for DB-backed
-        # atomicity; this lock avoids same-process races when that API is not
-        # present.
+        # A zero cap admits an existing operation but never a new charge.
+        # HTTP reservations and metered frames must take the same DB lock.
+        consume = getattr(ledger, "consume_if_within_cap", None)
+        if callable(consume):
+            result = await consume(entry, daily_cap=0 if monthly_exhausted else cap_units)
+            if not result.allowed:
+                period = "monthly_minutes" if monthly_exhausted else "daily_minutes"
+                _metrics_increment("audio_quota_violations_total", {"type": period})
+                if monthly_exhausted:
+                    return False, 0.0
+            if reservation is not None and result.entry_id is not None:
+                reservation._charge = (ledger, entry, result.entry_id)
+            remaining = None if cap_units is None else max(0, cap_units - result.used) / 60.0
+            return result.allowed, remaining
+
+        # Compatibility path for lightweight counters without the atomic API.
+        if monthly_exhausted:
+            return False, 0.0
+        if cap_units is None:
+            await ledger.add(entry)
+            return True, None
         consume_lock = await _get_audio_minutes_consume_lock(int(user_id))
         try:
             async with consume_lock:
