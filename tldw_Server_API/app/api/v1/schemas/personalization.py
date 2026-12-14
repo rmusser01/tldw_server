@@ -1,6 +1,7 @@
 """
 Pydantic schemas for Personalization API.
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -26,6 +27,12 @@ class PersonalizationProfile(BaseModel):
     session_count: int = 0
     proactive_enabled: bool = True
     proactive_frequency: str = "normal"
+    proactive_types: list[str] | None = Field(
+        None, description="Saved suggestion types. Unset is null and an explicit empty list is preserved."
+    )
+    quiet_hours: dict[str, str] | None = Field(
+        None, description="Saved start and/or end times, or null when neither is set."
+    )
     response_style: str = "balanced"
     preferred_format: str = "auto"
     companion_reflections_enabled: bool = True
@@ -76,14 +83,16 @@ class MemoryItem(BaseModel):
 
 class MemoryCreate(BaseModel):
     """Schema for POST /memories - no id field (server-generated)."""
+
     content: str
-    type: Literal["semantic", "episodic"] = "semantic"
+    type: Literal["semantic"] = "semantic"
     pinned: bool = False
     tags: list[str] | None = None
 
 
 class MemoryUpdate(BaseModel):
     """Schema for PATCH /memories/{id}."""
+
     content: str | None = None
     pinned: bool | None = None
     hidden: bool | None = None
@@ -92,11 +101,13 @@ class MemoryUpdate(BaseModel):
 
 class MemoryValidateRequest(BaseModel):
     """Schema for POST /memories/validate."""
+
     memory_ids: list[str]
 
 
 class MemoryImportRequest(BaseModel):
     """Schema for POST /memories/import."""
+
     memories: list[dict[str, Any]]
 
 
@@ -110,6 +121,7 @@ class MemoryListResponse(BaseModel):
 
 class PurgeResponse(BaseModel):
     """Structured response from purge endpoint."""
+
     status: str
     deleted_counts: dict[str, int]
     enabled: bool

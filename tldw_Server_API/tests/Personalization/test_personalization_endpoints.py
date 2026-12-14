@@ -1,18 +1,14 @@
-import tempfile
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.main import app as fastapi_app
+from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_personalization_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import personalization as personalization_ep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_personalization_db_for_user
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
-
+from tldw_Server_API.app.main import app as fastapi_app
 
 pytestmark = pytest.mark.unit
 
@@ -33,17 +29,6 @@ class _UsageLogStub:
 
     def log_event(self, *args: Any, **kwargs: Any) -> None:
         return
-
-
-class _ProfileCountsDB:
-    def topic_counts(self, _user_id: str) -> int:
-        return 0
-
-    def memory_counts(self, _user_id: str) -> int:
-        return 0
-
-    def session_count(self, _user_id: str) -> int:
-        return 0
 
 
 @pytest.fixture()
@@ -67,8 +52,7 @@ def client_with_personalization_db(tmp_path):
     fastapi_app.dependency_overrides.clear()
 
 
-@pytest.mark.asyncio
-async def test_personalization_opt_in_failure_log_is_sanitized(monkeypatch):
+def test_personalization_opt_in_failure_log_is_sanitized(monkeypatch):
     class _FailingDB:
         def update_profile(self, **kwargs: Any):
             raise RuntimeError("personalization backend exploded at /private/personalization.db")
@@ -78,7 +62,7 @@ async def test_personalization_opt_in_failure_log_is_sanitized(monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_personalization_enabled", lambda: True)
 
     with pytest.raises(HTTPException) as exc_info:
-        await personalization_ep.personalization_opt_in(
+        personalization_ep.personalization_opt_in(
             payload=personalization_ep.OptInRequest(enabled=True),
             db=_FailingDB(),
             log=_UsageLogStub(),
@@ -116,7 +100,7 @@ async def test_personalization_purge_failure_log_is_sanitized(monkeypatch):
     assert "/private/personalization.db" not in logged
 
 
-def test_profile_from_dict_invalid_updated_at_log_is_sanitized(monkeypatch):
+def test_profile_from_dict_invalid_updated_at_log_is_sanitized(monkeypatch, tmp_path):
     logger = _LoggerStub()
     monkeypatch.setattr(personalization_ep, "logger", logger)
 
@@ -125,7 +109,7 @@ def test_profile_from_dict_invalid_updated_at_log_is_sanitized(monkeypatch):
             "enabled": 1,
             "updated_at": {"raw": "/private/personalization-profile.json"},
         },
-        _ProfileCountsDB(),
+        PersonalizationDB.for_path(tmp_path / "personalization.db"),
         "private-user",
     )
 
@@ -134,6 +118,28 @@ def test_profile_from_dict_invalid_updated_at_log_is_sanitized(monkeypatch):
     logged = "\n".join(logger.warnings)
     assert "private-user" not in logged
     assert "/private/personalization-profile.json" not in logged
+
+
+def test_profile_counts_open_only_one_connection(tmp_path, monkeypatch):
+    db = PersonalizationDB.for_path(tmp_path / "personalization.db")
+    connections = []
+    connect = db._connect
+
+    def observe_connect():
+        connection = connect()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(db, "_connect", observe_connect)
+    assert db.profile_counts("empty") == {"topic_count": 0, "memory_count": 0, "session_count": 0}
+    assert len(connections) == 1
+
+
+def test_profile_accepts_already_decoded_proactive_types(tmp_path):
+    db = PersonalizationDB.for_path(tmp_path / "personalization.db")
+    profile = db.get_or_create_profile("1")
+    profile["proactive_types"] = ["goal"]
+    assert personalization_ep._profile_from_dict(profile, db, "1").proactive_types == ["goal"]
 
 
 def test_profile_roundtrip(client_with_personalization_db: TestClient):
@@ -456,8 +462,8 @@ def test_consolidation_non_numeric_user_id():
 
 def test_enumerate_user_ids_with_dirs(tmp_path, monkeypatch):
     """_enumerate_user_ids scans user_databases/ for int-named subdirs."""
-    from tldw_Server_API.app.services.personalization_consolidation import PersonalizationConsolidationService
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.services.personalization_consolidation import PersonalizationConsolidationService
 
     # Create mock user directories
     (tmp_path / "3").mkdir()
@@ -473,8 +479,8 @@ def test_enumerate_user_ids_with_dirs(tmp_path, monkeypatch):
 
 def test_enumerate_user_ids_fallback(tmp_path, monkeypatch):
     """When no user dirs exist, falls back to get_single_user_id()."""
-    from tldw_Server_API.app.services.personalization_consolidation import PersonalizationConsolidationService
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.services.personalization_consolidation import PersonalizationConsolidationService
 
     # Empty directory — no user subdirs
     monkeypatch.setattr(DatabasePaths, "get_user_db_base_dir", staticmethod(lambda: tmp_path))
@@ -486,8 +492,8 @@ def test_enumerate_user_ids_fallback(tmp_path, monkeypatch):
 
 def test_enumerate_user_ids_base_dir_error(monkeypatch):
     """When get_user_db_base_dir raises, returns empty list."""
-    from tldw_Server_API.app.services.personalization_consolidation import PersonalizationConsolidationService
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.services.personalization_consolidation import PersonalizationConsolidationService
 
     def _boom():
         raise RuntimeError("no base dir")
