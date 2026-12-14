@@ -131,6 +131,28 @@ Scoped list filters:
 
 `watchlist_id` filters return `404` when the Watchlist does not exist or has been deleted. The legacy `/{watchlist_id}/clusters` route currently uses a job id despite the path segment name; this route is preserved for compatibility.
 
+## Content alert rules
+
+Send the same body to preview as to create a rule. Preview samples up to 50 recent ingested items from this Watchlist's job history. It returns `checked`, `eligible` (after current feed restrictions), `matched` and up to three example excerpts. It creates no rules or alerts and sends no notifications. A match shows what the draft would find now, independent of past delivery or deduplication.
+
+The matcher joins nonempty title, summary, content, URL and space-separated item tags with newlines. Contains ignores case. Exact compares the complete combined text, including case. Regex in either rule kind or match mode selects a case-insensitive regular expression by default. Other kinds label the match and do not run a classifier.
+
+Omit `source_constraints` and `metadata` on PATCH to preserve them. Sending either replaces that entire object. Set `metadata.notification_snooze_until` to an ISO 8601 timestamp with a timezone to keep recording matches while skipping outbound notification attempts until that time. Clear the value to resume. Already queued messages are unaffected. Disabling the rule stops both matching and notifications for future items.
+
+Set `metadata.alert_expires_at` to a timezone-aware ISO 8601 timestamp such as `2027-06-01T15:00:00Z`. At or after that instant the evaluator stops creating alerts and sending notifications. The enabled flag is preserved. Clear the timestamp to resume an enabled rule or set a later time to extend it. A historical preview still tests the text and feed conditions.
+
+Each newly evaluated match can carry `evidence.notification` with `recorded_at` (UTC) and `outcome`. This describes the local notification service decision for that item. It cannot confirm delivery to a recipient. Older records and interrupted attempts may have no outcome.
+
+| Outcome | Meaning |
+| --- | --- |
+| `logged` | Written to the local notification log |
+| `failed` | Local logging failed. Other routing may still have occurred |
+| `batched` | Accepted into a digest queue |
+| `skipped` | Below the configured severity threshold |
+| `snoozed` | The rule suppressed the attempt |
+| `error` | The notification service raised an error |
+| `unknown` | No recognized result |
+
 ## Minimal payloads
 
 Create a Watchlist:
@@ -518,7 +540,8 @@ Output provenance:
 - `GET /outputs?run_id=<id>` and `GET /outputs?job_id=<id>` remain supported and can be combined with `watchlist_id`.
 
 Stage 5 defensible report fields on `POST /outputs`:
-- `item_ids`: explicit included item IDs from the run. Use queued Updates (`queued_for_briefing=true`) when generating a defensible report.
+- `item_ids` selects items from a single run by default. An empty list or a missing item returns HTTP 400 with `items_not_found`. Items from another run return `items_must_belong_to_run`. Omitting the field keeps the default selection of collected items.
+- Set `selection_watchlist_id` to combine updates from multiple runs in one owned Watchlist. Send unique `item_ids` in display order and use a contributing `run_id` for storage and versioning. Each evidence row records its source, run and monitor. The server rejects missing or out-of-scope updates. Combined reports include only selected material and use no inherited processing or delivery settings. They support text rendering only, with no excluded trail, external delivery, audio, enrichment or media ingestion.
 - `report_preset`: `auto`, `cti_osint`, `news_briefing`, or `general_research`. `auto` resolves from the Watchlist domain when available.
 - `include_evidence_table`: include immutable evidence rows in the render context. Default `true`.
 - `include_excluded_items`: capture same-run excluded/unselected items in the evidence snapshot. Default `true`.

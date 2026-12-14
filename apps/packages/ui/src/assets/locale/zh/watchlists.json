@@ -176,7 +176,9 @@
     },
     "boundaries": {
       "alerts": "内容匹配提醒将在之后配置。此设置定义监视列表及其初始收集范围。"
-    }
+    },
+    "dailyName": "每日简报",
+    "startDaily": "创建每日简报"
   },
   "orientation": {
     "showTabGuidance": "显示标签页指引",
@@ -516,7 +518,8 @@
       "briefing": {
         "question": "您要制作什么？",
         "help": "请选择编辑形式。每个选项都以您选择的订阅源为依据。",
-        "advanced": "高级简报设置"
+        "advanced": "高级简报设置",
+        "relevance": "这些设置影响写作风格。要限制主题，请在高级模式下打开监控器 → 筛选器。"
       },
       "formats": {
         "concise_briefing": "精简简报",
@@ -644,11 +647,14 @@
           "skipped": "已跳过",
           "cancelled": "已取消"
         },
-        "turnOffAudio": "关闭音频"
+        "turnOffAudio": "关闭音频",
+        "manualReady": "测试完成。保存为手动模式，然后在监控器中选择立即运行。",
+        "manualReview": "保存不会自动运行。在监控器中选择立即运行，即可按所选投递设置生成报告。"
       },
       "activate": {
         "ready": "计划已启用。",
-        "failed": "无法启用计划。草稿已保存。{{message}}"
+        "failed": "无法启用计划。草稿已保存。{{message}}",
+        "saveFailed": "无法保存监控器。{{message}}"
       },
       "validation": {
         "sourcesRequired": "请至少选择一个订阅源再继续。",
@@ -668,7 +674,18 @@
         "audioMinutesInvalid": "请输入 1 到 60 分钟的时长。",
         "emailInvalid": "请输入至少一个有效的电子邮件地址。"
       },
-      "validationError": "请检查突出显示的字段再继续。"
+      "validationError": "请检查突出显示的字段再继续。",
+      "manualSaved": "已保存为手动模式。在监控器中选择立即运行。",
+      "feedSearch": "按名称或网址搜索订阅源",
+      "feedCount": "已显示 {{visible}} / {{total}} · 已选 {{count}}",
+      "processing": {
+        "text": "按名称加载模板 {{template}}。更改可能影响未来的报告。可能无需语言模型。",
+        "audio": "语音服务 {{provider}} · 模型 {{model}} · 试听最长 60 秒。只需文本时请关闭音频。",
+        "default": "服务器默认值",
+        "noSpeech": "纯文本测试不使用语音合成。",
+        "unknown": "费用和内存用量未知。服务可用性和本地处理尚未验证。外部服务可能收到源内容。"
+      },
+      "manualSave": "保存为手动模式"
     },
     "setupComplete": {
       "title": "设置完成",
@@ -880,7 +897,13 @@
       "monitorsActive": "已启用 {{active}} 个，共 {{total}} 个",
       "unread": "{{count}} 条未读",
       "running": "{{count}} 个运行中"
-    }
+    },
+    "manualSaved": "已保存为手动运行，不会自动检查。要创建报告，请在“监控器”中选择“立即运行”。",
+    "scheduledNext": "简报已排期。下次检查时间为当地时间 {{date}}。可在“报告”中查看各期简报。",
+    "scheduledSaved": "简报已排期。请在“监控器”中查看下次运行，在“报告”中查看各期简报。",
+    "editFuture": "编辑后续简报",
+    "openMonitors": "打开监控器",
+    "dismissReceipt": "关闭"
   },
   "guide": {
     "title": "监视列表导览",
@@ -1214,7 +1237,47 @@
     "selectRuleAria": "Select rule {{name}}",
     "toggleRuleAria": "Toggle rule {{name}}",
     "editRuleAria": "Edit rule {{name}}",
-    "deleteRuleAria": "Delete rule {{name}}"
+    "deleteRuleAria": "Delete rule {{name}}",
+    "trial": {
+      "action": "用最近的条目测试",
+      "limit": "最多测试最近收集的 50 项内容。不会创建规则、收件箱记录或通知。",
+      "error": "测试失败。请检查匹配模式，简化正则表达式后重试。",
+      "counts": "已检查 {{checked}} 项 · 范围内 {{eligible}} 项 · 匹配 {{matched}} 项",
+      "empty": "最近没有输入。请在“活动”中查看监控器运行记录。",
+      "scope": "样本中没有符合限制条件的订阅源。请检查标签和订阅源 ID。",
+      "quiet": "样本中没有匹配项。请尝试更短的短语或“包含”。"
+    },
+    "feedIds": "订阅源 ID",
+    "feedTypes": "订阅源类型",
+    "urlContains": "订阅源网址包含",
+    "fixedScope": "订阅源限制（只读）",
+    "monitoringDescription": "收集新内容时会检查规则。严重程度表示重要性，不影响运行计划。收件箱中的匹配记录不能证明通知已送达。暂停后，重新启用规则才会继续匹配。",
+    "checkMonitors": "查看监控器计划",
+    "checkActivity": "查看活动",
+    "matchHelp": "“实体”和“分类”是文本标签。在任一字段选择“正则表达式”即可启用正则匹配。“包含”和“正则表达式”默认忽略大小写。匹配时会用换行符连接标题、摘要、正文、网址和条目标签。用逗号分隔订阅源标签，匹配任一标签即可。",
+    "resume": "恢复通知",
+    "snooze": "静音 24 小时",
+    "until": "通知已静音至 {{time}}",
+    "muteHint": "保存后生效。通知暂停期间，匹配项仍会出现在收件箱中。",
+    "history": "匹配历史",
+    "ruleSaved": "规则已保存 · {{name}}",
+    "expired": "已过期 · {{time}}",
+    "expires": "到期时间 · {{time}}",
+    "stopMatching": "停止匹配时间（UTC）",
+    "stopHint": "留空则永不过期。到期后，收件箱不再新增匹配项，通知也会停止。",
+    "notifier": {
+      "logged": "已在本地记录",
+      "failed": "本地记录失败",
+      "skipped": "未达到严重程度阈值，已跳过",
+      "batched": "已加入摘要队列",
+      "error": "通知服务出错",
+      "snoozed": "匹配时通知已暂停",
+      "unknown": "结果未知",
+      "label": "通知"
+    },
+    "invalidExpiry": "请选择未来的 UTC 时间或清除结束日期。",
+    "exactHint": "匹配合并后的全部文本，区分大小写",
+    "caseHint": "默认不区分大小写。"
   },
   "healthBar": {
     "toggleLabel": "切换状态栏",
@@ -1861,7 +1924,8 @@
         "legacy": "旧版监视列表模板",
         "outputs": "报告模板"
       },
-      "updateOutputPreset": "更新所选"
+      "updateOutputPreset": "更新所选",
+      "templateResolution": "定时报告按名称加载模板。即使之前已保存过版本，更改该模板也会影响后续报告。"
     },
     "noFeeds": "未选择订阅源",
     "scope": {
@@ -1881,7 +1945,8 @@
         "groupCount_other": "{{count}} 个分组",
         "tagCount_one": "{{count}} 个标签",
         "tagCount_other": "{{count}} 个标签"
-      }
+      },
+      "incomplete": "部分订阅源加载失败，列表可能不完整。"
     },
     "preview": {
       "button": "预览",
@@ -1931,7 +1996,8 @@
         "regex": "正则表达式"
       }
     },
-    "tableAria": "监视器表格"
+    "tableAria": "监视器表格",
+    "cloneReview": "已创建暂停状态的副本，保留了范围、筛选条件、计划和输出设置。已清空邮件收件人，并关闭邮件和 Chatbook 投递。启用前请检查。"
   },
   "filters": {
     "noFilters": "未配置筛选器。将包含所有条目。",
@@ -1989,7 +2055,16 @@
     "moveUp": "上移",
     "presets": "预设",
     "priority": "优先级",
-    "selectPreset": "选择预设"
+    "selectPreset": "选择预设",
+    "conditionalSummary": "待收集 {{ingestable}} 项，已过滤 {{filtered}} 项，{{count}} 项取决于继承的纳入策略。",
+    "noMatch": "无匹配规则",
+    "dependent": "{{count}} 个样本取决于继承的纳入策略。请在“筛选器”中选择策略以确定处理方式。",
+    "includePolicy": "存在纳入规则时",
+    "inherit": "继承组织或服务器策略",
+    "require": "必须匹配纳入规则",
+    "optional": "允许未匹配的条目",
+    "policyHelp": "按优先级应用首条匹配规则。标记不算纳入。已禁用的纳入规则仍会触发策略。本地估算仅使用样本字段。服务器上的正则表达式和日期匹配结果可能不同。",
+    "policyUnknown": "Depends on inherited policy"
   },
   "schedule": {
     "presets": "计划预设",
@@ -2421,7 +2496,11 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing"
+      "queueSelected": "Queue for briefing",
+      "report": "用 {{count}} 项生成报告",
+      "pageOnly": "切换页面或筛选条件会清除勾选。报告队列会保留。",
+      "singleRun": "请选择同一次运行的更新来创建报告。",
+      "chooseScope": "要合并多次运行的更新，请先选择监看列表。"
     },
     "savedViews": {
       "label": "已保存的视图",
@@ -2535,7 +2614,15 @@
     "showPipelineFilters": "Show pipeline filters",
     "bulkToolsToggle": "Bulk actions",
     "previousUpdate": "Previous update",
-    "nextUpdate": "Next update"
+    "nextUpdate": "Next update",
+    "reportIncluded": "已加入报告队列。",
+    "reportRemoved": "已从报告队列移除。",
+    "reportQueueError": "报告队列更新失败。",
+    "reportQueue": "报告队列",
+    "removeFromReportQueue": "从报告队列移除",
+    "addToReportQueue": "加入报告队列",
+    "seedAlert": "从文章创建提醒",
+    "descriptionRows": "说明行数"
   },
   "reports": {
     "builder": {
@@ -2576,7 +2663,10 @@
       "allowWeakEvidence": "Allow weak evidence",
       "queueErrorTitle": "Failed to load queued updates",
       "selectedOfTotal": "{{selected}} of {{total}} selected",
-      "queueUnavailable": "Queued updates unavailable"
+      "queueUnavailable": "Queued updates unavailable",
+      "queuedCount": "队列中有 {{count}} 条更新",
+      "sourceCount": "{{count}} 个来源",
+      "excludedCount": "{{count}} 条更新未加入队列"
     },
     "presets": {
       "cti": "威胁情报 / 开源情报",
@@ -2626,8 +2716,28 @@
         "link": "链接"
       },
       "errorFallback": "Evidence snapshot could not be loaded.",
-      "openInUpdates": "Open in Updates"
-    }
+      "openInUpdates": "Open in Updates",
+      "origin": "{{source}} · 运行 #{{run}} · 监控器 #{{job}}"
+    },
+    "only": "仅保存到报告。邮件、Chatbook 和音频已关闭。",
+    "templateMissing": "模板不可用。请选择其他模板或恢复所选版本。",
+    "uncertain": "无法确认是否已生成。重试前请查看“报告”。",
+    "changed": "报告输入已变更或无法加载。生成前请检查全部所选内容。",
+    "refreshInputs": "重新加载更新",
+    "sample": "显示 {{shown}} 项，共 {{total}} 项",
+    "less": "显示前八项",
+    "all": "显示所有更新",
+    "fixedCount": "已选择 {{count}} 条更新",
+    "coverage": "有正文 {{text}} 项 · 仅摘要 {{summaries}} 项 · 无文本 {{missing}} 项 · 缺少网址 {{origin}} 项",
+    "unverified": "生成后请查看证据快照。相关说法尚未核实。",
+    "basicChecks": "基本检查通过",
+    "otherUpdates": "所选范围外 {{count}} 项",
+    "reviewSelection": "在“更新”中检查所选内容",
+    "combined": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。",
+    "itemRun": "运行 #{{id}}",
+    "combined_one": "共 {{count}} 次运行（{{runs}}）。保存到运行 #{{primary}} 下。仅包含勾选的文章。",
+    "sourceChoice": "此报告应包含哪些更新？",
+    "fixedCount_one": "已选择 {{count}} 条更新"
   },
   "outputs": {
     "title": "报告",
@@ -2759,7 +2869,14 @@
     "retryDeliveryAdapter": "Retry {{adapter}} delivery",
     "pageIndicator": "Page {{page}} of {{total}}",
     "deliveryIssuesShowIssues": "Show issues",
-    "deliveryIssuesOpenActivity": "Open Activity"
+    "deliveryIssuesOpenActivity": "Open Activity",
+    "audioRetry": "打开“活动”查看原始音频处理阶段，并在可用时重试。",
+    "openActivity": "打开活动",
+    "loadingOriginals": "正在检查原始输入…",
+    "missingOriginals": "原始输入不可用。请重新选择更新以创建新报告。",
+    "reselect": "选择更新",
+    "sameInputs": "原始更新 {{count}} 条 · 无增删 · {{format}} · 模板版本 {{version}}",
+    "latest": "最新/默认"
   },
   "templates": {
     "title": "模板",
@@ -3215,5 +3332,39 @@
     "appliedSummaryWithExisting_one": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
     "appliedSummaryWithExisting_other": "已向 {{name}} 添加 {{count}} 个新订阅源（{{existing}} 个已在跟踪）。",
     "discoverMoreWithAi": "使用 AI 发现更多"
+  },
+  "setup": {
+    "scheduledSuccess": "简报已排期。可在“监控器”中编辑订阅源、筛选条件或投递设置。",
+    "savedSuccess": "监控器已保存。可在“监控器”中运行或编辑。"
+  },
+  "assist": {
+    "loading": "正在检查已配置的模型…",
+    "unavailable": "没有可用的已配置模型。请手动输入短语或检查模型设置。",
+    "retry": "重试",
+    "privacy": "仅将下方的问题发送给所选模型。模型可能由外部服务商提供，使用时可能收费。请勿包含隐私信息。",
+    "model": "服务商和模型",
+    "choose": "选择模型",
+    "question": "你想关注什么？",
+    "send": "发送问题",
+    "failed": "没有可用的建议。请简化问题或自行输入短语。",
+    "review": "选择一个短语替换匹配模式，并使用“关键词”和“包含”。不支持排除、定时或组合条件。保存前请先测试。",
+    "phrase": "推荐短语 {{number}}",
+    "use": "使用短语",
+    "remove": "移除",
+    "close": "关闭建议",
+    "open": "让 AI 推荐短语"
+  },
+  "draft": {
+    "unavailable": "无法保存草稿。请保持编辑器打开以保留更改。",
+    "unsafe": "保存草稿前请移除凭据或私密链接。",
+    "invalid": "此草稿已过期或失效。",
+    "restored": "草稿已恢复。提交前请检查更改。",
+    "notice": "草稿在当前浏览器标签页中最多保留 24 小时。请勿包含机密信息。",
+    "save": "将草稿保存在此标签页",
+    "resume": "继续编辑草稿",
+    "discard": "舍弃草稿",
+    "saved": "草稿已于 {{date}} 保存。",
+    "reportFields": "保存标题和报告设置。重新打开此次运行或勾选相同的文章即可继续。生成前请检查当前输入。",
+    "briefingFields": "保存已选的现有订阅源、计划和写作设置。恢复后请检查订阅源。不会保存网址、投递设置、语音、服务商和测试结果。新建前，请在“监控器”中查看已测试的草稿。"
   }
 }
