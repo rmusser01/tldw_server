@@ -2,19 +2,37 @@
 
 from __future__ import annotations
 
+import configparser
 import os
+
+from loguru import logger
 
 from tldw_Server_API.app.core.Chat.completion_errors import _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS
 from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.chat import parse_chat_integer
 from tldw_Server_API.app.core.testing import is_truthy
 
-
 CONFIG = load_comprehensive_config()
-CHAT_CONFIG = dict(CONFIG.items("Chat-Module")) if CONFIG and CONFIG.has_section("Chat-Module") else {}
+CHAT_CONFIG: dict[str, str] = {}
+if CONFIG and CONFIG.has_section("Chat-Module"):
+    # Interpolate one option at a time so a malformed percent sign cannot discard the whole section.
+    for _key in CONFIG.options("Chat-Module"):
+        try:
+            CHAT_CONFIG[_key] = CONFIG.get("Chat-Module", _key)
+        except configparser.InterpolationError:
+            logger.warning("Invalid interpolation for Chat-Module.{}. Using the default.", _key)
 
-MAX_TEXT_LENGTH: int = int(CHAT_CONFIG.get('max_text_length_per_message', 400000))
-MAX_MESSAGES_PER_REQUEST: int = int(CHAT_CONFIG.get('max_messages_per_request', 1000))
-MAX_IMAGES_PER_REQUEST: int = int(CHAT_CONFIG.get('max_images_per_request', 10))
+
+def chat_limit(key: str, default: int, *, minimum: int = 1, maximum: int | None = None) -> int:
+    """Read a bounded integer from the same Chat-Module snapshot as the completion pipeline."""
+    return parse_chat_integer(
+        CHAT_CONFIG.get(key), default, minimum=minimum, maximum=maximum, setting=f"Chat-Module.{key}"
+    )
+
+
+MAX_TEXT_LENGTH: int = chat_limit("max_text_length_per_message", 400000)
+MAX_MESSAGES_PER_REQUEST: int = chat_limit("max_messages_per_request", 1000)
+MAX_IMAGES_PER_REQUEST: int = chat_limit("max_images_per_request", 10, minimum=0)
 
 # Priority: env > Chat-Module.chat_save_default/default_save_to_db > Auto-Save.save_character_chats > False
 _env_default_save = os.getenv("CHAT_SAVE_DEFAULT") or os.getenv("DEFAULT_CHAT_SAVE")

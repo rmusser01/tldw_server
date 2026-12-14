@@ -106,9 +106,11 @@ roots are not used for project-root writes.
 ## [Chat-Module]
 - `enable_provider_fallback` (bool): Allow fallback to alt provider on failure.
 - `max_base64_image_size_mb` (int): Per-image Base64 size limit.
-- `max_text_length_per_message` (int): Characters per user message.
-- `max_messages_per_request` (int): Limit messages per API call.
-- `max_images_per_request` (int): Max images per API call.
+- `max_text_length_per_message` limits characters per user message. It defaults to 400000 with a minimum of 1.
+- `max_messages_per_request` limits messages per API call. It defaults to 1000 with a minimum of 1.
+- `max_images_per_request` limits images per API call. It defaults to 10. Set it to 0 to disallow images.
+- `analytics_max_range_days` limits the analytics date range. It defaults to 180 with a minimum of 1.
+- `tree_message_cap_default` and `tree_message_cap_max` limit conversation tree messages. They default to 200 and 500 respectively, with a minimum of 1.
 - `max_request_size_bytes` (int): Hard payload cap for requests.
 - `streaming_idle_timeout_seconds` (int): Idle WS timeout for streaming.
 - `streaming_heartbeat_interval_seconds` (int): Ping interval for streaming.
@@ -127,6 +129,10 @@ roots are not used for project-root writes.
 - `prompt_guardrails_warn_on_fingerprint_churn` (bool): Warn when static prompt fingerprints churn between requests, indicating lower cache reuse potential. Default: `true`.
 - `history_messages_limit` (int): History window size for context (1-500).
 - `history_messages_order` (str): `asc|desc` ordering of loaded history.
+
+The environment variables `KNOWLEDGE_QA_SHARE_LINK_DEFAULT_TTL_SECONDS` and `KNOWLEDGE_QA_SHARE_LINK_MAX_TTL_SECONDS` set the default and maximum share link lifetime. They default to 604800 and 2592000 seconds respectively, with a minimum of 300 seconds.
+
+During chat registration, malformed integers for these limits fall back to their defaults. Values below a minimum use that minimum. A lower maximum takes precedence over the default for both tree messages and share links. Warnings identify the affected setting without printing the input.
 
 ## [Character-Chat]
 - `CHARACTER_RATE_LIMIT_OPS` (int): Ops allowed per window.
