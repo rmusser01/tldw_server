@@ -56,8 +56,8 @@ async def search(
     validate_commercial_base(config)
     credential = resolve_credential(config)
     transport = ProviderRequest(client)
-    params = {"limit": selection.limit, "backlink_limit": selection.limit}
-    kwargs = {"params": params, "headers": {"X-API-KEY": credential}}
+    params: dict[str, str | int | None] = {"limit": selection.limit, "backlink_limit": selection.limit}
+    kwargs: dict[str, Any] = {"params": params, "headers": {"X-API-KEY": credential}}
     method = "GET"
     if selection.method == "direct":
         method = "POST"
@@ -77,7 +77,7 @@ async def search(
     ):
         raise invalid_response()
     matches = raw_results["matches"]
-    results = []
+    results: list[dict[str, Any]] = []
     for match in matches:
         if not isinstance(match, Mapping) or not isinstance(match.get("backlinks"), list) or not match["backlinks"]:
             results.append({})
@@ -104,5 +104,5 @@ async def search(
             results.append(entry)
     stats = payload.get("stats", {})
     total = stats.get("total_results") if isinstance(stats, Mapping) else None
-    truncated = type(total) in (int, float) and total > len(matches)
+    truncated = total is not None and type(total) in (int, float) and total > len(matches)
     return {"results": results, "truncated": truncated}

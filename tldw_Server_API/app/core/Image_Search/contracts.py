@@ -96,7 +96,8 @@ class ImageSearchError(Exception):
         self.message = message
         self.retry_after_seconds = (
             retry_after_seconds
-            if type(retry_after_seconds) in (int, float)
+            if retry_after_seconds is not None
+            and type(retry_after_seconds) in (int, float)
             and 0 <= retry_after_seconds <= 3600
             and math.isfinite(retry_after_seconds)
             else None
@@ -125,17 +126,17 @@ def _http_url(value: Any) -> str:
 
 
 def _public_url(value: Any) -> str:
-    value = _http_url(value)
-    hostname = urlsplit(value).hostname
-    if hostname == "localhost" or hostname.endswith((".localhost", ".local")):
+    url = _http_url(value)
+    hostname = urlsplit(url).hostname
+    if not hostname or hostname == "localhost" or hostname.endswith((".localhost", ".local")):
         raise ValueError("Public image URL required")
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
-        return value
+        return url
     if not address.is_global:
         raise ValueError("Public image URL required")
-    return value
+    return url
 
 
 def _trim(value: Any) -> Any:
@@ -583,7 +584,7 @@ def normalize_result(
                             )
                         )
                     continue
-                links = []
+                links: list[Evidence] = []
                 oversized_evidence = False
                 for link in evidence:
                     try:

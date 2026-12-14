@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal
 
-import yaml
+import yaml  # type: ignore[import-untyped]  # PyYAML ships without type information in the CI environment.
 from pydantic import Field, ValidationError
 
 from .contracts import (
@@ -29,6 +29,7 @@ from .contracts import (
     SearchContext,
     StrictModel,
     SubmissionCapabilities,
+    SubmissionMethod,
 )
 
 
@@ -73,9 +74,10 @@ def load_image_search_limits() -> ImageLimits:
     """Apply upload ceilings independently of module/provider enablement."""
     try:
         raw = _read_image_settings(_configured_image_module())
-        return ImageSearchSettings.model_validate(
+        settings: ImageSearchSettings = ImageSearchSettings.model_validate(
             {key: raw[key] for key in ("max_image_bytes", "max_image_pixels") if key in raw}
-        ).image_limits()
+        )
+        return settings.image_limits()
     except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
         raise ImageSearchError("backend_unavailable", "Image limits are not safely configured") from None
 
@@ -96,7 +98,8 @@ def load_image_search_settings() -> ImageSearchSettings | None:
             raise
         if flag is None and module.get("enabled") is not True:
             return None
-        return ImageSearchSettings.model_validate(_read_image_settings(module))
+        settings: ImageSearchSettings = ImageSearchSettings.model_validate(_read_image_settings(module))
+        return settings
     except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError, ValidationError):
         raise ValueError("Invalid image search configuration") from None
 
@@ -163,6 +166,8 @@ def select_backend(
     limit = min(10, max_results) if request.limit is None else request.limit
     if limit > max_results:
         raise ImageSearchError("unsupported_option", "Requested result limit exceeds backend maximum")
+    method: SubmissionMethod
+    input_key: Literal["image_url", "image_base64"]
     inputs = set(backend.input_limits).intersection(facts.input_limits)
     if request.image_url is not None:
         if "image_url" in inputs:
@@ -227,6 +232,10 @@ def backend_inventory(
     Probes validate arguments only: no image acquisition or upstream refresh is
     performed. Supply current, unexpired capability snapshots from the service.
     """
+    probes: tuple[tuple[dict[str, str | int], list[Literal["image_url", "upload_id", "image_base64"]]], ...] = (
+        ({"image_url": "https://inventory.example/image.png"}, ["image_url"]),
+        ({"upload_id": 1}, ["upload_id", "image_base64"]),
+    )
     inventory = []
     for backend_id, backend in backends.items():
         operations = []
@@ -235,10 +244,7 @@ def backend_inventory(
         maximum = None
         for operation in backend.operations:
             usable = False
-            for source, input_types in (
-                ({"image_url": "https://inventory.example/image.png"}, ["image_url"]),
-                ({"upload_id": 1}, ["upload_id", "image_base64"]),
-            ):
+            for source, input_types in probes:
                 try:
                     selected = select_backend(
                         operation,
@@ -276,7 +282,7 @@ def backend_inventory(
                     query=operation != "sources" and configured_options.query and provider_options.query,
                     language=configured_options.language and provider_options.language,
                 )
-        if operations:
+        if operations and maximum is not None:
             inventory.append(
                 BackendInventory(
                     backend=backend_id,
