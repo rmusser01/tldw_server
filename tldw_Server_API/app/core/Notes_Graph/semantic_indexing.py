@@ -99,8 +99,8 @@ class _RunBudget:
     provider_bytes: int = 0
     provider_requests: int = 0
 
-    def admit(self, chunks: Sequence[SemanticChunkInput]) -> SemanticEmbeddingPlan:
-        plan = plan_semantic_embedding_batches(chunks, self.settings)
+    def admit(self, chunks: Sequence[SemanticChunkInput], *, provider: str) -> SemanticEmbeddingPlan:
+        plan = plan_semantic_embedding_batches(chunks, self.settings, provider=provider)
         next_chunks = self.chunk_count + plan.input_count
         next_bytes = self.provider_bytes + plan.total_bytes
         next_requests = self.provider_requests + plan.request_count
@@ -596,7 +596,7 @@ class SemanticGenerationBuilder:
                 )
                 continue
             try:
-                plan_semantic_embedding_batches(chunks, self._settings)
+                plan_semantic_embedding_batches(chunks, self._settings, provider=fence.provider)
             except SemanticEmbeddingSystemError:
                 raise SemanticIndexingError("notes_semantic_run_limit_exceeded") from None
             seeds.append(
@@ -647,7 +647,7 @@ class SemanticGenerationBuilder:
                         raise SemanticIndexingError("notes_semantic_note_claim_stale")
                     await revalidate_execution_fence(self._revalidate, fence)
                     try:
-                        admitted = budget.admit(chunks)
+                        admitted = budget.admit(chunks, provider=config.provider)
                     except SemanticEmbeddingSystemError:
                         raise SemanticIndexingError(
                             "notes_semantic_run_limit_exceeded"
