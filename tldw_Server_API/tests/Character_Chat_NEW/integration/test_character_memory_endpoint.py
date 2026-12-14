@@ -508,3 +508,128 @@ def test_recent_memory_messages_require_the_snapshot_owner(extraction_chat, char
     rows = character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="1")
     assert [row["content"] for row in rows] == ["Message 02", "Message 03"]
     assert character_db.get_recent_memory_messages(chat_id, 2, conversation_client_id="different-owner") == []
+
+
+@pytest.mark.parametrize(
+    "config,field",
+    [
+        ([], ""),
+        ({"enabled": "false"}, ".enabled"),
+        ({"enabled": 1}, ".enabled"),
+        ({"enabled": True, "intervalMessages": "later"}, ".intervalMessages"),
+        ({"enabled": False, "intervalMessages": True}, ".intervalMessages"),
+        ({"enabled": True, "intervalMessages": 0}, ".intervalMessages"),
+        ({"enabled": True, "intervalMessages": 1.5}, ".intervalMessages"),
+    ],
+)
+def test_invalid_extraction_settings_rejected_without_write(
+    test_client, auth_headers, character_db, extraction_chat, config, field
+):
+    chat_id, _ = extraction_chat
+    before = character_db.get_conversation_settings(chat_id)
+    response = test_client.put(
+        f"/api/v1/chats/{chat_id}/settings",
+        headers=auth_headers,
+        json={"settings": {"characterMemoryExtraction": config}},
+    )
+    assert response.status_code == 422, response.text
+    assert f"characterMemoryExtraction{field}" in response.text
+    assert character_db.get_conversation_settings(chat_id) == before
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_valid_extraction_settings_keep_provider_and_default_interval(
+    test_client, auth_headers, character_db, extraction_chat, enabled
+):
+    chat_id, _ = extraction_chat
+    config = {"enabled": enabled, "provider": "llama", "model": "fixture"}
+    response = test_client.put(
+        f"/api/v1/chats/{chat_id}/settings",
+        headers=auth_headers,
+        json={"settings": {"characterMemoryExtraction": config}},
+    )
+    assert response.status_code == 200, response.text
+    expected = {**config, "intervalMessages": 10}
+    assert response.json()["settings"]["characterMemoryExtraction"] == expected
+    assert character_db.get_conversation_settings(chat_id)["settings"]["characterMemoryExtraction"] == expected
+
+
+@pytest.mark.parametrize(
+    "config", [{"enabled": True, "intervalMessages": "later"}, {"enabled": "false", "intervalMessages": 1}]
+)
+def test_legacy_extraction_does_not_invalidate_saved_turn(
+    test_client, auth_headers, character_db, extraction_chat, monkeypatch, config
+):
+    chat_id, _ = extraction_chat
+    character_db.upsert_conversation_settings(chat_id, {"characterMemoryExtraction": config})
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Final answer"}}]},
+    )
+    extractions = []
+
+    def extract(**kwargs):
+        extractions.append(kwargs)
+        return SimpleNamespace(unique=[], total_parsed=0, duplicates_skipped=0)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction.extract_character_memories",
+        extract,
+    )
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        headers=auth_headers,
+        json={
+            "provider": "llama",
+            "model": "fixture",
+            "append_user_message": "Question",
+            "include_character_context": False,
+            "save_to_db": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["saved"] is True
+    assert extractions == []
+    messages = character_db.get_messages_for_conversation(chat_id)
+    assert [(row["id"], row["content"]) for row in messages] == [
+        (payload["user_message_id"], "Question"),
+        (payload["assistant_message_id"], "Final answer"),
+    ]
+
+    settings_url = f"/api/v1/chats/{chat_id}/settings"
+    current = test_client.get(settings_url, headers=auth_headers)
+    assert current.status_code == 200, current.text
+    assert "characterMemoryExtraction" not in current.json()["settings"]
+    patched = test_client.put(settings_url, headers=auth_headers, json={"settings": {"authorNote": "keep"}})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["settings"]["authorNote"] == "keep"
+
+
+def test_legacy_extraction_does_not_require_server_quota_for_a_personal_key(
+    test_client, auth_headers, character_db, extraction_chat, monkeypatch
+):
+    from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
+    from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
+
+    chat_id, _ = extraction_chat
+    character_db.upsert_conversation_settings(
+        chat_id, {"characterMemoryExtraction": {"enabled": True, "intervalMessages": "later"}}
+    )
+
+    async def own_key(_user_id, _provider):
+        return True
+
+    monkeypatch.setattr(usage_quota_deps, "users_own_key_serves", own_key)
+    refuse_llm_work(monkeypatch)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
+        lambda **kwargs: {"choices": [{"message": {"content": "Final answer"}}]},
+    )
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        headers=auth_headers,
+        json={"provider": "llama", "model": "fixture", "append_user_message": "Question", "save_to_db": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["saved"] is True

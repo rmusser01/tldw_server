@@ -860,3 +860,43 @@ def test_memory_api_serializes_driver_datetimes_and_leaves_sqlite_values_intact(
     response = _row_to_response(row, "5")
     assert datetime.fromisoformat(response.created_at) == stamp
     assert response.last_modified == sqlite_stamp
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "not an object",
+        {"enabled": "false", "intervalMessages": 1},
+        {"enabled": 1, "intervalMessages": 1},
+        {"enabled": True, "intervalMessages": "later"},
+        {"enabled": True, "intervalMessages": "1"},
+        {"enabled": True, "intervalMessages": 1.5},
+        {"enabled": True, "intervalMessages": True},
+        {"enabled": True, "intervalMessages": None},
+        {"enabled": True, "intervalMessages": 0},
+        {"enabled": True, "intervalMessages": -1},
+    ],
+)
+def test_invalid_legacy_extraction_neither_counts_nor_schedules(config):
+    from tldw_Server_API.app.api.v1.endpoints.character_chat_sessions import (
+        _extraction_message_counters,
+        _maybe_trigger_character_memory_extraction,
+    )
+
+    background = MagicMock()
+    key = "1:legacy-memory"
+    try:
+        _maybe_trigger_character_memory_extraction(
+            background_tasks=background,
+            db=MagicMock(),
+            chat_id="legacy-memory",
+            settings_row={"settings": {"characterMemoryExtraction": config}},
+            conversation={},
+            character_id="42",
+            char_name="Luna",
+            user_id="1",
+        )
+        background.add_task.assert_not_called()
+        assert key not in _extraction_message_counters
+    finally:
+        _extraction_message_counters.pop(key, None)
