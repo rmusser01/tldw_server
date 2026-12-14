@@ -36,6 +36,12 @@ Notes
 - Use the Messages API to send/edit/delete/search messages in a session.
 - For LLM replies, call `POST /api/v1/chat/completions` with a `conversation_id` and optional `character_id`.
 
+## Completion history
+
+For `/completions`, `/complete-v2`, and ordinary `/prompt-preview` requests, omit `offset` to use the most recent live messages. The default `limit` is 100 and the maximum is 1,000. Messages appear in chronological order. For example, `{"limit": 3}` selects the last three messages, while `{"limit": 3, "offset": 0}` selects the first three. A positive offset skips that many messages from the beginning.
+
+`GET /context` returns up to the latest 1,000 live messages. Round-robin selection follows the last eligible participant across the conversation, even if their reply falls outside the requested page.
+
 ## Character Chat Settings Fields (Selected)
 
 `PUT /api/v1/chats/{chat_id}/settings` accepts a merged settings object. Selected keys:
