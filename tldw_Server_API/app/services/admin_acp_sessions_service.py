@@ -282,7 +282,9 @@ def _storage_worker(
 ]:
     """Keep a complete SQLite operation, including conversion, on one worker."""
 
-    def decorate(operation):
+    def decorate(
+        operation: Callable[Concatenate[ACPSessionStore, _P], _R],
+    ) -> Callable[Concatenate[ACPSessionStore, _P], Coroutine[Any, Any, _R]]:
         @wraps(operation)
         async def run(store: ACPSessionStore, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
             def execute() -> _R:
