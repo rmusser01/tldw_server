@@ -427,6 +427,16 @@ def test_message_store_rag_context_helpers_latest_and_since(db):
     assert store.count_messages_since(conversation_id, first_message_id) == 2
 
 
+def test_latest_senders_page_distinct_live_names(db: dict) -> None:
+    """Sender history retains older participants beyond one page of names."""
+    store, chat_id = db["store"], db["conversation_id"]
+    names = [f"sender {index}" for index in range(67)]
+    with db["db"].transaction() as conn:
+        for name in [*names, names[0]]:
+            store.add_message({"conversation_id": chat_id, "sender": name, "content": "turn"}, conn=conn)
+    assert list(store.iter_latest_senders(chat_id)) == [names[0], *reversed(names[1:])]
+
+
 def test_message_store_orders_equal_timestamps_by_last_modified(db):
     store = db["store"]
     raw_db = db["db"]
@@ -479,6 +489,11 @@ def test_message_store_orders_equal_timestamps_by_last_modified(db):
         order_by_timestamp="ASC",
     )
     assert [row["id"] for row in ascending] == [system_id, user_id, assistant_id]
+    assert list(store.iter_latest_senders(conversation_id)) == ["assistant", "user", "system"]
+    recent = store.get_prompt_preview_messages(conversation_id, limit=2)
+    assert [row["id"] for row in recent] == [user_id, assistant_id]
+    first = store.get_prompt_preview_messages(conversation_id, limit=2, offset=0)
+    assert [row["id"] for row in first] == [system_id, user_id]
 
     descending = store.get_messages_for_conversation(
         conversation_id,
