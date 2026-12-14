@@ -10084,6 +10084,8 @@ class CollectionsDatabase:
             (len(title_prefix), title_prefix, self.user_id),
             connection=connection,
         ).first
+        if row is None:
+            raise DatabaseError("Missing notification snooze count")
         return int(row["total"]), bool(row["legacy"])
 
     def list_linked_notification_snoozes(
