@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
-from typing import Any, Union
+from typing import Annotated, Any, Union
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
@@ -70,6 +71,7 @@ from tldw_Server_API.app.core.Data_Tables.publication import (
     PROTOCOL_KEY,
     public_generation_result,
     publish_completed_generation,
+    read_generation_reservation,
     recover_table_generation,
     reservation_for_job,
 )
@@ -309,11 +311,17 @@ async def _wait_for_job_completion(
     *,
     timeout_seconds: int = 300,
     poll_interval: float = 1.0,
+    expected_uuid: str | None = None,
+    owner_user_id: str | None = None,
 ) -> dict[str, Any]:
     """Poll job status until completion or timeout."""
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
-        job = jm.get_job(int(job_id))
+        job = (
+            jm.get_job_or_archived_by_uuid(expected_uuid, domain="data_tables", owner_user_id=owner_user_id)
+            if expected_uuid
+            else jm.get_job(int(job_id))
+        )
         if not job:
             raise HTTPException(status_code=404, detail="job_not_found")
         status_val = str(job.get("status") or "").lower()
@@ -1040,6 +1048,140 @@ async def delete_data_table(
     return DataTableDeleteResponse(success=True)
 
 
+def _lookup_regeneration(jm: JobManager, reservation: dict[str, str]) -> dict[str, Any] | None:
+    """A lookup error leaves the admission unresolved, never confirmed absent."""
+    try:
+        return jm.get_job_or_archived_by_idempotency_key(
+            domain="data_tables",
+            job_type="data_table_generate",
+            idempotency_key=reservation["key"],
+            owner_user_id=reservation["owner"],
+            queue=None,  # A retry can arrive after a queue configuration change.
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="data_table_admission_unavailable") from exc
+
+
+def _validate_regeneration(job: dict[str, Any], reservation: dict[str, str], payload: dict[str, Any]) -> None:
+    """Check the stored job, including the Media owner on administrative requests."""
+    try:
+        stored = job.get("payload")
+        if isinstance(stored, str):
+            stored = json.loads(stored)
+        if not isinstance(stored, dict):
+            raise ValueError("missing_generation_payload")
+        bound = reservation_for_job(job, stored)
+        if any(bound[key] != value for key, value in reservation.items()):
+            raise ValueError("generation_identity_changed")
+        for key in ("table_uuid", "table_id", "user_id", "regenerate", "regeneration_request_hash"):
+            if stored.get(key) != payload.get(key):
+                raise ValueError("generation_request_changed")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail="data_table_admission_mismatch") from exc
+
+
+def _admit_regeneration(
+    db: Any,
+    jm: JobManager,
+    table: dict[str, Any],
+    payload: dict[str, Any],
+    reservation: dict[str, str],
+    *,
+    prompt_override: str | None,
+    request_id: str,
+    trace_id: str | None,
+) -> dict[str, Any]:
+    """Reserve before publishing. Replaying an admitted request never writes Media."""
+    table_id = table["id"]
+    owner = table["client_id"]
+    raw = table.get("generation_job_json")
+    version = int(table["version"])
+    request_hash = payload.get("regeneration_request_hash")
+    if request_hash:
+        try:
+            current = read_generation_reservation(raw, include_pending=True) if raw else {}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=409, detail="data_table_generation_changed") from exc
+        same = current.get("key") == reservation["key"] and current.get("owner") == reservation["owner"]
+        if same:
+            reservation["queue"] = current["queue"]
+        job = _lookup_regeneration(jm, reservation)
+        if job is not None:
+            if not same or current.get("uuid", job["uuid"]) != job["uuid"]:
+                raise HTTPException(status_code=409, detail="data_table_generation_superseded")
+            _validate_regeneration(job, reservation, payload)
+            return job
+        if same and (
+            current.get("request_hash") != request_hash
+            or table["status"] not in ("queued", "failed")
+            or current.get("reserved_version") != str(version)
+        ):
+            raise HTTPException(status_code=409, detail="data_table_generation_changed")
+
+    pending = reservation.copy()
+    if request_hash:
+        pending.update(request_hash=request_hash, reserved_version=str(version + 1))
+    try:
+        reserved = db.update_data_table(
+            table_id,
+            status="queued",
+            generation_job=pending,
+            generation_model=payload["model"],
+            prompt=prompt_override,
+            last_error=None,
+            owner_user_id=owner,
+            expected_generation_job=raw,
+            expected_version=version,
+        )
+    except DatabaseError:
+        # Only an exact, durable reservation can resolve a lost Media commit acknowledgement.
+        reserved = db.get_data_table(table_id, owner_user_id=owner)
+        if (
+            not reserved
+            or reserved["version"] != version + 1
+            or reserved["generation_job_json"] != json.dumps(pending, sort_keys=True)
+        ):
+            raise
+    if not reserved:
+        if not db.get_data_table(table_id, owner_user_id=owner):
+            raise HTTPException(status_code=404, detail="data_table_not_found")
+        raise HTTPException(status_code=409, detail="data_table_generation_changed")
+
+    try:
+        job = jm.create_job(
+            domain="data_tables",
+            queue=reservation["queue"],
+            idempotency_key=reservation["key"],
+            job_type="data_table_generate",
+            payload=payload,
+            owner_user_id=reservation["owner"],
+            priority=5,
+            max_retries=3,
+            request_id=request_id,
+            trace_id=trace_id,
+        )
+    except Exception as exc:
+        # The Jobs commit may have succeeded even when the caller received an error.
+        job = _lookup_regeneration(jm, reservation)
+        if job is None:
+            if request_hash:
+                pending["reserved_version"] = str(reserved["version"] + 1)
+            db.update_data_table(
+                table_id,
+                status="failed",
+                generation_job=pending,
+                last_error=DATA_TABLE_GENERATION_FAILED_DETAIL,
+                owner_user_id=owner,
+                expected_generation_job=reserved["generation_job_json"],
+                expected_version=reserved["version"],
+            )
+            if isinstance(exc, ValueError):
+                raise HTTPException(status_code=409, detail="data_table_generation_rejected") from exc
+            raise HTTPException(status_code=503, detail="data_table_admission_unavailable") from exc
+    _validate_regeneration(job, reservation, payload)
+    return job
+
+
 @router.post(
     "/{table_uuid}/regenerate",
     response_model=Union[DataTableGenerateResponse, DataTableDetailResponse],
@@ -1060,8 +1202,9 @@ async def regenerate_data_table(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db: Any = Depends(get_media_db_for_user),
     jm: JobManager = Depends(get_job_manager),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=256)] = None,
 ) -> DataTableGenerateResponse | DataTableDetailResponse:
-    """Queue a data table regeneration job."""
+    """Queue a regeneration. Retry the same body with the same Idempotency-Key to reuse its job."""
     rid = ensure_request_id(request)
     tp = ensure_traceparent(request)
 
@@ -1098,7 +1241,19 @@ async def regenerate_data_table(
     if prompt_override == "":
         prompt_override = None
 
-    reservation = {"key": str(uuid.uuid4()), "owner": str(current_user.id), "queue": data_tables_jobs_queue()}
+    key = str(uuid.uuid4())
+    if idempotency_key is not None:
+        if not idempotency_key.strip():
+            raise HTTPException(status_code=422, detail="invalid_idempotency_key")
+        scope = [
+            "data_tables.regenerate",
+            str(current_user.id),
+            table_owner_client_id,
+            table_uuid,
+            idempotency_key.strip(),
+        ]
+        key = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(scope)))
+    reservation = {"key": key, "owner": str(current_user.id), "queue": data_tables_jobs_queue()}
     payload: dict[str, Any] = {
         PROTOCOL_KEY: 1,
         "generation_key": reservation["key"],
@@ -1114,46 +1269,34 @@ async def regenerate_data_table(
     if table_owner_client_id:
         payload["user_id"] = table_owner_client_id
 
+    if idempotency_key is not None:
+        encoded = json.dumps(_model_dump(req), sort_keys=True).encode()
+        payload["regeneration_request_hash"] = hashlib.sha256(encoded).hexdigest()
+
     try:
-        table_row = db.update_data_table(
-            table_id,
-            status="queued",
-            generation_job=reservation,
-            generation_model=req.model or table_row.get("generation_model"),
-            prompt=prompt_override,
-            owner_user_id=table_owner_client_id or owner_user_id,
+        job = _admit_regeneration(
+            db,
+            jm,
+            table_row,
+            payload,
+            reservation,
+            prompt_override=prompt_override,
+            request_id=rid,
+            trace_id=tp or None,
         )
     except DatabaseError as exc:
         raise map_db_error_to_http(
             exc,
             default_detail="Failed to regenerate data table",
         ) from exc
-    try:
-        job = jm.create_job(
-            domain="data_tables",
-            queue=reservation["queue"],
-            idempotency_key=reservation["key"],
-            job_type="data_table_generate",
-            payload=payload,
-            owner_user_id=str(current_user.id),
-            priority=5,
-            max_retries=3,
-            request_id=rid,
-            trace_id=tp or None,
-        )
-    except ValueError as exc:
-        _mark_data_table_generate_failed(
-            db, table_id=table_id, owner_user_id=table_owner_client_id or owner_user_id,
-            exc=exc, generation_job=json.dumps(reservation, sort_keys=True),
-        )
-        raise HTTPException(status_code=409, detail="data_table_generation_rejected") from exc
-    admitted = reservation_for_job(job, payload)
-    if any(admitted[key] != value for key, value in reservation.items()):
-        raise HTTPException(status_code=409, detail="data_table_admission_mismatch")
 
     if wait_for_completion:
         job_state = await _wait_for_job_completion(
-            jm, int(job.get("id")), timeout_seconds=wait_timeout_seconds
+            jm,
+            int(job["id"]),
+            expected_uuid=job["uuid"],
+            owner_user_id=reservation["owner"],
+            timeout_seconds=wait_timeout_seconds,
         )
         job_status = str(job_state.get("status") or "").lower()
         if job_status != "completed" or (job_state.get("result") or {}).get("publication_status", "ready") != "ready":
