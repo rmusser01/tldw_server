@@ -792,7 +792,7 @@ class TTSInputValidator:
                 details={"text_length": len(text), "max_length": max_length},
             )
         byte_caps = (
-            self.MAX_TEXT_BYTES.get(provider),
+            self.MAX_TEXT_BYTES.get(provider) if provider is not None else None,
             self._coerce_int(self.config.get("max_text_bytes")),
             self._coerce_int(self._get_provider_setting(provider, "max_text_bytes")),
         )
@@ -813,7 +813,7 @@ class TTSInputValidator:
 
         max_length = self._coerce_int(self._get_provider_setting(provider, "max_text_length"))
         if not max_length or max_length <= 0:
-            max_length = self.MAX_TEXT_LENGTHS.get(provider, self.MAX_TEXT_LENGTHS["default"])
+            max_length = self.MAX_TEXT_LENGTHS.get(provider or "default", self.MAX_TEXT_LENGTHS["default"])
         self._check_text_limits(text, provider, max_length)
 
         # Check for excessive repetition (potential abuse)
