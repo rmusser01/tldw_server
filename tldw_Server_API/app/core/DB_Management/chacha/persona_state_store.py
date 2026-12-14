@@ -3842,11 +3842,12 @@ class PersonaStateStore:
         self, *, pack_id: str, persona_id: str, user_id: str, asset_ids: set[str] | None = None
     ) -> list[dict[str, Any]]:
         """Read all live pack assets or only requested IDs, preserving inventory order."""
-        scope = {"pack_id": pack_id, "persona_id": persona_id, "user_id": user_id}
         assets: list[dict[str, Any]] = []
         if asset_ids is None:
             while True:
-                page = self.list_persona_visual_assets(**scope, offset=len(assets))
+                page = self.list_persona_visual_assets(
+                    pack_id=pack_id, persona_id=persona_id, user_id=user_id, offset=len(assets)
+                )
                 assets.extend(page)
                 if len(page) < _VISUAL_ASSET_PAGE_SIZE:
                     return assets
@@ -3855,7 +3856,11 @@ class PersonaStateStore:
         ids = sorted(asset_ids)
         for start in range(0, len(ids), _VISUAL_ASSET_PAGE_SIZE):
             batch = ids[start : start + _VISUAL_ASSET_PAGE_SIZE]
-            assets.extend(self.list_persona_visual_assets(**scope, asset_ids=batch))
+            assets.extend(
+                self.list_persona_visual_assets(
+                    pack_id=pack_id, persona_id=persona_id, user_id=user_id, asset_ids=batch
+                )
+            )
         if len(ids) > _VISUAL_ASSET_PAGE_SIZE:
             assets.sort(key=lambda asset: (asset["created_at"], asset["id"]))
         return assets
