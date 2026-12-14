@@ -533,7 +533,7 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
     def extract(html: str, url: str, **kwargs: bool) -> dict[str, Any]:
         extraction_threads.append(threading.get_ident())
         calls.append((html, url, kwargs))
-        return {"title": "N/A", "content": "Body", "extraction_successful": True}
+        return {"title": "N/A", "content": "Body", "content_type": "text/html", "extraction_successful": True}
 
     monkeypatch.setattr(article, "extract_article_with_pipeline", extract)
     monkeypatch.setattr(article, "convert_html_to_markdown", lambda content: f"markdown:{content}")
@@ -549,7 +549,12 @@ def test_phase4b_crawl_bound_article_helper_forwards_guarded_html_to_canonical_e
         )
     ]
     assert extraction_threads and extraction_threads[0] != event_loop_thread
-    assert result == {"title": "Browser title", "content": "markdown:Body", "extraction_successful": True}
+    assert result == {
+        "title": "Browser title",
+        "content": "markdown:Body",
+        "content_type": "text/plain",
+        "extraction_successful": True,
+    }
     acquire.assert_awaited_once()
 
 

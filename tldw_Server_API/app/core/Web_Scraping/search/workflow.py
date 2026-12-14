@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Callable, Generator
 from typing import Any, TypedDict
+from urllib.parse import urlsplit
 
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
@@ -1303,6 +1304,25 @@ _DISCUSSION_PLATFORM_DOMAINS: dict[str, str] = {
 }
 
 
+def _discussion_platform(url: str, requested: dict[str, str]) -> str:
+    """Attribute an HTTP result to a requested domain or one of its subdomains."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return "unknown"
+        # Accessing port validates its syntax and range.
+        _ = parsed.port
+    except ValueError:
+        return "unknown"
+    host = parsed.hostname.removesuffix(".")
+    if any(char.isspace() for char in host) or not all(host.split(".")):
+        return "unknown"
+    for domain, platform in requested.items():
+        if host == domain or host.endswith("." + domain):
+            return platform
+    return "unknown"
+
+
 async def search_discussions(
     query: str,
     platforms: list[str] | None = None,
@@ -1313,7 +1333,8 @@ async def search_discussions(
 
     Appends ``site:<domain>`` filters to the query and dispatches to
     the existing ``perform_websearch`` / ``process_web_search_results``
-    infrastructure.
+    infrastructure. Results from unrequested or unparseable hosts retain
+    their text and use the platform label ``unknown``.
 
     Args:
         query: The search query.
@@ -1327,18 +1348,18 @@ async def search_discussions(
     if platforms is None:
         platforms = ["reddit", "stackoverflow", "hackernews"]
 
-    # Build site: filter string
-    site_filters: list[str] = []
+    # Use the same canonical domains for site filters and result attribution.
+    requested: dict[str, str] = {}
     for platform in platforms:
-        domain = _DISCUSSION_PLATFORM_DOMAINS.get(platform.lower())
+        name = platform.strip().lower()
+        domain = _DISCUSSION_PLATFORM_DOMAINS.get(name)
         if domain:
-            site_filters.append(f"site:{domain}")
+            requested[domain] = "hackernews" if name == "hn" else name
 
-    if not site_filters:
+    if not requested:
         return []
 
-    # Combine into a single OR-joined filter
-    site_clause = " OR ".join(site_filters)
+    site_clause = " OR ".join(f"site:{domain}" for domain in requested)
     augmented_query = f"{query} ({site_clause})"
 
     # Dispatch to existing web search (sync function, run in thread)
@@ -1371,20 +1392,15 @@ async def search_discussions(
         docs: list[dict[str, Any]] = []
         for r in results_list[:max_results]:
             url = r.get("url", "")
-            # Detect which platform the result came from
-            detected_platform = "unknown"
-            url_lower = url.lower()
-            for plat, domain in _DISCUSSION_PLATFORM_DOMAINS.items():
-                if domain in url_lower:
-                    detected_platform = plat
-                    break
+            if not isinstance(url, str):
+                url = ""
 
             docs.append({
                 "title": r.get("title", ""),
                 "url": url,
                 "content": str(r.get("content", r.get("snippet", "")))[:500],
                 "source": "discussion",
-                "platform": detected_platform,
+                "platform": _discussion_platform(url, requested),
             })
 
         return docs
