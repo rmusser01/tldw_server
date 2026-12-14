@@ -394,6 +394,15 @@ def _acp_record_audit_event(
     return event
 
 
+def _acp_count_audit_events(*, session_ids: set[str], user_id: int) -> dict[str, int]:
+    """Snapshot the endpoint cache once for all owned orchestration sessions."""
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import get_acp_audit_db
+
+    with _ACP_AUDIT_LOCK:
+        events = [item for item in _ACP_AUDIT_EVENTS if item.get("session_id") in session_ids]
+    return get_acp_audit_db().count_session_events(session_ids, user_id, events)
+
+
 def _acp_list_audit_events(*, session_id: str) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
     retention_days = 30
