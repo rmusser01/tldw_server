@@ -396,15 +396,17 @@ def test_fragile_class_warnings_preserve_prefix_and_case_parity(
 
 
 def test_endpoint_uses_canonical_validation_and_preserves_diagnostics() -> None:
+    from unittest.mock import patch
+
     from tldw_Server_API.app.api.v1.endpoints import watchlists as endpoint
+    from tldw_Server_API.app.core.Watchlists import source_preview
 
-    assert endpoint.validate_selector_rules is selectors.validate_selector_rules
+    assert source_preview.validate_selector_rules is selectors.validate_selector_rules
+    rules = {"content_xpath": "//article["}
+    with patch.object(source_preview, "validate_selector_rules", wraps=selectors.validate_selector_rules) as validate:
+        diagnostics = endpoint._build_source_preview_diagnostics(fetch_mode="scrape_rules", scrape_rules=rules)
 
-    diagnostics = endpoint._build_source_preview_diagnostics(
-        fetch_mode="scrape_rules",
-        scrape_rules={"content_xpath": "//article["},
-    )
-
+    validate.assert_called_once_with(rules)
     assert diagnostics.selector_errors
     assert "selector_invalid" in diagnostics.selector_errors[0]
     assert "Invalid expression" not in diagnostics.selector_errors[0]
