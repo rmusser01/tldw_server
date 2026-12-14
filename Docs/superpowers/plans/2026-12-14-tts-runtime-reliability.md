@@ -132,13 +132,13 @@ cuda_avail, mps_avail = _device_future().result(timeout=self.device_probe_timeou
 
 ## Stage 2: Serialize IndexTTS2 inference (TASK-13906, part 1)
 
-**Status:** Not Started\
+**Status:** Complete\
 **Goal:** One generation owner across buffered and streaming requests on the same live engine, including during disconnect.\
 **Files:** `$T/utils.py` near `tts_model_load_lock`, `$A/index_tts_adapter.py` (253–293, 399–449), `$C`, `$S/adapters/test_index_tts_adapter.py`.\
 **Interface:** Add `tts_generation_lock(engine: object) -> asyncio.Lock`. Do not overload model load keys.\
 **Success criteria:** No second native call before the first returns and its iterator closes. Another engine may enter concurrently.
 
-- [ ] **Red:** In the IndexTTS2 suite reuse its `adapter`, `_reference_request` and gated `infer` from `test_cancel_keeps_references_until_engine_call_returns`. Exercise buffered → buffered, stream → stream and both mixed directions. In `$C`, use the existing `_Gate`, `@CANCEL_MODES` and `_assert_cancelled_call_keeps_the_engine` for task and scope cancellation. For the initial red run, coordinate two requests using events before introducing the helper: the second entry while the first is blocked is the failure. Use this native stub in the IndexTTS2 fixture:
+- [x] **Red:** In the IndexTTS2 suite reuse its `adapter`, `_reference_request` and gated `infer` from `test_cancel_keeps_references_until_engine_call_returns`. Exercise buffered → buffered, stream → stream and both mixed directions. In `$C`, use the existing `_Gate`, `@CANCEL_MODES` and `_assert_cancelled_call_keeps_the_engine` for task and scope cancellation. For the initial red run, coordinate two requests using events before introducing the helper: the second entry while the first is blocked is the failure. Use this native stub in the IndexTTS2 fixture:
 
 ```python
 entered, release, overlap = threading.Event(), threading.Event(), threading.Event()
@@ -151,8 +151,8 @@ def infer(speaker, text, output, **kwargs):
 adapter._engine.infer = infer
 ```
 
-- [ ] Run `python -m pytest -q "$S/adapters/test_index_tts_adapter.py" "$C" -k index`. Expect overlapping entry on the old path. For the permanent test assert the second waiter is queued before releasing; for a distinct engine require a second entry **before** release. Test an unstarted stream, explicit early close, failed next and cancelled waiter.
-- [ ] **Green:** Use the same loop and weak-value lifetime pattern as the existing load registry, in a separate namespace. A strong engine reference must travel with every owner, waiter and in-flight worker. No engine hashability requirement; never key a lock by an ephemeral bound method.
+- [x] Run `python -m pytest -q "$S/adapters/test_index_tts_adapter.py" "$C" -k index`. Expect overlapping entry on the old path. For the permanent test assert the second waiter is queued before releasing; for a distinct engine require a second entry **before** release. Test an unstarted stream, explicit early close, failed next and cancelled waiter.
+- [x] **Green:** Use the same loop and weak-value lifetime pattern as the existing load registry, in a separate namespace. A strong engine reference must travel with every owner, waiter and in-flight worker. No engine hashability requirement; never key a lock by an ephemeral bound method.
 
 ```python
 _GENERATION_LOCKS = weakref.WeakValueDictionary()
@@ -170,7 +170,7 @@ async with hold_tts_engine(tts_generation_lock(engine)) as run:
     result = await run(self._infer_once, engine.infer, request, extras)
 ```
 
-- [ ] Pass the captured engine itself into the lazy stream helper (adjust its signature and direct callers). Build `chunks = self._infer_chunks(engine.infer, request, extras)` on first pull. Replace the old shield/future callback with a **single** owner. Keep the writer's outer finally, existing error translation, and successful final flush; no double close. Keep encoding changes from #4921 if present.
+- [x] Pass the captured engine itself into the lazy stream helper (adjust its signature and direct callers). Build `chunks = self._infer_chunks(engine.infer, request, extras)` on first pull. Replace the old shield/future callback with a **single** owner. Keep the writer's outer finally, existing error translation, and successful final flush; no double close. Keep encoding changes from #4921 if present.
 
 ```python
 async with hold_tts_engine(tts_generation_lock(engine), close=chunks.close) as run:
@@ -180,8 +180,8 @@ async with hold_tts_engine(tts_generation_lock(engine), close=chunks.close) as r
             yield data
 ```
 
-- [ ] Add a gate inside the native generator's finally; the second caller must wait even after the last pull until close returns. Check temporary inputs survive a pending read and borrowed emotion files survive cleanup. Confirm no unhandled exception after a late failure.
-- [ ] Run `python -m pytest -q "$C" "$S/adapters/test_index_tts_adapter.py" "$S/adapters/test_index_tts_eviction.py"`. Expect green. Apply the commit gate; `git commit -m "fix(tts): retain IndexTTS2 generation ownership through close (TASK-13906)"`.
+- [x] Add a gate inside the native generator's finally; the second caller must wait even after the last pull until close returns. Check temporary inputs survive a pending read and borrowed emotion files survive cleanup. Confirm no unhandled exception after a late failure.
+- [x] Run `python -m pytest -q "$C" "$S/adapters/test_index_tts_adapter.py" "$S/adapters/test_index_tts_eviction.py"`. Expect green. Apply the commit gate; `git commit -m "fix(tts): retain IndexTTS2 generation ownership through close (TASK-13906)"`.
 
 ## Stage 3: Share ownership across Qwen3 entry points (TASK-13906, part 2)
 

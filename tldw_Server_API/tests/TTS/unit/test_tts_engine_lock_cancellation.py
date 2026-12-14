@@ -778,6 +778,84 @@ def _new_neutts_load(monkeypatch, tmp_path, gate):
     return lambda: NeuTTSAdapter({}).ensure_initialized()
 
 
+@pytest.mark.asyncio
+@CANCEL_MODES
+@pytest.mark.parametrize("first_stream", [False, True], ids=["buffered", "stream"])
+@pytest.mark.parametrize("second_stream", [False, True], ids=["to-buffered", "to-stream"])
+async def test_index_tts_generation_keeps_engine_until_worker_returns(first_stream, second_stream, via_anyio_scope):
+    """A second adapter sharing the same engine must wait even after disconnect."""
+    from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
+
+    gate = _Gate()
+
+    def infer(speaker, text, output, *, stream_return, **kwargs):
+        gate.enter("stream" if stream_return else "buffered")
+        samples = np.zeros(128, dtype=np.int16)
+        return iter([samples]) if stream_return else (22050, samples)
+
+    engine = types.SimpleNamespace(infer=infer)
+    modes = iter([first_stream, second_stream])
+
+    async def call():
+        adapter = IndexTTS2Adapter({})
+        adapter._initialized = True
+        adapter._engine = engine
+        request = TTSRequest(
+            text="Read a sentence", voice="demo", format=AudioFormat.WAV,
+            voice_reference=_WAV_HEADER, stream=next(modes),
+        )
+        response = await adapter.generate(request)
+        if request.stream:
+            return b"".join([chunk async for chunk in response.audio_stream])
+        return response.audio_data
+
+    await _assert_cancelled_call_keeps_the_engine(
+        call, gate, lock=lambda: tts_utils.tts_generation_lock(engine), via_anyio_scope=via_anyio_scope,
+    )
+
+
+@pytest.mark.asyncio
+@CANCEL_MODES
+async def test_index_tts_late_pull_failure_after_disconnect_is_observed(monkeypatch, via_anyio_scope):
+    """A late next() error cannot escape the disconnected request or strand the next stream."""
+    from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
+
+    gate = _Gate()
+    adapter = IndexTTS2Adapter({})
+    adapter._initialized = True
+
+    def infer(*args, **kwargs):
+        yield np.zeros(64, dtype=np.int16)
+        gate.enter("second pull")
+        if len(gate.started) == 1:
+            raise RuntimeError("late worker failure")
+
+    adapter._engine = types.SimpleNamespace(infer=infer)
+    monkeypatch.setattr(adapter, "_convert_stream_chunk", lambda *args: b"pcm")
+
+    async def call():
+        response = await adapter.generate(TTSRequest(
+            text="Read", voice="demo", format=AudioFormat.WAV, voice_reference=_WAV_HEADER, stream=True,
+        ))
+        async for _ in response.audio_stream:
+            pass
+
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    errors = []
+    loop.set_exception_handler(lambda _loop, context: errors.append(context))
+    try:
+        await _assert_cancelled_call_keeps_the_engine(
+            call, gate, lock=lambda: tts_utils.tts_generation_lock(adapter._engine),
+            via_anyio_scope=via_anyio_scope,
+        )
+        gc.collect()
+        await asyncio.sleep(0)
+        assert not errors
+    finally:
+        loop.set_exception_handler(previous)
+
+
 def _new_index_tts_load(monkeypatch, tmp_path, gate):
     from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
 

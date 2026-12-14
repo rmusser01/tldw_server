@@ -2,7 +2,6 @@
 # Description: Adapter for IndexTTS2 local text-to-speech engine
 #
 # Imports
-import asyncio
 import base64
 import contextlib
 import tempfile
@@ -29,7 +28,7 @@ from ..tts_exceptions import (
     TTSValidationError,
     TTSVoiceCloningError,
 )
-from ..utils import hold_tts_engine, parse_bool, tts_model_load_lock
+from ..utils import hold_tts_engine, parse_bool, tts_generation_lock, tts_model_load_lock
 from ..waveform_streamer import run_writer_io, stream_audio_chunks
 
 #
@@ -281,7 +280,7 @@ class IndexTTS2Adapter(TTSAdapter):
             }
 
             if request.stream:
-                stream = self._stream_audio_index_tts(engine.infer, request, extras)
+                stream = self._stream_audio_index_tts(engine, request, extras)
                 return TTSResponse(
                     audio_stream=stream,
                     format=request.format,
@@ -293,7 +292,8 @@ class IndexTTS2Adapter(TTSAdapter):
                     metadata=metadata,
                 )
 
-            result = await asyncio.to_thread(self._infer_once, engine.infer, request, extras)
+            async with hold_tts_engine(tts_generation_lock(engine)) as run:
+                result = await run(self._infer_once, engine.infer, request, extras)
 
             audio_bytes, duration, sample_rate = await self._normalize_audio(
                 result,
@@ -401,7 +401,7 @@ class IndexTTS2Adapter(TTSAdapter):
 
     async def _stream_audio_index_tts(
         self,
-        infer: Callable[..., Any],
+        engine: Any,
         request: TTSRequest,
         extras: dict[str, Any],
     ) -> AsyncGenerator[bytes, None]:
@@ -414,26 +414,16 @@ class IndexTTS2Adapter(TTSAdapter):
             format=request.format.value, sample_rate=stream_sample_rate, channels=1,
         )
         normalizer = AudioNormalizer()
-        chunks = self._infer_chunks(infer, request, extras)
-        loop = asyncio.get_running_loop()
+        chunks = self._infer_chunks(engine.infer, request, extras)
         sentinel = object()
-        pending = None
-
-        def finish_pull(future: asyncio.Future | None) -> None:
-            # Disconnecting cannot interrupt a synchronous next() still using its inputs.
-            if future is not None and not future.cancelled():
-                future.exception()
-            chunks.close()
 
         try:
-            while True:
-                pending = loop.run_in_executor(None, next, chunks, sentinel)
-                chunk = await asyncio.shield(pending)
-                if chunk is sentinel:
-                    break
-                pcm = await run_writer_io(self._convert_stream_chunk, chunk, normalizer, stream_sample_rate)
-                async for data in stream_audio_chunks(writer, pcm):
-                    yield data
+            # A native iterator owns the engine between pulls and through its final close.
+            async with hold_tts_engine(tts_generation_lock(engine), close=chunks.close) as run:
+                while (chunk := await run(next, chunks, sentinel)) is not sentinel:
+                    pcm = await run_writer_io(self._convert_stream_chunk, chunk, normalizer, stream_sample_rate)
+                    async for data in stream_audio_chunks(writer, pcm):
+                        yield data
             async for final_bytes in stream_audio_chunks(writer, finalize=True):
                 yield final_bytes
         except (TTSValidationError, TTSVoiceCloningError):
@@ -444,10 +434,6 @@ class IndexTTS2Adapter(TTSAdapter):
                 "IndexTTS2 streaming failed", provider=self.provider_name, details={"error": str(exc)},
             ) from exc
         finally:
-            if pending is not None and not pending.done():
-                pending.add_done_callback(finish_pull)
-            else:
-                finish_pull(pending)
             writer.close()
 
     def _convert_stream_chunk(
