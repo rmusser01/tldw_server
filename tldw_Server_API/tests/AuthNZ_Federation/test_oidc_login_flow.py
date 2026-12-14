@@ -281,6 +281,7 @@ def test_federation_callback_supports_org_scoped_provider_resolution(
         return {
             "sub": "external-org-subject-123",
             "email": "org-alice@example.com",
+            "email_verified": True,
             "preferred_username": "org.alice.sso",
             "iss": "https://issuer.example.com",
         }
@@ -510,6 +511,7 @@ def test_federation_callback_links_existing_user_and_returns_tokens(
         return {
             "sub": "external-subject-123",
             "email": "alice@example.com",
+            "email_verified": True,
             "preferred_username": "alice.sso",
             "iss": "https://issuer.example.com",
         }
@@ -549,6 +551,145 @@ def test_federation_callback_links_existing_user_and_returns_tokens(
     assert link is not None
     assert int(link["user_id"]) == existing_user_id
     assert link["external_email"] == "alice@example.com"
+
+
+def _create_corp_provider(client: TestClient) -> dict:
+    response = client.post(
+        "/api/v1/admin/identity/providers",
+        json={
+            "slug": "corp",
+            "provider_type": "oidc",
+            "owner_scope_type": "global",
+            "enabled": True,
+            "display_name": "Corp SSO",
+            "issuer": "https://issuer.example.com",
+            "authorization_url": "https://issuer.example.com/oauth2/authorize",
+            "token_url": "https://issuer.example.com/oauth2/token",
+            "jwks_url": "https://issuer.example.com/.well-known/jwks.json",
+            "client_id": "client-123",
+            "claim_mapping": {"subject": "sub", "email": "email", "username": "preferred_username"},
+            "provisioning_policy": {"jit_create": True, "allow_email_account_linking": True},
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _new_state(client: TestClient) -> str:
+    login = client.get("/api/v1/auth/federation/corp/login", follow_redirects=False)
+    assert login.status_code == 307, login.text
+    return parse_qs(urlparse(login.headers["location"]).query)["state"][0]
+
+
+@pytest.mark.parametrize("account_exists", [True, False])
+def test_federation_callback_refuses_an_unverified_email_whether_or_not_the_account_exists(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    account_exists: bool,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import UNVERIFIED_EMAIL_REFUSAL
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityRepo
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+
+    if account_exists:
+        async def _seed() -> None:
+            pool = await get_db_pool()
+            users_db = UsersDB(pool)
+            await users_db.initialize()
+            await users_db.create_user(
+                username="alice",
+                email="alice@example.com",
+                password_hash=PasswordService(get_settings()).hash_password("FedLink!7Qx"),
+                is_active=True,
+                is_verified=True,
+            )
+
+        asyncio.run(_seed())
+
+    provider = _create_corp_provider(federation_client)
+    state = _new_state(federation_client)
+
+    async def _claims(self, **_kwargs: Any) -> dict:
+        return {"sub": "external-subject-123", "email": "alice@example.com", "iss": "https://issuer.example.com"}
+
+    monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
+
+    r = federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123")
+
+    assert (r.status_code, r.json()) == (403, {"detail": UNVERIFIED_EMAIL_REFUSAL})
+
+    async def _read() -> tuple[dict | None, dict | None]:
+        pool = await get_db_pool()
+        links_repo = FederatedIdentityRepo(db_pool=pool)
+        await links_repo.ensure_tables()
+        link = await links_repo.get_by_provider_subject(
+            identity_provider_id=int(provider["id"]),
+            external_subject="external-subject-123",
+        )
+        return link, await AuthnzUsersRepo(db_pool=pool).get_user_by_email("alice@example.com")
+
+    link, user = asyncio.run(_read())
+    assert link is None
+    if not account_exists:
+        assert user is None
+
+
+def test_federation_callback_keeps_an_existing_subject_link_without_email_verified(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
+
+    async def _seed() -> int:
+        pool = await get_db_pool()
+        users_db = UsersDB(pool)
+        await users_db.initialize()
+        user = await users_db.create_user(
+            username="alice",
+            email="alice@example.com",
+            password_hash=PasswordService(get_settings()).hash_password("FedLink!7Qx"),
+            is_active=True,
+            is_verified=True,
+        )
+        return int(user["id"])
+
+    user_id = asyncio.run(_seed())
+    _create_corp_provider(federation_client)
+    claims: dict[str, Any] = {
+        "sub": "external-subject-123",
+        "email": "alice@example.com",
+        "email_verified": True,
+        "iss": "https://issuer.example.com",
+    }
+
+    async def _claims(self, **_kwargs: Any) -> dict:
+        return dict(claims)
+
+    monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
+
+    first = federation_client.get(
+        f"/api/v1/auth/federation/corp/callback?state={_new_state(federation_client)}&code=code-123"
+    )
+    assert first.status_code == 200, first.text
+
+    del claims["email_verified"]
+    second = federation_client.get(
+        f"/api/v1/auth/federation/corp/callback?state={_new_state(federation_client)}&code=code-123"
+    )
+
+    assert second.status_code == 200, second.text
+    payload = JWTService(get_settings()).verify_token(second.json()["access_token"], token_type="access")
+    assert int(payload["sub"]) == user_id
 
 
 def test_federation_callback_asks_for_the_code_of_an_account_with_mfa_on(
@@ -688,7 +829,7 @@ def test_federation_callback_refuses_a_locked_account_before_linking_it(
     state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
 
     async def _claims(self, **_kwargs: Any) -> dict:
-        return {"sub": "external-subject-123", "email": "alice@example.com", "iss": "https://issuer.example.com"}
+        return {"sub": "external-subject-123", "email": "alice@example.com", "email_verified": True, "iss": "https://issuer.example.com"}
 
     monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
     assert_locked(federation_client.get(f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123"))
@@ -738,7 +879,7 @@ def _sso_sign_in_of_a_user_who_changed_address(federation_client: TestClient, mo
     state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
 
     async def _claims(self, **_kwargs: Any) -> dict:
-        return {"sub": "external-subject-123", "email": "new@example.com", "iss": "https://issuer.example.com"}
+        return {"sub": "external-subject-123", "email": "new@example.com", "email_verified": True, "iss": "https://issuer.example.com"}
 
     monkeypatch.setattr(OIDCFederationService, "exchange_authorization_code", _claims, raising=False)
     return user_id, f"/api/v1/auth/federation/corp/callback?state={state}&code=code-123"
@@ -915,6 +1056,7 @@ def test_federation_callback_jit_creates_user_when_policy_allows(
         return {
             "sub": "external-create-subject-123",
             "email": "newuser@example.com",
+            "email_verified": True,
             "preferred_username": "newuser_sso",
             "iss": "https://issuer.example.com",
         }
@@ -1132,6 +1274,7 @@ def test_federation_callback_applies_mapped_grants_in_jit_grant_only_mode(
         return {
             "sub": "external-grants-subject-123",
             "email": "carol@example.com",
+            "email_verified": True,
             "preferred_username": "carol.sso",
             "iss": "https://issuer.example.com",
         }
@@ -1264,6 +1407,7 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
             return {
                 "sub": "external-revoke-subject-123",
                 "email": "dana@example.com",
+                "email_verified": True,
                 "preferred_username": "dana.sso",
                 "groups": ["eng-admins"],
                 "iss": "https://issuer.example.com",
@@ -1272,6 +1416,7 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
             return {
                 "sub": "external-revoke-subject-123",
                 "email": "dana@example.com",
+                "email_verified": True,
                 "preferred_username": "dana.sso",
                 "groups": [],
                 "iss": "https://issuer.example.com",

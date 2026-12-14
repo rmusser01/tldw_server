@@ -131,7 +131,11 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     WeakPasswordError,
 )
 from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_claim_mapping
-from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import (
+    UNVERIFIED_EMAIL_REFUSAL,
+    FederationProvisioningService,
+    email_claim_trusted,
+)
 from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
 from tldw_Server_API.app.core.AuthNZ.input_validation import get_input_validator
 from tldw_Server_API.app.core.AuthNZ.interactive_session import (
@@ -775,6 +779,15 @@ async def federation_callback(
     )
     if not user:
         policy = provider.get("provisioning_policy") or {}
+        if (
+            mapped_claims.get("email")
+            and (bool(policy.get("allow_email_account_linking")) or bool(policy.get("jit_create")))
+            and not email_claim_trusted(provider, mapped_claims)
+        ):
+            logger.warning(
+                "SSO sign-in refused: provider {} sent an email it did not mark verified", provider_slug
+            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=UNVERIFIED_EMAIL_REFUSAL)
         if not bool(policy.get("jit_create")):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

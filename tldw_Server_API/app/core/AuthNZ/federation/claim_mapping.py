@@ -77,6 +77,15 @@ def preview_claim_mapping(
             "preferred_username",
         )
     )
+    raw_verified = _claim_value(claim_values, mapping.get("email_verified"), "email_verified")
+    if raw_verified is None:
+        email_verified: bool | None = None
+    elif isinstance(raw_verified, bool):
+        email_verified = raw_verified
+    elif isinstance(raw_verified, str):
+        email_verified = raw_verified.strip().lower() == "true"
+    else:
+        email_verified = False
     groups = _normalize_string_list(
         _claim_value(claim_values, mapping.get("groups"), "groups")
     )
@@ -99,6 +108,7 @@ def preview_claim_mapping(
     return {
         "subject": subject,
         "email": email,
+        "email_verified": email_verified,
         "username": username,
         "groups": sorted(dict.fromkeys(groups)),
         "derived_roles": sorted(dict.fromkeys(_normalize_string_list(derived_roles))),

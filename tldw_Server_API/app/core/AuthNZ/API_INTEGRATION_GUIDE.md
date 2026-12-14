@@ -19,7 +19,7 @@ Current phase-1 scope is intentionally narrow:
 ### Runtime Invariants
 
 - Federated users do not become external-only principals. A successful OIDC login always maps to a local user and the normal AuthNZ token contract.
-- Email is advisory for linking. The provider subject is the durable identity key.
+- The provider subject is the durable identity key, and an existing subject link is unaffected by the rules below. A sign-in with no subject link is linked to the account with the same email, or creates one, only when the provider marked the email verified: `email_verified` is `true` (or the string `"true"`), read from the claim named by `claim_mapping.email_verified` (default `email_verified`). Otherwise the callback answers 403, whether or not an account has that address. A provider that never sends the claim can set `provisioning_policy.assume_email_verified` to `true`, only if it verifies every address. Microsoft Entra ID sends no `email_verified`: map the optional claim `xms_edov`. On a multi-tenant Entra app, `assume_email_verified` reopens account takeover by email.
 - Admins can validate provider config and dry-run claim mapping before enabling a provider.
 
 ### Federation Endpoints
