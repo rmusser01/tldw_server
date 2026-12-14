@@ -519,7 +519,7 @@ class LuxTTSAdapter(TTSAdapter):
         if raw is None:
             return None
         # Bound conversion ratios and reject rates the selected encoder cannot use.
-        rates = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
+        rates: tuple[int, ...] = (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000)
         if request.format == AudioFormat.OPUS:
             rates = (8000, 12000, 16000, 24000, 48000)
         if isinstance(raw, str):
