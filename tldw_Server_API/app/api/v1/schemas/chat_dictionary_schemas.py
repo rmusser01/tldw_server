@@ -662,10 +662,16 @@ class DictionaryStatistics(BaseModel):
         default_factory=list,
         description="Per-entry usage snapshot for maintenance workflows",
     )
-    pattern_conflict_count: int = Field(0, description="Number of potential pattern conflicts")
+    pattern_conflict_count: int = Field(
+        0, description="Detected conflicts among inspected pairs before limiting examples"
+    )
+    pattern_conflict_pairs_inspected: int = Field(0, description="Entry pairs examined, including inconclusive checks")
+    pattern_conflict_scan_complete: bool = Field(
+        True, description="Whether all pairs were evaluated without interruption"
+    )
     pattern_conflicts: list[DictionaryPatternConflict] = Field(
         default_factory=list,
-        description="Potential overlapping/shadowing pattern pairs",
+        description="Up to 50 potential overlaps, ordered by severity",
     )
     total_usage_count: Optional[int] = Field(None, description="Total times used (if tracked)")
     last_used: Optional[datetime] = Field(None, description="Last usage timestamp (if tracked)")
