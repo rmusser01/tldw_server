@@ -4,11 +4,12 @@ import asyncio
 import threading
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, create_autospec
 
 import pytest
 from fastapi import Request
 
+from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
 from tldw_Server_API.app.api.v1.endpoints import chat
 from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import ChatCompletionRequest
 from tldw_Server_API.app.core import config
@@ -21,6 +22,8 @@ from tldw_Server_API.app.core.Chat import (
     persistence_service,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
+from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -39,7 +42,7 @@ async def test_preflight_cancellation_releases_only_owned_resources(monkeypatch,
     governor.reserve.return_value = (SimpleNamespace(allowed=True), "reservation")
     metrics = MagicMock()
     span = metrics.track_request.return_value
-    runtime = AsyncMock()
+    close_runtime = create_autospec(ProviderCredentialRuntime.close, side_effect=ProviderCredentialRuntime.close)
     dispatch = AsyncMock()
     db = Mock(client_id="client")
     app = SimpleNamespace(state=SimpleNamespace(rg_governor=governor, rg_policy_loader=Mock(get_policy=lambda _: {})))
@@ -69,11 +72,10 @@ async def test_preflight_cancellation_releases_only_owned_resources(monkeypatch,
             use_transaction=True,
         )
 
+    monkeypatch.setattr(ProviderCredentialRuntime, "close", close_runtime)
     monkeypatch.setattr(chat_metrics, "get_chat_metrics", lambda: metrics)
-    monkeypatch.setattr(chat, "ProviderCredentialRuntime", lambda **kwargs: runtime)
-    monkeypatch.setattr(chat, "_own_key_before_the_hosted_plan", AsyncMock(return_value=None))
-    monkeypatch.setattr(chat, "enforce_llm_quota", AsyncMock())
-    monkeypatch.setattr(chat, "_override_error_before_the_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(usage_quota_deps, "llm_quota_refusal", AsyncMock(return_value=None))
+    monkeypatch.setattr(llm_provider_overrides, "validate_provider_override", Mock(return_value=None))
     monkeypatch.setattr(config, "rg_enabled", lambda _: True)
     monkeypatch.setattr(completion_admission, "derive_entity_key", lambda _: "user:1")
     monkeypatch.setattr(completion_admission, "get_topic_monitoring_service", lambda: None)
@@ -113,7 +115,7 @@ async def test_preflight_cancellation_releases_only_owned_resources(monkeypatch,
         await owner
     audit.log_event.assert_awaited_once()
     dispatch.assert_not_awaited()
-    runtime.close.assert_awaited_once()
+    close_runtime.assert_awaited_once()
     if stage == "request_audit":
         governor.reserve.assert_not_awaited()
         metrics.track_request.assert_not_called()
