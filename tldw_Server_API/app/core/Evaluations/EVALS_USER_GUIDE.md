@@ -262,14 +262,20 @@ scores 0.0, a 10 scores 1.0, and intermediate ratings use `(rating - 1) / 9`.
 A JSON score, a labelled score such as `Score: 8/10`, and a bare rating use the
 same scale. For compatibility, an unqualified score from 0 up to (but excluding)
 1 is accepted as already normalized. An explicit denominator must match the
-requested scale. The enhanced CLI asks for a unit score from 0 to 1.
+requested scale.
+
+The enhanced CLI sends the question and choices to the target model and scores
+its answer locally against the reference for multiple-choice tasks. For judged
+tasks such as SimpleQA, it uses the registered grading rubric and the same
+rating scale as the HTTP endpoints. Both paths report scores from 0 to 1.
 
 A valid zero counts toward the benchmark average. If the model or judge call
 fails or the judge provides no readable rating, the HTTP endpoints count the
 item as `unscored` and exclude it from averages. A malformed custom-metric
 reply carries the error code `invalid_judge_score`. Enhanced CLI reports save
 the same code for an invalid rating and `judge_call_failed` for a provider
-failure. Each increases the CLI's `errors` count and has a null score.
+failure. A row missing required benchmark fields gets `invalid_sample` before
+any model call. Each error increases the CLI's `errors` count and has a null score.
 
 ### Results File Structure
 
