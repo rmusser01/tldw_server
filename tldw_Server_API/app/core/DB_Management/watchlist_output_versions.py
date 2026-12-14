@@ -121,7 +121,7 @@ def output_versions_ready(backend: DatabaseBackend, connection: Any | None = Non
                 (type='trigger' AND tbl_name='outputs' AND name IN
                  ('record_watchlist_output_version_insert','record_watchlist_output_version_update'))
         """
-    return bool(backend.execute(sql, connection=connection).first["ready"])
+    return bool(backend.execute(sql, connection=connection).rows[0]["ready"])
 
 
 def ensure_output_versions(backend: DatabaseBackend) -> None:
