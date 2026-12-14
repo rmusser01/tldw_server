@@ -1,4 +1,13 @@
-# sync_client.py
+"""Legacy media sync library for servers that still implement the v1 protocol."""
+
+# Application imports can initialize local storage. Stop both launch modes first.
+if __name__ == "__main__":
+    raise SystemExit(
+        "The Sync v1 demo is retired. Current servers return HTTP 410 for /send and /get. "
+        "Use Sync v2 (device registration, dataset enrollment, push and pull). "
+        "See Docs/API/sync-v2.md. ClientSyncEngine remains importable for older servers."
+    )
+
 import json
 import os
 import sqlite3  # For specific error types
@@ -13,7 +22,7 @@ from loguru import logger
 # Local Imports
 try:
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
+    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database as create_media_database
     from tldw_Server_API.app.core.DB_Management.media_db.errors import (
         ConflictError,
         DatabaseError,
@@ -985,84 +994,3 @@ class ClientSyncEngine:
         except ValueError as e:
             logger.error(f"Error getting columns for table {table_name}: {e}")
             return None
-
-
-# --- Example Usage ---
-if __name__ == "__main__":
-    logger.info("Setting up Client Sync Engine example...")
-
-    # Ensure client directory exists
-    os.makedirs(os.path.dirname(DATABASE_PATH) or '.', exist_ok=True)
-
-    # Initialize db to None outside the try block
-    db: Optional[MediaDbLike] = None
-    engine: Optional[ClientSyncEngine] = None
-
-    try:
-        # Initialize the database (creates schema if needed)
-        db = create_media_database(client_id=CLIENT_ID, db_path=DATABASE_PATH)
-        logger.info("Database object created.")
-
-        # Initialize the sync engine
-        engine = ClientSyncEngine(
-            db_instance=db,
-            server_api_url=SERVER_API_URL,
-            client_id=CLIENT_ID,
-            state_file=STATE_FILE
-        )
-        logger.info("ClientSyncEngine object created.")
-
-        # --- Simulate a local change ---
-        try:
-            logger.info("Simulating a local change (adding a keyword)...")
-            # Use the Database instance methods directly for local changes
-            db.add_keyword("test_sync_keyword") # 'db' is guaranteed to be Database object here if no exception occurred above
-            logger.info("Local change presumably made and logged by sync_log trigger.")
-        except (DatabaseError, sqlite3.Error, ValueError, TypeError) as e:
-            logger.error(f"Error making simulated local change: {e}")
-
-
-        # --- Run a sync cycle ---
-        if engine: # Check if engine was successfully created
-            logger.info("Running a sync cycle...")
-            engine.run_sync_cycle()
-            logger.info("Sync cycle complete.")
-        else:
-            logger.warning("Sync engine not initialized, skipping sync cycle.")
-
-        # --- Simulate running periodically ---
-        # In a real app, this would be in a loop or scheduled task
-        # print(f"\nWill run next sync cycle in {SYNC_INTERVAL_SECONDS} seconds...")
-        # time.sleep(SYNC_INTERVAL_SECONDS)
-        # if engine: engine.run_sync_cycle()
-
-    except (
-        DatabaseError,
-        sqlite3.Error,
-        ValueError,
-        TypeError,
-        KeyError,
-        OSError,
-        RuntimeError,
-        json.JSONDecodeError,
-        NetworkError,
-        RetryExhaustedError,
-        EgressPolicyError,
-    ) as main_err:
-        logger.error(f"Critical error during client sync setup or execution: {main_err}", exc_info=True)
-
-    finally:
-        # Clean up DB connection if necessary
-        # Now we just check if 'db' was successfully assigned an object
-        if db:
-             try:
-                  db.close_connection() # Close the connection for this main thread
-                  logger.info("Closed main thread DB connection.")
-             except (DatabaseError, sqlite3.Error, OSError, RuntimeError, ValueError) as close_err:
-                  logger.error(f"Error closing DB connection: {close_err}")
-        else:
-            logger.warning("DB object was not successfully initialized, no connection to close.")
-
-#
-# End of Sync_Client.py
-#######################################################################################################################

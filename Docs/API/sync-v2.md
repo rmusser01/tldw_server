@@ -1,8 +1,8 @@
 # Sync v2 API
 
 Sync v2 is the canonical client sync API for Chatbook and future clients. It
-uses the existing `/api/v1/sync` route family and keeps the older media-only
-`/send` and `/get` endpoints available as legacy compatibility routes.
+uses the existing `/api/v1/sync` route family. The older media-only
+`/send` and `/get` endpoints now return HTTP 410 Gone.
 
 ## Endpoints
 
@@ -159,10 +159,16 @@ resolved.
 
 ## Legacy `/send` And `/get`
 
-`POST /api/v1/sync/send` and `GET /api/v1/sync/get` remain available for the
-legacy media-sync flow. They are not the long-term generic sync contract. New
-clients should use Sync v2 device, dataset, envelope, pull, conflict, and
-restore-manifest endpoints.
+`POST /api/v1/sync/send` and `GET /api/v1/sync/get` return HTTP 410 with
+`error_code=sync_legacy_endpoint_replaced`. The `replacement` field points to
+`/api/v1/sync/push` or `/api/v1/sync/pull`, respectively. Register a device,
+enroll a dataset and use v2 envelopes and cursors. Legacy JSON and change IDs
+are incompatible with those routes.
+
+The runnable `Sync_Client.py` demo has been retired. Its importable
+`ClientSyncEngine` remains available for older servers. See the
+[Sync v2 trial](../../tldw_Server_API/app/core/Sync/README.md#moving-from-the-old-demo-to-sync-v2)
+for a single-device walkthrough.
 
 ## Known Limits
 
