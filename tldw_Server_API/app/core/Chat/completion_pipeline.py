@@ -94,6 +94,8 @@ async def _record_dict_response_usage(
             prompt_tokens = normalized_usage.input_tokens
             completion_tokens = normalized_usage.output_tokens
             total = normalized_usage.total_tokens
+            if cst.round_token_totals is not None:
+                cst.round_token_totals.append(total)
             cst.metrics.track_tokens(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -155,6 +157,8 @@ async def _record_dict_response_usage(
             else max(0, len(_extract_text_from_content(content)) // 4)
         )
         total = int(prompt_tokens + completion_tokens)
+        if cst.round_token_totals is not None:
+            cst.round_token_totals.append(total)
         cst.metrics.track_tokens(
             prompt_tokens=int(prompt_tokens),
             completion_tokens=int(completion_tokens),

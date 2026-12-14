@@ -95,6 +95,11 @@ class NormalizedLLMUsage:
         }
 
 
+def reported_total_tokens(usage: Mapping[str, Any] | None) -> int:
+    """Return an explicit provider total, or zero when only component counts are available."""
+    return _usage_int(usage, "total_tokens", "totalTokenCount", "total_token_count")
+
+
 def normalize_llm_usage(
     *,
     provider: str,
@@ -191,7 +196,7 @@ def normalize_llm_usage(
 
     total = _first_int(
         total_tokens,
-        _usage_int(usage_mapping, "total_tokens", "totalTokenCount", "total_token_count"),
+        reported_total_tokens(usage_mapping),
     )
     if total <= 0:
         total = max(0, input_tokens) + max(0, output_tokens)
@@ -299,7 +304,7 @@ def _coerce_nonnegative_int(value: Any) -> int:
         return 0
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return max(0, parsed)
 

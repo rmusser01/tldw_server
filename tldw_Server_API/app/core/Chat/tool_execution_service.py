@@ -100,6 +100,7 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
         _bound_provider_invocation_exception,
         _build_assistant_message_payload,
         _emit_chat_run_first_completion_metric,
+        _evaluate_chat_prompt_cost_guardrails,
         _extract_text_from_content,
         _nonstream_generation_metadata,
         _require_usable_nonstream_provider_result,
@@ -180,6 +181,17 @@ async def run_non_stream_tool_autoexec(cst: "NonStreamCall") -> None:
                     continuation_args = dict(cst.cleaned_args)
                     continuation_args["messages_payload"] = continuation_messages
                     continuation_args["streaming"] = False
+                    decision = _evaluate_chat_prompt_cost_guardrails(
+                        cleaned_args=continuation_args,
+                        templated_llm_payload=continuation_messages,
+                        selected_provider=cst.selected_provider,
+                        model=cst.model,
+                        streaming=False,
+                        continuation_metadata=cst.normalized_continuation_metadata,
+                    )
+                    if decision is not None:
+                        cst.tool_auto_continue_meta["prompt_guardrails"] = decision.to_response_metadata()
+
                     continuation_start_time = _time.time()
                     try:
                         continuation_response = await _bounded_daemon.await_owned_worker(
