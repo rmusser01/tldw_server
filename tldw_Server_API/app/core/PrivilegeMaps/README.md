@@ -38,6 +38,20 @@ use which RBAC scopes, roles, and rate-limit resources.
   snapshot/export workflows.
 - Logging helpers add request IDs to privilege operations.
 
+## Snapshot creation and export
+
+Each synchronous request gets a new UUID. A background job keeps its allocated
+ID across deliveries. The first committed header and details win, and a failed
+transaction can be retried. Historical timestamp IDs remain readable.
+
+CSV and JSON exports page by `row_index` and release the database connection
+before sending each page. Both skip malformed and non-object JSON rows. The
+ETag and JSON total count only exported objects. SQLite and PostgreSQL 16 or
+later count these objects in the database. Earlier PostgreSQL versions need a
+bounded validation pass before the response starts. Use `prepare_export` and
+`iter_export_details` for streaming. The direct `export_snapshot` method
+collects the full result for callers that require a list.
+
 ## Extension Points
 
 - Add derived views in `service.py` when an admin UI needs a new rollup.
