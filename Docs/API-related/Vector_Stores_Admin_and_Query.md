@@ -30,7 +30,7 @@ This document describes vector store administration endpoints and advanced query
 
 Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_existing_embeddings` set to `true`. Select media with `media_ids` or `keywords`. The import copies the owner’s stored chunks, including their IDs, vectors, documents and metadata, to a new store or to `update_existing_store_id`. It recognizes both current string and historical numeric media identifiers. A selection with no matching vectors completes with `upserted` equal to zero.
 
-The response includes `store_id`, `batch_id` and the number of acknowledged upserts. A failed source read or destination write returns HTTP 500 with these fields in `detail`. Read progress at `GET /api/v1/vector_stores/{store_id}/vectors/batches/{batch_id}`. To retry, send the selection again with the returned `store_id` as `update_existing_store_id`. Each retry upserts the same source chunk IDs.
+The response includes `store_id`, `batch_id` and the number of acknowledged upserts. A failed source read or destination write returns HTTP 500 with these fields in `detail`. Read progress at `GET /api/v1/vector_stores/{store_id}/vectors/batches/{batch_id}`. For a failed new store, retry with the original `store_name` and omit `update_existing_store_id`. The failed destination ID remains unpublished. For an existing store, retry with the same `update_existing_store_id`. Acknowledged rows remain in place and the retry writes the same source chunk IDs. Batch metadata identifies the destination as `new` or `existing` and reports retained writes in `applied`.
 
 ## Filter Grammar
 
@@ -80,3 +80,12 @@ Ordering:
 Notes:
 - PG backend compiles filters into SQL (`metadata @> ...` plus basic operators).
 - Chroma backend forwards simple `where` filters where supported; advanced operators fall back to basic semantics or client-side processing.
+
+
+## Names, metadata and publication
+
+Create and rename reserve a trimmed, case-insensitive name per owner. A conflicting request receives HTTP 409. Change a name with the top-level `name` field. PATCH merges custom metadata and ignores nested changes to `openai_id`, `owner`, `name`, `created_at`, `embedding_model` and `embedding_dimension`.
+
+Duplicates retain source metadata and vector width. A conflicting explicit width returns HTTP 400 before allocation. A new copy or media import appears in the API after its final write succeeds. Keep store IDs opaque.
+
+Each owner's `vector_store_meta.db` is part of the durable data for both Chroma and pgvector. All workers must share it. Back it up with the vector data. See [ADR-329](../ADR/329-vector-store-publication.md) for upgrade and recovery considerations.

@@ -323,6 +323,8 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+
     client, manager, mid, dest = library
     store_worker_chunks(mid, 5)
     expected = rows(manager, SOURCE)
@@ -340,22 +342,16 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
         deleting.set()
         return config()
 
-    publish_off_loop = media_embeddings._media_embeddings._publish_off_loop
-
-    async def publishing(operation, **kwargs):
+    async def embed(texts, **kwargs):
         deleting.set()
-        await publish_off_loop(operation, **kwargs)
-
-    async def fake_vectors(*, texts, **kwargs):
-        return [[0.5, 0.25] for _ in texts]
+        return [[4.0, 5.0] for _ in texts]
 
     monkeypatch.setattr(Collection, "get", pause_second_page)
     if operation == "delete":
         monkeypatch.setattr(media_embeddings._media_embeddings, "_user_embedding_config", deletion_config)
     else:
-        # Reprocessing preserves the old rows until the real generation writer publishes.
-        monkeypatch.setattr(media_embeddings._media_embeddings, "_publish_off_loop", publishing)
-        monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async", fake_vectors)
+        # Regeneration publishes a replacement under the storage lock after inference.
+        monkeypatch.setattr(provider_runtime, "create_embeddings_batch_async", embed)
     with ThreadPoolExecutor(max_workers=3) as pool:
         copying = pool.submit(import_existing, client, dest, media_ids=[mid])
         try:
@@ -387,9 +383,10 @@ def test_progress_remains_readable_while_a_media_delete_waits_for_the_copy(libra
     if operation == "delete":
         assert manager.get_collection(SOURCE).count() == 0  # nosec B101
     else:
-        replacement = rows(manager, SOURCE)
-        assert list(replacement) == [f"media_{mid}_chunk_0"]  # nosec B101
-        assert replacement != expected  # nosec B101
+        published = rows(manager, SOURCE)
+        assert list(published) == [f"media_{mid}_chunk_0"]  # nosec B101
+        (replacement,) = published.values()
+        assert replacement[2] == [4.0, 5.0]  # nosec B101
 
 
 def test_new_destination_and_nullable_historical_documents(library):
@@ -415,7 +412,16 @@ def test_pgvector_destination_imports_from_the_workers_chroma_source(library, pg
     store_worker_chunks(mid, 3)
     pg_config = {"vector_store_type": "pgvector", "pgvector": {"dsn": pg_temp_db["dsn"]}}
     monkeypatch.setitem(routes.settings, "RAG", pg_config)
-    dest = client.post(PREFIX, json={"name": "PG destination", "dimensions": 2}).json()["id"]
+    created = client.post(
+        PREFIX, json={"name": "PG destination", "dimensions": 2, "metadata": {"topic": "books"}}
+    ).json()
+    dest = created["id"]
+    routes._STORE_DIMENSIONS.pop(dest, None)
+    patch = client.patch(f"{PREFIX}/{dest}", json={"name": "PG renamed", "metadata": {"tag": "current"}})
+    assert patch.status_code == 200, patch.text  # nosec B101
+    saved = client.get(f"{PREFIX}/{dest}").json()
+    assert saved["dimensions"] == 2 and saved["created_at"] == created["created_at"]  # nosec B101
+    assert saved["metadata"] == {**created["metadata"], "name": "PG renamed", "tag": "current"}  # nosec B101
     # Keep the import connection identifiable even on drivers with a pooled fallback.
     app_name = "tldw-existing-embedding-import"
     pg_config["pgvector"]["dsn"] = psycopg.conninfo.make_conninfo(pg_temp_db["dsn"], application_name=app_name)
@@ -437,3 +443,206 @@ def test_pgvector_destination_imports_from_the_workers_chroma_source(library, pg
         table = psycopg.sql.Identifier(f"vs_u1_{dest}")
         stored = dict(conn.execute(psycopg.sql.SQL("SELECT id, embedding::real[] FROM {}").format(table)))
     assert stored == {key: vector for key, (_, _, vector) in expected.items()}  # nosec B101
+
+
+@pytest.fixture
+def generated_media(library, monkeypatch):
+    """Split a real media item over two embedding requests without contacting a provider."""
+    client, manager, mid, dest = library
+    chunks = [f"chunk-{i}" for i in range(65)]
+
+    async def embed(texts, *_args):
+        return [[1.0, 2.0] for _ in texts]
+
+    monkeypatch.setattr(routes._chunker.Chunker, "chunk_text_generator", lambda *a, **kw: chunks)
+    monkeypatch.setattr(routes, "_count_tokens", lambda text, model: 1)
+    monkeypatch.setattr(routes, "_embed_texts", embed)
+    monkeypatch.setitem(routes.settings, "ALLOWED_EMBEDDING_MODELS", ["permitted"])
+    monkeypatch.setitem(routes.settings, "ALLOWED_EMBEDDING_PROVIDERS", [])
+    monkeypatch.setitem(routes.settings, "EMBEDDING_MODEL_MAX_TOKENS", {"permitted": 100})
+    payload = {"store_name": "Fresh", "dimensions": 2, "media_ids": [mid], "embedding_model": "permitted"}
+    return client, manager, dest, chunks, payload
+
+
+@pytest.mark.parametrize("reason", ["blank", "model", "provider", "oversized"])
+def test_media_preflight_rejects_before_first_write_or_provider_call(generated_media, monkeypatch, reason):
+    client, _, _, chunks, payload = generated_media
+    calls = []
+
+    async def embed(texts, *_args):
+        calls.append(texts)
+        return [[1.0, 2.0] for _ in texts]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes, "_embed_texts", embed)
+        if reason == "blank":
+            patch.setattr(routes._chunker.Chunker, "chunk_text_generator", lambda *a, **kw: ["  "])
+        elif reason == "provider":
+            patch.setitem(routes.settings, "ALLOWED_EMBEDDING_PROVIDERS", ["other"])
+        elif reason == "model":
+            patch.setitem(routes.settings, "ALLOWED_EMBEDDING_MODELS", ["other"])
+        else:
+            patch.setattr(routes, "_count_tokens", lambda text, model: 9000 if text == chunks[64] else 1)
+        response = client.post(f"{PREFIX}/create_from_media", json=payload)
+    assert response.status_code == (403 if reason in {"provider", "model"} else 400), response.text  # nosec B101
+    if reason == "oversized":
+        assert response.json()["detail"]["details"] == [{"index": 64, "tokens": 9000}]  # nosec B101
+    assert not calls  # nosec B101
+    assert not routes._vector_store_batches_db.list_batches("1")  # nosec B101
+    assert client.post(f"{PREFIX}/create_from_media", json=payload).json()["upserted"] == 65  # nosec B101
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("failure", ["write", "progress", "completion", "cancel", "provider"])
+def test_failed_media_import_terminalizes_and_retries(generated_media, monkeypatch, refresh, failure):
+    import sqlite3
+
+    client, manager, dest, _, payload = generated_media
+    if refresh:
+        payload["update_existing_store_id"] = dest
+        manager.get_collection(dest).add(
+            ids=["unrelated"], embeddings=[[3.0, 4.0]], documents=["keep"], metadatas=[{"media_id": 999}]
+        )
+    upsert = Collection.upsert
+    update = routes._vector_store_batches_db.update_batch
+    embed = routes._embed_texts
+
+    def fail_second_write(self, *args, **kwargs):
+        if len(kwargs["ids"]) == 1:
+            raise RuntimeError("private storage error")
+        return upsert(self, *args, **kwargs)
+
+    def fail_status(*args, **fields):
+        if failure == "progress" or fields.get("status") == "completed":
+            raise sqlite3.OperationalError("private ledger error")
+        return update(*args, **fields)
+
+    async def fail_second_slice(texts, *args):
+        if len(texts) == 1:
+            if failure == "provider":
+                raise RuntimeError("private provider error")
+            raise asyncio.CancelledError
+        return await embed(texts, *args)
+
+    with monkeypatch.context() as patch:
+        if failure in {"provider", "cancel"}:
+            patch.setattr(routes, "_embed_texts", fail_second_slice)
+        if failure == "cancel":
+            user = User(id=1, username="owner", is_active=True)
+            db = client.app.dependency_overrides[routes.get_media_db_for_user]()
+            with pytest.raises(asyncio.CancelledError):
+                asyncio.run(routes.create_store_from_media(routes.CreateFromMediaRequest(**payload), user, db))
+        else:
+            if failure == "write":
+                patch.setattr(Collection, "upsert", fail_second_write)
+            elif failure in {"completion", "progress"}:
+                patch.setattr(routes._vector_store_batches_db, "update_batch", fail_status)
+            response = client.post(f"{PREFIX}/create_from_media", json=payload)
+            assert response.status_code == 500 and "private" not in response.text  # nosec B101
+    (batch,) = routes._vector_store_batches_db.list_batches("1")
+    acknowledged = 65 if failure == "completion" else 64
+    assert (batch["status"], batch["upserted"]) == ("failed", acknowledged)  # nosec B101
+    assert batch["error"] and "private" not in batch["error"]  # nosec B101
+    if failure != "cancel":
+        detail = response.json()["detail"]
+        assert detail["batch_id"] == batch["id"] and detail["upserted"] == acknowledged  # nosec B101
+        assert detail["applied"] == batch["meta"]["applied"]  # nosec B101
+    assert batch["meta"]["applied"] == (acknowledged if refresh else 0)  # nosec B101
+    if refresh:
+        assert rows(manager, dest)["unrelated"][0] == "keep"  # nosec B101
+        assert len(rows(manager, dest)) == acknowledged + 1  # nosec B101
+    else:
+        assert batch["store_id"] not in {row["id"] for row in client.get(PREFIX).json()["data"]}  # nosec B101
+    retry = client.post(f"{PREFIX}/create_from_media", json=payload)
+    assert retry.status_code == 200 and retry.json()["upserted"] == 65, retry.text  # nosec B101
+    assert len(rows(manager, retry.json()["store_id"])) == 65 + int(refresh)  # nosec B101
+
+
+def test_copied_media_publication_failure_reverses_batch_completion(library, monkeypatch):
+    client, _, mid, _ = library
+    store_worker_chunks(mid, 1)
+    payload = {"store_name": "Copy", "dimensions": 2, "media_ids": [mid], "use_existing_embeddings": True}
+
+    def fail_publish(*args, **kwargs):
+        raise RuntimeError("private publication error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes._catalog, "publish_store", fail_publish)
+        response = client.post(f"{PREFIX}/create_from_media", json=payload)
+    assert response.status_code == 503 and "private" not in response.text  # nosec B101
+    (batch,) = routes._vector_store_batches_db.list_batches("1")
+    assert (batch["status"], batch["upserted"], batch["meta"]["applied"]) == ("failed", 1, 0)  # nosec B101
+    assert batch["store_id"] not in {row["id"] for row in client.get(PREFIX).json()["data"]}  # nosec B101
+    assert client.post(f"{PREFIX}/create_from_media", json=payload).json()["upserted"] == 1  # nosec B101
+
+
+def test_cancelled_copy_drains_one_in_flight_page_before_recording_failure(library, monkeypatch):
+    from threading import Event
+
+    client, manager, mid, dest = library
+    store_worker_chunks(mid, 5)
+    user = User(id=1, username="owner", is_active=True)
+    db = client.app.dependency_overrides[routes.get_media_db_for_user]()
+    payload = routes.CreateFromMediaRequest(
+        store_name="Destination",
+        media_ids=[mid],
+        dimensions=2,
+        update_existing_store_id=dest,
+        use_existing_embeddings=True,
+    )
+    writing, resume = Event(), Event()
+    upsert = Collection.upsert
+
+    def pause_first_page(self, *args, **kwargs):
+        if self.name == dest and not writing.is_set():
+            writing.set()
+            assert resume.wait(5)  # nosec B101
+        return upsert(self, *args, **kwargs)
+
+    async def cancel_copy():
+        copying = asyncio.create_task(routes.create_store_from_media(payload, user, db))
+        try:
+            assert await asyncio.to_thread(writing.wait, 5)  # nosec B101
+            copying.cancel()
+            await asyncio.sleep(0)
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await copying
+
+    monkeypatch.setattr(Collection, "upsert", pause_first_page)
+    asyncio.run(cancel_copy())
+    (batch,) = routes._vector_store_batches_db.list_batches("1")
+    assert (batch["status"], batch["upserted"], batch["meta"]["applied"]) == ("failed", 2, 2)  # nosec B101
+    assert len(rows(manager, dest)) == 2  # nosec B101
+
+
+def test_import_stays_private_until_all_slices_are_acknowledged(generated_media, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    client, _, _, _, payload = generated_media
+    embed = routes._embed_texts
+    paused, resume = Event(), Event()
+
+    async def pause_second_slice(texts, *args):
+        if len(texts) == 1:
+            paused.set()
+            assert await asyncio.to_thread(resume.wait, 5)  # nosec B101
+        return await embed(texts, *args)
+
+    monkeypatch.setattr(routes, "_embed_texts", pause_second_slice)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        importing = pool.submit(client.post, f"{PREFIX}/create_from_media", json=payload)
+        try:
+            assert paused.wait(5)  # nosec B101
+            (batch,) = routes._vector_store_batches_db.list_batches("1", status="processing")
+            sid = batch["store_id"]
+            assert batch["upserted"] == 64  # nosec B101
+            assert sid not in {row["id"] for row in client.get(PREFIX).json()["data"]}  # nosec B101
+            assert client.get(f"{PREFIX}/{sid}").status_code == 404  # nosec B101
+            assert import_existing(client, sid, media_ids=payload["media_ids"]).status_code == 404  # nosec B101
+        finally:
+            resume.set()
+        assert importing.result(timeout=5).json()["upserted"] == 65  # nosec B101
+    assert client.get(f"{PREFIX}/{sid}").status_code == 200  # nosec B101
