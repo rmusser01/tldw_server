@@ -357,7 +357,8 @@ async def resolve_org_id_for_rag_context(
     if state is not None:
         if hasattr(state, "rag_billing_org_id"):
             # A verified orgless request must never inherit the first membership.
-            return state.rag_billing_org_id
+            verified_org: int | None = state.rag_billing_org_id
+            return verified_org
         org_id = _first_positive_int(
             getattr(state, "org_id", None),
             getattr(state, "org_ids", None),
