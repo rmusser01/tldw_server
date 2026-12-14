@@ -229,7 +229,7 @@ export const nativeCharacterPreflightMessage = (
   if (code.startsWith('native_history_setting_unsupported:')) {
     return t(
       'playground:composer.characterUnsupportedSetting',
-      '{{setting}} is not supported in saved character chat. Review response settings before starting; your current chat and draft are still here.',
+      '{{setting}} is not supported in saved character chat. Change it in Advanced model settings before starting; your current chat and draft are still here.',
       {
         setting: code.slice('native_history_setting_unsupported:'.length),
       }

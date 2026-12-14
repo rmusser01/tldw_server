@@ -37,6 +37,7 @@ import type {
   DocumentProcessingTurnMetadata,
   UploadedFile,
 } from "@/db/dexie/types";
+import { resolveAssistantOverlaySnapshot } from "@/utils/assistant-overlay";
 import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord";
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection";
 import { validateNativeCharacterConfiguration, nativeCharacterPreflightMessage } from "@/hooks/chat/native-character-preflight";
@@ -62,7 +63,7 @@ import {
 } from "@/hooks/chat/model-settings-operation"
 import { resolveModelSelectorSelection } from "@/hooks/playground/modelSelectorUtils"
 import { resolveExplicitProviderForSelectedModel } from "@/utils/resolve-api-provider"
-import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY, resolveOutputFormattingGuideSuffix } from "@/utils/output-formatting-guide";
+import { PLAYGROUND_APPEND_FORMATTING_GUIDE_PROMPT_STORAGE_KEY } from "@/utils/output-formatting-guide";
 import { resolveMessageSteering } from "@/utils/message-steering";
 import type { AssistantSetupApplyOptions } from "./hooks/usePromptTemplates";
 import { captureSelectedModelGuard, createSelectedModelGuard } from "@/hooks/chat/useSelectedModel";
@@ -205,7 +206,8 @@ import {
 } from "@/utils/image-generation-chat";
 import { isFireFoxPrivateMode } from "@/utils/is-private-mode";
 import { handleChatInputKeyDown } from "@/utils/key-down";
-import { dispatchOpenAssistantSelect } from "@/utils/assistant-select-events";
+import { dispatchOpenAssistantSelect, OPEN_ASSISTANT_SELECT_EVENT, type AssistantSelectOpenDetail } from "@/utils/assistant-select-events";
+import { useChatStyle } from "@/hooks/playground/useChatStyle";
 import { resolveStartupSelectedModel } from "@/utils/model-startup-selection";
 import { useComposerModelReadiness } from "./hooks/useComposerModelReadiness";
 import { trackOnboardingChatSubmitSuccess } from "@/utils/onboarding-ingestion-telemetry";
@@ -224,7 +226,7 @@ import {
   Switch,
   Tooltip,
 } from "antd";
-import { CornerUpLeft, Headphones, LayoutTemplate, X } from "lucide-react";
+import { CornerUpLeft, Headphones, X } from "lucide-react";
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -260,9 +262,10 @@ import {
 } from "./PlaygroundChatErrorBanner";
 import { PlaygroundKnowledgeSection } from "./PlaygroundKnowledgeSection";
 import { SHORT_VIEWPORT_COMPOSER_ROW, SHORT_VIEWPORT_INPUT, SHORT_VIEWPORT_TOOLBAR_SLOT } from "./composer-short-viewport";
-import { PlaygroundMcpControl } from "./PlaygroundMcpControl";
 import { PlaygroundModelCatalogControls } from "./PlaygroundModelCatalogControls";
-import { PlaygroundModeLauncher } from "./PlaygroundModeLauncher";
+import { ComposerToolsPanel, useOpenToolsRow } from "./ComposerToolsPanel";
+import { matchStylePreset, STYLE_PRESET_SETTINGS } from "@/utils/style-presets";
+import { useComposerToolsRows } from "./hooks/useComposerToolsRows";
 import {
   PlaygroundAttachmentButton,
   PlaygroundSendControl,
@@ -274,6 +277,7 @@ import { PlaygroundImageProviderMenu } from "./PlaygroundImageProviderMenu";
 import { openModelSelector } from "./playground-cockpit-actions";
 import type { RolePlaySetupApplyPayload } from "./RolePlaySetupDrawer";
 import { TokenProgressBar } from "./TokenProgressBar";
+import { useSessionCost } from "./CostEstimation";
 import { VoiceChatIndicator } from "./VoiceChatIndicator";
 import { buildConversationSummaryCheckpointPrompt } from "./conversation-summary-checkpoint";
 import {
@@ -291,7 +295,7 @@ import {
 import { deriveRolePlayState, type RolePlayIdentity } from "./role-play-state";
 import { summarizeRolePlayScene } from "./role-play-scene";
 import { getPromptTemplateById } from "./SystemPromptTemplates";
-import { PlaygroundInstructions, openInstructionsFromComposer, openInstructionsFromRolePlaySetup } from "./PlaygroundInstructions";
+import { PlaygroundInstructions, openInstructionsFromComposer, openInstructionsFromRolePlaySetup, useInstructionsSummary } from "./PlaygroundInstructions";
 import { openInstructionsFromChatSettings } from "@/utils/instructions-events";
 import { PromptSelect } from "@/components/Common/PromptSelect";
 import { dispatchOpenPromptSelect } from "@/utils/prompt-select-events";
@@ -362,8 +366,6 @@ type Props = {
   onComposerLayoutChange?: (metrics: ComposerDockLayoutMetrics) => void;
   onDraftPresenceChange?: (hasDraft: boolean) => void;
   connectionSetupInTimeline?: boolean;
-  composerMessageCount?: number;
-  composerMessageCountLabel?: string | null;
   characterWorkflowActive?: boolean;
   characterChatSendBlocker?: PlaygroundSendBlocker | null;
   characterChatModelUsability?: ChatModelUsability | null;
@@ -562,8 +564,6 @@ export const PlaygroundForm = ({
   onComposerLayoutChange,
   onDraftPresenceChange,
   connectionSetupInTimeline = false,
-  composerMessageCount = 0,
-  composerMessageCountLabel = null,
   characterWorkflowActive = false,
   characterChatSendBlocker = null,
   characterChatModelUsability = null,
@@ -733,7 +733,7 @@ export const PlaygroundForm = ({
   const [toggleEnabled] = useComposerEnabledPreference();
   const nextgenComposerEnabled = urlFlagEnabled || toggleEnabled;
   const [nextgenComposerVariant] = useComposerVariantPreference();
-  const { settings: chatSettings, updateSettings: updateChatSettings } =
+  const { settings: chatSettings, updateSettings: updateChatSettings, isReady: chatSettingsReady } =
     useChatSettingsRecord({
       historyId,
       serverChatId,
@@ -957,7 +957,7 @@ export const PlaygroundForm = ({
     toolChoice,
   });
   const setMcpPopoverOpen = mcpCtrl.setMcpPopoverOpen;
-  const { mcpSettingsOpen, setMcpSettingsOpen } = mcpCtrl;
+  const { mcpSettingsOpen, setMcpSettingsOpen, mcpPopoverOpen } = mcpCtrl;
   const restoreMcpSettingsFocus = React.useCallback(() => {
     const returnFocusSelector = mcpSettingsReturnFocusSelectorRef.current;
     if (!returnFocusSelector) return;
@@ -1101,7 +1101,6 @@ export const PlaygroundForm = ({
     React.useState(false);
   const [voiceModeSelectorOpen, setVoiceModeSelectorOpen] =
     React.useState(false);
-  const [modeLauncherOpen, setModeLauncherOpen] = React.useState(false);
   const [openUIRequestMode, setOpenUIRequestMode] = React.useState(false);
   const openUIRequestRevisionRef = React.useRef(0);
   const openUIRequestRevision = openUIRequestRevisionRef.current;
@@ -1236,18 +1235,8 @@ export const PlaygroundForm = ({
     };
   }, []);
 
-  const [contextToolsOpen, setContextToolsOpen] = useStorage(
-    "playgroundKnowledgeSearchOpen",
-    false,
-  );
-  const [simpleInternetSearch, setSimpleInternetSearch] = useStorage(
-    "isSimpleInternetSearch",
-    true,
-  );
-  const [, setDefaultInternetSearchOnSetting] = useStorage(
-    "defaultInternetSearchOn",
-    false,
-  );
+  // Search & Context opens closed in every chat; its open state isn't stored.
+  const [contextToolsOpen, setContextToolsOpen] = React.useState(false);
   const [knowledgePanelTab, setKnowledgePanelTab] =
     React.useState<KnowledgeTab>("search");
   const [knowledgePanelTabRequestId, setKnowledgePanelTabRequestId] =
@@ -1396,7 +1385,7 @@ export const PlaygroundForm = ({
         message: t("playground:composer.webSearchFailedTitle", "Web search failed"),
         description: t(
           "playground:composer.webSearchFailedBody",
-          "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer.",
+          "This answer doesn't use web results. Check Manage web search in Settings › Preferences.",
         ),
       });
     window.addEventListener(WEB_SEARCH_FAILED_EVENT, handler);
@@ -1954,6 +1943,17 @@ export const PlaygroundForm = ({
         }
       }
       try {
+        // The persona list can omit the prompt. Resolve it under the original
+        // chat guard before publishing the choice used by the next send.
+        if (
+          options.applyIdentity !== false &&
+          selection?.kind === "persona" &&
+          getAssistantSelectionMode(selection) === "overlay"
+        ) {
+          const overlay = await resolveAssistantOverlaySnapshot(selection)
+          if (!preparationIsCurrent()) return false
+          selection = { ...selection, system_prompt: overlay.system_prompt_snapshot }
+        }
         if (nativeCharacter) {
           if (
             activeChat.isProcessing ||
@@ -1961,6 +1961,22 @@ export const PlaygroundForm = ({
             activeChat.streaming
           )
             throw new Error("native_history_response_pending")
+          // A Style preset sets top-k and repeat penalty, which a character chat can't send: drop the
+          // preset's own values (as the character Style does) rather than refuse. Other values still refuse.
+          const styleState = useStoreChatModelSettings.getState()
+          const stylePreset = matchStylePreset({ temperature: styleState.temperature, topP: styleState.topP, topK: styleState.topK })
+          if (stylePreset) {
+            const preset = STYLE_PRESET_SETTINGS[stylePreset]
+            const dropped = {
+              ...(styleState.topK === preset.topK ? { topK: undefined } : {}),
+              ...(styleState.repeatPenalty === preset.repeatPenalty ? { repeatPenalty: undefined } : {})
+            }
+            if (
+              Object.keys(dropped).length > 0 &&
+              !settingsOperation.write(() => useStoreChatModelSettings.getState().updateSettings(dropped))
+            )
+              return false
+          }
           const settingsState = useStoreChatModelSettings.getState()
           const capturedInputs = readAssistantPreparationInputs()
           const sourceAssistantRevision = getSelectedAssistantOperationRevision()
@@ -2048,10 +2064,7 @@ export const PlaygroundForm = ({
                 steering.impersonateUser ||
                 steering.forceNarrate ||
                 researchContext ||
-                openUIRequestMode ||
-                resolveOutputFormattingGuideSuffix(
-                  Boolean(appendFormattingGuidePrompt)
-                )
+                openUIRequestMode
             ),
             toolChoice: activeChat.toolChoice,
             clientToolCount: toolsState.tools.length,
@@ -2280,14 +2293,6 @@ export const PlaygroundForm = ({
       setSelectedAssistant
     ]
   )
-  const applyTrackedAssistantSelection = React.useCallback(async (selection: AssistantSelection, callerIsCurrent?: () => boolean) => {
-    try { return await applyAssistantSelection(selection, { isCurrent: callerIsCurrent }); }
-    catch (error) {
-      notificationApi.error({ message: t("common:error", "Error"),
-        description: nativeCharacterPreflightMessage(error, t) ?? t("playground:composer.rolePlayApplyError", "Settings could not be applied. Your draft is still here; retry Apply.") });
-      return false;
-    }
-  }, [applyAssistantSelection, notificationApi, t]);
 
   const captureStartupTemplateSource = React.useCallback(() => {
     const selectionIsCurrent = captureSelectionFence?.() ?? (() => true)
@@ -2600,6 +2605,9 @@ export const PlaygroundForm = ({
       return undefined;
     }
 
+    // At high zoom the dock has room for one scrollable line beside Send.
+    if (viewportHeightPx > 0 && viewportHeightPx <= 320) return 40;
+
     return resolveStickyComposerTextareaMaxHeight({
       viewportHeightPx,
       keyboardInsetPx: mobileComposerViewport.keyboardInsetPx,
@@ -2874,8 +2882,6 @@ export const PlaygroundForm = ({
     setContextWindowDraftValue,
     sessionInsightsOpen,
     setSessionInsightsOpen,
-    sessionUsageSummary,
-    sessionUsageLabel,
     sessionInsights,
     projectedBudget,
     tokenBudgetRisk,
@@ -3013,10 +3019,6 @@ export const PlaygroundForm = ({
   const clearRolePlayIdentity = React.useCallback(() => {
     void applyAssistantSelection(null);
   }, [applyAssistantSelection]);
-  const resetRolePlayGenerationStyle = React.useCallback(() => {
-    const preset = getPresetByKey("balanced")
-    if (preset) updateChatModelSettings(preset.settings)
-  }, [updateChatModelSettings])
   const handleApplyRolePlaySetup = React.useCallback(
     async (
       original: RolePlaySetupApplyPayload,
@@ -3276,7 +3278,7 @@ export const PlaygroundForm = ({
           (proposal.settingsAccepted && proposal.template.rolePlay
             ? t(
                 "playground:composer.rolePlayScenePartialSaveError",
-                "Identity and behavior were applied, but scene settings could not be saved. Your draft is still here; retry Apply."
+                "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
               )
             : t(
                 "playground:composer.rolePlayApplyError",
@@ -3373,6 +3375,24 @@ export const PlaygroundForm = ({
     />
   );
 
+  // Compare starts from the model picker; while it is on, its control sits beside the picker.
+  const [compareAutoOpen, setCompareAutoOpen] = React.useState(false);
+  React.useEffect(() => { if (!compareModeActive) setCompareAutoOpen(false); }, [compareModeActive]);
+  const compareBlocked = isSavedRoleplayConversation(historySelection);
+  const renderCompareControl = (extra?: { compact?: boolean; autoOpenAddModels?: boolean }) => (
+    <CompareToggle
+      featureEnabled={compareFeatureEnabled}
+      active={compareModeActive}
+      onToggle={toggleCompareMode}
+      selectedModels={compareSelectedModels}
+      availableModels={availableCompareModels}
+      maxModels={compareMaxModels}
+      onAddModel={handleAddCompareModel}
+      onRemoveModel={handleRemoveCompareModel}
+      onOpenSettings={() => setOpenModelSettings(true)}
+      {...extra}
+    />
+  );
   const modelSelectButton = (
     <>
     <SelectedModelSaveFeedback failed={selectedModelSaveFailed} onRetry={retrySelectedModelSave} />
@@ -3399,34 +3419,29 @@ export const PlaygroundForm = ({
       setModelDropdownOpen={setModelDropdownOpenWithFocusRestore}
       setModelSearchQuery={setModelSearchQuery}
       setModelSortMode={setModelSortMode}
+      footerAction={compareFeatureEnabled ? {
+        label: toText(t("playground:compare.withAnotherModel", "Compare with another model…")),
+        // A saved role-play chat refuses Compare at Send; an option already on can still be managed.
+        disabled: compareBlocked && !compareModeActive,
+        reason: compareBlocked ? toText(t("playground:composer.tools.savedRoleplayBlocked",
+          "A saved role-play chat can't send this. Start a new chat to use it.")) : undefined,
+        onClick: () => {
+          if (!compareModeActive) toggleCompareMode();
+          setCompareAutoOpen(true);
+          setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled.")));
+        },
+      } : undefined}
     />
+    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, autoOpenAddModels: compareAutoOpen }) : null}
     </>
   );
 
-  const modelUsageBadge = wrapComposerProfile(
-    "token-progress",
-    <TokenProgressBar
-      conversationTokens={conversationTokenCount}
-      draftTokens={draftTokenCount}
-      maxTokens={resolvedMaxContext}
-      modelLabel={isProMode ? apiModelLabel : undefined}
-      compact={!isProMode}
-      onClick={openContextWindowModal}
-    />,
-  );
-  const compareControl = (
-    <CompareToggle
-      featureEnabled={compareFeatureEnabled}
-      active={compareModeActive}
-      onToggle={toggleCompareMode}
-      selectedModels={compareSelectedModels}
-      availableModels={availableCompareModels}
-      maxModels={compareMaxModels}
-      onAddModel={handleAddCompareModel}
-      onRemoveModel={handleRemoveCompareModel}
-      onOpenSettings={() => setOpenModelSettings(true)}
-    />
-  );
+  // The meter sits beside the model picker while the chat has messages; pro mode adds the session cost.
+  const sessionCostLine = useSessionCost(isProMode ? selectedModel : null, currentChatModelSettings.apiProvider, messages);
+  const tokenMeter = messages.length > 0 ? (
+    <TokenProgressBar conversationTokens={conversationTokenCount} draftTokens={draftTokenCount} maxTokens={resolvedMaxContext}
+      compact onClick={openContextWindowModal} costLine={sessionCostLine} />
+  ) : null;
   const imageProviderControl = (
     <PlaygroundImageProviderMenu
       items={imageBackendMenuItems}
@@ -3464,26 +3479,15 @@ export const PlaygroundForm = ({
     const handleToggleCompareMode = () => {
       toggleCompareMode();
     };
-    const handleToggleModeLauncher = () => {
-      setModeLauncherOpen((prev) => !prev);
-    };
 
     window.addEventListener(
       "tldw:toggle-compare-mode",
       handleToggleCompareMode,
     );
-    window.addEventListener(
-      "tldw:toggle-mode-launcher",
-      handleToggleModeLauncher,
-    );
     return () => {
       window.removeEventListener(
         "tldw:toggle-compare-mode",
         handleToggleCompareMode,
-      );
-      window.removeEventListener(
-        "tldw:toggle-mode-launcher",
-        handleToggleModeLauncher,
       );
     };
   }, [toggleCompareMode]);
@@ -4331,7 +4335,7 @@ export const PlaygroundForm = ({
         modelsLoading: composerModelsLoading, isServerConnected: isConnectionReady }).canSend)
         throw new Error("native_history_model_unavailable");
       if (chatMode !== "normal" || compareModeActive || selectedDocuments.length || importedSidepanelContext ||
-          researchContext || openUIRequestMode || resolveOutputFormattingGuideSuffix(Boolean(appendFormattingGuidePrompt)))
+          researchContext || openUIRequestMode)
         throw new Error("native_history_explicit_context_unsupported");
     },
   });
@@ -4855,9 +4859,11 @@ export const PlaygroundForm = ({
     normalizeImageGenerationEventSyncMode: normalizeImageGenSyncMode,
     normalizeImageGenerationEventSyncPolicy: normalizeImageGenSyncPolicy,
   } = imageGen;
+  // MCP tools load while their menu or settings are open, or a choice other than Off is saved.
+  const mcpToolsWanted = mcpSettingsOpen || mcpPopoverOpen || toolChoice !== "none";
   React.useEffect(() => {
-    setOptionalPanelVisible("mcp-tools", mcpSettingsOpen);
-    if (mcpSettingsOpen || toolChoice !== "none") {
+    setOptionalPanelVisible("mcp-tools", mcpToolsWanted);
+    if (mcpToolsWanted) {
       markOptionalPanelEngaged("mcp-tools");
     }
 
@@ -4866,9 +4872,8 @@ export const PlaygroundForm = ({
     };
   }, [
     markOptionalPanelEngaged,
-    mcpSettingsOpen,
+    mcpToolsWanted,
     setOptionalPanelVisible,
-    toolChoice,
   ]);
 
   // Image generation logic is now in usePlaygroundImageGen hook above.
@@ -5401,55 +5406,6 @@ export const PlaygroundForm = ({
     ],
   );
 
-  const contextItems = usePlaygroundContextItems({
-    selectedModel,
-    modelSummaryLabel,
-    isConnectionReady,
-    isSessionDegraded,
-    connectionStatusLabel,
-    compareModeActive,
-    compareSelectedModels,
-    currentPreset,
-    selectedCharacterName: selectedCharacter?.name || null,
-    characterPendingApply,
-    contextToolsOpen,
-    ragPinnedResultsLength: ragPinnedResults.length,
-    webSearch,
-    sessionUsageTotalTokens: sessionUsageSummary.totalTokens,
-    sessionUsageLabel,
-    composerMessageCount,
-    composerMessageCountLabel,
-    selectedSystemPrompt,
-    selectedQuickPrompt,
-    systemPrompt,
-    promptSummaryLabel,
-    jsonMode: Boolean(currentChatModelSettings.jsonMode),
-    showTokenBudgetWarning,
-    tokenBudgetRiskLevel: tokenBudgetRisk.level,
-    tokenBudgetRiskLabel,
-    projectedBudgetUtilizationPercent: projectedBudget.utilizationPercent,
-    nonMessageContextPercent,
-    showNonMessageContextWarning,
-    temporaryChat,
-    openModelApiSelector,
-    focusConnectionCard,
-    setOpenModelSettings,
-    setOpenActorSettings,
-    setContextToolsOpen,
-    handleToggleWebSearch,
-    openKnowledgePanel,
-    openContextWindowModal,
-    openSessionInsightsModal,
-    updateChatModelSetting,
-    rolePlayState,
-    rolePlayCompatibility: rawPreview.rolePlayCompatibility,
-    onClearRolePlayIdentity: clearRolePlayIdentity,
-    onClearRolePlayBehavior: () => { clearPromptContext(); },
-    onResetRolePlayGenerationStyle: () => { resetRolePlayGenerationStyle(); },
-    onDisableCompareMode: compareModeActive ? toggleCompareMode : undefined,
-    onOpenRolePlaySetup: openRolePlaySetup,
-    t,
-  });
 
   const handleDocumentProcessingFilesChange = React.useCallback(
     (files: UploadedFile[]) => {
@@ -5484,7 +5440,8 @@ export const PlaygroundForm = ({
     openContextWindowModal,
     openModelApiSelector,
     setOpenModelSettings,
-    setModeLauncherOpen,
+    onReviewCharacterPrompt: openRolePlaySetup,
+    onAdjustCompare: openModelApiSelector,
     setOpenActorSettings,
     trimLargestContextContributor,
     insertSummaryCheckpointPrompt,
@@ -5496,19 +5453,6 @@ export const PlaygroundForm = ({
     contextConflictWarnings,
   } = settingsHook;
 
-  const modeLauncherButton = (
-    <PlaygroundModeLauncher
-      open={modeLauncherOpen}
-      onOpenChange={setModeLauncherOpen}
-      compareModeActive={compareModeActive}
-      compareFeatureEnabled={compareFeatureEnabled}
-      onToggleCompare={toggleCompareMode}
-      selectedCharacterName={selectedCharacter?.name || null}
-      onOpenCharacterScene={openRolePlaySetup}
-      onModeAnnouncement={setModeAnnouncement}
-      t={t}
-    />
-  );
 
   const composerOverlayOpen =
     contextWindowModalOpen ||
@@ -5522,7 +5466,6 @@ export const PlaygroundForm = ({
     voiceModeSelectorOpen ||
     modelDropdownOpen ||
     mcpCtrl.mcpPopoverOpen ||
-    modeLauncherOpen ||
     toolsPopoverOpen ||
     attachmentMenuOpen ||
     sendMenuOpen;
@@ -5745,24 +5688,6 @@ export const PlaygroundForm = ({
     };
   }, [isMobileViewport, isSending, keepComposerFocusInView]);
 
-  const toolRunStatusLabel = React.useMemo(() => {
-    if (chatLoopState.pendingApprovals.length > 0) {
-      return t("playground:composer.toolRunPending", "Pending approval");
-    }
-    if (
-      chatLoopState.inflightToolCallIds.length > 0 ||
-      chatLoopState.status === "running"
-    ) {
-      return t("playground:composer.toolRunRunning", "Running");
-    }
-    if (chatLoopState.status === "error") {
-      return t("playground:composer.toolRunFailed", "Failed");
-    }
-    if (chatLoopState.status === "complete") {
-      return t("playground:composer.toolRunDone", "Done");
-    }
-    return t("playground:composer.toolRunIdle", "Idle");
-  }, [chatLoopState, t]);
 
   const handleMcpPopoverChange = React.useCallback(
     (open: boolean) => {
@@ -5801,55 +5726,122 @@ export const PlaygroundForm = ({
     [closeComposerPopoversExcept],
   );
 
-  const mcpControl = (
-    <PlaygroundMcpControl
-      hasMcp={hasMcp}
-      mcpHealthState={mcpHealthState}
-      mcpToolsLoading={mcpToolsLoading}
-      mcpToolsCount={chatMcpTools.length}
-      toolChoice={toolChoice}
-      onToolChoiceChange={setToolChoice}
-      toolRunStatusLabel={toolRunStatusLabel}
-      mcpAriaLabel={mcpCtrl.mcpAriaLabel}
-      mcpSummaryLabel={mcpCtrl.mcpSummaryLabel}
-      mcpChoiceLabel={mcpCtrl.mcpChoiceLabel}
-      mcpDisabledReason={mcpCtrl.mcpDisabledReason}
-      mcpPopoverOpen={mcpCtrl.mcpPopoverOpen}
-      onMcpPopoverChange={handleMcpPopoverChange}
-      onOpenMcpSettings={() => {
+  // What the Model tools menu says about the current tool run.
+  const toolRunStatusLabel = chatLoopState.pendingApprovals.length > 0
+    ? t("playground:composer.toolRunPending", "Pending approval")
+    : chatLoopState.inflightToolCallIds.length > 0 || chatLoopState.status === "running"
+      ? t("playground:composer.toolRunRunning", "Running")
+      : chatLoopState.status === "error"
+        ? t("playground:composer.toolRunFailed", "Failed")
+        : chatLoopState.status === "complete"
+          ? t("playground:composer.toolRunDone", "Done")
+          : t("playground:composer.toolRunIdle", "Idle");
+  // Tools: rows grouped by how long their values last (Stage 4).
+  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
+  const chatStyle = useChatStyle({
+    modelId: selectedModel,
+    serverChatId,
+    trackedCharacter: effectiveAssistantState?.mode === "tracked_character",
+    savedRoleplay: savedRoleplayChat,
+    record: { settings: chatSettings, updateSettings: updateChatSettings, isReady: chatSettingsReady },
+  });
+  const toolsInstructionsSummary = useInstructionsSummary();
+  const toolsSources = { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" };
+  const toggleInteractiveResponse = () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); };
+  const toolsRows = useComposerToolsRows({
+    hasWebSearch: !!capabilities?.hasWebSearch,
+    webSearch,
+    onToggleWebSearch: handleToggleWebSearch,
+    sources: toolsSources,
+    contextToolsOpen,
+    onOpenSources: () => toggleKnowledgePanel("search"),
+    savedRoleplay: savedRoleplayChat,
+    instructions: { summary: toolsInstructionsSummary, character: instructionsCharacter },
+    onOpenInstructions: openInstructionsFromComposer,
+    character: { name: rolePlayState.identity?.name ?? null, sceneOn: Boolean(rolePlayState.scene?.active) },
+    onOpenCharacter: openRolePlaySetup,
+    style: chatStyle,
+    modelTools: {
+      choice: toolChoice,
+      onChoiceChange: setToolChoice,
+      toolCount: chatMcpTools.length,
+      loading: mcpToolsLoading,
+      checked: hasMcp && (mcpHealthState !== "unknown" || mcpToolsLoading || chatMcpTools.length > 0),
+      unavailableReason: !hasMcp || mcpHealthState === "unhealthy" ? mcpCtrl.mcpDisabledReason : null,
+      characterChat: effectiveAssistantState?.mode === "tracked_character",
+      open: mcpCtrl.mcpPopoverOpen,
+      onOpenChange: handleMcpPopoverChange,
+      toolRunStatus: toText(toolRunStatusLabel),
+      onConfigure: () => {
         mcpSettingsReturnFocusSelectorRef.current = null;
         setMcpSettingsOpen(true);
-      }}
-      t={t}
+      },
+    },
+    interactive: { on: openUIRequestMode, sending: isSending, onToggle: toggleInteractiveResponse },
+  });
+  // Every chip's body opens Tools with its row focused (finding 7).
+  const focusToolsRowFromChip = useOpenToolsRow(composerOptionsExpanded, setComposerOptionsExpanded);
+  const contextItems = usePlaygroundContextItems({
+    selectedModel,
+    modelSummaryLabel,
+    isConnectionReady,
+    isSessionDegraded,
+    connectionStatusLabel,
+    compareModeActive,
+    compareSelectedModels,
+    selectedCharacterName: selectedCharacter?.name || null,
+    characterPendingApply,
+    sources: toolsSources,
+    webSearch,
+    instructions: { summary: toolsInstructionsSummary, character: instructionsCharacter },
+    style: chatStyle,
+    toolChoice,
+    onToolChoiceChange: setToolChoice,
+    interactive: { on: openUIRequestMode, onToggle: toggleInteractiveResponse },
+    jsonMode: Boolean(currentChatModelSettings.jsonMode),
+    showTokenBudgetWarning,
+    tokenBudgetRiskLevel: tokenBudgetRisk.level,
+    tokenBudgetRiskLabel,
+    projectedBudgetUtilizationPercent: projectedBudget.utilizationPercent,
+    nonMessageContextPercent,
+    showNonMessageContextWarning,
+    temporaryChat,
+    openModelApiSelector,
+    focusConnectionCard,
+    setOpenModelSettings,
+    handleToggleWebSearch,
+    openKnowledgePanel,
+    openContextWindowModal,
+    updateChatModelSetting,
+    onFocusToolsRow: focusToolsRowFromChip,
+    rolePlayState,
+    rolePlayCompatibility: rawPreview.rolePlayCompatibility,
+    onClearRolePlayIdentity: clearRolePlayIdentity,
+    onDisableCompareMode: compareModeActive ? toggleCompareMode : undefined,
+    onOpenRolePlaySetup: openRolePlaySetup,
+    t,
+  });
+  const toolsPanel = (
+    <ComposerToolsPanel
+      thisChat={toolsRows.thisChat}
+      nextMessage={toolsRows.nextMessage}
+      temporary={temporaryChat}
+      onOpenAdvancedSettings={handleOpenModelSettings}
+      onOpenNewChatDefaults={() => navigate("/settings/chat")}
     />
   );
+  // The old Tools picker is gone: a request to open the assistant picker opens Character & scene, whose picker opens.
+  const pendingPickerRequestRef = React.useRef<AssistantSelectOpenDetail | null>(null);
+  React.useEffect(() => {
+    const openSheetPicker = (event: Event) => {
+      if (rolePlaySetupOpen) return;
+      pendingPickerRequestRef.current = (event as CustomEvent<AssistantSelectOpenDetail>).detail ?? {};
+      openRolePlaySetup();
+    };
+    window.addEventListener(OPEN_ASSISTANT_SELECT_EVENT, openSheetPicker);
+    return () => window.removeEventListener(OPEN_ASSISTANT_SELECT_EVENT, openSheetPicker);
+  }, [openRolePlaySetup, rolePlaySetupOpen]);
 
-  const openUIRequestButton = (
-    <Tooltip
-      title={
-        t(
-          "playground:composer.openuiModeTooltip",
-          "Answer the next message with an interactive interface (OpenUI).",
-        ) as string
-      }
-    >
-      <button
-        type="button"
-        onClick={() => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); }}
-        disabled={isSending}
-        aria-pressed={openUIRequestMode}
-        data-testid="openui-request-mode-toggle"
-        className={`${COMPOSER_TOOLBAR_TOKENS.textControl} transition-colors hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 ${
-          openUIRequestMode
-            ? "bg-primary/10 text-primaryStrong"
-            : "text-text-muted"
-        }`}
-      >
-        <LayoutTemplate className="h-4 w-4" aria-hidden="true" />
-        <span>{t("playground:composer.openuiMode", "Interactive response")}</span>
-      </button>
-    </Tooltip>
-  );
 
   const voiceChatButton = voiceChatAvailable ? (
     <Tooltip
@@ -5890,10 +5882,6 @@ export const PlaygroundForm = ({
       useOCR={useOCR}
       onUseOCRChange={setUseOCR}
       hasWebSearch={!!capabilities?.hasWebSearch}
-      simpleInternetSearch={simpleInternetSearch}
-      onSimpleInternetSearchChange={setSimpleInternetSearch}
-      defaultInternetSearchOn={defaultInternetSearchOn}
-      onDefaultInternetSearchOnChange={setDefaultInternetSearchOnSetting}
       onNavigateWebSearchSettings={navigateToWebSearchSettings}
       advancedToolsExpanded={advancedToolsExpanded}
       onAdvancedToolsExpandedChange={setAdvancedToolsExpanded}
@@ -5976,7 +5964,7 @@ export const PlaygroundForm = ({
       promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}
       sending={isSending}
       surfaceOpen
-      showLabel
+      iconButton
       narrow={isMobileViewport}
       onSelectModel={() =>
         openModelSelector({
@@ -5985,6 +5973,10 @@ export const PlaygroundForm = ({
       }
       onReturnFocus={textAreaFocus}
     />
+  );
+  // Beside Send while the draft has text; hidden, not unmounted, so its recipe Undo survives.
+  const improveAction = (
+    <span hidden={!form.values.message.trim()} className="shrink-0">{promptAssistAction}</span>
   );
 
   const startupTemplatePromptResolution = startupTemplatePreview
@@ -6917,10 +6909,11 @@ export const PlaygroundForm = ({
                                     onCompositionEnd={handleCompositionEnd}
                                     onMouseDown={handleTextareaMouseDown}
                                     onMouseUp={handleTextareaMouseUp}
-                                    placeholder={t(
-                                      "playground:composer.calmPlaceholder",
-                                      "Write a message…",
-                                    )}
+                                    placeholder={
+                                      stickyTextareaMaxHeight === 40
+                                        ? t("playground:composer.shortPlaceholder", "Message")
+                                        : t("playground:composer.calmPlaceholder", "Write a message…")
+                                    }
                                     isProMode={isProMode}
                                     isMobile={isMobileViewport}
                                     isConnectionReady={isConnectionReady}
@@ -7171,22 +7164,19 @@ export const PlaygroundForm = ({
                                 optionsLoading={composerOptionsLoading}
                                 optionsUnavailable={composerOptionsUnavailable}
                                 onToggleOptions={() => setComposerOptionsExpanded(!composerOptionsExpanded)}
-                                promptAssistAction={promptAssistAction}
-                                modeLauncherButton={modeLauncherButton}
-                                compareControl={compareControl}
-                                openUIRequestButton={openUIRequestButton}
+                                improveAction={improveAction}
+                                toolsPanel={toolsPanel}
                                 openUIRequestMode={openUIRequestMode}
                                 toolChoice={toolChoice}
                                 nestedDisclosureOpen={composerOverlayOpen}
                                 focusFallbackRef={textareaRef}
                                 modelSelectButton={modelSelectButton}
-                                mcpControl={mcpControl}
                                 sendControl={sendControl}
                                 sendControlPlacement="toolbar"
                                 attachmentButton={attachmentButton}
                                 toolsButton={toolsButton}
                                 voiceChatButton={voiceChatButton}
-                                modelUsageBadge={modelUsageBadge}
+                                tokenMeter={tokenMeter}
                                 temporaryChat={temporaryChat}
                                 onToggleTemporaryChat={
                                   handleToggleTemporaryChat
@@ -7194,15 +7184,6 @@ export const PlaygroundForm = ({
                                 privateChatLocked={privateChatLocked}
                                 isFireFoxPrivateMode={isFireFoxPrivateMode}
                                 persistenceTooltip={persistenceTooltip}
-                                contextToolsOpen={contextToolsOpen}
-                                onToggleKnowledgePanel={toggleKnowledgePanel}
-                                onOpenKnowledgePanel={openKnowledgePanel}
-                                webSearch={webSearch}
-                                onToggleWebSearch={handleToggleWebSearch}
-                                hasWebSearch={!!capabilities?.hasWebSearch}
-                                onOpenModelSettings={handleOpenModelSettings}
-                                modelSummaryLabel={modelSummaryLabel}
-                                promptSummaryLabel={promptSummaryLabel}
                                 hasDictation={
                                   !!(
                                     browserSupportsSpeechRecognition ||
@@ -7216,10 +7197,6 @@ export const PlaygroundForm = ({
                                 voiceChatEnabled={voiceChatEnabled}
                                 speechTooltip={speechTooltipText}
                                 onDictationToggle={handleDictationToggle}
-                                onOpenInstructions={openInstructionsFromComposer}
-                                selectedModel={selectedModel}
-                                resolvedProviderKey={resolvedProviderKey}
-                                messages={messages}
                                 selectedDocumentsCount={
                                   selectedDocuments.length
                                 }
@@ -7233,11 +7210,6 @@ export const PlaygroundForm = ({
                                 }
                                 onFocusConnectionCard={focusConnectionCard}
                                 contextItems={contextItems}
-                                rolePlayActions={{
-                                  onOpenRolePlaySetup: openRolePlaySetup,
-                                }}
-                                onTrackedAssistantSelection={applyTrackedAssistantSelection}
-                                trackedAssistantSelectionLoading={Boolean(historySelection && composerModelsLoading)}
                               />,
                             )}
                           </div>
@@ -7277,7 +7249,7 @@ export const PlaygroundForm = ({
                               fieldKey: "mdl",
                               value: selectedModel || "—",
                               active: Boolean(selectedModel),
-                              onClick: handleOpenModelSettings,
+                              onClick: openModelApiSelector,
                               "aria-label": selectedModel
                                 ? `Change model (current: ${selectedModel})`
                                 : "Pick a model",
@@ -7616,6 +7588,7 @@ export const PlaygroundForm = ({
               onCreateSummaryCheckpoint={insertSummaryCheckpointPrompt}
               onReviewCharacterContext={() => setOpenActorSettings(true)}
               onTrimLargestContextContributor={trimLargestContextContributor}
+              onOpenSessionInsights={() => { setContextWindowModalOpen(false); openSessionInsightsModal(); }}
               sessionInsightsOpen={sessionInsightsOpen}
               onCloseSessionInsights={() => setSessionInsightsOpen(false)}
               sessionInsights={sessionInsights}
@@ -7664,6 +7637,7 @@ export const PlaygroundForm = ({
               settingsScope={modelSettingsScopeOverride}
               onOpenInstructions={openInstructionsFromChatSettings}
               isOCREnabled={useOCR}
+              title={toText(t("playground:composer.tools.advancedSettings", "Advanced model settings"))}
             />
           </React.Suspense>
         )}
@@ -7688,6 +7662,9 @@ export const PlaygroundForm = ({
           <React.Suspense fallback={null}>
             <LazyRolePlaySetupDrawer
               open={rolePlaySetupOpen}
+              trackedSelectionLoading={composerModelsLoading}
+              openPickerRequest={pendingPickerRequestRef.current}
+              onPickerRequestHandled={() => { pendingPickerRequestRef.current = null; }}
               returnFocusRef={rolePlaySetupReturnFocusRef}
               beforeState={rolePlayState}
               historyId={historyId}

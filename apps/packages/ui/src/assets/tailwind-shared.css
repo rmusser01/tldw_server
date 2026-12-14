@@ -1609,3 +1609,23 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     scroll-behavior: auto !important;
   }
 }
+
+/* At high desktop zoom, keep the transcript and Send visible together.
+   Touch screens retain their larger targets. */
+@media (max-height: 320px) and (pointer: fine) {
+  header .chat-header-row {
+    min-height: 44px;
+    padding: 0 2px;
+    gap: 2px;
+  }
+
+  .chat-header-row .chat-header-title {
+    min-width: 72px;
+  }
+
+  .chat-header-row button {
+    min-height: 32px;
+    min-width: 32px;
+    padding-inline: 6px;
+  }
+}

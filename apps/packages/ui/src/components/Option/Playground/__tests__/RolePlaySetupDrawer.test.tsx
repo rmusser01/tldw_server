@@ -554,6 +554,13 @@ describe("RolePlaySetupDrawer", () => {
     expect(screen.getByRole("textbox", { name: "Scene notes" })).toBeVisible()
   })
 
+  it("names its sections Character & scene", async () => {
+    renderDrawer()
+    expect(
+      await screen.findByRole("region", { name: "Character & scene sections" })
+    ).toBeInTheDocument()
+  })
+
   it("opens Saved setups from the footer", async () => {
     renderDrawer({
       onSavedSetupDraftNameChange: vi.fn(),
@@ -762,7 +769,7 @@ describe("RolePlaySetupDrawer", () => {
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await screen.findByText(
-      /Identity and behavior were applied, but scene settings could not be saved/
+      /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
     )
     view.rerender(
       <RolePlaySetupDrawer
@@ -774,7 +781,7 @@ describe("RolePlaySetupDrawer", () => {
     await waitFor(() =>
       expect(
         screen.queryByText(
-          /Identity and behavior were applied, but scene settings could not be saved/
+          /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
         )
       ).not.toBeInTheDocument()
     )
@@ -819,6 +826,27 @@ describe("RolePlaySetupDrawer", () => {
     expect(await screen.findByLabelText("Scene notes")).toHaveValue(
       "The room smells like ozone."
     )
+  })
+
+  it("retires an obsolete scene read without reporting a failure for the next chat", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    const changed = new Error("actor_settings_unavailable", {
+      cause: new Error("actor_settings_scope_changed")
+    })
+    let rejectRead!: (reason: Error) => void
+    actorSettingsMocks.getActorSceneForChat.mockImplementationOnce(
+      () => new Promise<never>((_, reject) => { rejectRead = reject })
+    )
+    try {
+      const view = renderDrawer()
+      await waitFor(() => expect(rejectRead).toBeDefined())
+      view.unmount()
+      await act(async () => { rejectRead(changed) })
+      expect(consoleError).not.toHaveBeenCalledWith("Failed to load role-play scene settings", changed)
+      expect(actorSettingsMocks.saveActorSettingsForChat).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   it("surfaces scene load failures without applying stale scene state", async () => {
@@ -901,6 +929,39 @@ describe("RolePlaySetupDrawer", () => {
     await waitFor(() =>
       expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Mira's own prompt")
     )
+  })
+
+  it("orders the sections Character, Scene, Avatar, Behavior", async () => {
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Clockwork owl" })
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    const sheet = screen.getByRole("dialog", { name: "Character & scene" })
+    expect(within(sheet).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Character",
+      "Scene",
+      "Avatar",
+      "Behavior"
+    ])
+  })
+
+  it("keeps Avatar Change and Open Scene Director enabled when the scene fails to load", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    actorSettingsMocks.getActorSceneForChat.mockRejectedValueOnce(new Error("load failed"))
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Clockwork owl" })
+    renderDrawer()
+    expect(await screen.findByRole("alert")).toHaveTextContent("Scene settings could not be loaded.")
+    expect(screen.getByRole("button", { name: "Change" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Open Scene Director" })).toBeEnabled()
+    expect(screen.getByRole("checkbox", { name: "Scene enabled" })).toBeDisabled()
+    consoleError.mockRestore()
+  })
+
+  it("says Clear scene also clears hidden Scene Director details", async () => {
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    expect(screen.getByText("Also clears 1 Scene Director detail.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Clear scene" }))
+    expect(screen.queryByText(/Also clears/)).toBeNull()
   })
 
   it("hides Avatar while the avatar host isn't ready", async () => {
@@ -1337,7 +1398,7 @@ describe("RolePlaySetupDrawer", () => {
     renderDrawer({ onApply, onClose })
     await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
-    await screen.findByText(/Identity and behavior were applied, but scene settings could not be saved/)
+    await screen.findByText(/The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./)
     expect(onApply).toHaveBeenCalledTimes(1)
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
@@ -1457,7 +1518,7 @@ describe("RolePlaySetupDrawer", () => {
       await new Promise((resolve) => setTimeout(resolve, 30))
     })
     await screen.findByText(
-      /Identity and behavior were applied, but scene settings could not be saved/
+      /The character was applied, but the scene couldn't be saved\. Your changes are still here; retry Apply\./
     )
     expect(screen.getByLabelText("Scene notes")).toHaveValue(
       "Keep my edited scene after detachment"

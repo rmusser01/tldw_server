@@ -19,15 +19,17 @@ export class ChatPage {
     lastAssistantText: string
   } | null = null
 
+  // The message body also carries data-message-role. Count only its outer
+  // message, while keeping the legacy selectors for clients without a wrapper.
   private allMessages(): Locator {
     return this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
+      ":is(article[aria-label*='message'], [data-role], [data-message-role], .message):not([data-testid='chat-message'] *)"
     )
   }
 
   private assistantMessages(): Locator {
     return this.page.locator(
-      "article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message"
+      ":is(article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message):not([data-testid='chat-message'] *)"
     )
   }
 
@@ -271,6 +273,16 @@ export class ChatPage {
     await expect(tools).toHaveAttribute("aria-expanded", "true")
   }
 
+  /** Character & scene: Tools, then the Character row. Its picker stages a pick until Apply. */
+  async openCharacterScene(): Promise<Locator> {
+    const sheet = this.page.getByRole("dialog", { name: "Character & scene" })
+    if (await sheet.isVisible().catch(() => false)) return sheet
+    await this.openConversationControls()
+    await this.page.getByTestId("composer-role-play-setup").click()
+    await expect(sheet).toBeVisible()
+    return sheet
+  }
+
   async selectCharacter(name: string): Promise<void> {
     const triggerCandidates = [
       this.page.getByTestId("character-select").first(),
@@ -280,7 +292,7 @@ export class ChatPage {
     ]
 
     if (!(await Promise.all(triggerCandidates.map(candidate => candidate.isVisible().catch(() => false)))).some(Boolean)) {
-      await this.openConversationControls()
+      await this.openCharacterScene()
     }
 
     let trigger: Locator | null = null
@@ -413,6 +425,13 @@ export class ChatPage {
         }
       )
       .toBe(true)
+
+    // A pick in Character & scene takes effect on Apply.
+    const sheet = this.page.getByRole("dialog", { name: "Character & scene" })
+    if (await sheet.isVisible().catch(() => false)) {
+      await sheet.getByRole("button", { name: "Apply", exact: true }).click()
+      await expect(sheet).toBeHidden({ timeout: 15_000 })
+    }
   }
 
   /**
@@ -489,9 +508,7 @@ export class ChatPage {
   async getMessages(): Promise<Array<{ role: string; content: string }>> {
     const messages: Array<{ role: string; content: string }> = []
 
-    const messageElements = this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
-    )
+    const messageElements = this.allMessages()
     const count = await messageElements.count()
 
     for (let i = 0; i < count; i++) {

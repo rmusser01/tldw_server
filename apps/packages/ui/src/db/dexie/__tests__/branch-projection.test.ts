@@ -8,6 +8,7 @@ const memory: Record<string, any> = vi.hoisted(() => {
     "userSettings",
     "sessionFiles",
     "compareStates",
+    "chatToolStates",
     "historySelections",
     "historyProjections",
     "forkOperations",

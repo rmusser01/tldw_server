@@ -156,6 +156,7 @@ export const PlaygroundCockpitShell = ({
   const bodyRef = React.useRef<HTMLDivElement | null>(null);
   const {
     layout: railLayout,
+    bodyHeight,
     openRail,
     closeRail,
     overlayKeyDown,
@@ -169,6 +170,12 @@ export const PlaygroundCockpitShell = ({
   const overlayStyle =
     overlayBottomInset && overlayBottomInset > 0
       ? { bottom: overlayBottomInset }
+      : undefined;
+  // Both mobile trays start at the top of the body. Keep the draft reachable
+  // as the composer grows, including when extra tool rows wrap on a phone.
+  const mobilePanelStyle =
+    bodyHeight !== null && overlayBottomInset
+      ? { maxHeight: Math.min(260, Math.max(0, bodyHeight - overlayBottomInset)) }
       : undefined;
   const renderMobileSurface = activeSurface !== "desktop";
   const renderDesktopSurface = activeSurface !== "mobile";
@@ -457,6 +464,7 @@ export const PlaygroundCockpitShell = ({
                 setMobilePanel(null);
               }
             }}
+            style={mobilePanelStyle}
             className={`absolute inset-x-0 top-full z-30 max-h-[65dvh] overflow-y-auto border-b border-border bg-surface px-3 pb-3 shadow-lg ${SHORT_VIEWPORT_OVERLAY_PANEL} ${
               !leftRailVisible || visibleMobilePanel !== "context"
                 ? "hidden"
@@ -483,6 +491,7 @@ export const PlaygroundCockpitShell = ({
                 setMobilePanel(null);
               }
             }}
+            style={mobilePanelStyle}
             className={`absolute inset-x-0 top-full z-30 max-h-[65dvh] overflow-y-auto border-b border-border bg-surface px-3 pb-3 shadow-lg ${SHORT_VIEWPORT_OVERLAY_PANEL} ${
               !rightRailVisible || visibleMobilePanel !== "runtime"
                 ? "hidden"

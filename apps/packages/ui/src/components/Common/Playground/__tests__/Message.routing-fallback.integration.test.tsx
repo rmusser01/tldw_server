@@ -414,6 +414,23 @@ describe("PlaygroundMessage routing fallback integration", () => {
     expect(screen.queryByTestId("message-fallback-audit")).toBeNull()
   })
 
+  // Stage 4, Task 21: only /chat asks for answer notes; the side panel renders the same Message without them.
+  it("shows no answer notes unless asked", () => {
+    const sources = [
+      { mode: "web_search", name: "Alpha", url: "https://alpha.example" },
+      { mode: "web_search", name: "Beta", url: "https://beta.example" }
+    ]
+    const view = render(
+      <PlaygroundMessage {...baseProps} sources={sources as never} metadataExtra={{ webSearchRan: true }} />
+    )
+    expect(screen.queryByText("Searched the web · 2 results")).toBeNull()
+    view.unmount()
+    render(
+      <PlaygroundMessage {...baseProps} sources={sources as never} metadataExtra={{ webSearchRan: true }} showAnswerNotes />
+    )
+    expect(screen.getByText("Searched the web · 2 results")).toBeVisible()
+  })
+
   it("hides mood badge when chat mood visibility is disabled", () => {
     storageOverrides.set("chatShowMoodBadge", false)
 
