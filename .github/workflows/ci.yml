@@ -942,6 +942,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
+              tldw_Server_API/tests/Admin/test_ops_store_recovery.py
           - name: admin-users
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_u*.py
@@ -2815,6 +2816,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
+              tldw_Server_API/tests/Admin/test_ops_store_recovery.py
           - name: admin-users
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_u*.py
@@ -4359,6 +4361,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
+              tldw_Server_API/tests/Admin/test_ops_store_recovery.py
           - name: admin-users
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_u*.py
