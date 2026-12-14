@@ -1,9 +1,10 @@
 # chat_metrics.py
 # Chat-specific metrics integration for telemetry
 
+import math
 import statistics
-import time
 import threading
+import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -26,6 +27,15 @@ RUN_FIRST_INELIGIBLE_REASONS = frozenset(
 )
 
 _ENDPOINT_METRIC_SAMPLE_SIZE = 256
+_ENDPOINT_COUNTERS = frozenset(
+    {
+        "chat_requests_total",
+        "chat_errors_total",
+        "chat_conversations_created_total",
+        "chat_messages_saved_total",
+    }
+)
+_endpoint_counter_totals: dict[str, int] = {}
 _endpoint_metric_lock = threading.Lock()
 _endpoint_metric_samples = defaultdict(lambda: deque(maxlen=_ENDPOINT_METRIC_SAMPLE_SIZE))
 _endpoint_metric_timestamps: dict[str, float] = {}
@@ -35,25 +45,34 @@ def _record_endpoint_metric(metric_name: str, value: float) -> None:
     """Store sampled metric values for /api/v1/metrics/chat summary payloads."""
     with _endpoint_metric_lock:
         _endpoint_metric_samples[metric_name].append(float(value))
+        if metric_name in _ENDPOINT_COUNTERS:
+            # Each endpoint counter records a single event per observation.
+            _endpoint_counter_totals[metric_name] = _endpoint_counter_totals.get(metric_name, 0) + 1
         _endpoint_metric_timestamps[metric_name] = time.time()
 
 
 def get_endpoint_metrics_snapshot() -> dict[str, dict[str, float]]:
-    """Return summary stats for sampled chat endpoint metrics."""
+    """Return process counters and statistics over the most recent observations."""
     with _endpoint_metric_lock:
         copied_samples = {
             metric_name: list(samples)
             for metric_name, samples in _endpoint_metric_samples.items()
         }
         copied_timestamps = dict(_endpoint_metric_timestamps)
+        totals = dict(_endpoint_counter_totals)
 
     snapshot: dict[str, dict[str, float]] = {}
     for metric_name, numeric_values in copied_samples.items():
         if not numeric_values:
             continue
+        window_count = len(numeric_values)
+        window_sum = float(sum(numeric_values))
         snapshot[metric_name] = {
-            "count": len(numeric_values),
-            "sum": float(sum(numeric_values)),
+            "count": totals.get(metric_name, window_count),
+            "sum": totals.get(metric_name, window_sum),
+            "window_count": window_count,
+            "window_sum": window_sum,
+            "window_p95": sorted(numeric_values)[math.ceil(window_count * 0.95) - 1],
             "mean": float(statistics.mean(numeric_values)),
             "median": float(statistics.median(numeric_values)),
             "min": float(min(numeric_values)),
@@ -62,6 +81,8 @@ def get_endpoint_metrics_snapshot() -> dict[str, dict[str, float]]:
             "latest": float(numeric_values[-1]),
             "latest_timestamp": float(copied_timestamps.get(metric_name, 0.0)),
         }
+        if metric_name in totals:
+            snapshot[metric_name]["cumulative_total"] = totals[metric_name]
     return snapshot
 
 
@@ -69,6 +90,7 @@ def reset_endpoint_metrics_snapshot() -> None:
     """Clear in-process sampled metrics exposed by /api/v1/metrics/chat."""
     with _endpoint_metric_lock:
         _endpoint_metric_samples.clear()
+        _endpoint_counter_totals.clear()
         _endpoint_metric_timestamps.clear()
 
 
@@ -455,24 +477,18 @@ class ChatMetricsCollector:
             client_id: Client identifier
         """
         start_time = time.time()
-        labels = {
-            ChatMetricLabels.PROVIDER.value: provider,
-            ChatMetricLabels.MODEL.value: model,
-            ChatMetricLabels.STREAMING.value: str(streaming),
-            ChatMetricLabels.CLIENT_ID.value: client_id
-        }
-
-        # Create span for tracing
+        labels = {**self.model_labels(provider, model), "streaming": str(bool(streaming))}
+        # Correlation fields belong only on the span, never on exported metric series.
         with self.tracer.start_as_current_span(
             "chat_request",
-            attributes=labels
+            attributes={"provider": provider, "model": model, "streaming": str(streaming), "client_id": client_id},
         ) as span:
             with self._active_lock:
                 self.active_requests += 1
 
             try:
                 # Increment request counter
-                self.metrics.requests_total.add(1, labels)
+                self.metrics.requests_total.add(1, labels.copy())
                 _record_endpoint_metric("chat_requests_total", 1.0)
 
                 yield span
@@ -484,7 +500,7 @@ class ChatMetricsCollector:
             except Exception as e:
                 # Track error
                 labels[ChatMetricLabels.STATUS.value] = "error"
-                labels[ChatMetricLabels.ERROR_TYPE.value] = type(e).__name__
+                labels[ChatMetricLabels.ERROR_TYPE.value] = self._bound_label(type(e).__name__, self._KNOWN_ERRORS)
 
                 self.metrics.errors_total.add(1, labels)
                 _record_endpoint_metric("chat_errors_total", 1.0)
@@ -537,16 +553,10 @@ class ChatMetricsCollector:
                 def add_heartbeat(self):
                     nonlocal heartbeat_count
                     heartbeat_count += 1
-                    collector.metrics.streaming_heartbeats.add(
-                        1,
-                        {ChatMetricLabels.CONVERSATION_ID.value: conversation_id}
-                    )
+                    collector.metrics.streaming_heartbeats.add(1)
 
                 def timeout(self):
-                    collector.metrics.streaming_timeouts.add(
-                        1,
-                        {ChatMetricLabels.CONVERSATION_ID.value: conversation_id}
-                    )
+                    collector.metrics.streaming_timeouts.add(1)
 
             collector = self
             yield StreamTracker()
@@ -555,15 +565,9 @@ class ChatMetricsCollector:
             duration = time.time() - start_time
 
             # Record metrics
-            self.metrics.streaming_duration.record(
-                duration,
-                {ChatMetricLabels.CONVERSATION_ID.value: conversation_id}
-            )
+            self.metrics.streaming_duration.record(duration)
             _record_endpoint_metric("chat_streaming_duration_seconds", duration)
-            self.metrics.streaming_chunks.record(
-                chunk_count,
-                {ChatMetricLabels.CONVERSATION_ID.value: conversation_id}
-            )
+            self.metrics.streaming_chunks.record(chunk_count)
 
             with self._active_lock:
                 self.active_streams = max(0, self.active_streams - 1)
@@ -604,8 +608,7 @@ class ChatMetricsCollector:
             finally:
                 duration = time.time() - start_time
                 self.metrics.db_operation_duration.record(
-                    duration,
-                    {"operation": operation_type}
+                    duration, {"operation": self._bound_label(operation_type, self._KNOWN_OPERATIONS)}
                 )
                 span.set_attribute("duration", duration)
                 # Decrement active transaction count
@@ -620,14 +623,9 @@ class ChatMetricsCollector:
             validation_type: Type of validation that failed
             error_message: Error message
         """
-        self.metrics.validation_failures.add(
-            1,
-            {
-                ChatMetricLabels.VALIDATION_TYPE.value: validation_type,
-                "error": error_message[:100]  # Truncate long messages
-            }
-        )
-        logger.warning(f"Validation failure: {validation_type} - {error_message}")
+        code = self._bound_label(validation_type, self._KNOWN_VALIDATIONS)
+        self.metrics.validation_failures.add(1, {"validation_type": code})
+        logger.warning("Chat validation failure type={}", code)
 
     def track_auth_failure(self, reason: str):
         """
@@ -636,8 +634,9 @@ class ChatMetricsCollector:
         Args:
             reason: Reason for failure
         """
-        self.metrics.auth_failures.add(1, {"reason": reason})
-        logger.warning(f"Authentication failure: {reason}")
+        code = self._bound_label(str(reason).replace(" ", "_"), self._KNOWN_AUTH_FAILURES)
+        self.metrics.auth_failures.add(1, {"reason": code})
+        logger.warning("Chat authentication failure reason={}", code)
 
     def track_rate_limit(self, client_id: str):
         """
@@ -646,11 +645,8 @@ class ChatMetricsCollector:
         Args:
             client_id: Client that hit the rate limit
         """
-        self.metrics.rate_limits.add(
-            1,
-            {ChatMetricLabels.CLIENT_ID.value: client_id}
-        )
-        logger.info(f"Rate limit hit for client: {client_id}")
+        self.metrics.rate_limits.add(1)
+        logger.info("Chat rate limit reached")
 
     def track_tokens(
         self,
@@ -668,10 +664,7 @@ class ChatMetricsCollector:
             model: Model name
             provider: Provider name
         """
-        labels = {
-            ChatMetricLabels.MODEL.value: model,
-            ChatMetricLabels.PROVIDER.value: provider
-        }
+        labels = self.model_labels(provider, model)
 
         # Record token counts
         self.metrics.tokens_prompt.record(prompt_tokens, labels)
@@ -703,14 +696,11 @@ class ChatMetricsCollector:
             character_id: Character identifier
             cache_hit: Whether this was a cache hit
         """
-        labels = {ChatMetricLabels.CHARACTER.value: character_id}
-
-        self.metrics.character_loads.add(1, labels)
-
+        self.metrics.character_loads.add(1)
         if cache_hit:
-            self.metrics.character_cache_hits.add(1, labels)
+            self.metrics.character_cache_hits.add(1)
         else:
-            self.metrics.character_cache_misses.add(1, labels)
+            self.metrics.character_cache_misses.add(1)
 
     def track_conversation(self, conversation_id: str, is_new: bool):
         """
@@ -720,13 +710,11 @@ class ChatMetricsCollector:
             conversation_id: Conversation identifier
             is_new: Whether this is a new conversation
         """
-        labels = {ChatMetricLabels.CONVERSATION_ID.value: conversation_id}
-
         if is_new:
-            self.metrics.conversations_created.add(1, labels)
+            self.metrics.conversations_created.add(1)
             _record_endpoint_metric("chat_conversations_created_total", 1.0)
         else:
-            self.metrics.conversations_resumed.add(1, labels)
+            self.metrics.conversations_resumed.add(1)
 
     def track_message_saved(self, conversation_id: str, message_type: str):
         """
@@ -736,13 +724,8 @@ class ChatMetricsCollector:
             conversation_id: Conversation identifier
             message_type: Type of message (user/assistant)
         """
-        self.metrics.messages_saved.add(
-            1,
-            {
-                ChatMetricLabels.CONVERSATION_ID.value: conversation_id,
-                ChatMetricLabels.MESSAGE_TYPE.value: message_type
-            }
-        )
+        role = self._bound_label(message_type, self._KNOWN_MESSAGE_TYPES)
+        self.metrics.messages_saved.add(1, {"message_type": role})
         _record_endpoint_metric("chat_messages_saved_total", 1.0)
 
     def track_image_processing(self, size_bytes: int, validation_time: float):
@@ -771,10 +754,7 @@ class ChatMetricsCollector:
         )
 
         if retries > 0:
-            self.metrics.db_retries.add(
-                retries,
-                {ChatMetricLabels.RETRY_COUNT.value: str(retries)}
-            )
+            self.metrics.db_retries.add(retries)
 
         if not success:
             self.metrics.db_rollbacks.add(1)
@@ -798,16 +778,15 @@ class ChatMetricsCollector:
             error_type: Type of error if failed
         """
         labels = {
-            ChatMetricLabels.PROVIDER.value: provider,
-            ChatMetricLabels.MODEL.value: model,
-            ChatMetricLabels.STATUS.value: "success" if success else "error"
+            **self.model_labels(provider, model),
+            ChatMetricLabels.STATUS.value: "success" if success else "error",
         }
 
         self.metrics.llm_requests.add(1, labels)
         self.metrics.llm_latency.record(latency, labels)
 
         if not success and error_type:
-            error_labels = {**labels, ChatMetricLabels.ERROR_TYPE.value: error_type}
+            error_labels = {**labels, "error_type": self._bound_label(error_type, self._KNOWN_ERRORS)}
             self.metrics.llm_errors.add(1, error_labels)
 
     def get_active_metrics(self) -> dict[str, int]:
@@ -844,21 +823,68 @@ class ChatMetricsCollector:
         """
         try:
             labels = {
-                ChatMetricLabels.PROVIDER.value: requested_provider,
-                "selected_provider": selected_provider,
+                "provider": self._bound_label(requested_provider, self._KNOWN_PROVIDERS),
+                "selected_provider": self._bound_label(selected_provider, self._KNOWN_PROVIDERS),
                 ChatMetricLabels.STREAMING.value: str(bool(streaming)).lower(),
                 "queued": str(bool(queued)).lower(),
             }
             self.metrics.provider_fallback_successes.add(1, labels)
             logger.info(
-                f"Fallback success: requested={requested_provider}, selected={selected_provider}, "
-                f"streaming={streaming}, queued={queued}"
+                "Chat fallback success requested={} selected={}", labels["provider"], labels["selected_provider"]
             )
         except Exception as metrics_error:
             # Metrics must never break the flow
             logger.debug("Fallback metrics emission failed", exc_info=metrics_error)
 
-    # --- Cardinality bounding for run-first metric labels ---
+    # Bound every caller-controlled dimension. Unrecognized values share one series.
+    _KNOWN_MODELS = frozenset(
+        {
+            "gpt-4",
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-3.5-turbo",
+            "claude-3",
+            "claude-3-7-sonnet",
+            "gemini-2.5-flash",
+            "unknown",
+        }
+    )
+    _KNOWN_OPERATIONS = frozenset({"save_message", "create_conversation"})
+    _KNOWN_VALIDATIONS = frozenset({"payload", "payload_post_injection", "request_size", "image"})
+    _KNOWN_AUTH_FAILURES = frozenset(
+        {"invalid_api_key", "missing_api_key", "expired_token", "unauthorized", "forbidden"}
+    )
+    _KNOWN_MESSAGE_TYPES = frozenset({"user", "assistant", "system", "tool", "function", "developer"})
+    _KNOWN_ERRORS = frozenset(
+        {
+            "httpexception",
+            "valueerror",
+            "runtimeerror",
+            "timeouterror",
+            "ratelimiterror",
+            "chatprovidererror",
+            "chatconfigurationerror",
+            "chatauthenticationerror",
+            "audit_persistence_failure",
+            "provider_unavailable",
+        }
+    )
+    _KNOWN_VARIANTS = frozenset({"chat_phase2a_v1", "chat_phase2a_v2", "chat_phase2b_v1", "unknown"})
+    _KNOWN_COHORTS = frozenset({"default_on", "out_of_cohort", "override_off", "gated", "control", "unknown"})
+    _KNOWN_ACTIONS = frozenset({"flag", "block", "redact", "warn", "allow"})
+    _KNOWN_CATEGORIES = frozenset(
+        {
+            "default",
+            "hate",
+            "harassment",
+            "violence",
+            "sexual",
+            "self_harm",
+            "pii",
+            "spam",
+            "abuse",
+        }
+    )
     _KNOWN_PROVIDERS: frozenset[str] = frozenset({
         "openai", "anthropic", "google", "groq", "mistral",
         "ollama", "kobold", "tabby", "vllm", "aphrodite",
@@ -878,6 +904,15 @@ class ChatMetricsCollector:
     def _bound_label(value: str, known: frozenset[str]) -> str:
         candidate = str(value or "").strip().lower() or "unknown"
         return candidate if candidate in known else "other"
+
+    @classmethod
+    def model_labels(cls, provider: str, model: str) -> dict[str, str]:
+        """Use fixed provider and model categories for both counters and histograms."""
+        return {
+            "provider": cls._bound_label(provider, cls._KNOWN_PROVIDERS),
+            "model": cls._bound_label(model, cls._KNOWN_MODELS),
+        }
+
     def _run_first_base_labels(
         self,
         *,
@@ -891,8 +926,8 @@ class ChatMetricsCollector:
     ) -> dict[str, str]:
         provider_prefix = str(provider or "").strip().lower().split("/")[0] or "unknown"
         return {
-            ChatMetricLabels.PRESENTATION_VARIANT.value: str(presentation_variant or "").strip() or "unknown",
-            ChatMetricLabels.COHORT.value: str(cohort or "").strip() or "unknown",
+            ChatMetricLabels.PRESENTATION_VARIANT.value: self._bound_label(presentation_variant, self._KNOWN_VARIANTS),
+            ChatMetricLabels.COHORT.value: self._bound_label(cohort, self._KNOWN_COHORTS),
             ChatMetricLabels.PROVIDER.value: self._bound_label(provider_prefix, self._KNOWN_PROVIDERS),
             ChatMetricLabels.MODEL.value: "set" if str(model or "").strip() else "unknown",
             ChatMetricLabels.STREAMING.value: str(bool(streaming)).lower(),
@@ -1032,17 +1067,15 @@ class ChatMetricsCollector:
     # ---------------- Moderation helpers ----------------
     def track_moderation_input(self, user_id: str, action: str, category: str = "default"):
         labels = {
-            ChatMetricLabels.USER.value: str(user_id),
-            ChatMetricLabels.ACTION.value: str(action),
-            ChatMetricLabels.CATEGORY.value: str(category),
+            ChatMetricLabels.ACTION.value: self._bound_label(action, self._KNOWN_ACTIONS),
+            ChatMetricLabels.CATEGORY.value: self._bound_label(category, self._KNOWN_CATEGORIES),
         }
         self.metrics.moderation_input_flags.add(1, labels)
 
     def track_moderation_output(self, user_id: str, action: str, streaming: bool = False, category: str = "default"):
         labels = {
-            ChatMetricLabels.USER.value: str(user_id),
-            ChatMetricLabels.ACTION.value: str(action),
-            ChatMetricLabels.CATEGORY.value: str(category),
+            ChatMetricLabels.ACTION.value: self._bound_label(action, self._KNOWN_ACTIONS),
+            ChatMetricLabels.CATEGORY.value: self._bound_label(category, self._KNOWN_CATEGORIES),
             ChatMetricLabels.STREAMING.value: str(bool(streaming)).lower(),
         }
         if action == "block":
@@ -1052,8 +1085,7 @@ class ChatMetricsCollector:
 
     def track_moderation_stream_block(self, user_id: str, category: str = "default"):
         labels = {
-            ChatMetricLabels.USER.value: str(user_id),
-            ChatMetricLabels.CATEGORY.value: str(category),
+            ChatMetricLabels.CATEGORY.value: self._bound_label(category, self._KNOWN_CATEGORIES),
         }
         self.metrics.moderation_stream_blocks.add(1, labels)
 

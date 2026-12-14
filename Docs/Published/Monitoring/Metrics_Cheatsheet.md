@@ -183,21 +183,23 @@ PromQL examples:
 - Open breakers now: `sum by (category,service) (circuit_breaker_state == 1)`
 
 ## Chat (OpenAI-compatible Chat API)
-- Requests: `chat_requests_total{provider,model,status}`; latency: `chat_request_duration_seconds{provider,model}`.
-- Streaming: `chat_streaming_duration_seconds{conversation_id}`, `chat_streaming_chunks_total{conversation_id}`, `chat_streaming_heartbeats_total{conversation_id}`, `chat_streaming_timeouts_total{conversation_id}`.
-- Tokens: `chat_tokens_prompt{provider,model}`, `chat_tokens_completion{provider,model}`, `chat_tokens_total{provider,model}`.
-- LLM calls: `chat_llm_requests_total{provider,model,status}`, `chat_llm_latency_seconds{provider,model}`, `chat_llm_errors_total{provider,model,error_type}`, `chat_llm_cost_estimate_usd{provider,model}`.
-- Conversations: `chat_conversations_created_total{conversation_id}`, `chat_conversations_resumed_total{conversation_id}`, `chat_messages_saved_total{conversation_id,message_type}`.
-- Validation & DB: `chat_validation_failures_total`, `chat_validation_duration_seconds`, `chat_db_transactions_total{status}`, `chat_db_retries_total{retry_count}`, `chat_db_rollbacks_total`, `chat_db_operation_duration_seconds{operation}`.
-- Auth/limits: `chat_rate_limits_total{client_id}`, `chat_auth_failures_total`.
+- Requests use `chat_requests_total{provider,model,streaming}`. Latency uses `chat_request_duration_seconds{provider,model,streaming,status}` with an additional `error_type` on failure.
+- Streaming instruments include `chat_streaming_duration_seconds`, `chat_streaming_chunks_total`, `chat_streaming_heartbeats_total` and `chat_streaming_timeouts_total`.
+- Tokens use `chat_tokens_prompt{provider,model}`, `chat_tokens_completion{provider,model}` and `chat_tokens_total{provider,model}`.
+- LLM calls use `chat_llm_requests_total{provider,model,status}`, `chat_llm_latency_seconds{provider,model,status}`, `chat_llm_errors_total{provider,model,status,error_type}` and `chat_llm_cost_estimate_usd{provider,model}`.
+- Conversation metrics include `chat_conversations_created_total`, `chat_conversations_resumed_total` and `chat_messages_saved_total{message_type}`.
+- Validation and database metrics include `chat_validation_failures_total{validation_type}`, `chat_validation_duration_seconds`, `chat_db_transactions_total{status}`, `chat_db_retries_total`, `chat_db_rollbacks_total` and `chat_db_operation_duration_seconds{operation}`.
+- Authentication and rate limiting use `chat_rate_limits_total` and `chat_auth_failures_total{reason}`.
 
-Example PromQL:
-- Chat error rate: `sum(increase(chat_errors_total[5m]))`
-- Streaming timeouts (rate): `rate(chat_streaming_timeouts_total[5m])`
+OpenTelemetry exports these instruments to Prometheus when configured. Use `sum(increase(chat_errors_total[5m]))` for recent errors or `rate(chat_streaming_timeouts_total[5m])` for streaming timeouts. Remove filters on client, conversation, character and user identifiers, raw error text and retry counts. Look up client and conversation IDs in request and streaming spans when tracing is enabled. Unrecognized provider, model and diagnostic categories share the label `other`.
 
-Notes:
-- Chat metrics are produced via OpenTelemetry meters; Prometheus export depends on your OTel → Prom exporter configuration.
-- The JSON endpoint `GET /api/v1/metrics/chat` always returns `active_operations` and `token_costs`; counter/histogram stats appear only if exported.
+### Reading the chat snapshot
+
+`GET /api/v1/metrics/chat` returns `metrics`, `active_operations` and `token_costs` independently of the exporter. Each process tracks its own observations. The `metrics` map contains only observed series and clears on restart or `POST /api/v1/metrics/reset`.
+
+- For `chat_requests_total`, `chat_errors_total`, `chat_conversations_created_total` and `chat_messages_saved_total`, read `cumulative_total` for all events since startup or reset. Legacy `count` and `sum` report the same total.
+- For every series, `window_count`, `window_sum`, `window_p95` (nearest rank), mean, median, minimum, maximum and standard deviation cover the latest 256 observations at most. Histogram `count` and `sum` also describe this window.
+- After 300 requests, `chat_requests_total.cumulative_total` is 300 while `chat_request_duration_seconds.window_count` is 256.
 
 ## Chunking Module
 - Requests: `chunking_requests_total{method,status}`.
