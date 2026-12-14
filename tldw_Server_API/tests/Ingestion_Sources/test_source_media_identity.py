@@ -123,6 +123,10 @@ async def _legacy(db, media, root):
     assert updated["single"] == single
     assert get_media_by_id(media, single)["content"] == "retained"
     assert await _publish(db, media, a, {"old": "split", "single": "retained"}) == updated
+    returned = await _publish(db, media, a, {"old": "split", "single": "retained", "removed": "back"})
+    assert returned["removed"] != removed
+    assert get_media_by_id(media, returned["removed"])["content"] == "back"
+    assert get_media_by_id(media, removed)["content"] == "original removed"
 
 
 async def _retained(db, media, root):
@@ -162,7 +166,36 @@ async def _occupied(db, media, root):
     assert row["content_hash"] == sha256(b"shared content").hexdigest()
 
 
-@pytest.mark.parametrize("scenario", [_independent, _legacy, _retained, _occupied])
+async def _returning(db, media, root):
+    """A detached path cannot reclaim an occupied URL by returning in a later sync."""
+    a, b = await _source(db, root), await _source(db, root)
+    original = await _publish(db, media, a, {"README.md": "shared content"})
+    media_id = original["README.md"]
+    await _bind(db, b, "alias.md", media_id)
+    before = get_media_by_id(media, media_id)
+    assert await _publish(db, media, a, {}) == {"README.md": None}
+    assert await _publish(db, media, a, {"README.md": "returned"}, failures=1) == {"README.md": None}
+    assert get_media_by_id(media, media_id) == before
+    (row,) = await list_source_items(db, source_id=a)
+    assert row["sync_status"] == "degraded_sink_error"
+    assert not row["present_in_source"]
+    assert await _publish(db, media, a, {"README.md": "returned"}, failures=1) == {"README.md": None}
+    assert get_media_by_id(media, media_id) == before
+
+
+async def _trashed(db, media, root):
+    """A new receipt must not advertise content that exists only in the trash."""
+    source = await _source(db, root)
+    original = await _publish(db, media, source, {"a.md": "first"})
+    media_id = original["a.md"]
+    assert await _publish(db, media, source, {}) == {"a.md": None}
+    before = get_media_by_id(media, media_id, include_trash=True)
+    assert before["is_trash"]
+    assert await _publish(db, media, source, {"a.md": "second"}, failures=1) == {"a.md": None}
+    assert get_media_by_id(media, media_id, include_trash=True) == before
+
+
+@pytest.mark.parametrize("scenario", [_independent, _legacy, _retained, _occupied, _returning, _trashed])
 async def test_source_media_sqlite(tmp_path, scenario):
     async with aiosqlite.connect(tmp_path / "catalog.db") as db:
         db.row_factory = aiosqlite.Row
@@ -176,7 +209,7 @@ async def test_source_media_sqlite(tmp_path, scenario):
 
 
 @pytest.mark.postgres
-@pytest.mark.parametrize("scenario", [_independent, _legacy, _retained, _occupied])
+@pytest.mark.parametrize("scenario", [_independent, _legacy, _retained, _occupied, _returning, _trashed])
 async def test_source_media_postgres(tmp_path, source_pool, pg_restricted_backend, scenario):
     async with source_pool.transaction() as db:
         await ensure_ingestion_sources_schema(db)
