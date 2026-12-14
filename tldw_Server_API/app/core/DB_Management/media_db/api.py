@@ -979,7 +979,8 @@ def get_unvectorized_anchor_indices_for_offsets(
     if not is_media_database_like(db_instance):
         read_batch = getattr(db_instance, "get_unvectorized_anchor_indices_for_offsets", None)
         if callable(read_batch):
-            return read_batch(pairs)
+            anchors = read_batch(pairs)
+            return anchors
         # Older read adapters only expose the single-offset operation.
         read_one = getattr(db_instance, "get_unvectorized_anchor_index_for_offset", None)
         if callable(read_one):
