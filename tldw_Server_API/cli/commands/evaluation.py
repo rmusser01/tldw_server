@@ -10,7 +10,7 @@ import json
 import sqlite3
 import sys
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import copy_context
@@ -849,7 +849,7 @@ class _InvalidBatchSpec(ValueError):
     """Public validation message that contains no data from the input row."""
 
 
-def _load_batch_input(input_file: Path) -> Iterator[Any]:
+def _load_batch_input(input_file: Path) -> Generator[Any, None, None]:
     """Read JSONL one record at a time, retaining support for pretty JSON documents."""
     first = True
     with input_file.open(encoding="utf-8") as source:
@@ -899,7 +899,7 @@ def _run_batch_evaluation(
     parallel: int,
     config: dict[str, Any],
     show_progress: bool,
-) -> Iterator[dict[str, Any]]:
+) -> Generator[dict[str, Any], None, None]:
     """Bound both unprocessed input and the ordered result buffer to one worker window."""
 
     def evaluate(spec: Any) -> dict[str, Any]:
