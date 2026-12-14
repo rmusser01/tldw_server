@@ -47,7 +47,7 @@ from contextlib import (  # noqa: E402
     nullcontext,
     suppress,
 )
-from copy import copy  # noqa: E402
+from copy import copy
 from dataclasses import dataclass  # noqa: E402
 from functools import partial, wraps
 from pathlib import Path  # noqa: E402
@@ -5836,12 +5836,12 @@ async def _afetch_json_bounded(
             try:
                 async for chunk in stream:
                     if len(body) + len(chunk) > max_bytes:
-                        raise JSONDecodeError("Response exceeds max_bytes limit")  # noqa: TRY003
+                        raise JSONDecodeError("Response exceeds max_bytes limit")
                     body.extend(chunk)
             except _BoundedJSONRedirect as redirect:
                 redirects += 1
                 if redirects > DEFAULT_MAX_REDIRECTS:
-                    raise NetworkError("Too many redirects") from None  # noqa: TRY003
+                    raise NetworkError("Too many redirects") from None
                 hop = hop.follow(redirect.status, redirect.location, transport_headers_only=True)
                 continue
             finally:
