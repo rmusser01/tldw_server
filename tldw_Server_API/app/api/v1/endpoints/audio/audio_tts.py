@@ -1547,9 +1547,13 @@ async def list_tts_providers(
 
     try:
         capabilities = await tts_service.get_capabilities()
-        voices = await _with_kokoro_mixes(
-            await tts_service.list_voices(), _tts_catalog_user_id(principal)
-        )
+        project_voices = getattr(tts_service, "voices_from_capabilities", None)
+        # Legacy services provide a separate catalog and omit voices from capabilities.
+        if callable(project_voices):
+            voices = project_voices(capabilities)
+        else:
+            voices = await tts_service.list_voices()
+        voices = await _with_kokoro_mixes(voices, _tts_catalog_user_id(principal))
         gateway_catalog = getattr(tts_service, "get_gateway_provider_catalog", None)
         if callable(gateway_catalog):
             dynamic = await gateway_catalog(user_id=_tts_catalog_user_id(principal))
