@@ -74,6 +74,15 @@ const menuOutline = () =>
   })
 
 describe("MessageActionsBar overflow menu", () => {
+  it("offers a guided rewrite only for an eligible reply", () => {
+    const rewrite = vi.fn()
+    const view = render(<MessageActionsBar {...baseProps()} onGuidedRewrite={rewrite} />)
+    within(menu()).getByText("Guided rewrite").click()
+    expect(rewrite).toHaveBeenCalledOnce()
+    view.rerender(<MessageActionsBar {...baseProps()} isBot={false} onGuidedRewrite={rewrite} />)
+    expect(screen.queryByText("Guided rewrite")).toBeNull()
+  })
+
   it("separates reuse, transform and delete actions with dividers", () => {
     render(
       <MessageActionsBar

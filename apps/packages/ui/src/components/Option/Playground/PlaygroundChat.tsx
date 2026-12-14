@@ -14,6 +14,10 @@ import { Link } from "react-router-dom"
 import { useMessageOption } from "@/hooks/useMessageOption"
 import { useDynamicUIActionBridge } from "@/hooks/chat/useDynamicUIActionBridge"
 import { assistantSelectionToCharacter } from "@/types/assistant-selection"
+import { GuidedRewriteDialog } from "./GuidedRewriteDialog"
+import { captureRewrite, rewriteTargets, type RewriteTarget } from "@/services/guided-rewrite"
+import { parseProviderQualifiedModelSelection, isAutoModelId } from "@/utils/resolve-api-provider"
+import { useStoreChatModelSettings } from "@/store/model"
 import { PlaygroundEmpty } from "./PlaygroundEmpty"
 import { ServerChatLoadFailurePanel } from "./ServerChatLoadFailurePanel"
 import {
@@ -221,6 +225,7 @@ export const PlaygroundChat = ({
     setCompareActiveModelsForCluster,
     setCompareSelectedModels,
     historyId,
+    selectedModel,
     setSelectedModel,
     setCompareMode,
     sendPerModelReply,
@@ -1344,7 +1349,42 @@ export const PlaygroundChat = ({
   // result. Otherwise
   // PlaygroundMessage's strict memo never holds and every re-render here
   // re-renders every row.
+  const [rewrite, setRewrite] = React.useState<RewriteTarget | null>(null)
+  const rewriteIds = React.useMemo(() =>
+    !streaming && !isProcessing && !requestPending && !temporaryChat && !compareMode &&
+      historySelection?.owner?.kind === "native" && isSavedRoleplayConversation(historySelection)
+      ? rewriteTargets(historySelection) : new Set<string>(),
+    [historySelection, streaming, isProcessing, requestPending, temporaryChat, compareMode]
+  )
+  React.useEffect(() => {
+    if (rewrite && !rewrite.stillHere()) setRewrite(null)
+  }, [historySelection, rewrite])
+
   const rowActions = {
+    openRewrite(id: string) {
+      if (!historySelection || !rewriteIds.has(id)) return
+      const parsed = parseProviderQualifiedModelSelection(selectedModel)
+      const model = parsed.modelId.replace(/^tldw:/, "").trim()
+      const providers = new Set(
+        chatModels
+          .filter(entry => entry.model === model || entry.model === selectedModel)
+          .map(entry => entry.provider)
+          .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
+      )
+      const preferred = useStoreChatModelSettings.getState().apiProvider
+      const provider = parsed.provider || (providers.size === 1
+        ? [...providers][0]
+        : preferred && (!providers.size || providers.has(preferred)) ? preferred : undefined)
+      if (!model || isAutoModelId(model) || typeof provider !== "string" || !provider) {
+        notification.warning({ message: "Select a specific chat model and provider before rewriting." })
+        return
+      }
+      try {
+        setRewrite(captureRewrite(historySelection, id, { model, provider }))
+      } catch {
+        notification.warning({ message: "The selected reply changed. Open it again to start a rewrite." })
+      }
+    },
     editMessage,
     deleteMessage,
     toggleMessagePinned,
@@ -1404,6 +1444,7 @@ export const PlaygroundChat = ({
 
   return (
     <>
+      {rewrite && <GuidedRewriteDialog target={rewrite} onClose={() => setRewrite(null)} />}
       <div className="relative flex w-full flex-col items-center pt-1 pb-4 sm:pt-8">
         {showSelectedServerChatLoadFailure ? (
           <ServerChatLoadFailurePanel serverChatId={serverChatId as string} technicalDetail={serverChatLoadError} />
@@ -1603,6 +1644,7 @@ export const PlaygroundChat = ({
             const message = messages[block.index]
             const rowIndex = block.index
             const rowId = message.id
+            const rewriteId = message.serverMessageId == null ? rowId : String(message.serverMessageId)
             const rowIsBot = message.isBot
             const emotePortrait =
               rowIsBot && rowIndex === messages.length - 1 && !message.visualAssetUrl &&
@@ -1674,6 +1716,10 @@ export const PlaygroundChat = ({
                 onTogglePinned={internRowHandler(`pin:${rowIndex}`, [], () => () => {
                   void latestRowActions.current.toggleMessagePinned(rowIndex)
                 })}
+                onGuidedRewrite={rewriteId && rowIsBot && rewriteIds.has(rewriteId)
+                  ? internRowHandler(`guided-rewrite:${rowIndex}`, [rewriteId], () => () =>
+                      latestRowActions.current.openRewrite(rewriteId))
+                  : undefined}
                 onNewBranch={
                   canNativeServerFork
                     ? internRowHandler(`branch:${rowIndex}`, [rowId], () => () => {

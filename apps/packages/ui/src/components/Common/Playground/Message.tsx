@@ -311,6 +311,7 @@ type Props = {
   documents?: ChatDocuments
   actionInfo?: string | null
   onNewBranch?: () => void
+  onGuidedRewrite?: () => void
   onRewindToHere?: () => void
   temporaryChat?: boolean
   onStopStreaming?: () => void
@@ -3361,6 +3362,7 @@ const PlaygroundMessageImpl = (props: Props) => {
               onRegenerate={props.onRegenerate}
               regenerateDisabledReason={props.regenerateDisabledReason}
               onNewBranch={props.onNewBranch}
+              onGuidedRewrite={props.onGuidedRewrite}
               temporaryChat={props.temporaryChat}
               hideContinue={props.hideContinue}
               onContinue={props.onContinue}

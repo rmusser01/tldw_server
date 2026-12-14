@@ -583,6 +583,7 @@ export type ApiPath =
   | "/api/v1/chats/{chat_id}/greetings/select"
   | "/api/v1/chats/{chat_id}/messages"
   | "/api/v1/chats/{chat_id}/messages/search"
+  | "/api/v1/chats/{chat_id}/messages/{message_id}/alternatives"
   | "/api/v1/chats/{chat_id}/messages/{message_id}/attachments/{position}"
   | "/api/v1/chats/{chat_id}/prompt-preview"
   | "/api/v1/chats/{chat_id}/research-runs"
