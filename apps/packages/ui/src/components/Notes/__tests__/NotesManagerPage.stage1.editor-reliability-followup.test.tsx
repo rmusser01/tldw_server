@@ -313,14 +313,28 @@ describe("NotesManagerPage stage 1 editor reliability follow-up", () => {
       target: { value: "Unsaved update for study pack launch" }
     })
 
-    const createStudyPackButton = screen.getByTestId("notes-create-study-pack-button")
+    fireEvent.click(screen.getByTestId("notes-study-menu-button"))
+    const createStudyPackItem = await screen.findByRole("menuitem", { name: /Create study pack/ })
     await waitFor(() => {
-      expect(createStudyPackButton).toBeDisabled()
+      expect(createStudyPackItem).toHaveAttribute("aria-disabled", "true")
     })
+    expect(createStudyPackItem).toHaveTextContent("Save and title first")
 
-    fireEvent.click(createStudyPackButton)
+    fireEvent.click(createStudyPackItem)
 
     expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
+  it("explains in plain words that a title-only note needs text, without sending it (R2-WRI-11)", async () => {
+    renderPage()
+
+    fireEvent.change(screen.getByPlaceholderText("Title"), {
+      target: { value: "Title only" }
+    })
+    fireEvent.click(screen.getByTestId("notes-save-button"))
+
+    await waitFor(() => expect(mockMessageWarning).toHaveBeenCalledWith("Add some text to save this note."))
+    expect(createCalls()).toHaveLength(0)
   })
 
   it("autosaves after idle delay without success toast spam", async () => {

@@ -62,7 +62,7 @@ import {
   useVisualIdentityExpressionAvailability,
   useVisualIdentityResolver
 } from "@/hooks/useVisualIdentityResolver"
-import { VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
+import { normalizeVisualIdentityExpressionKey, VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
 import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason, savedReplyStatusOffersActions } from "@/hooks/chat/saved-reply-actions"
 import { variantBranchCursor } from "@/utils/newest-leaf-path"
 import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
@@ -233,7 +233,9 @@ export const PlaygroundChat = ({
     setCompareSplitChat,
     compareMaxModels,
     selectedAssistant: resolvedAssistantSelection,
-    effectiveAssistantState
+    effectiveAssistantState,
+    webSearch,
+    chatMode
   } = useMessageOption({
     visualIdentityManualExpressionOverride: visualManualExpressionKey,
     setVisualIdentityManualExpressionOverride: setVisualManualExpressionKey
@@ -242,6 +244,10 @@ export const PlaygroundChat = ({
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
   ) ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  // Regenerate reuses the original request, which can't search the web (call 14): say so while web search is on.
+  const webSearchRegenerateBlocked = webSearch
+    ? t("playground:answerNotes.regenerateBlocked", "Turn web search off to regenerate. Regenerating can't search the web.")
+    : null
   // CM-01: a saved reply the server cannot regenerate or continue says so up front.
   const savedReplyActions = savedReplyActionAvailability({ historySelection, messages, temporaryChat })
   const savedStatusActions = savedReplyStatusOffersActions(historySelection, messages)
@@ -1107,6 +1113,16 @@ export const PlaygroundChat = ({
     moodExpressionKey: latestAssistantMood,
     enabled: Boolean(visualStageActor)
   })
+  // The resolver can still hold the previous actor or expression while a
+  // request is pending. Never lend that image to a newly admitted reply.
+  const resolvedStage = visualIdentityResolution.resolution
+  const currentPortrait =
+    characterIdentityEnabled && resolvedStage?.actor_kind === "character" &&
+    String(resolvedStage.actor_id) === String(selectedCharacter?.id) &&
+    normalizeVisualIdentityExpressionKey(resolvedStage.requested_expression_key) ===
+      normalizeVisualIdentityExpressionKey(stageExpressionKey)
+      ? resolvedStage
+      : null
   const visualExpressionKeys = React.useMemo(
     () => VISUAL_IDENTITY_EXPRESSION_OPTIONS.map((option) => option.key),
     []
@@ -1340,7 +1356,8 @@ export const PlaygroundChat = ({
     runContinue,
     runSteeredContinue,
     regenerateImage: handleRegenerateGeneratedImage,
-    dynamicUIAction: resolvedDynamicUIAction
+    dynamicUIAction: resolvedDynamicUIAction,
+    submit: onSubmit
   }
   const latestRowActions = React.useRef(rowActions)
   // Updated when a render commits, before any event can run, so a click never
@@ -1587,6 +1604,11 @@ export const PlaygroundChat = ({
             const rowIndex = block.index
             const rowId = message.id
             const rowIsBot = message.isBot
+            const emotePortrait =
+              rowIsBot && rowIndex === messages.length - 1 && !message.visualAssetUrl &&
+              message.moodLabel && Array.isArray(message.metadataExtra?.emote_events)
+                ? currentPortrait
+                : null
             const previousUserMessage = previousUserMessageByIndex.get(block.index) ?? null
             const resolvedMessageType = resolveMessageType(message, block.index)
             const isImageGenerationAssistantEvent =
@@ -1603,7 +1625,7 @@ export const PlaygroundChat = ({
                 currentMessageIndex={block.index}
                 totalMessages={messages.length}
                 onRegenerate={rowCallbacks.regenerate}
-                regenerateDisabledReason={regenerateDisabledReason ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
+                regenerateDisabledReason={regenerateDisabledReason ?? webSearchRegenerateBlocked ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
                 continueDisabledReason={regenerateDisabledReason}
                 savedStatusActions={savedStatusActions}
                 onRegenerateImage={rowCallbacks.regenerateImage}
@@ -1615,6 +1637,28 @@ export const PlaygroundChat = ({
                 isProcessing={isProcessing}
                 isSearchingInternet={isSearchingInternet}
                 sources={message.sources}
+                showAnswerNotes
+                onRetryWithWebSearch={
+                  // Retry with search (call 14): the last answer whose search failed asks its question again,
+                  // image included, as a new message. Answers only from sources can't search, so no retry there.
+                  rowIsBot &&
+                  chatMode !== "rag" &&
+                  block.index === messages.length - 1 &&
+                  message.metadataExtra?.webSearchFailed === true &&
+                  previousUserMessage?.message
+                    ? internRowHandler(
+                        `retry-web:${rowIndex}`,
+                        [previousUserMessage.message, previousUserMessage.images?.[0] ?? ""],
+                        () => () => {
+                          void latestRowActions.current.submit({
+                            message: previousUserMessage.message,
+                            image: previousUserMessage.images?.[0] ?? "",
+                            requestOverrides: { webSearch: true }
+                          })
+                        }
+                      )
+                    : undefined
+                }
                 onEditFormSubmit={internRowHandler(`edit:${rowIndex}`, [rowIsBot], () =>
                   (value: string, isSend: boolean, editIsCurrent?: () => boolean, editOriginIsCurrent?: () => boolean) =>
                     latestRowActions.current.editMessage(
@@ -1693,9 +1737,10 @@ export const PlaygroundChat = ({
                 visualPackVersionId={message.visualPackVersionId ?? null}
                 visualExpressionKey={message.visualExpressionKey ?? null}
                 visualAssetId={message.visualAssetId ?? null}
-                visualAssetUrl={message.visualAssetUrl ?? null}
+                visualAssetUrl={message.visualAssetUrl ?? emotePortrait?.asset_url ?? null}
+                visualPreviewUrl={message.visualPreviewUrl ?? emotePortrait?.preview_url ?? null}
                 visualFallbackReason={message.visualFallbackReason ?? null}
-                visualIsAnimated={message.visualIsAnimated ?? null}
+                visualIsAnimated={message.visualIsAnimated ?? emotePortrait?.is_animated ?? null}
                 searchQuery={normalizedSearchQuery || undefined}
                 searchMatch={resolveSearchMatch(block.index)}
                 message_type={resolvedMessageType}

@@ -328,7 +328,10 @@ describe("PlaygroundMessage Mermaid rendering gates", () => {
       message_type: resolveCharacterMessageType(root, 0, true), serverChatId: "saved-chat",
       characterIdentityEnabled: true, characterIdentity: { id: "12", name: "Guide $'" } }
     const view = render(<PlaygroundMessage {...props} />)
-    await waitFor(() => expect(markdownCalls.at(-1)?.message).toBe("Viewer $& meets Guide $'\n  exact  "))
+    await waitFor(() => expect(markdownCalls.at(-1)).toMatchObject({
+      message: "Viewer $& meets Guide $'\n  exact  ",
+      variant: "compact"
+    }))
     storageState.values.set("chatUserDisplayName", "")
     view.rerender(<PlaygroundMessage {...props} characterIdentity={{ id: "12", name: "Updated Guide" }} />)
     await waitFor(() => expect(markdownCalls.at(-1)?.message).toBe("User meets Updated Guide\n  exact  "))

@@ -41,7 +41,7 @@ vi.mock("@/db/dexie/schema", () => {
         for (const row of rows) mirror.searchTokens.set(JSON.stringify([row.token, row.history_id]), structuredClone(row));
       },
     },
-    compareStates: table(mirror.compare), historySelections: table(mirror.selections), sessionFiles: table(mirror.files),
+    compareStates: table(mirror.compare), chatToolStates: table(new Map()), historySelections: table(mirror.selections), sessionFiles: table(mirror.files),
     transaction: async (mode: string, _tables: unknown[], fn: (tx: { abort: () => void }) => unknown) => {
       mirror.transactions.push(mode);
       return fn({ abort: () => { throw new Error("aborted"); } });

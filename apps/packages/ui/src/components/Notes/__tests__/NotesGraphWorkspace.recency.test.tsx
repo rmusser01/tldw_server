@@ -268,7 +268,7 @@ describe("NotesGraphWorkspace Updated filter (#3558)", () => {
     renderWorkspace()
 
     expect(screen.getByTestId("notes-graph-all-disabled-reason")).toHaveTextContent(
-      "This library has 2000. Pick a tag to see part of it."
+      "This library has 2000. Pick a tag under Filters to see part of it."
     )
   })
 })

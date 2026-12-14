@@ -718,6 +718,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_db.py
               tldw_Server_API/tests/Writing/test_manuscript_module_import.py
               tldw_Server_API/tests/Writing/test_manuscript_schema_contract.py
+              tldw_Server_API/tests/Writing/test_manuscript_version_migration.py
               tldw_Server_API/tests/Writing/test_manuscript_world_plot_db.py
               tldw_Server_API/tests/Writing/test_tokenizer_resolver_unit.py
               tldw_Server_API/tests/Writing/test_writing_error_mapping.py
@@ -937,6 +938,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_split_*.py
               tldw_Server_API/tests/Admin/test_admin_storage_quotas.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
+              tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
           - name: admin-users
@@ -2598,6 +2600,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_manuscript_db.py
               tldw_Server_API/tests/Writing/test_manuscript_module_import.py
               tldw_Server_API/tests/Writing/test_manuscript_schema_contract.py
+              tldw_Server_API/tests/Writing/test_manuscript_version_migration.py
               tldw_Server_API/tests/Writing/test_manuscript_world_plot_db.py
               tldw_Server_API/tests/Writing/test_tokenizer_resolver_unit.py
               tldw_Server_API/tests/Writing/test_writing_error_mapping.py
@@ -2817,6 +2820,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_split_*.py
               tldw_Server_API/tests/Admin/test_admin_storage_quotas.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
+              tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
           - name: admin-users
@@ -4512,6 +4516,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_split_*.py
               tldw_Server_API/tests/Admin/test_admin_storage_quotas.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_service.py
+              tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
               tldw_Server_API/tests/Admin/test_admin_t*.py
               tldw_Server_API/tests/Admin/test_admin_system_ops_store_path.py
           - name: admin-users

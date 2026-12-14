@@ -8,6 +8,7 @@ import { useChatBaseState } from "@/hooks/chat/useChatBaseState"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { focusTextArea } from "@/hooks/utils/messageHelpers"
 import { useStoreMessageOption } from "@/store/option"
+import { chatToolStateOwned } from "@/utils/chat-tool-state"
 import { useStoreMessage } from "@/store"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useStoreChatModelSettings } from "@/store/model"
@@ -138,7 +139,12 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
     setContextFiles([])
     updatePageTitle()
     currentChatModelSettings.reset(useStoreChatModelSettings.getState().apiProvider)
-    if (defaultInternetSearchOn) {
+    if (chatToolStateOwned()) {
+      // /chat: a new chat starts from the defaults, not from the chat it left.
+      setWebSearch(Boolean(defaultInternetSearchOn))
+      useStoreMessageOption.getState().setToolChoice("none")
+      useStoreMessageOption.getState().setSelectedSystemPrompt(null)
+    } else if (defaultInternetSearchOn) {
       setWebSearch(true)
     }
     focusTextArea(textareaRef)

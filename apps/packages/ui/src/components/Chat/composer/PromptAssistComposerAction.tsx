@@ -230,6 +230,8 @@ export type PromptAssistComposerActionProps = {
   narrow?: boolean
   /** Name the trigger beside its icon (the /chat Tools panel). */
   showLabel?: boolean
+  /** An icon sized with the composer's icon-button token (/chat, beside Send). */
+  iconButton?: boolean
   onSelectModel?: () => void
   onReturnFocus?: () => void
 }
@@ -247,6 +249,7 @@ export function PromptAssistComposerAction({
   surfaceOpen = true,
   narrow = false,
   showLabel = false,
+  iconButton = false,
   onSelectModel,
   onReturnFocus
 }: PromptAssistComposerActionProps) {
@@ -597,6 +600,7 @@ export function PromptAssistComposerAction({
         disabled={sending || promptAssist.state.status === "analyzing"}
         compact
         showLabel={showLabel}
+        iconButton={iconButton}
         placement="top"
       />
 

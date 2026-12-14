@@ -278,6 +278,10 @@ export const acknowledgeBuddyResult = (body: {
     "POST",
     body
   )
+export const isBuddyAssetPath = (profileId: string, assetId: string, url: string) =>
+  url === "/api/v1/buddies/" + encodeURIComponent(profileId) +
+    "/assets/" + encodeURIComponent(assetId) + "/content"
+
 export const buddyAssets = (
   buddy: BuddyProfile
 ): Record<string, PersonaVisualAsset> =>

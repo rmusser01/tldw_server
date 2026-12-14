@@ -7,6 +7,8 @@ import {
 } from "@/store/model";
 import { Sparkles, Target, Scale, Sliders } from "lucide-react";
 
+import { STYLE_PRESET_SETTINGS } from "@/utils/style-presets";
+
 export type PresetKey = "creative" | "balanced" | "precise" | "custom";
 
 export type ParameterPreset = {
@@ -24,28 +26,14 @@ const PRESETS: ParameterPreset[] = [
     description:
       "Higher temperature for creative writing, brainstorming, and varied responses",
     icon: <Sparkles className="h-3.5 w-3.5" />,
-    settings: {
-      temperature: 1.2,
-      topP: 0.95,
-      topK: 100,
-      frequencyPenalty: 0.3,
-      presencePenalty: 0.3,
-      repeatPenalty: 1.05,
-    },
+    settings: { ...STYLE_PRESET_SETTINGS.creative },
   },
   {
     key: "balanced",
     label: "Balanced",
     description: "Default settings for general-purpose conversations",
     icon: <Scale className="h-3.5 w-3.5" />,
-    settings: {
-      temperature: 0.7,
-      topP: 0.9,
-      topK: 40,
-      frequencyPenalty: 0,
-      presencePenalty: 0,
-      repeatPenalty: 1.0,
-    },
+    settings: { ...STYLE_PRESET_SETTINGS.balanced },
   },
   {
     key: "precise",
@@ -53,14 +41,7 @@ const PRESETS: ParameterPreset[] = [
     description:
       "Lower temperature for factual, deterministic, and consistent responses",
     icon: <Target className="h-3.5 w-3.5" />,
-    settings: {
-      temperature: 0.2,
-      topP: 0.8,
-      topK: 20,
-      frequencyPenalty: 0,
-      presencePenalty: 0,
-      repeatPenalty: 1.0,
-    },
+    settings: { ...STYLE_PRESET_SETTINGS.precise },
   },
   {
     key: "custom",
