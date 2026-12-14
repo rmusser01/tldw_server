@@ -19,6 +19,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_cursor_pagination_aliases,
 )
+from tldw_Server_API.app.core.Evaluations.pipeline_grid import MAX_TRIALS, PipelineGrid
 from tldw_Server_API.app.core.Evaluations.proposition_limits import validate_proposition_work
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus, normalize_run_status
 
@@ -749,7 +750,10 @@ class RAGPipelineEvalSpec(BaseModel):
 
     # Execution
     search_strategy: Optional[Literal['grid', 'random']] = Field(default='grid')
-    max_trials: Optional[int] = Field(default=None, ge=1, le=1000)
+    max_trials: Optional[int] = Field(
+        default=None, ge=1, le=MAX_TRIALS,
+        description=f"Required above {MAX_TRIALS} combinations. Selects a grid prefix or a reproducible random sample.",
+    )
     metrics: Optional[PipelineMetricsSelection] = None
     caching: Optional[RAGPipelineCaching] = Field(default_factory=RAGPipelineCaching)
     concurrency: Optional[int] = Field(default=4, ge=1, le=64)
@@ -765,9 +769,11 @@ class RAGPipelineEvalSpec(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _validate_dataset(self) -> "RAGPipelineEvalSpec":
+    def _validate_dataset_and_sweep(self) -> "RAGPipelineEvalSpec":
         if not self.dataset_id and not (self.dataset and len(self.dataset) > 0):
             raise ValueError("rag_pipeline requires either dataset_id or inline dataset samples")
+        if self.max_trials is None:
+            PipelineGrid(self.model_dump(include={"chunking", "retrievers", "rerankers", "rag"}))
         return self
 
 
