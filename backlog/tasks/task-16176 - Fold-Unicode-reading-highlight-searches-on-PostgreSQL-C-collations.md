@@ -29,6 +29,7 @@ Found during native verification of merged reading highlight fixes in PR #3938. 
 Rechecking against dev 30307d0790 on codex/audit-16176-unicode-highlight-search with isolated regression tests.
 Temporary plan IMPLEMENTATION_PLAN_16176.md covers C-locale reproduction, Unicode-aware SQL and page regressions. ADR required: no. Reviewed Docs/ADR/README.md. Keep the existing per-owner read snapshot, schema and public search contract.
 32 tests passed across the PostgreSQL Collections integration, Reading highlight pagination and reminders DB suites. The new case and the existing round trip both failed on the unmodified C-collated PostgreSQL 16.16 fixture and passed with the ICU selection. SQLite passed throughout. Scoped Ruff and Bandit passed and the 50 baseline mypy diagnostics were unchanged. This is a prerequisite for the notification storage draft. No API or deployment changes.
+Published for review in https://github.com/rmusser01/tldw_server/pull/5426.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
