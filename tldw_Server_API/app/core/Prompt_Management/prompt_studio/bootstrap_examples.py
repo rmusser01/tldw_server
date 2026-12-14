@@ -28,7 +28,7 @@ def example_diversity(candidate: dict[str, Any], selected: list[dict[str, Any]])
 def select_diverse(examples: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     """Greedily diversify the sample, using source order to break equal scores."""
     remaining = examples.copy()
-    selected = []
+    selected: list[dict[str, Any]] = []
     while remaining and len(selected) < limit:
         index = max(range(len(remaining)), key=lambda i: example_diversity(remaining[i], selected))
         selected.append(remaining.pop(index))

@@ -330,16 +330,19 @@ class BootstrapConfig(BaseModel):
     """Validated demonstration options shared by API admission and durable workers."""
 
     num_samples: int = Field(
-        default=50, ge=10, le=1000, validation_alias=AliasChoices("num_samples", "bootstrap_samples")
+        default=50, ge=10, le=1000, description="Number of samples to bootstrap",
+        validation_alias=AliasChoices("num_samples", "bootstrap_samples"),
     )
     selection_method: Literal["best", "diverse", "random"] = Field(
-        default="diverse", validation_alias=AliasChoices("selection_method", "selection_strategy")
+        default="diverse", description="Selection method for examples",
+        validation_alias=AliasChoices("selection_method", "selection_strategy"),
     )
     quality_threshold: float = Field(
         default=0.7, ge=0, le=1, description="Minimum grade. Held-out runs require a fully passing answer."
     )
     max_examples_per_prompt: int = Field(
-        default=5, ge=1, le=20, validation_alias=AliasChoices("max_examples_per_prompt", "num_examples")
+        default=5, ge=1, le=20, description="Max examples to include",
+        validation_alias=AliasChoices("max_examples_per_prompt", "num_examples"),
     )
 
 
@@ -364,7 +367,8 @@ def bootstrap_options(config: Mapping[str, Any]) -> dict[str, Any]:
                         break
     if nested is None and not options:
         return {}
-    return BootstrapConfig.model_validate(options).model_dump()
+    validated: dict[str, Any] = BootstrapConfig.model_validate(options).model_dump()
+    return validated
 
 
 def normalize_durable_optimization_config(
