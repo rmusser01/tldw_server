@@ -1,3 +1,4 @@
+import { stubWatchlistsShell } from "./watchlists-shell"
 import type { Page, Route } from "@playwright/test"
 import {
   test,
@@ -300,6 +301,7 @@ const setupWatchlistsReadinessRoutes = async (
   page: Page,
   options: WatchlistsRouteOptions = {}
 ) => {
+  await stubWatchlistsShell(page)
   const showAllViews = options.showAllViews !== false
   await page.addInitScript((enabled) => {
     for (const key of Object.keys(localStorage)) {
@@ -572,6 +574,22 @@ const setupWatchlistsReadinessRoutes = async (
       return
     }
 
+    if (method === "GET" && pathname === "/api/v1/watchlists/outputs/701/evidence") {
+      await jsonResponse(route, {
+        output_id: 701,
+        immutable_snapshot: true,
+        snapshot: {
+          output_id: 701,
+          job_id: 303,
+          run_id: 404,
+          preset: "news_briefing",
+          included_count: 1,
+          included_items: [{ id: 501 }]
+        }
+      })
+      return
+    }
+
     if (method === "GET" && pathname === "/api/v1/watchlists/outputs") {
       await jsonResponse(route, {
         items: state.outputs,
@@ -683,6 +701,20 @@ const setupWatchlistsReadinessRoutes = async (
 }
 
 test.describe("Watchlists demo readiness gate", () => {
+  test("lets users pick a schedule with reduced motion and keep it across resize", async ({ authedPage: page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await setupWatchlistsReadinessRoutes(page, { sources: deterministicSources, showAllViews: false })
+    await page.goto("/watchlists?tab=overview", { waitUntil: "domcontentloaded" })
+    await waitForConnection(page)
+    const wizard = await openBriefingSetup(page)
+    await wizard.getByRole("checkbox", { name: "Morning Wire" }).check()
+    await nextSetupStep(page)
+    await wizard.getByRole("combobox", { name: "Schedule" }).click()
+    await page.getByText("Weekdays", { exact: true }).click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(wizard.getByTitle("Weekdays")).toBeVisible()
+  })
+
   test("preflights and creates the first guided news feed and monitor", async ({
     authedPage: page,
     diagnostics
@@ -814,6 +846,7 @@ test.describe("Watchlists demo readiness gate", () => {
     await expect.poll(() => state.outputCreates.length).toBe(1)
     expect(state.outputCreates[0]).toMatchObject({
       run_id: 404,
+      item_ids: [501],
       template_name: "briefing_markdown"
     })
     await assertNoRuntimeOverlay(page)
@@ -885,7 +918,13 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await wizard.getByLabel("Monitor name").fill("Demo Sportscast")
     await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toBeVisible()
-    await expect(wizard.getByText("America/Los_Angeles").first()).toBeVisible()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("08:00 · America/Los_Angeles")
+    await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toContainText("America/Los_Angeles")
+    await wizard.getByRole("button", { name: "07:00" }).click()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("07:00 · America/Los_Angeles")
+    await wizard.getByLabel("Hour", { exact: true }).fill("8")
+    await wizard.getByLabel("Hour", { exact: true }).blur()
+    await expect(wizard.getByTestId("schedule-clock")).toHaveText("08:00 · America/Los_Angeles")
     await page.getByTestId("watchlists-pipeline-next-step").click()
 
     await wizard.getByRole("switch", { name: "Audio" }).click()

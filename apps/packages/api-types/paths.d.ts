@@ -2213,6 +2213,7 @@ export type ApiPath =
   | "/api/v1/watchlists/{watchlist_id}/clusters"
   | "/api/v1/watchlists/{watchlist_id}/clusters/{cluster_id}"
   | "/api/v1/watchlists/{watchlist_id}/content-alert-rules"
+  | "/api/v1/watchlists/{watchlist_id}/content-alert-rules/preview"
   | "/api/v1/watchlists/{watchlist_id}/content-alert-rules/{rule_id}"
   | "/api/v1/watchlists/{watchlist_id}/item-views"
   | "/api/v1/watchlists/{watchlist_id}/item-views/{view_id}"

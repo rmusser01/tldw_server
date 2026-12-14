@@ -68,7 +68,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, ScrapedItemRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.exceptions import (
     APIValidationError,
@@ -253,6 +253,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistDomain,
     WatchlistContentAlert,
     WatchlistContentAlertList,
+    WatchlistContentAlertPreview,
     WatchlistContentAlertRule,
     WatchlistContentAlertRuleCreate,
     WatchlistContentAlertRuleList,
@@ -3873,7 +3874,7 @@ async def preview_job(
 
     include_rules_exist = any((str(f.get("action")) == "include") for f in job_filters)
     job_require_include = None
-    if isinstance(raw_filters, dict) and "require_include" in raw_filters:
+    if isinstance(raw_filters, dict) and raw_filters.get("require_include") is not None:
         try:
             job_require_include = bool(raw_filters.get("require_include"))
         except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
@@ -4195,12 +4196,12 @@ async def update_job(
         svc = get_workflows_scheduler()
         if r.wf_schedule_id:
             upd: dict[str, Any] = {}
-            if "schedule_expr" in patch:
-                upd["cron"] = r.schedule_expr or "* * * * *"
+            if "schedule_expr" in patch and r.schedule_expr:
+                upd["cron"] = r.schedule_expr
             if "schedule_timezone" in patch:
                 upd["timezone"] = _normalize_tz(r.schedule_timezone) or "UTC"
-            if "active" in patch:
-                upd["enabled"] = bool(r.active)
+            if "active" in patch or "schedule_expr" in patch:
+                upd["enabled"] = bool(r.active and r.schedule_expr)
             if upd:
                 svc.update(r.wf_schedule_id, upd)
         else:
@@ -6968,6 +6969,46 @@ async def delete_output_preset(
 # --------------------
 # Outputs
 # --------------------
+def _validate_report_runs(
+    db: WatchlistsDatabase, items: list[Any], primary_run_id: int, watchlist_id: int
+) -> None:
+    """Verify each distinct run and monitor using the current user's database."""
+    run_jobs = {(item.run_id, item.job_id) for item in items}
+    if primary_run_id not in {run_id for run_id, _ in run_jobs} or len(run_jobs) < 2:
+        raise HTTPException(status_code=400, detail="invalid_report_selection")
+    try:
+        for run_id, job_id in run_jobs:
+            if db.get_run(run_id).job_id != job_id:
+                raise HTTPException(status_code=400, detail="invalid_report_selection")
+        for job_id in {job_id for _, job_id in run_jobs}:
+            if db.get_job(job_id).watchlist_id != watchlist_id:
+                raise HTTPException(status_code=400, detail="invalid_report_selection")
+    except KeyError:
+        raise HTTPException(status_code=400, detail="invalid_report_selection") from None
+
+
+def _select_output_items(
+    db: WatchlistsDatabase, payload: WatchlistOutputCreateRequest
+) -> list[ScrapedItemRow]:
+    """Resolve explicit items in scope or use the primary run's ingested items."""
+    if payload.item_ids is not None:
+        items = db.get_items_by_ids(payload.item_ids) if payload.item_ids else []
+        if not items or {item.id for item in items} != set(payload.item_ids):
+            raise HTTPException(status_code=400, detail="items_not_found")
+        if payload.selection_watchlist_id is not None:
+            _validate_report_runs(db, items, payload.run_id, payload.selection_watchlist_id)
+            by_id = {item.id: item for item in items}
+            items = [by_id[item_id] for item_id in payload.item_ids]
+        elif any(it.run_id != payload.run_id for it in items):
+            raise HTTPException(status_code=400, detail="items_must_belong_to_run")
+    else:
+        items, _ = db.list_items(run_id=payload.run_id, status="ingested", limit=1000, offset=0)
+
+    if not items:
+        raise HTTPException(status_code=400, detail="no_items_available")
+    return items
+
+
 @router.post("/outputs", response_model=WatchlistOutput, summary="Generate an output from scraped items")
 async def create_output(
     payload: WatchlistOutputCreateRequest,
@@ -6988,6 +7029,9 @@ async def create_output(
         raise HTTPException(status_code=404, detail="job_not_found") from None
     job_id = int(run.job_id)
     watchlist_id = getattr(job, "watchlist_id", None)
+    combined = payload.selection_watchlist_id is not None
+    if combined and watchlist_id != payload.selection_watchlist_id:
+        raise HTTPException(status_code=400, detail="invalid_report_selection")
     if watchlist_id is None:
         default_watchlist = db.ensure_default_watchlist()
         db.backfill_default_watchlist_scope(int(default_watchlist.id))
@@ -7008,6 +7052,9 @@ async def create_output(
         job_prefs = json.loads(job.output_prefs_json or "{}") if getattr(job, "output_prefs_json", None) else {}
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
         job_prefs = {}
+    if combined:
+        # Storage follows the primary run. No monitor can opt other runs into processing.
+        job_prefs = {"retention": job_prefs.get("retention")}
     contract = get_briefing_contract(
         job_prefs,
         scheduled=bool(getattr(job, "schedule_expr", None)),
@@ -7015,33 +7062,23 @@ async def create_output(
     retention_spec = job_prefs.get("retention") or {}
     job_default_retention = _safe_int(retention_spec.get("default_seconds"), DEFAULT_OUTPUT_TTL_SECONDS)
     job_temp_retention = _safe_int(retention_spec.get("temporary_seconds"), TEMP_OUTPUT_TTL_SECONDS)
-    template_defaults = contract["text"]
-    delivery_defaults = contract["delivery"]
-    audio_defaults = contract["audio"]
+    template_defaults = {} if combined else contract["text"]
+    delivery_defaults = {} if combined else contract["delivery"]
+    audio_defaults = {} if combined else contract["audio"]
     tts_brief_defaults = {}
     if isinstance(job_prefs.get("tts_brief"), dict):
         tts_brief_defaults = job_prefs.get("tts_brief") or {}
     elif isinstance(job_prefs.get("audio_brief"), dict):
         tts_brief_defaults = job_prefs.get("audio_brief") or {}
 
-    items: list[Any]
-    if payload.item_ids:
-        items = db.get_items_by_ids(payload.item_ids)
-        if not items:
-            raise HTTPException(status_code=400, detail="items_not_found")
-        if any(it.run_id != payload.run_id for it in items):
-            raise HTTPException(status_code=400, detail="items_must_belong_to_run")
-    else:
-        items, _ = db.list_items(run_id=payload.run_id, status="ingested", limit=1000, offset=0)
-
-    if not items:
-        raise HTTPException(status_code=400, detail="no_items_available")
-
+    items = _select_output_items(db, payload)
     item_models = [_row_to_scraped_item(it) for it in items]
     effective_report_preset = _resolve_report_preset(payload.report_preset, watchlist_row)
     included_item_ids = [int(getattr(item, "id")) for item in items]
     included_item_id_set = set(included_item_ids)
-    all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
+    all_run_items = []
+    if not combined and payload.include_excluded_items:
+        all_run_items, _ = db.list_items(run_id=payload.run_id, limit=1000, offset=0)
     excluded_candidates = [
         item
         for item in all_run_items
@@ -7231,7 +7268,7 @@ async def create_output(
 
     version = _next_output_version_for_run(collections_db, payload.run_id)
     job_name = getattr(job, "name", None) or f"Job-{job.id}"
-    default_title = f"{job_name}-Output-{version}"
+    default_title = f"Combined report {version}" if combined else f"{job_name}-Output-{version}"
     title = payload.title or default_title
 
     template_name = payload.template_name or template_defaults.get("template_name")
@@ -7422,6 +7459,8 @@ async def create_output(
         metadata["template_source"] = "watchlists_templates"
         if template_record.description:
             metadata["template_description"] = template_record.description
+    if combined:
+        metadata["contributing_run_ids"] = sorted({item.run_id for item in items})
     metadata["version"] = version
     metadata["origin"] = "watchlists"
     if tts_brief_auto:
@@ -8576,6 +8615,30 @@ async def list_content_alert_rules(
             count=len(rows),
         ),
     )
+
+
+@router.post(
+    "/{watchlist_id}/content-alert-rules/preview",
+    response_model=WatchlistContentAlertPreview,
+    summary="Test a draft against up to 50 recent ingested items without sending notifications",
+)
+def preview_content_alert_rule(
+    watchlist_id: int = Path(..., ge=1),
+    payload: WatchlistContentAlertRuleCreate = Body(...),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    """Run synchronous database reads and matching in FastAPI's thread pool."""
+    from tldw_Server_API.app.core.Watchlists.content_alerts import preview_content_alert_rule as preview
+
+    _ensure_watchlist_exists(db, watchlist_id)
+    try:
+        return preview(
+            db, watchlist_id=watchlist_id, rule_kind=payload.rule_kind, match_mode=payload.match_mode,
+            pattern=payload.pattern, source_constraints=payload.source_constraints,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post(
