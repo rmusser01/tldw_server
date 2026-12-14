@@ -676,7 +676,7 @@ class CharacterChatCompletionPrepRequest(BaseModel):
 
 class CharacterChatCompletionPrepResponse(BaseModel):
     chat_id: str
-    character_id: int
+    character_id: int | None
     character_name: Optional[str] = None
     messages: list[dict[str, Any]]
     total: int

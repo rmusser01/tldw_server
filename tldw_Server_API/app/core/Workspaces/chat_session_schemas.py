@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PositiveInt, TypeAdapter, ValidationInfo, field_validator, model_validator
 
 from tldw_Server_API.app.core.Chat.assistant_startup import reject_assistant_startup_input
 from tldw_Server_API.app.core.Chat.conversation_create_idempotency import normalize_client_conversation_id
@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Workspaces.chat_startup_schemas import (
     _validate_conversation_state,
 )
 
+_CHARACTER_ID = TypeAdapter(PositiveInt)
 ALLOWED_ASSISTANT_KINDS = ("character", "persona")
 ALLOWED_PERSONA_MEMORY_MODES = ("read_only", "read_write")
 
@@ -72,6 +73,23 @@ class ChatSessionCreate(BaseModel):
 
     model_config = {"json_schema_extra": {"example": {"character_id": 1, "title": "Evening Chat with Assistant"}}}
 
+    @field_validator("assistant_id")
+    @classmethod
+    def _validate_assistant_id(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Validate the alias before normalization can overwrite either identity."""
+        character_id = info.data.get("character_id")
+        kind = info.data.get("assistant_kind")
+        if kind == "persona":
+            if character_id is not None:
+                raise ValueError("Persona chats cannot also select a character_id.")
+            return value
+        if value is None or (kind is None and character_id is None):
+            return value
+        alias = _CHARACTER_ID.validate_python(value)
+        if character_id is not None and alias != character_id:
+            raise ValueError("Character assistant_id must match character_id.")
+        return str(alias)
+
     @field_validator("id")
     @classmethod
     def _validate_client_chat_id(cls, value: Optional[str]) -> Optional[str]:
@@ -125,10 +143,7 @@ class ChatSessionCreate(BaseModel):
             if self.character_id is None:
                 if not self.assistant_id:
                     raise ValueError("Character chats require character_id or a numeric assistant_id.")
-                try:
-                    self.character_id = int(self.assistant_id)
-                except ValueError as exc:
-                    raise ValueError("Character assistant_id must be numeric.") from exc
+                self.character_id = int(self.assistant_id)
             self.assistant_id = str(self.character_id)
             if self.persona_memory_mode is not None:
                 raise ValueError("persona_memory_mode is only valid for persona chats.")
