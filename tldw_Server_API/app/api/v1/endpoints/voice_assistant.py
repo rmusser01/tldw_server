@@ -1023,7 +1023,8 @@ class _VoiceSocket:
                 return config
             if self._reader is None:
                 if self.command is None and self.subscription is None:
-                    return await self.transport.receive_json()
+                    frame: dict[str, Any] = await self.transport.receive_json()
+                    return frame
                 self._reader = asyncio.create_task(self.transport.receive_json())
             if self._reader.done():
                 reader, self._reader = self._reader, None
