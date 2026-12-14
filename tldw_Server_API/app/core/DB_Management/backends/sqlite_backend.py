@@ -135,7 +135,7 @@ class SQLiteConnectionPool(ConnectionPool):
         """Return this thread's native handle without inspecting other threads."""
         if self._closed:
             raise DatabaseError("Connection pool is closed")
-        cached = getattr(self._local, "connection", None)
+        cached: sqlite3.Connection | None = getattr(self._local, "connection", None)
         if cached is not None:
             return cached
 
