@@ -93,7 +93,9 @@ def _normalize_slot_to_utc_iso(slot: datetime, *, timezone_name: str | None = No
 def _same_reminder_trigger(current: CronTrigger | DateTrigger, desired: CronTrigger | DateTrigger) -> bool:
     """Compare the effective schedule, including sub-second dates and explicit offsets."""
     if isinstance(current, DateTrigger) and isinstance(desired, DateTrigger):
-        return current.run_date.isoformat() == desired.run_date.isoformat()
+        current_date: datetime = current.run_date
+        desired_date: datetime = desired.run_date
+        return current_date.isoformat() == desired_date.isoformat()
     return (
         isinstance(current, CronTrigger)
         and isinstance(desired, CronTrigger)
