@@ -189,9 +189,13 @@ class WorkerLoader:
         config = service._worker_config
         pii = PolicyCompiler.resolve_runtime_pii(runtime, config.pii_enabled)
         result = service._compile_policy(config, lines, runtime, service._load_builtin_pii_rules() if pii else [])
-        indices = {issue.index for issue in result.report.issues if issue.source == "blocklist"}
-        if None in indices:
-            raise ReloadFailure("blocklist", "invalid")
+        indices: set[int] = set()
+        for issue in result.report.issues:
+            if issue.source != "blocklist":
+                continue
+            if issue.index is None:
+                raise ReloadFailure("blocklist", "invalid")
+            indices.add(issue.index)
         rejects = Counter(lines[index] for index in indices)
         if previous is not None and not rejects <= previous.rejects:
             raise ReloadFailure("blocklist", "invalid")

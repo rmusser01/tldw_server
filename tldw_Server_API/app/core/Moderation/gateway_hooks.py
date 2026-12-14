@@ -1037,7 +1037,7 @@ def _policy_of(call: GatewayCall) -> Any | None:
     stored = getattr(call, "_moderation_policy", _UNRESOLVED)
     if stored is _UNRESOLVED:
         stored = resolve_policy(call) or _SKIP
-        call._moderation_policy = stored  # type: ignore[attr-defined]
+        call._moderation_policy = stored
     return None if stored is _SKIP else stored
 
 

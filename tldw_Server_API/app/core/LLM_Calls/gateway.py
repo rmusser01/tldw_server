@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterat
 from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastapi import HTTPException
 from loguru import logger
@@ -1274,6 +1274,9 @@ class GatewayCall:
     user_id: int | None  # current_llm_user_id() when the gateway was entered; never the client's OpenAI "user" field
     is_async: bool = False  # gateway entry mode, independent of the provider transport
     _split_hooks: tuple[_HookPair, ...] | None = field(default=None, init=False, repr=False, compare=False)
+    if TYPE_CHECKING:
+        # Absence at runtime tells the hooks to resolve the policy on the first call.
+        _moderation_policy: object = field(init=False, repr=False, compare=False)
 
 
 PreCallHook = Callable[[GatewayCall], Any]
