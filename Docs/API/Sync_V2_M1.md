@@ -1461,10 +1461,17 @@ M1 actions are:
 ## `POST /api/v1/sync/repair`
 
 Replays accepted envelopes from `Sync_v2.db` into the user's materialized
-`ChaChaNotes.db` projection. Repair is intended for failed apply recovery,
+projections. Repair is intended for failed apply recovery,
 projection rebuilds, and administrative verification. It never rewrites
 historical envelopes and does not replay unresolved conflict envelopes as
 accepted changes.
+
+For media metadata, source-cache entries and attachment references, repair
+checks the stored cursor for each object. Replaying covered history preserves
+the current revision, hash and deletion state. Repair can still rebuild a
+missing projection from accepted history. Newer envelopes remain subject to
+the domain's conflict rules. Version 2 attachment references also require an
+exact projection match at the same cursor.
 
 The endpoint is scoped to the authenticated user's datasets. A user cannot run
 repair against another user's dataset.
