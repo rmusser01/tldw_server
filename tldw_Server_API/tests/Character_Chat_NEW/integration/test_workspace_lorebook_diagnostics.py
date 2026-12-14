@@ -116,3 +116,81 @@ def test_lorebook_scope_refused_before_history(diagnostics_api, monkeypatch, kin
     response = client.get(f"/api/v1/chats/{chat}/diagnostics/lorebook", params=scope)
     assert response.status_code == expected  # nosec B101 -- pytest behavior assertion.
     assert "Turn" not in response.text and "Selene" not in response.text  # nosec B101 -- pytest behavior assertion.
+
+
+def test_diagnostics_beyond_10000_keep_assistant_ordinals(diagnostics_api):
+    """Older turns, including aliases without diagnostics, count before page filtering."""
+    client, db, chat, scope = diagnostics_api
+    participants = [db.add_character_card({"name": name}) for name in ("Alpha", "Béta Lee")]
+    db.upsert_conversation_settings(chat, {"participantCharacterIds": participants})
+    senders = ["Alpha", "assistant", "Béta_Lee", "system", "tool", "assistant", "user"]
+    senders.extend(["user"] * (10_000 - len(senders)))
+    senders.extend(["assistant", "BÉTA LEE", "Alpha"])
+    db.execute_many(
+        """INSERT INTO messages
+           (id, conversation_id, sender, content, timestamp, last_modified, deleted, client_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (f"turn-{n:05d}", chat, sender, "🌗" * 140, "2026-10-29 01:01:01", "2026-10-29 01:01:01", n == 1, "1")
+            for n, sender in enumerate(senders)
+        ],
+        commit=True,
+    )
+    for n in (1, 3, 4, 5, 6, 10000, 10001):
+        db.add_message_metadata(f"turn-{n:05d}", extra={"lorebook_diagnostics": [{"entry_id": n}]})
+    db.add_message_metadata("turn-00002", extra={"lorebook_diagnostics": []})
+    db.add_message_metadata("turn-10002", extra={"lorebook_diagnostics": "ignored"})
+
+    for order, page, expected in [
+        ("desc", 1, [(10001, 5), (10000, 4)]),
+        ("asc", 1, [(5, 3), (10000, 4)]),
+        ("desc", 2, [(5, 3)]),
+        ("asc", 3, []),
+    ]:
+        response = client.get(
+            f"/api/v1/chats/{chat}/diagnostics/lorebook", params={**scope, "page": page, "order": order, "size": 2}
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["total_turns_with_diagnostics"] == 3
+        assert data["pagination"]["total_pages"] == 2
+        assert data["pagination"]["has_more"] is (page == 1)
+        assert [(t["diagnostics"][0]["entry_id"], t["turn_number"]) for t in data["turns"]] == expected
+        assert all(t["message_preview"] == "🌗" * 120 for t in data["turns"])
+
+
+def test_diagnostic_page_projects_only_requested_data(diagnostics_api, monkeypatch):
+    """The read count is independent of turn count and the page excludes images."""
+    client, db, chat, scope = diagnostics_api
+    pid = db.add_character_card({"name": "Selene"})
+    db.upsert_conversation_settings(chat, {"participantCharacterIds": [pid]})
+    for n in range(60):
+        mid = db.add_message(
+            {
+                "conversation_id": chat,
+                "sender": "assistant",
+                "content": "answer",
+                "image_data": b"image",
+                "image_mime_type": "image/png",
+            }
+        )
+        db.add_message_metadata(mid, extra={"lorebook_diagnostics": [{"entry_id": n}], "unrelated": "x" * 1000})
+
+    queries = []
+    execute = db.execute_query
+
+    def track(query, *args, **kwargs):
+        queries.append(" ".join(query.lower().split()))
+        return execute(query, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", track)
+    response = client.get(f"/api/v1/chats/{chat}/diagnostics/lorebook", params={**scope, "size": 20, "page": 2})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert [turn["turn_number"] for turn in data["turns"]] == list(range(21, 41))
+    assert data["total_turns_with_diagnostics"] == 60
+    history = [q for q in queries if any(t in q for t in ("message_metadata", "messages", "message_images"))]
+    assert 1 <= len(history) <= 3
+    assert not any(field in q for q in queries for field in ("image_data", "message_images", "tool_calls_json"))
+    assert not any("select * from character_cards" in q for q in queries)
+    assert not any("m.content" in q.replace("substr(m.content", "") for q in history)
