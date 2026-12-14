@@ -12,7 +12,6 @@ from contextlib import aclosing
 from functools import partial
 from typing import Any, Callable, Protocol
 
-from anyio import CancelScope
 from fastapi import HTTPException, Request, status
 from loguru import logger
 from starlette.responses import JSONResponse, Response
@@ -60,7 +59,6 @@ from tldw_Server_API.app.core.LLM_Calls.routing.auto_select import (
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_done
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import get_llm_provider_overrides_snapshot
-from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import ProviderCredentialRuntime
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     USER_KEY_SOURCE,
@@ -1208,99 +1206,6 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
     return JSONResponse(content=encoded_payload, headers=alias_headers or None)
 
 
-def _attach_credential_runtime_cleanup(
-    response: Any,
-    runtime: ProviderCredentialRuntime,
-    initial_chunks: tuple[Any, ...] = (),
-    stream_error_state: dict[str, Any] | None = None,
-    *,
-    sanitize_provider_errors: bool = True,
-    decorate_body: Callable[[Any], Any] | None = None,
-    on_close: Callable[[], Any] | None = None,
-    close_iterator: Callable[[Any], Any],
-) -> Any:
-    """Keep credentials alive through streaming and release them on termination."""
-    body_iterator = response.body_iterator
-    closed = False
-
-    async def close_once():
-        nonlocal closed
-        if closed:
-            return
-        closed = True
-        with CancelScope(shield=True):
-            try:
-                await close_iterator(body_iterator)
-            finally:
-                try:
-                    if on_close is not None:
-                        await on_close()
-                finally:
-                    await runtime.close()
-
-    async def replay():
-        if not sanitize_provider_errors:
-            async for chunk in body_iterator:
-                yield chunk
-            return
-
-        error_emitted = False
-
-        async def emit(chunk: Any):
-            nonlocal error_emitted
-            if _stream_response.is_trusted_local_stream_frame(chunk):
-                # Provenance is process-local only; strip the subclass before
-                # handing the frame to Starlette/ASGI or any later consumer.
-                yield str(chunk)
-                return
-            error_code, _, _ = _stream_response._inspect_provider_stream_chunk(chunk)
-            pending_code = (stream_error_state or {}).get("code")
-            if (
-                error_emitted
-                and error_code is not None
-                and error_code == pending_code
-            ):
-                return
-            error_emitted = error_emitted or error_code is not None
-            yield _stream_response._provider_stream_error_frame_for_code(error_code) if error_code else chunk
-
-        for chunk in initial_chunks:
-            async for emitted_chunk in emit(chunk):
-                yield emitted_chunk
-        async for chunk in body_iterator:
-            async for emitted_chunk in emit(chunk):
-                yield emitted_chunk
-
-    async def owned_body():
-        replayed = replay()
-        outgoing = decorate_body(replayed) if decorate_body is not None else replayed
-        try:
-            async for chunk in outgoing:
-                yield chunk
-        finally:
-            try:
-                await outgoing.aclose()
-            finally:
-                await close_once()
-
-    response.body_iterator = owned_body()
-    stream_response = response.stream_response
-
-    async def stream_with_cleanup(send):
-        try:
-            await stream_response(send)
-        finally:
-            # Send can fail while the generator is suspended at its first yield.
-            with CancelScope(shield=True):
-                try:
-                    await response.body_iterator.aclose()
-                finally:
-                    await close_once()
-
-    response.stream_response = stream_with_cleanup
-    return response
-
-
 async def _with_history_admission(body, *, admission: dict[str, Any]):
     yield sse_data({"tldw_history_admission_v1": admission})
     async for chunk in body:
@@ -1405,7 +1310,7 @@ async def _run_chat_stream_branch(state: ChatCompletionCall, deps: Any, llm_surf
             )
         else:
             decorate_body = partial(_with_history_admission, admission=state.history_admission)
-    deps._attach_credential_runtime_cleanup(
+    _stream_response._attach_credential_runtime_cleanup(
         state.stream_response,
         state.credential_runtime,
         state.primed_chunks,

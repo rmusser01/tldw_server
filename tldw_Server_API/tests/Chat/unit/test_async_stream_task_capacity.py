@@ -13,7 +13,6 @@ import pytest
 from starlette.responses import StreamingResponse
 
 from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.Chat.completion_execution import _with_media_source
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
 from tldw_Server_API.app.core.Chat import streaming_utils
@@ -356,7 +355,7 @@ async def test_cancel_after_initial_metadata_closes_primed_stream_and_runtime(
     try:
         first_chunk = await anext(provider_stream)
         response = StreamingResponse(provider_stream)
-        chat_endpoint._attach_credential_runtime_cleanup(
+        stream_response._attach_credential_runtime_cleanup(
             response,
             Runtime(),
             (first_chunk,),

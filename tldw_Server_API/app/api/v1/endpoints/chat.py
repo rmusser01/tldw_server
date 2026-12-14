@@ -166,7 +166,6 @@ from tldw_Server_API.app.core.Chat.persistence_service import (
 )
 
 from tldw_Server_API.app.core.Chat.streaming_utils import (
-    invoke_stream_close_bounded as invoke_stream_close_bounded,
     provider_result_contains_error,
     sanitized_provider_stream_exception,
 )
@@ -432,7 +431,6 @@ import tldw_Server_API.app.core.config as __config
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat import call_state as _call_state
 from tldw_Server_API.app.core.Chat import completion_settings as _completion_settings
-from tldw_Server_API.app.core.Chat import completion_stream_response as _stream_response
 from tldw_Server_API.app.core.Chat.completion_settings import DEFAULT_SAVE_TO_DB as DEFAULT_SAVE_TO_DB
 
 _config = _completion_settings.CONFIG
@@ -591,29 +589,6 @@ async def _build_context_and_messages_compat(
 
 
 _trusted_credential_runtime_scope = derive_trusted_credential_scope
-
-
-async def _close_provider_stream_iterator(iterator: Any) -> None:
-    """Close one captured provider iterator within the cleanup deadline."""
-    close = getattr(iterator, "aclose", None)
-    if not callable(close):
-        close = getattr(iterator, "close", None)
-    try:
-        if callable(close):
-            await invoke_stream_close_bounded(
-                close,
-                _stream_response.PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS,
-            )
-    except asyncio.TimeoutError:
-        logger.debug("Provider stream close exceeded bounded cleanup timeout")
-    except Exception as close_error:
-        logger.debug("Provider stream close failed error_type={}", type(close_error).__name__)
-
-
-_attach_credential_runtime_cleanup = partial(
-    _completion_execution._attach_credential_runtime_cleanup,
-    close_iterator=_close_provider_stream_iterator,
-)
 
 
 async def _select_auto_chat_llm_router_choice(
@@ -1090,7 +1065,6 @@ class _ChatCompletionDeps:
         {
             "_get_default_provider",
             "ALLOW_AUTOSWITCH_TO_OPENAI",
-            "_attach_credential_runtime_cleanup",
             "_build_context_and_messages_compat",
             "_validate_explicit_model_availability",
             "resolve_provider_api_key",

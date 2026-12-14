@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema
+from tldw_Server_API.app.core.DB_Management.chacha.migrations import postgres_steps
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 
 
@@ -198,7 +199,7 @@ def test_postgres_mixed_concurrent_writers_allocate_after_conversation_lock(orde
 
 
 @pytest.mark.integration
-def test_postgres_v78_upgrade_legacy_and_atomic_migration(isolated_test_environment, monkeypatch):
+def test_postgres_v79_upgrade_legacy_and_atomic_migration(isolated_test_environment, monkeypatch):
     backend = DatabaseBackendFactory.create_backend(DatabaseConfig.from_env())
     with monkeypatch.context() as patch:
         patch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 77)
@@ -212,13 +213,17 @@ def test_postgres_v78_upgrade_legacy_and_atomic_migration(isolated_test_environm
 
     backend = DatabaseBackendFactory.create_backend(DatabaseConfig.from_env())
 
-    class FailedMigration(CharactersRAGDB):
-        def _migrate_from_v77_to_v78_postgres(self, conn):
-            super()._migrate_from_v77_to_v78_postgres(conn)
-            raise RuntimeError("injected migration failure")
+    migrate = postgres_steps._migrate_from_v78_to_v79_postgres
 
-    with pytest.raises(CharactersRAGDBError, match="injected migration failure"):
-        FailedMigration(":memory:", client_id="durable-pg", backend=backend)
+    def fail_after_order_install(ctx, conn):
+        """Fail after the real insertion-order DDL and version write."""
+        migrate(ctx, conn)
+        raise RuntimeError("injected migration failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(postgres_steps, "_migrate_from_v78_to_v79_postgres", fail_after_order_install)
+        with pytest.raises(CharactersRAGDBError, match="injected migration failure"):
+            CharactersRAGDB(":memory:", client_id="durable-pg", backend=backend)
     with backend.transaction() as conn:
         assert backend.execute("SELECT version FROM db_schema_version WHERE schema_name = %s", (CharactersRAGDB._SCHEMA_NAME,), connection=conn).rows[0]["version"] == 77
         assert not backend.table_exists("message_insertion_order", connection=conn)

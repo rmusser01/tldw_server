@@ -219,7 +219,12 @@ def test_nonstream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_execute_non_stream_call_impl")
     assert call_state.NonStreamCall.PARAMS == tuple(a.arg for a in fn.args.kwonlyargs)
-    assert len(call_state.NonStreamCall.PARAMS) == 31
+    assert len(call_state.NonStreamCall.PARAMS) == 34
+    assert call_state.NonStreamCall.PARAMS[-4:-1] == (
+        "selected_durable_text_only",
+        "on_projection_rejected",
+        "normalize_string_response",
+    )
     assert call_state.NonStreamCall.__slots__ == (*call_state.PARAMS, *call_state.LOCALS, "__weakref__")
 
 
@@ -242,7 +247,8 @@ def test_stream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "execute_streaming_call")
     assert tuple(a.arg for a in fn.args.kwonlyargs) == call_state.StreamCall.PARAMS
-    assert len(call_state.StreamCall.PARAMS) == 39
+    assert len(call_state.StreamCall.PARAMS) == 40
+    assert call_state.StreamCall.PARAMS[-2] == "on_usage_claimed"
     assert call_state.StreamCall.__slots__ == (*call_state.StreamCall.PARAMS, *call_state.StreamCall.LOCALS, "__weakref__")
     assert not set(call_state.StreamCall.PARAMS) & set(call_state.StreamCall.LOCALS)
 

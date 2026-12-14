@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.endpoints import chat as endpoint
 from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import ChatCompletionRequest
 from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import HistoryAdmissionReferenceV1, HistorySelectionV1
 from tldw_Server_API.app.core.Chat import chat_service, completion_admission, completion_execution
+from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
 from tldw_Server_API.app.core.Chat import moderation_pipeline, streaming_pipeline
 from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection, snapshot_to_wire
 from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError, create_streaming_response_with_timeout
@@ -408,7 +409,7 @@ async def test_admission_only_disconnect_closes_the_already_primed_source(monkey
         rg_finalized=usage_claimed,
         request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(rg_governor=governor))),
     )
-    deps = SimpleNamespace(_attach_credential_runtime_cleanup=endpoint._attach_credential_runtime_cleanup)
+    deps = SimpleNamespace()
     monkeypatch.setattr(completion_execution, "_prepare_chat_stream_branch", lambda *_: None)
     monkeypatch.setattr(completion_execution, "_prime_chat_stream_with_failover", AsyncMock())
     response = await completion_execution._run_chat_stream_branch(state, deps, "chat.completions")
@@ -460,7 +461,7 @@ async def test_selected_error_closes_upstream_before_runtime_with_usage_pending(
         await release_usage.wait()
         recorded.append(stream_usage.usage)
 
-    invoke_close = endpoint.invoke_stream_close_bounded
+    invoke_close = stream_response.invoke_stream_close_bounded
 
     async def observe_close(close, timeout):
         try:
@@ -470,7 +471,7 @@ async def test_selected_error_closes_upstream_before_runtime_with_usage_pending(
             raise
 
     monkeypatch.setattr(chat_service, "_record_stream_usage", record_usage)
-    monkeypatch.setattr(endpoint, "invoke_stream_close_bounded", observe_close)
+    monkeypatch.setattr(stream_response, "invoke_stream_close_bounded", observe_close)
     call = SimpleNamespace(
         native_persistence="selected_durable_text",
         stream_usage_recorded=False,
@@ -495,7 +496,7 @@ async def test_selected_error_closes_upstream_before_runtime_with_usage_pending(
         source, "chat", "test-model", finalize_callback=finalize, heartbeat_interval=0,
         selected_text_event_is_supported=chat_service._selected_durable_stream_event_is_text,
     )
-    response = endpoint._attach_credential_runtime_cleanup(
+    response = stream_response._attach_credential_runtime_cleanup(
         StreamingResponse(stream), SimpleNamespace(close=close_runtime),
     )
     body = response.body_iterator
