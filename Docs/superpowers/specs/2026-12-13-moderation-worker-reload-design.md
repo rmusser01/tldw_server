@@ -26,15 +26,15 @@ post-call and the entire stream. Cover post-only resolution as well.
 ## Concurrency and publication
 
 Use one worker cache per active registration, not per thread or loop. The
-first eligible call is due immediately. A synchronous coordinator holds a
-dedicated refresh mutex across the due check, load and publication. Contenders
-wait and recheck; schedule the next attempt five monotonic seconds after
-completion, including failure. Do not advance the deadline before publication.
-Async callers offload the coordinator including lock acquisition, initial
-configuration and compilation to the existing executor. Never wait on a
-thread lock or do filesystem work on the event loop. Cancellation propagates;
-an already-running thread finishes and releases its own mutex. Never hold a
-lock across await, provider work, matching, incident writes or stream iteration.
+first eligible call is due immediately. A short state lock protects the
+deadline, published reference and shared in-flight future. Load outside the
+lock. Schedule the next attempt five monotonic seconds after completion,
+including failure. Publish before releasing waiters. A synchronous caller
+can take over a queued load, preventing starvation in a saturated executor.
+Only one caller can start it. Async callers join without blocking a thread;
+cancelling a waiter does not cancel the load. Executor rejection or cancellation
+before start must release waiters and follow the normal failure/retry path.
+Never hold the state lock across await, I/O, matching or stream iteration.
 
 Compare the three configured file
 signatures (device, inode, nanosecond mtime and size) with the last successful
@@ -108,6 +108,27 @@ Also verify mixed sync/async contention, cancellation while loading, loop
 responsiveness, both registration orders, removal during refresh, cold failure,
 legacy reject replacement, incident redaction, deduplication and store outage.
 See the [implementation plan](../plans/2026-12-13-moderation-worker-reload.md).
+
+## Review amendments (binding)
+
+1. Remember every observed-present file kind for the registration lifetime,
+   even before a successful snapshot. Probe all three before parsing. Invalid
+   startup followed by deletion stays unavailable until restored.
+2. For post-only resolution, cancellation before a stream wrapper takes
+   ownership must close the original source without reading it, preserve
+   cancellation even on close failure, and never double-close.
+3. Bootstrap with configuration and evaluation limits only; neither loading
+   nor evaluating a worker policy may initialize the tolerant API singleton.
+   Test actual persisted API payloads as well as legacy supported values.
+4. Captured hooks retain the original registration through removal and API
+   promotion. Detach by replacing the registered pair, not by clearing a
+   captured cache. Old removers cannot unregister a new lifetime.
+5. Prepare the incident schema at standalone bootstrap, outside policy
+   locks. Unavailable storage is observable but does not prevent enforcement.
+   Retry preparation after outage with the same bounded reporting cadence.
+6. Async contenders share one in-flight refresh per registration across
+   loops; only its owner consumes an executor slot. Cancellation of a waiter
+   cannot cancel the refresh. Prove unrelated executor work still runs.
 
 ## ADR check
 
