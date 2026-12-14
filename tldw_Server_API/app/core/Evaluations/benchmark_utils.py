@@ -889,7 +889,7 @@ class NextTokenCapture:
 
                 if "top_logprobs" in logprobs and logprobs["top_logprobs"]:
                     # First element contains the top K tokens for the next position
-                    top_probs = logprobs["top_logprobs"][0]
+                    top_probs = logprobs["top_logprobs"][0] or {}
 
                     # Convert log probabilities to probabilities
                     import math
@@ -953,26 +953,26 @@ class NextTokenCapture:
         Returns:
             Analysis of the token distribution
         """
+        top_tokens = logprobs_data.get("top_tokens")
+        if not top_tokens:
+            # Empty sums are zero, but certainty requires an observed distribution.
+            return {
+                "status": "unavailable",
+                "entropy": None,
+                "top_token": None,
+                "top_probability": None,
+                "concentration": None,
+                "alternative_count": 0,
+                "cumulative_top3": 0.0,
+                "cumulative_top5": 0.0,
+            }
+
         analysis = {
-            "entropy": 0.0,
-            "top_token": None,
-            "top_probability": 0.0,
-            "concentration": "low",  # low, medium, high
-            "alternative_count": 0,
-            "cumulative_top3": 0.0,
-            "cumulative_top5": 0.0
+            "status": "available",
+            "top_token": top_tokens[0]["token"],
+            "top_probability": top_tokens[0]["probability"],
+            "alternative_count": len(top_tokens) - 1,
         }
-
-        if not logprobs_data.get("top_tokens"):
-            return analysis
-
-        top_tokens = logprobs_data["top_tokens"]
-
-        # Get top token info
-        if top_tokens:
-            analysis["top_token"] = top_tokens[0]["token"]
-            analysis["top_probability"] = top_tokens[0]["probability"]
-            analysis["alternative_count"] = len(top_tokens) - 1
 
         # Calculate entropy (measure of uncertainty)
         import math
@@ -1009,26 +1009,30 @@ class NextTokenCapture:
             f"Prompt: '{prompt}'",
             f"Generated: '{logprobs_data.get('generated_text', 'N/A')}'",
             "",
-            "Top 10 Next Token Predictions:",
-            "-" * 40
         ]
+        if analysis.get("status") == "unavailable":
+            lines.append("Token distribution unavailable (no token probabilities returned).")
+        else:
+            lines.extend(["Top 10 Next Token Predictions:", "-" * 40])
 
-        for i, token_data in enumerate(logprobs_data.get("top_tokens", [])[:10], 1):
-            token = token_data["token"]
-            prob = token_data["probability"]
-            percent = token_data["percentage"]
+            for i, token_data in enumerate(logprobs_data.get("top_tokens", [])[:10], 1):
+                token = token_data["token"]
+                prob = token_data["probability"]
+                percent = token_data["percentage"]
 
-            # Escape special characters for display
-            display_token = repr(token)[1:-1]  # Remove quotes from repr
-            lines.append(f"{i:2}. '{display_token}': {percent} (prob: {prob:.4f})")
+                # Escape special characters for display
+                display_token = repr(token)[1:-1]  # Remove quotes from repr
+                lines.append(f"{i:2}. '{display_token}': {percent} (prob: {prob:.4f})")
 
+            lines.extend([
+                "",
+                "Distribution Analysis:",
+                "-" * 40,
+                f"Entropy: {analysis['entropy']:.3f}",
+                f"Top token probability: {analysis['top_probability']:.3f}",
+                f"Concentration: {analysis['concentration']}",
+            ])
         lines.extend([
-            "",
-            "Distribution Analysis:",
-            "-" * 40,
-            f"Entropy: {analysis['entropy']:.3f}",
-            f"Top token probability: {analysis['top_probability']:.3f}",
-            f"Concentration: {analysis['concentration']}",
             f"Cumulative top 3: {analysis['cumulative_top3']:.3f}",
             f"Cumulative top 5: {analysis['cumulative_top5']:.3f}"
         ])

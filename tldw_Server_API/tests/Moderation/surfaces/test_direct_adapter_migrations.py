@@ -294,7 +294,11 @@ def test_the_eval_clis_name_a_judge_or_generation_surface_at_every_call(module):
             keyword = {k.arg: k.value for k in node.keywords}.get("llm_surface")
             assert isinstance(keyword, ast.Constant), f"{module}:{node.lineno} passes no literal llm_surface"
             surfaces.append(keyword.value)
-    assert sorted(surfaces) == ["evaluations", "internal.eval_judge"]
+    # Enhanced runs send the task to the target. EvaluationManager owns any rubric judge call.
+    expected = (
+        ["evaluations", "evaluations"] if module == "evals_cli_enhanced" else ["evaluations", "internal.eval_judge"]
+    )
+    assert sorted(surfaces) == expected
 
 
 @pytest.mark.parametrize("module", ["evals_cli", "evals_cli_enhanced"])
