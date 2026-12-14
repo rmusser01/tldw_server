@@ -958,7 +958,20 @@ async def _get_persona_connections_by_id(
     *,
     user_id: str,
     persona_id: str,
+    connection_id: str | None = None,
 ) -> dict[str, PersonaConnectionResponse]:
+    """Resolve a selected binding directly and reserve collection reads for listing commands."""
+    if connection_id is not None:
+        row = await _run_persona_db_call(
+            db.persona_state_store.get_active_persona_connection,
+            user_id=user_id,
+            persona_id=persona_id,
+            connection_id=connection_id,
+        )
+        if row is None:
+            return {}
+        response = _connection_response_from_row(persona_id, row)
+        return {response.id: response}
     responses = await _list_persona_connections(db, user_id=user_id, persona_id=persona_id)
     return {response.id: response for response in responses}
 
@@ -970,11 +983,15 @@ async def _get_persona_connection_row_or_404(
     persona_id: str,
     connection_id: str,
 ) -> dict[str, Any]:
-    rows = await _list_persona_connection_rows(db, user_id=user_id, persona_id=persona_id)
-    for row in rows:
-        if str(row.get("id") or "").strip() == str(connection_id or "").strip():
-            return row
-    raise HTTPException(status_code=404, detail="Persona connection not found")
+    row: dict[str, Any] | None = await _run_persona_db_call(
+        db.persona_state_store.get_active_persona_connection,
+        user_id=user_id,
+        persona_id=persona_id,
+        connection_id=connection_id,
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Persona connection not found")
+    return row
 
 
 async def _test_persona_connection(
@@ -6551,6 +6568,7 @@ async def create_persona_voice_command(
                 db,
                 user_id=user_id,
                 persona_id=normalized_persona_id,
+                connection_id=payload.connection_id,
             )
             if payload.connection_id not in connections_by_id:
                 raise HTTPException(status_code=404, detail="Persona connection not found")
@@ -6634,6 +6652,7 @@ async def update_persona_voice_command(
                 db,
                 user_id=user_id,
                 persona_id=normalized_persona_id,
+                connection_id=next_connection_id,
             )
             if next_connection_id not in connections_by_id:
                 raise HTTPException(status_code=404, detail="Persona connection not found")
@@ -6732,6 +6751,7 @@ async def toggle_persona_voice_command(
                 db,
                 user_id=user_id,
                 persona_id=persona_id,
+                connection_id=saved.connection_id,
             )
         return _voice_command_to_response_with_connections(
             saved,
@@ -6839,6 +6859,7 @@ async def dry_run_persona_voice_command(
                 db,
                 user_id=user_id,
                 persona_id=persona_id,
+                connection_id=command.connection_id,
             )
         connection_id, connection_status, connection_name = _resolve_voice_command_connection_status(
             command,
@@ -6926,8 +6947,8 @@ async def create_persona_connection(
         await _get_persona_profile_or_404(db, persona_id=persona_id, user_id=user_id, include_deleted=False)
         connection_id = str(payload.id or uuid.uuid4())
         connection_content = _connection_memory_content_from_payload(payload)
-        await _run_persona_db_call(
-            db.add_persona_memory_entry,
+        row = await _run_persona_db_call(
+            db.persona_state_store.add_persona_memory_entry,
             {
                 "id": connection_id,
                 "persona_id": persona_id,
@@ -6936,12 +6957,9 @@ async def create_persona_connection(
                 "content": json.dumps(connection_content),
                 "salience": 0.0,
             },
+            return_row=True,
         )
-        responses = await _get_persona_connections_by_id(db, user_id=user_id, persona_id=persona_id)
-        response = responses.get(connection_id)
-        if response is None:
-            raise HTTPException(status_code=500, detail="Failed to load created persona connection")
-        return response
+        return _connection_response_from_row(persona_id, row)
     except HTTPException:
         raise
     except Exception as exc:
@@ -6978,19 +6996,17 @@ async def update_persona_connection(
             payload,
         )
         updated = await _run_persona_db_call(
-            db.update_persona_memory_entry,
+            db.persona_state_store.update_persona_memory_entry,
             entry_id=connection_id,
             persona_id=persona_id,
             user_id=user_id,
             update_data={"content": json.dumps(updated_content)},
+            required_active_type=_PERSONA_CONNECTION_MEMORY_TYPE,
+            return_row=True,
         )
         if not updated:
             raise HTTPException(status_code=404, detail="Persona connection not found")
-        responses = await _get_persona_connections_by_id(db, user_id=user_id, persona_id=persona_id)
-        response = responses.get(connection_id)
-        if response is None:
-            raise HTTPException(status_code=500, detail="Failed to load updated persona connection")
-        return response
+        return _connection_response_from_row(persona_id, updated)
     except HTTPException:
         raise
     except Exception as exc:
@@ -7015,8 +7031,12 @@ async def delete_persona_connection(
     user_id = _require_current_user_id(_current_user)
     try:
         await _get_persona_profile_or_404(db, persona_id=persona_id, user_id=user_id, include_deleted=False)
+        await _get_persona_connection_row_or_404(
+            db, user_id=user_id, persona_id=persona_id, connection_id=connection_id
+        )
         deleted = await _run_persona_db_call(
-            db.soft_delete_persona_memory_entry,
+            db.persona_state_store.soft_delete_persona_memory_entry,
+            required_active_type=_PERSONA_CONNECTION_MEMORY_TYPE,
             entry_id=connection_id,
             persona_id=persona_id,
             user_id=user_id,

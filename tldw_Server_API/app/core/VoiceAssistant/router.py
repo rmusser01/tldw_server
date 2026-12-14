@@ -40,7 +40,6 @@ from .schemas import (
 from .session import VoiceSessionManager, get_voice_session_manager
 from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
 
-_PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _EXTERNAL_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
 
 
@@ -772,22 +771,15 @@ class VoiceCommandRouter:
         persona_id: str,
         connection_id: str,
     ) -> dict[str, Any] | None:
-        rows = db.list_persona_memory_entries(
-            user_id=str(user_id),
-            persona_id=persona_id,
-            memory_type=_PERSONA_CONNECTION_MEMORY_TYPE,
-            include_archived=False,
-            include_deleted=False,
-            limit=200,
-            offset=0,
+        """Read and decode only the configured connection on the database worker."""
+        row = db.persona_state_store.get_active_persona_connection(
+            user_id=str(user_id), persona_id=persona_id, connection_id=connection_id
         )
-        for row in rows or []:
-            if str(row.get("id") or "").strip() != connection_id:
-                continue
-            content = connection_content_from_row(row)
-            content["id"] = connection_id
-            return content
-        return None
+        if row is None:
+            return None
+        content = connection_content_from_row(row)
+        content["id"] = connection_id
+        return content
 
     def _format_external_action_result(
         self,
