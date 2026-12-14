@@ -694,6 +694,32 @@ class TestNoteStoreSoftDelete:
 
 
 class TestNoteStoreSearch:
+
+    @pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+    def test_single_hit_search_skips_library_counts(self, db: CharactersRAGDB, store: NoteStore, level: str) -> None:
+        term = "raresearchneedle"
+        store.add_note(title="Another note", content="Unrelated content")
+        hit = store.add_note(title="Only match", content=term)
+
+        connection = db.get_connection()
+        assert isinstance(connection, sqlite3.Connection)
+        traced: list[str] = []
+        messages: list[str] = []
+        sink = logger.add(messages.append, level=level, filter=NoteStore.__module__)
+        connection.set_trace_callback(traced.append)
+        try:
+            rows = store.search_notes(term, limit=1)
+        finally:
+            connection.set_trace_callback(None)
+            logger.remove(sink)
+
+        assert [row["id"] for row in rows] == [hit]
+        selects = [" ".join(sql.upper().split()) for sql in traced if sql.lstrip().upper().startswith("SELECT")]
+        assert any("NOTES_FTS MATCH" in sql for sql in selects)
+        assert not [sql for sql in selects if "COUNT(" in sql]
+        assert term not in "".join(messages)
+        assert db.count_notes_matching(term) == 1
+
     def test_search_notes(self, store):
         store.add_note(title="Searchable Item", content="Unique searchable content xyz123")
         results = store.search_notes("xyz123")
