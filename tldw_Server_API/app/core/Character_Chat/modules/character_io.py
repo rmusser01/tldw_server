@@ -14,7 +14,6 @@ import struct
 import time
 import uuid
 import zlib
-from collections.abc import Callable
 from typing import Any, Optional, Union
 
 import yaml
@@ -34,7 +33,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from . import character_validation as _character_validation
 
 # Import database functions from character_db module
-from .character_db import create_new_character_from_data
+from .character_db import CharacterCountValidator, create_new_character_from_data
 
 _CHARACTER_IO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -955,7 +954,7 @@ def import_and_save_character_from_file(
     file_name: Optional[str] = None,
     allow_image_only: bool = False,
     *,
-    validate_character_count: Callable[[int], object] | None = None,
+    validate_character_count: CharacterCountValidator | None = None,
 ) -> tuple[bool, str, Optional[int]]:
     """Import and save a character from a file.
 

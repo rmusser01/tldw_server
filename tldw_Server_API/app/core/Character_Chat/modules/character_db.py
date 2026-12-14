@@ -29,6 +29,9 @@ from .character_utils import (
 )
 
 
+CharacterCountValidator = Callable[[int], object]
+
+
 def _prepare_character_data_for_db_storage(
     input_data: dict[str, Any],
     is_update: bool = False,
@@ -201,7 +204,7 @@ def create_new_character_from_data(
     db: CharactersRAGDB,
     character_payload: dict[str, Any],
     *,
-    validate_character_count: Callable[[int], object] | None = None,
+    validate_character_count: CharacterCountValidator | None = None,
 ) -> Optional[int]:
     """Create a new character in the database from a dictionary payload."""
 
@@ -216,7 +219,12 @@ def create_new_character_from_data(
             )
 
         db_ready_data = _prepare_character_data_for_db_storage(character_payload, is_update=False)
-        char_id = db.add_character_card(db_ready_data, validate_character_count=validate_character_count)
+        if validate_character_count is None:
+            char_id = db.add_character_card(db_ready_data)
+        else:
+            char_id = db.character_store.add_character_card(
+                db_ready_data, validate_character_count=validate_character_count
+            )
         if char_id:
             logger.info("Character '{}' created with ID: {}", db_ready_data["name"], char_id)
             _invalidate_default_character_cache(db)
