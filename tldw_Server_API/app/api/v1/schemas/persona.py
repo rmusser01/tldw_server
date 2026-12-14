@@ -5,9 +5,11 @@ Scaffold only - minimal models to enable endpoint stubs.
 """
 from __future__ import annotations
 
+import math
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, ValidationInfo, field_validator, model_validator
 
 # Core-owned since TASK-13950.15; re-exported for the API layer.
 from tldw_Server_API.app.core.Persona.archetype_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
@@ -906,30 +908,50 @@ class PersonaVoiceDefaults(BaseModel):
     @field_validator("vad_threshold", "turn_stop_secs", "min_utterance_secs", mode="before")
     @classmethod
     def _normalize_turn_detection_floats(cls, value: Any, info: ValidationInfo) -> float | None:
-        if value is None or value == "":
+        if value is None:
             return None
+        if isinstance(value, bool):
+            raise ValueError("Expected a finite number")
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Expected a finite number") from exc
+        if not math.isfinite(numeric):
+            raise ValueError("Expected a finite number")
         bounds = {
             "vad_threshold": (0.0, 1.0),
             "turn_stop_secs": (0.05, 10.0),
             "min_utterance_secs": (0.0, 10.0),
         }
-        min_value, max_value = bounds[info.field_name]
-        try:
-            numeric = float(value)
-        except (TypeError, ValueError):
-            return None
-        return max(min_value, min(max_value, numeric))
+        minimum, maximum = bounds[info.field_name]
+        return max(minimum, min(maximum, numeric))
 
     @field_validator("min_silence_ms", mode="before")
     @classmethod
     def _normalize_min_silence_ms(cls, value: Any) -> int | None:
-        if value is None or value == "":
+        if value is None:
             return None
+        if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
+            raise ValueError("Expected whole milliseconds")
+        # Parsing a string through float first can round a fraction to an integer.
         try:
-            numeric = int(value)
-        except (TypeError, ValueError):
-            return None
-        return max(50, min(10_000, numeric))
+            numeric = Decimal(value)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("Expected whole milliseconds") from exc
+        if not numeric.is_finite() or numeric != numeric.to_integral_value():
+            raise ValueError("Expected whole milliseconds")
+        return int(max(50, min(10_000, numeric)))
+
+    @classmethod
+    def from_stored(cls, raw: Any) -> PersonaVoiceDefaults:
+        """Ignore only invalid fields in legacy rows without mutating stored data."""
+        if not isinstance(raw, dict):
+            return cls()
+        try:
+            return cls.model_validate(raw)
+        except ValidationError as exc:
+            invalid = {error["loc"][0] for error in exc.errors(include_input=False) if error["loc"]}
+            return cls.model_validate({key: value for key, value in raw.items() if key not in invalid})
 
 
 class PersonaSetupState(BaseModel):
