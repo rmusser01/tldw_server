@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from collections.abc import MutableMapping
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
-from cachetools import LRUCache
+from cachetools import LRUCache  # type: ignore[import-untyped]  # CI has no cachetools stubs.
 
 # Only remember which candidate succeeded, never the DSN, password or caller options.
-_NEGOTIATED_OPTIONS_CACHE: LRUCache[bytes, int] = LRUCache(maxsize=256)
+_NEGOTIATED_OPTIONS_CACHE: MutableMapping[bytes, int] = LRUCache(maxsize=256)
 _OPTIONS_CACHE_LOCK = threading.Lock()
 
 
