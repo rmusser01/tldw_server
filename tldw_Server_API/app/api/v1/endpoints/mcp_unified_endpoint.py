@@ -1083,6 +1083,8 @@ async def mcp_request_batch(
         return _jsonrpc_error_response(invalid_request_response("Invalid request: empty batch"))
 
     batch_plan = prepare_jsonrpc_batch(payload)
+    if isinstance(batch_plan, MCPResponse):
+        return _jsonrpc_error_response(batch_plan)
 
     if not server.initialized:
         await server.initialize()

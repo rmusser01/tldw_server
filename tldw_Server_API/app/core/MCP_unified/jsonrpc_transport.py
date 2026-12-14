@@ -7,6 +7,8 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
+from mcp_unified.jsonrpc_limits import jsonrpc_batch_limit_error
+
 from .protocol import MCPError, MCPRequest, MCPResponse
 
 _JSONRPC_EXPLICIT_NULL_ID_PREFIX = "__tldw_jsonrpc_explicit_null_id_"
@@ -177,8 +179,10 @@ def prepare_jsonrpc_request(payload: Any) -> JSONRPCRequestPlan:
     )
 
 
-def prepare_jsonrpc_batch(payload: list[Any]) -> JSONRPCBatchPlan:
-    """Prepare a JSON-RPC batch for MCP protocol dispatch."""
+def prepare_jsonrpc_batch(payload: list[Any]) -> JSONRPCBatchPlan | MCPResponse:
+    """Reject an oversized envelope before allocating any per-member state."""
+    if error := jsonrpc_batch_limit_error(len(payload)):
+        return invalid_request_response(error)
     requests: list[MCPRequest] = []
     entries: list[tuple[str, MCPRequest | MCPResponse]] = []
     explicit_null_id_sentinels: set[str] = set()

@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from ..jsonrpc_limits import DEFAULT_MAX_BATCH_ITEMS, MAX_BATCH_ITEMS_LIMIT
+
 
 def _bounded_int(value: object, name: str, lower: int, upper: int) -> int:
     """Return an integer within inclusive bounds, rejecting booleans."""
@@ -50,7 +52,7 @@ class GatewayLimits:
     default_catalog_page_size: int = 50
     max_catalog_page_size: int = 100
     max_catalog_items: int = 10_000
-    max_batch_items: int = 100
+    max_batch_items: int = DEFAULT_MAX_BATCH_ITEMS
     max_requests_per_minute: int = 600
     request_burst: int = 32
     max_schema_bytes: int = 262_144
@@ -78,7 +80,7 @@ class GatewayLimits:
         )
         _bounded_int(self.max_catalog_page_size, "max_catalog_page_size", 1, 1_000)
         _bounded_int(self.max_catalog_items, "max_catalog_items", 1, 100_000)
-        _bounded_int(self.max_batch_items, "max_batch_items", 1, 1_000)
+        _bounded_int(self.max_batch_items, "max_batch_items", 1, MAX_BATCH_ITEMS_LIMIT)
         _bounded_int(
             self.max_requests_per_minute,
             "max_requests_per_minute",
