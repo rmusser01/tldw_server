@@ -124,7 +124,7 @@ async def _read_rows(cursor: aiosqlite.Cursor, max_rows: int) -> dict[str, Any]:
     if remaining < 0:
         raise SqlResultTooLarge("Selected column labels exceed the size limit")
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     cells_truncated = 0
     rows_truncated = False
     while columns and (raw := await cursor.fetchone()) is not None:
