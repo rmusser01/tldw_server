@@ -117,3 +117,8 @@ PR #3071 Stage 11: integrated 394d76138b, preserving ADR-307 creation behavior, 
 **Goal**: An admitted server turn has uncertain reply persistence even if partial text arrived. Use the same title authority as its recovery explanation. Keep local unsaved, explicit early Stop, and already answered cases distinct.
 **Tests**: HistorySelectionReview; native desktop and mobile with a fresh isolated Chrome profile.
 **Status**: In Progress. Three sends on ec9ace3255. Early Stop reached the API late; both live partial stops recovered a single pair after reload. Six sends reserved. ADR required: no, presentation only; no storage or retry policy change.
+
+## Hosted checkpoint contract (TASK-15568.1)
+**Goal**: Match the existing checkpoint conflict response on paused approvals, without changing the separate cancelled-resume bad request or the production API.
+**Tests**: Reproduce hosted job 151456626215, run the control lifecycle plus checkpoint replay tests, scoped lint and Bandit, normal preflight.
+**Status**: Complete locally. Both hosted attempts and local deepRed19 reproduced 409 vs 400. Exact 409 and checkpoint_approval_not_allowed required; cancelled resume remains 400. deepGreen19 12 passed/2 PostgreSQL skips, deepPg19 14 passed/zero skips on disposable official fixture, removed. Ruff and changed-range Black passed; Bandit reports test assertions only. Publication and successor checks pending. ADR required: no, test alignment only. Shared cap now 19, nine attempts already used; reserve final-head checks.
