@@ -353,6 +353,29 @@ def get_media_status_by_id(
     )
 
 
+def get_media_status_by_ids(db: MediaDbLike | MediaDbReadLike, media_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
+    """Read active readiness once per ID, preserving single-row adapters used by shared workspaces."""
+    ids = list(dict.fromkeys(media_ids))
+    if not ids:
+        return {}
+    reader = unwrap_media_database_like(db)
+    if is_media_database_like(reader):
+        return MediaLookupRepository.from_legacy_db(reader).status_by_ids(ids)
+    bulk_read = getattr(reader, "get_media_status_by_ids", None)
+    if callable(bulk_read):
+        return cast(dict[int, dict[str, Any]], bulk_read(ids))
+    rows = {}
+    for media_id in ids:
+        try:
+            row = get_media_status_by_id(reader, media_id)
+        except (AttributeError, DatabaseError, RuntimeError, TypeError, ValueError):
+            logger.warning("Single-item Media readiness unavailable for ID {}", media_id)
+            continue
+        if row is not None:
+            rows[media_id] = row
+    return rows
+
+
 def get_media_source_projection(
     db: MediaDbLike | MediaDbReadLike,
     media_id: int,
@@ -1715,6 +1738,7 @@ __all__ = [
     "get_media_by_id",
     "get_media_source_projection",
     "get_media_status_by_id",
+    "get_media_status_by_ids",
     "get_media_by_uuid",
     "managed_media_database",
     "get_media_repository",
