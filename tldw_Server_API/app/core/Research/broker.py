@@ -151,6 +151,7 @@ class ResearchBroker:
             ("academic", self._academic_provider, self._academic_search_fn),
             ("web", self._web_provider, self._web_search_fn),
         )
+        lanes: tuple[tuple[str, ResearchLaneProvider | None, LaneFn], ...]
         if source_policy == "local_only":
             lanes = (local,)
         elif source_policy == "external_only":
