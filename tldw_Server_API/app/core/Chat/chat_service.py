@@ -216,6 +216,7 @@ from tldw_Server_API.app.core.Persona.conversation_admission import require_curr
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Usage.llm_usage_normalizer import reported_total_tokens
 from tldw_Server_API.app.core.Usage.pricing_catalog import (
     list_provider_models,
 )
@@ -3749,22 +3750,35 @@ async def _record_stream_usage(
 
     The row comes from the provider's usage chunk when one arrived, else from the prompt estimate and what
     the stream received: content, reasoning and tool-call arguments, as the provider-level recorder counts
-    them. A side the chunk does not count comes from the estimate. The same tokens go to the Resource
+    them. Prefer an explicit total and estimate only components we cannot infer. The same tokens go to the Resource
     Governor and billing through ``rg_commit_cb``, however the stream ended (TASK-13953).
     """
     total_tokens = 0
     try:
         provider_usage = stream_usage.usage if stream_usage is not None else None
-        reported_prompt, reported_completion = _usage_tokens(provider_usage) if provider_usage else (0, 0)
-        reported = (reported_prompt, reported_completion) != (0, 0)
-        prompt_tokens = reported_prompt
-        if not prompt_tokens:
-            try:
-                prompt_tokens = _estimate_tokens_from_messages(templated_llm_payload)
-            except _CHAT_NONCRITICAL_EXCEPTIONS:
-                prompt_tokens = 0
+        prompt_tokens, completion_tokens = _usage_tokens(provider_usage) if provider_usage else (0, 0)
+        total_tokens = reported_total_tokens(provider_usage)
+        reported = bool(prompt_tokens or completion_tokens or total_tokens)
         received_chars = stream_usage.chars if stream_usage is not None else len(full_reply or "")
-        completion_tokens = reported_completion or _approx_tokens(received_chars)
+        estimated = None
+        if total_tokens:
+            # A cumulative total can include more than the two visible components. Only fill missing sides.
+            if not prompt_tokens and not completion_tokens:
+                completion_tokens = min(total_tokens, _approx_tokens(received_chars))
+                estimated = True
+            prompt_tokens = prompt_tokens or max(0, total_tokens - completion_tokens)
+            completion_tokens = completion_tokens or max(0, total_tokens - prompt_tokens)
+        else:
+            if not prompt_tokens:
+                try:
+                    prompt_tokens = _estimate_tokens_from_messages(templated_llm_payload)
+                except _CHAT_NONCRITICAL_EXCEPTIONS:
+                    prompt_tokens = 0
+                estimated = True
+            if not completion_tokens and received_chars:
+                completion_tokens = _approx_tokens(received_chars)
+                estimated = True
+            total_tokens = int(prompt_tokens + completion_tokens)
         user_id = None
         api_key_id = None
         try:
@@ -3773,7 +3787,6 @@ async def _record_stream_usage(
                 api_key_id = getattr(request.state, "api_key_id", None)
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
-        total_tokens = int(prompt_tokens + completion_tokens)
         await _usage_tracker.log_llm_usage(
             user_id=user_id,
             key_id=api_key_id,
@@ -3790,7 +3803,7 @@ async def _record_stream_usage(
             request_id=(request.headers.get("X-Request-ID") if request else None) or (get_request_id() or None),
             conversation_id=(str(conversation_id) if conversation_id is not None else None),
             usage_metadata=provider_usage if reported else None,
-            estimated=None if reported and (prompt_tokens, completion_tokens) == (reported_prompt, reported_completion) else True,
+            estimated=estimated,
             estimate_source=None if reported else "stream_estimate",
             credential_source=credential_source,
         )
@@ -4084,6 +4097,7 @@ async def _execute_non_stream_call_impl(
     on_projection_rejected: Callable[[int], Awaitable[None]] | None = None,
     normalize_string_response: bool = False,
     estimated_request_tokens: int | None = None,
+    round_token_totals: list[int] | None = None,
 ) -> dict[str, Any]:
     """Execute a non-streaming LLM call with queue, failover, moderation, and persistence.
 

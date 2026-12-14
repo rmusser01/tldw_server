@@ -78,6 +78,7 @@ PARAMS: tuple[str, ...] = (
     "on_projection_rejected",
     "normalize_string_response",
     "estimated_request_tokens",
+    "round_token_totals",
 )
 
 LOCALS: tuple[str, ...] = (
