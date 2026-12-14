@@ -119,7 +119,7 @@ def load_safe_config() -> dict:
         configured = resolve_config_file().is_file()
         auth = auth_settings.get_settings()
         key = (auth.SINGLE_USER_API_KEY or "").strip()
-        safe_config = {
+        safe_config: dict[str, object] = {
             "configured": configured,
             "auth_mode": auth.AUTH_MODE,
             "api_key_configured": (
@@ -132,9 +132,12 @@ def load_safe_config() -> dict:
             "configured_llm_providers": _docs_configured_providers(),
         }
         if configured:
+            port = config_mod.get_config_value("Server", "port", default="8000")
+            if port is None:
+                raise ValueError("Missing server port")
             safe_config["server"] = {
                 "host": config_mod.get_config_value("Server", "host", default="127.0.0.1"),
-                "port": int(config_mod.get_config_value("Server", "port", default="8000")),
+                "port": int(port),
             }
     except Exception:
         # Configuration errors may include validation inputs. Keep details private.
