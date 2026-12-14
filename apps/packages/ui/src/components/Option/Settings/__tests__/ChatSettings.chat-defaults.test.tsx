@@ -40,8 +40,26 @@ describe("Defaults for new chats in Settings › Chat", () => {
     const field = screen.getByRole("textbox", { name: "Default instructions" })
     await waitFor(() => expect(field).toHaveValue("Be kind."))
     fireEvent.change(field, { target: { value: "Be concise" } })
-    fireEvent.blur(field)
     await waitFor(() => expect(server.write).toHaveBeenCalledWith("Be concise"))
+  })
+
+  it("saves default instructions without leaving the box", async () => {
+    render(<NewChatDefaultsSettings />)
+    const field = screen.getByRole("textbox", { name: "Default instructions" })
+    await waitFor(() => expect(field).toHaveValue("Be kind."))
+    fireEvent.change(field, { target: { value: "Be brief." } })
+    expect(server.write).toHaveBeenLastCalledWith("Be brief.")
+  })
+
+  it("keeps typing that beats a slow load", async () => {
+    let finishLoad!: (value: string) => void
+    server.read.mockImplementationOnce(() => new Promise<string>((resolve) => { finishLoad = resolve }))
+    render(<NewChatDefaultsSettings />)
+    const field = screen.getByRole("textbox", { name: "Default instructions" })
+    fireEvent.change(field, { target: { value: "Mine" } })
+    finishLoad("Old")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(field).toHaveValue("Mine")
   })
 
   it("sits in Settings › Chat", async () => {
