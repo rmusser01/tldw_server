@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import threading
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -20,8 +22,7 @@ def router(monkeypatch):
     """Keep real socket handling but isolate storage and model services."""
     _, router = _stub_ws_services(monkeypatch)
     monkeypatch.setattr(
-        voice_assistant._ChaCha_Notes_DB_Deps,
-        "get_chacha_db_for_user_id",
+        "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id",
         AsyncMock(side_effect=OSError("storage offline")),
     )
     return router
@@ -64,7 +65,43 @@ async def live_socket():
             await asyncio.gather(handler, return_exceptions=True)
 
 
-@pytest.mark.parametrize("phase", ["command", "transcription", "speech"])
+async def test_cancel_during_native_transcription_discards_the_late_result(monkeypatch, router):
+    """A native call can finish after idle. Its abandoned turn must stay silent."""
+    loop = asyncio.get_running_loop()
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+
+    def transcribe(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
+        try:
+            assert release.wait(timeout=5)
+            return "late transcription"
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib.transcribe_audio",
+        transcribe,
+    )
+    async with live_socket() as (send, receive):
+        send("audio", data="AAAAAA==")
+        send("commit")
+        try:
+            assert (await receive())["state"] == "listening"
+            assert (await receive())["state"] == "processing"
+            await started.wait()
+            send("cancel")
+            assert (await receive())["state"] == "idle"
+            assert not finished.is_set()
+        finally:
+            release.set()
+        await finished.wait()
+        send("config")
+        assert (await receive())["type"] == "config_ack"
+        assert router.processed_commands == []
+
+
+@pytest.mark.parametrize("phase", ["command", "speech"])
 async def test_cancel_stops_turn_before_more_results_or_audio(monkeypatch, router, phase):
     started = asyncio.Event()
     stopped = asyncio.Event()
@@ -82,36 +119,29 @@ async def test_cancel_stops_turn_before_more_results_or_audio(monkeypatch, route
         await block()
         return await original(**kwargs)
 
-    async def transcribe(audio_bytes, config):
+    async def speak(**kwargs):
+        yield b"first chunk"
         await block()
-        return "late transcription"
-
-    async def speak(websocket, **kwargs):
-        await block()
-        await websocket.send_json({"type": "tts_chunk", "data": "late"})
+        yield b"late audio"
 
     if phase == "command":
         monkeypatch.setattr(router, "process_command", process)
-    elif phase == "transcription":
-        monkeypatch.setattr(voice_assistant, "_transcribe_audio", transcribe)
     else:
-        monkeypatch.setattr(voice_assistant, "_stream_tts_response", speak)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+            AsyncMock(return_value=SimpleNamespace(generate_speech=speak)),
+        )
 
     async with live_socket() as (send, receive):
-        if phase == "transcription":
-            send("audio", data="AAAAAA==")
-            send("commit")
-            assert (await receive())["state"] == "listening"
-            assert (await receive())["state"] == "processing"
-        else:
-            send("text", text="slow command")
-            if phase == "speech":
-                assert [(await receive())["type"] for _ in range(4)] == [
-                    "intent",
-                    "action_start",
-                    "action_result",
-                    "state_change",
-                ]
+        send("text", text="slow command")
+        if phase == "speech":
+            assert [(await receive())["type"] for _ in range(5)] == [
+                "intent",
+                "action_start",
+                "action_result",
+                "state_change",
+                "tts_chunk",
+            ]
         await started.wait()
         send("cancel")
         assert (await receive())["state"] == "idle"

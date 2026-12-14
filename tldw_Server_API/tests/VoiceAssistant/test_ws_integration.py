@@ -10,7 +10,7 @@ import struct
 import weakref
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, Iterable, List, Optional
-from unittest.mock import create_autospec
+from unittest.mock import AsyncMock, create_autospec
 
 import pytest
 from fastapi import FastAPI, WebSocketException
@@ -237,16 +237,13 @@ def _stub_ws_services(monkeypatch: pytest.MonkeyPatch) -> tuple:
         lambda: registry,
     )
 
-    # Mock TTS generation
-    async def _generate_tts(text, provider=None, model=None, voice=None, response_format="mp3", user_id=None):
-        return b"audio-data", "audio/mpeg"
+    async def generate_speech(**kwargs):
+        yield b"audio-data"
 
-    monkeypatch.setattr(voice_assistant, "_generate_tts_audio", _generate_tts)
-
-    async def _stream_tts_response(websocket, text, config, user_id=None):
-        return None
-
-    monkeypatch.setattr(voice_assistant, "_stream_tts_response", _stream_tts_response)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_service_v2.get_tts_service_v2",
+        AsyncMock(return_value=SimpleNamespace(generate_speech=generate_speech)),
+    )
 
     return session_manager, command_router
 
