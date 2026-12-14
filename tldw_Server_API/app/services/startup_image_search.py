@@ -21,7 +21,12 @@ def _verify_trace_privacy(app: Any) -> None:
     config = getattr(app, "_telemetry", None)
     if native is not None or config is not None:
         owned = getattr(app, "_tldw_native_image_exclusion", None)
-        if not callable(owned) or getattr(native, "config", None) is not config or config.get("exclude") is not owned:
+        if (
+            not isinstance(config, dict)
+            or not callable(owned)
+            or config.get("exclude") is not owned
+            or getattr(native, "config", None) is not config
+        ):
             raise ValueError("Image search unavailable: native tracing exclusions are not verified")
     instrumented = any(
         getattr(app, name, False)
@@ -63,6 +68,8 @@ async def initialize_image_search(app: Any, db_pool: Any) -> None:
         storage = get_storage_backend()
         staging = None
         if settings.private_submission == "staged":
+            if settings.staging_base_url is None:
+                raise ImageSearchError("staging_unavailable", "Image staging is unavailable")
             staging_dal = StagingDAL(db_pool)
             await staging_dal.validate_schema()
             staging = StagingService(

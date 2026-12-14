@@ -74,6 +74,7 @@ def is_image_search_request(request: Any, registry: Any) -> bool:
 
 def safe_image_exception(exc: Exception) -> Exception:
     """Produce fixed text before telemetry sees an image-bearing exception."""
+    safe: Exception
     if isinstance(exc, InvalidParamsException):
         safe = InvalidParamsException("Invalid image search arguments")
     elif isinstance(exc, ApprovalRequiredError):
@@ -82,11 +83,11 @@ def safe_image_exception(exc: Exception) -> Exception:
         safe = PermissionError("Image search permission denied")
     else:
         safe = RuntimeError("Image search failed")
-    safe._mcp_masked_secret = True
+    safe.__dict__["_mcp_masked_secret"] = True
     return safe
 
 
-def is_image_search_call(tool_name: str, module_id: str | None = None, tool_def: Any = None) -> bool:
+def is_image_search_call(tool_name: str | None, module_id: str | None = None, tool_def: Any = None) -> bool:
     """Recognize canonical image tools and resolved module aliases before capture."""
     metadata = tool_def.get("metadata", {}) if isinstance(tool_def, dict) else {}
     return (

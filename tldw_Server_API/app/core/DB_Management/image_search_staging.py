@@ -156,11 +156,12 @@ class StagingDAL:
 
     async def get_live_record(self, token_digest: str, now: datetime) -> Mapping[str, Any] | None:
         """Consult authoritative state for every read."""
-        return await self.pool.fetchone(
+        row = await self.pool.fetchone(
             "SELECT * FROM image_search_staging WHERE token_digest = ? AND state = 'live' AND expires_at > ?",
             token_digest,
             _timestamp(now),
         )
+        return dict(row) if row is not None else None
 
     async def revoke_record(self, token_digest: str) -> None:
         """Remove read authority before attempting physical deletion."""
@@ -170,7 +171,8 @@ class StagingDAL:
 
     async def get_record(self, token_digest: str) -> Mapping[str, Any] | None:
         """Return cleanup ownership even after publication has been revoked."""
-        return await self.pool.fetchone("SELECT * FROM image_search_staging WHERE token_digest = ?", token_digest)
+        row = await self.pool.fetchone("SELECT * FROM image_search_staging WHERE token_digest = ?", token_digest)
+        return dict(row) if row is not None else None
 
     async def expired_records(self, now: datetime) -> list[Mapping[str, Any]]:
         """Include revoked deletions and expired pending/crashed reservations."""

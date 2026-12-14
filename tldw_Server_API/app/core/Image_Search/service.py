@@ -108,9 +108,8 @@ class ImageSearchService:
         return context
 
     async def _backends(self, context: SearchContext) -> list[BackendInventory]:
-        allowed = {
-            operation for operation in ("sources", "similar", "identify") if await self.authorize(operation, context)
-        }
+        supported: tuple[Operation, ...] = ("sources", "similar", "identify")
+        allowed = {operation for operation in supported if await self.authorize(operation, context)}
         inventory = backend_inventory(
             context,
             self.backend_configs,
@@ -215,6 +214,8 @@ class ImageSearchService:
                         )
                     submission_url = image.public_url if selection.method == "public_url" else None
                     if selection.method == "staged":
+                        if self.staging is None:
+                            raise ImageSearchError("staging_unavailable", "Image staging is unavailable")
                         staged = await self.staging.create(image, context, config)
                         submission_url = staged.url
                     payload = await adapter(
@@ -260,6 +261,8 @@ class ImageSearchService:
         failed = False
         try:
             if staged is not None:
+                if self.staging is None:
+                    raise ImageSearchError("staging_unavailable", "Image staging is unavailable")
                 async with asyncio.timeout_at(deadline):
                     await self.staging.revoke(staged.token)
         except Exception:  # noqa: BLE001 - preserve safe results and staging sweeper custody

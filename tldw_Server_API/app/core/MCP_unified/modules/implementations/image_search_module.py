@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError, ImageSearchRequest, SearchContext
+from tldw_Server_API.app.core.Image_Search.contracts import (
+    ImageSearchError,
+    ImageSearchRequest,
+    Operation,
+    SearchContext,
+)
 from tldw_Server_API.app.core.Image_Search.service import ImageSearchService
 from tldw_Server_API.app.core.MCP_unified.tool_observability import build_tool_eval_metadata
 
 from ..base import ModuleConfig, create_tool_definition
 from .web_tool_base import WebToolBase
 
-TOOLS = {"web.image_sources": "sources", "web.image_similar": "similar", "web.image_identify": "identify"}
+TOOLS: dict[str, Operation] = {"web.image_sources": "sources", "web.image_similar": "similar", "web.image_identify": "identify"}
 BACKENDS_URI = "image-search://backends"
 
 
@@ -79,8 +84,11 @@ class ImageSearchModule(WebToolBase):
             raise ImageSearchError("permission_denied", "Authenticated image context required")
         callback = getattr(context, "server_url_permission", None)
 
-        async def check_url(url: str) -> str:
-            return await callback(tool_name, url) if callback is not None else "deny"
+        async def check_url(url: str) -> Literal["allow", "ask", "deny"]:
+            decision = await callback(tool_name, url) if callback is not None else "deny"
+            if decision == "allow":
+                return "allow"
+            return "ask" if decision == "ask" else "deny"
 
         return SearchContext(
             str(context.user_id),

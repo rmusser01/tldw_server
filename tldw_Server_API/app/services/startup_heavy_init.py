@@ -55,7 +55,7 @@ async def start_heavy_initializations(
             from tldw_Server_API.app.core.MCP_unified import get_mcp_server
 
             # Mounted MCP requests may initialize the server before deferred startup reaches it.
-            with suppress(_STARTUP_GUARD_EXCEPTIONS):
+            with suppress(*_STARTUP_GUARD_EXCEPTIONS):
                 get_mcp_server().app_host = app
         bg_tasks = getattr(app.state, "bg_tasks", None)
         if bg_tasks is None:

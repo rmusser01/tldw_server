@@ -884,11 +884,12 @@ class MediaRepository:
                         payload["client_id"],
                         payload["deleted"],
                     )
-                    if db.backend_type == BackendType.POSTGRESQL:
+                    postgres = db.backend_type == BackendType.POSTGRESQL
+                    if postgres:
                         insert_sql += " RETURNING id"
 
                     insert_cursor = _exec(insert_sql, insert_params)
-                    if db.backend_type == BackendType.POSTGRESQL:
+                    if postgres:
                         inserted_row = insert_cursor.fetchone()
                         media_id = inserted_row["id"] if inserted_row else None
                     else:
@@ -901,7 +902,7 @@ class MediaRepository:
                     db._update_fts_media(conn, media_id, payload["title"], payload["content"])
                     # A newly inserted row cannot have keyword links yet. Keep
                     # replacements and nonempty creation on the existing path.
-                    if db.backend_type != BackendType.POSTGRESQL or keywords_norm:
+                    if not postgres or keywords_norm:
                         db.update_keywords_for_media(media_id, keywords_norm, conn=conn)
                     db.create_document_version(
                         media_id=media_id,

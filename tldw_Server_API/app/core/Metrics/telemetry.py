@@ -906,9 +906,10 @@ def configure_native_image_exclusions(app: Any) -> None:
         return  # Older FastAPI has only the separately guarded contrib path.
     # ponytail: FastAPI 0.162–0.165 native telemetry retains this exact private
     # config reference. Reverify the boundary before supporting a different shape.
+    native_config: object = getattr(native, "config", None)
     if (
-        not isinstance(config, dict)
-        or getattr(native, "config", None) is not config
+        native_config is not config
+        or not isinstance(config, dict)
         or type(native).__module__ != "fastapi.telemetry._asgi"
         or type(native).__name__ != "NativeTelemetry"
         or not {"exclude", "tracing", "logs", "metrics"} <= config.keys()
