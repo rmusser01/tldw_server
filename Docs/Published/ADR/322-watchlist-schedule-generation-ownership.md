@@ -1,4 +1,4 @@
-# ADR-097: Watchlist Schedule Generation Ownership
+# ADR-322: Watchlist Schedule Generation Ownership
 
 **Status:** Proposed
 **Date:** 2026-11-19

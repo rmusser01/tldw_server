@@ -4845,7 +4845,7 @@ verification, resolve the remaining conflicts, and rerun owning tests.
   selected UI tests passed 172 cases; frontend typecheck passed. Scheduler
   and architecture selection: 133 passed, one unavailable PostgreSQL skip.
   Bandit: zero findings in the nine scoped production files.
-- The renumbered [proposed ADR-097](Docs/ADR/097-watchlist-schedule-generation-ownership.md)
+- The renumbered [proposed ADR-322](Docs/ADR/322-watchlist-schedule-generation-ownership.md)
   leaves incoming ADR-096 unchanged. This migration port preserves existing
   persistence behavior, so it does not require a new migration ADR.
   Live PostgreSQL and broader hosted/native qualification remain outstanding.
@@ -4887,7 +4887,7 @@ Re-run the affected runtime tests and verify a normal successor push.
   and the Watchlists schema/pipeline size ceilings. This is not a report
   of four hosted failures.
 - ADR required: yes, existing proposed
-  [ADR-097](Docs/ADR/097-watchlist-schedule-generation-ownership.md).
+  [ADR-322](Docs/ADR/322-watchlist-schedule-generation-ownership.md).
   Record the journal's PostgreSQL authorization rule there. Fixture repairs
   and the use of existing storage contracts do not change durable rules.
 - Forced owner policies guard the shared retirement journal. Only the
@@ -4932,7 +4932,7 @@ settlement while requiring its history listener and ownership cleanup.
   (138081576484) failed the generated-versus-tracked ADR manifest.
 - The two ratchets and the docs manifest mismatch reproduced on the
   unmodified published source. Stage 73 changes tests, one stale allowance,
-  and generated docs only; no new ADR is required. The tracked ADR-097
+  and generated docs only; no new ADR is required. The tracked ADR-322
   decides the journal rule and is not changed by generating its mirror.
 - Seventy selected backend/docs cases and the 99-case UI file passed.
   Independent review found two log fixture gaps and a blocked-teardown
