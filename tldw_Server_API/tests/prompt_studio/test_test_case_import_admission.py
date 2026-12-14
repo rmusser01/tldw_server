@@ -269,3 +269,37 @@ def test_signature_generation_uses_atomic_batch(corpus: Corpus) -> None:
     assert all(row["signature_id"] == sig["id"] and row["is_generated"] for row in result.json()["data"])  # nosec B101
     assert client.post(ROOT + "/generate", json=payload).status_code == 400  # nosec B101
     assert db.get_test_case_stats(project_id)["generated"] == 2  # nosec B101
+
+
+@pytest.mark.parametrize("source", ["description", "signature", "existing"])
+def test_generated_provenance_is_inserted_once(corpus: Corpus, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    """Generated cases carry their flag on insert. A client cannot supply it."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator import TestCaseGenerator
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager import TestCaseManager
+
+    db, project_id, client = corpus
+    generator = TestCaseGenerator(TestCaseManager(db))
+    sig = db.create_signature(project_id, "schema", input_schema=[{"name": "x"}], output_schema=[{"name": "y"}])
+    execute = db._impl._cursor_exec
+    writes = []
+
+    def record(conn, query, params=None):
+        if query.lstrip().startswith(("INSERT INTO prompt_studio_test_cases", "UPDATE prompt_studio_test_cases")):
+            writes.append(query.split()[0])
+        return execute(conn, query, params)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db._impl, "_cursor_exec", record)
+        if source == "description":
+            rows = generator.generate_from_description(project_id, "Translate", num_cases=1)
+        elif source == "signature":
+            rows = generator.generate_diverse_cases(project_id, sig["id"], num_cases=1)
+        else:
+            rows = generator.generate_from_existing_data(project_id, [{"inputs": {"x": "example"}}])
+    assert writes == ["INSERT"]  # nosec B101
+    (row,) = rows
+    assert row["is_generated"] is db.get_test_case(row["id"])["is_generated"] is True  # nosec B101
+    manual = {"project_id": project_id, "name": "manual", "inputs": {}, "is_generated": True}
+    response = client.post(ROOT, json=manual)
+    assert response.status_code == 201, response.text  # nosec B101
+    assert db.get_test_case(response.json()["id"])["is_generated"] is False  # nosec B101
