@@ -4157,6 +4157,7 @@ class NoteStore:
 
     def find_live_title(self, title: str) -> dict[str, Any] | None:
         """Return the identity of one exact live title in this note library."""
+        params: tuple[str, ...]
         self._require_deletion_authority()
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             query = "SELECT id, title FROM notes WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT 1"
