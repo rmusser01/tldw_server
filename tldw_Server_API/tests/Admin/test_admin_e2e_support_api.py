@@ -297,6 +297,17 @@ def test_admin_e2e_routes_fail_closed_without_configured_support_key(
     assert response.json()['detail'] == 'admin_e2e_support_key_not_configured'
 
 
+def test_prepare_jobs_sla_fixture_requires_support_key_and_creates_only_fixture_job(e2e_client):
+    path = "/api/v1/test-support/admin-e2e/prepare-jobs-sla"
+    assert e2e_client.post(path).status_code == 403
+    created = e2e_client.post(path, headers={ADMIN_E2E_SUPPORT_HEADER: ADMIN_E2E_SUPPORT_KEY})
+    assert created.status_code == 200
+    fixture = created.json()
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+    job = JobManager().get_job_or_archived(fixture["job_id"], domain=fixture["domain"])
+    assert (job["status"], job["queue"], job["job_type"]) == ("queued", fixture["queue"], fixture["job_type"])
+
+
 def test_prepare_admin_webhooks_requires_on_mode(e2e_client):
     response = e2e_client.post(
         '/api/v1/test-support/admin-e2e/prepare-admin-webhooks',

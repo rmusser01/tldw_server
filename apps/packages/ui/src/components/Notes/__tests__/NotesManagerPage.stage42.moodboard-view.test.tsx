@@ -8,6 +8,7 @@ vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
 }))
 
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 const {
   mockBgRequest,
@@ -303,6 +304,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     renderPage()
 
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
 
     await waitFor(() => {
@@ -355,6 +357,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
 
     renderPage()
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
 
     await waitFor(() => {
@@ -373,6 +376,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     renderPage()
 
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
 
     // The collection controls live in the Collection view itself, not in
@@ -428,6 +432,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     renderPage()
 
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
     fireEvent.click(await screen.findByTestId("notes-moodboard-card-2"))
     await waitFor(() => {
@@ -484,6 +489,7 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     renderPage()
 
     allowMoodboardFetch = true
+    await openNotesViewSelect()
     fireEvent.click(screen.getByTestId("notes-view-mode-moodboard"))
 
     await waitFor(() => {
@@ -496,7 +502,8 @@ describe("NotesManagerPage stage 42 moodboard view", () => {
     await waitFor(() => {
       // Options are [10, 20, 50, 100]; labels are identical due to i18n mock
       // Click first option (value=10) which is first in DOM order
-      const options = document.querySelectorAll('.ant-select-item-option')
+      // The View select's options stay in the DOM after it closes (NL-12).
+      const options = document.querySelectorAll('.ant-select-item-option:not([data-testid^="notes-view-mode-"])')
       if (options.length === 0) throw new Error('No dropdown options found')
       fireEvent.click(options[0])
     })

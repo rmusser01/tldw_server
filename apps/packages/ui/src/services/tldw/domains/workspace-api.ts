@@ -131,8 +131,11 @@ export interface WorkspaceEffectiveAssistantDefaultApiPayload {
 }
 
 export interface WorkspaceApiResponse {
+  source_revision?: string | null
+  source_selection_explicit?: boolean
   id: string
   name: string | null
+  description?: string | null
   archived: boolean
   study_materials_policy: "general" | "workspace"
   workspace_profile: WorkspaceProfile
@@ -394,6 +397,7 @@ export interface WorkspaceRootsResponse {
 }
 
 export interface WorkspaceCapabilitiesResponse {
+  versioned_quick_note_unlink?: boolean
   workspace_id: string
   workspace_profile: WorkspaceProfile
   workspace_kind: string
@@ -621,6 +625,8 @@ export interface ResearchWorkspaceOutputStatusResponse
 }
 
 export interface WorkspaceNoteApiResponse {
+  canonical_note_id?: string | null
+  canonical_version?: number | null
   id: number
   workspace_id: string
   title: string
@@ -633,12 +639,15 @@ export interface WorkspaceNoteApiResponse {
 
 export interface WorkspaceUpsertRequest {
   name: string
+  description?: string | null
+  archived?: boolean
   study_materials_policy?: "general" | "workspace"
   workspace_profile?: WorkspaceProfile
 }
 
 export interface WorkspacePatchRequest {
   name?: string | null
+  description?: string | null
   archived?: boolean | null
   study_materials_policy?: "general" | "workspace" | null
   workspace_profile?: WorkspaceProfile | null
@@ -797,7 +806,7 @@ export interface WorkspaceSourceCreateRequest {
   source_type: string
   url?: string | null
   position?: number
-  selected?: boolean
+  selected?: boolean | null
   review_state?: Exclude<WorkspaceSourceReviewState, "reviewed">
 }
 
@@ -1512,13 +1521,16 @@ export const workspaceApiMethods = {
 
   async patchWorkspace(
     workspaceId: string,
-    data: WorkspacePatchRequest
+    data: WorkspacePatchRequest,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceApiResponse> {
     const response = await bgRequest<WorkspaceApiResponse>({
       path: workspacePath(workspaceId),
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: serializeWorkspacePatchRequest(data)
+      body: serializeWorkspacePatchRequest(data),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
+      ...requestScopeFields(options?.requestScope)
     })
     return normalizeWorkspaceApiResponse(response)
   },
@@ -1850,12 +1862,15 @@ export const workspaceApiMethods = {
 
   async addWorkspaceSource(
     workspaceId: string,
-    data: WorkspaceSourceCreateRequest
+    data: WorkspaceSourceCreateRequest,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceSourceApiResponse> {
     return await bgRequest<WorkspaceSourceApiResponse>({
       path: workspacePath(workspaceId, "/sources"),
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
+      headers: { "Content-Type": "application/json", ...requestScopeFields(options?.requestScope).headers },
       body: data
     })
   },
@@ -1891,15 +1906,33 @@ export const workspaceApiMethods = {
     })
   },
 
+  async applyWorkspaceSourceLayout(
+    workspaceId: string,
+    layout: { expected_revision: string; ordered_ids: string[]; remove_ids: string[] },
+    options: ScopedRequestOptions
+  ): Promise<void> {
+    await bgRequest({
+      path: workspacePath(workspaceId, "/sources/layout"),
+      method: "PATCH",
+      ...requestScopeFields(options.requestScope),
+      headers: { "Content-Type": "application/json", ...requestScopeFields(options.requestScope).headers },
+      abortSignal: options.signal,
+      body: layout
+    })
+  },
+
   async updateWorkspaceSourceSelection(
     workspaceId: string,
-    selectedSourceIds: string[]
+    selectedSourceIds: string[],
+    options?: ScopedRequestOptions & { expectedRevision?: string }
   ): Promise<void> {
     await bgRequest<unknown>({
       path: workspacePath(workspaceId, "/sources/selection"),
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: { selected_ids: selectedSourceIds }
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
+      headers: { "Content-Type": "application/json", ...requestScopeFields(options?.requestScope).headers },
+      body: { selected_ids: selectedSourceIds, ...(options?.expectedRevision && { expected_revision: options.expectedRevision }) }
     })
   },
 

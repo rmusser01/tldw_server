@@ -39,7 +39,8 @@ describe("canonical QuickNotes adapter (unit boundary doubles)", () => {
     if (originalLocks) Object.defineProperty(navigator, "locks", originalLocks)
     else Reflect.deleteProperty(navigator, "locks")
   })
-  beforeEach(() => {
+  beforeEach(async () => {
+    await waitFor(() => expect(useWorkspaceStore.getState().storeHydrated).toBe(true))
     vi.clearAllMocks()
     localStorage.clear()
     useWorkspaceStore.getState().reset()

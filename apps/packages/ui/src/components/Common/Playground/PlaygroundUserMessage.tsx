@@ -70,6 +70,7 @@ const formatMessageTypeFallback = (messageType?: string): string => {
 }
 
 type Props = {
+  savedOriginals?: React.ReactNode
   messageView?: ChatMessageView
   message: string
   message_type?: string
@@ -79,6 +80,7 @@ type Props = {
   isBot: boolean
   name: string
   role?: "user" | "assistant" | "system"
+  ariaLabel: string
   images?: string[]
   currentMessageIndex: number
   totalMessages: number
@@ -355,6 +357,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
 
   return (
     <div
+      role="article"
+      aria-label={props.ariaLabel}
+      tabIndex={-1}
       data-testid="chat-message"
       data-message-view={props.messageView}
       data-role={isSystemMessage ? "system" : "user"}
@@ -399,6 +404,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         </div>
       </div>
 
+      {props.savedOriginals}
       {props?.documents &&
         props?.documents.length > 0 &&
         props.documents.filter((d) => d.type === "file").length > 0 && (

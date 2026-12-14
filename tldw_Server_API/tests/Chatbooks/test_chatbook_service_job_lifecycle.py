@@ -1,6 +1,6 @@
 import json
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
@@ -185,6 +185,9 @@ def test_cancel_export_job(service, mock_db):
         }
     ]
 
+    rows = mock_db.execute_query.return_value
+    matched = MagicMock(rowcount=1)
+    mock_db.execute_query.side_effect = lambda sql, *args, **kwargs: matched if sql.startswith("UPDATE export_jobs") else rows
     result = service.cancel_export_job("job123")
 
     assert result is True

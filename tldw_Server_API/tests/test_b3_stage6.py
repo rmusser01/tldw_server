@@ -101,13 +101,13 @@ def test_writing_sessions_batched_lookup(tmp_path: Path) -> None:
             )
             ids.append(str(row_id))
 
-        fetched = db.get_writing_sessions_by_ids([ids[0], "missing-id", ids[2]])
+        fetched = db.writing_store.get_writing_sessions_by_ids([ids[0], "missing-id", ids[2]])
         assert sorted(str(row["id"]) for row in fetched) == sorted([ids[0], ids[2]])
         by_id = {str(row["id"]): row for row in fetched}
         assert by_id[ids[0]]["name"] == "Session 0"
         assert by_id[ids[0]]["payload"] == {"chapters": ["c0"]}
         assert by_id[ids[2]]["schema_version"] == 2
-        assert db.get_writing_sessions_by_ids([]) == []
+        assert db.writing_store.get_writing_sessions_by_ids([]) == []
     finally:
         db.close_all_connections()
 

@@ -8,7 +8,7 @@ import { tldwAuth } from "@/services/tldw/TldwAuth"
 import {
   REFRESH_ROTATION_KEY,
   REFRESH_SESSION_INVALIDATION_PREFIX,
-  refreshSessionInvalidationKey
+  refreshSessionInvalidationReadKeys
 } from "@/services/tldw/single-user-credential"
 
 /** Keep authentication presentation current without replacing the Settings draft. */
@@ -25,7 +25,7 @@ export const useSettingsLoginStatus = (form: FormInstance, enabled: boolean) => 
     const storage = createSafeStorage({ area: "local" })
     let disposed = false
     let generation = 0
-    let markerKey: string | null = null
+    let markerKeys: string[] = []
     let markerWatch: Record<string, () => void> | undefined
     const refresh = async () => {
       setLoggedInUsername(null)
@@ -34,11 +34,14 @@ export const useSettingsLoginStatus = (form: FormInstance, enabled: boolean) => 
       try {
         const config = await resolveDirectBrowserConfig(storage)
         if (disposed || generation !== currentGeneration) return
-        const nextMarker = config ? refreshSessionInvalidationKey(config) : null
-        if (nextMarker !== markerKey) {
+        const nextMarkerKeys = config ? refreshSessionInvalidationReadKeys(config) : []
+        if (nextMarkerKeys.length !== markerKeys.length ||
+          nextMarkerKeys.some((key, index) => key !== markerKeys[index])) {
           if (markerWatch) storage.unwatch(markerWatch)
-          markerKey = nextMarker
-          markerWatch = nextMarker ? { [nextMarker]: () => { void refresh() } } : undefined
+          markerKeys = nextMarkerKeys
+          markerWatch = markerKeys.length
+            ? Object.fromEntries(markerKeys.map(key => [key, revalidate]))
+            : undefined
           if (markerWatch) {
             storage.watch(markerWatch)
             // Re-read after subscribing so a concurrent invalidation cannot be missed.

@@ -1,4 +1,5 @@
 import React from "react"
+import { speakBrowserUtterance } from "@/services/browser-speech"
 import {
   Button,
   Card,
@@ -1362,7 +1363,7 @@ export const WritingPlayground = () => {
     speechUtteranceRef.current = utterance
     setIsSpeaking(true)
     setIsSpeechPaused(false)
-    window.speechSynthesis.speak(utterance)
+    speakBrowserUtterance(window.speechSynthesis, utterance)
   }, [editorText, getCurrentEditorAdapter, speechRate, speechVoiceURI, speechVoices, t])
 
   // --- Speech effects ---

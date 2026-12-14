@@ -494,7 +494,7 @@ describe('MediaReviewPage active reading context', () => {
   const getResultRowByTitle = (title: string): HTMLElement => {
     const list = screen.getByTestId('media-review-results-list')
     const text = within(list).getByText(title)
-    const row = text.closest('[role="button"]')
+    const row = text.closest('[data-testid="media-review-result-row"]')
     if (!row) throw new Error(`Missing row for title: ${title}`)
     return row as HTMLElement
   }
@@ -536,7 +536,8 @@ describe('MediaReviewPage active reading context', () => {
     const checkbox = within(row).getByRole('checkbox', { name: 'Select Item 2' })
     expect(checkbox.tabIndex).toBe(0)
     expect(checkbox).not.toBeChecked()
-    fireEvent.keyDown(getResultRowByTitle('Item 3'), { key: 'Enter' })
+    within(screen.getByTestId('media-review-results-list')).getByRole('button', { name: 'Item 3' }).focus()
+    await userEvent.setup().keyboard('{Enter}')
     await screen.findByText('Content 3')
     expect(screen.getByTestId('media-review-reading-context')).toHaveTextContent('Result preview: Item 3')
     selectItemByCheckbox('Item 1')

@@ -174,8 +174,13 @@ def released_catalog(db_factory, monkeypatch, request):
         assert database.backend.table_exists("workspace_chat_startup_receipts")
     conversation = database.add_conversation({"title": "Retained union"})
     message = database.add_message({"conversation_id": conversation, "sender": "user", "content": "Retained question"})
-    database.add_note("Retained note", "Original body", note_id="catalog-note")
+    # Pre-Trash catalogs cannot use the current note writer's purge reservation lookup.
     with database.transaction() as connection:
+        connection.execute(
+            "INSERT INTO notes (id, title, content, last_modified, client_id, version, deleted, created_at) "
+            "VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, 1, FALSE, CURRENT_TIMESTAMP)",
+            ("catalog-note", "Retained note", "Original body", database.client_id),
+        )
         quota_columns = database.backend.get_table_info("native_chat_quota_intents", connection=connection)
         assert ("quota_owner_json" in {row["name"] for row in quota_columns}) == (catalog == "dev")
         connection.execute(
@@ -234,8 +239,10 @@ def _assert_union_catalog(database):
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
-        assert version == (98 if postgres else 92)
+        assert version == (109 if postgres else 103)
         for table, column in (
+            ("notes", "pinned_at"),
+            ("conversations", "pinned_at"),
             ("native_chat_quota_intents", "quota_owner_json"),
             ("native_chat_asset_references", "role"),
             ("conversations", "source_incarnation_id"),
@@ -331,7 +338,7 @@ def collided_catalog(db_factory, monkeypatch, request):
     catalog = request.param
     dev = catalog in ("dev_document", "dev_head", "latest_dev")
     versions = {
-        "published_chat": (86, 92), "dev_document": (85, 91),
+        "published_chat": (86, 92), "dev_document": (85, 91), "chat_union": (92, 98),
         "published_head": (87, 93), "dev_head": (89, 95), "latest_dev": (91, 97),
     }
     sqlite_version, postgres_version = versions[catalog]
@@ -341,6 +348,10 @@ def collided_catalog(db_factory, monkeypatch, request):
         if dev:
             historical.setattr(sqlite_steps, "_migrate_from_v74_to_v75", _incoming_fingerprint_migration)
             historical.setattr(postgres_steps, "_migrate_from_v78_to_v79_postgres", _incoming_fingerprint_migration)
+        if catalog == "chat_union":
+            # PR 3071 installed both workspace catalogs, not dev's pin columns.
+            historical.setattr(sqlite_steps, "install_note_and_conversation_pins", lambda conn: None)
+            historical.setattr(postgres_steps, "install_note_and_conversation_pins", lambda ctx, conn: None)
         if catalog == "published_head":
             historical.setattr(sqlite_steps, "_ensure_sqlite_workspace_catalogs", _install_released_document_links)
             historical.setattr(postgres_steps, "_ensure_postgres_workspace_catalogs", _install_released_document_links)
@@ -373,7 +384,7 @@ def collided_catalog(db_factory, monkeypatch, request):
         assert database.backend.table_exists("document_chat_links", connection=connection) is document
         assert database.backend.table_exists("message_insertion_order", connection=connection) is (not dev)
         assert database.backend.table_exists("research_study_outputs", connection=connection) is (
-            catalog in ("dev_head", "latest_dev")
+            catalog in ("dev_head", "latest_dev", "chat_union")
         )
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
@@ -382,7 +393,7 @@ def collided_catalog(db_factory, monkeypatch, request):
         if catalog == "dev_document":
             expected_version += 1
         assert version == expected_version
-    if catalog in ("published_head", "dev_head", "latest_dev"):
+    if catalog in ("published_head", "dev_head", "latest_dev", "chat_union"):
         _seed_parent_head_data(database, include_dev_receipts=dev)
     return database, conversation, message
 
@@ -435,6 +446,20 @@ def _assert_catalog_converges_and_reopens(db_factory, collided_catalog):
     _assert_union_catalog(reopened)
     assert _catalog_rows(reopened) == after
     return reopened
+
+
+@pytest.mark.parametrize("collided_catalog", ["chat_union"], indirect=True)
+def test_unpinned_chat_union_joins_sync_and_pin_histories(db_factory, collided_catalog):
+    old, conversation, _ = collided_catalog
+    with old.transaction() as conn:
+        assert not old.backend.table_exists("message_files", connection=conn)
+        for table in ("notes", "conversations"):
+            assert "pinned_at" not in {c["name"] for c in old.backend.get_table_info(table, connection=conn)}
+    upgraded = _assert_catalog_converges_and_reopens(db_factory, collided_catalog)
+    with upgraded.transaction() as conn:
+        for table in ("notes_sync_first_create_receipts", "notes_purged_identities", "message_files", "sync_outbox"):
+            assert upgraded.backend.table_exists(table, connection=conn)
+        assert conn.execute("SELECT pinned_at FROM conversations WHERE id=?", (conversation,)).fetchone()["pinned_at"] is None
 
 
 def test_same_version_catalogs_converge_and_reopen(db_factory, collided_catalog):
@@ -507,6 +532,27 @@ def test_latest_dev_sqlite_review_index_failure_rolls_back_reconciliation(db_fac
     assert _catalog_rows(old) == before
 
 
+@pytest.mark.parametrize("db_factory", ["sqlite"], indirect=True)
+def test_dev_outbox_upgrade_rejects_bad_review_index_before_chat_commit(db_factory, monkeypatch):
+    with monkeypatch.context() as previous:
+        previous.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 102)
+        old = db_factory()
+    with old.transaction() as conn:
+        # The dev outbox predates this PR's insertion ledger.
+        conn.execute("DROP TRIGGER messages_record_insertion_order")
+        conn.execute("DROP TABLE message_insertion_order")
+        conn.execute("DROP INDEX uq_flashcard_active_review_scope")
+        conn.execute("CREATE INDEX uq_flashcard_active_review_scope ON flashcard_review_sessions (scope_key)")
+    old.close_connection()
+
+    with pytest.raises(CharactersRAGDBError, match="Unexpected uq_flashcard_active_review_scope definition"):
+        db_factory()
+    with old.transaction() as conn:
+        assert old._get_db_version(conn) == 102
+        assert not old.backend.table_exists("message_insertion_order", connection=conn)
+        assert old.backend.table_exists("sync_outbox", connection=conn)
+
+
 def _workspace_constraint_and_index_catalog(database):
     tables = {
         "document_chat_links", "message_insertion_order", "workspace_chat_startup_receipts",
@@ -555,7 +601,7 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
 
     upgraded = db_factory()
     with upgraded.transaction() as connection:
-        assert upgraded._get_schema_version_postgres(connection) == 98
+        assert upgraded._get_schema_version_postgres(connection) == 109
         columns = connection.execute(
             "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'flashcard_reviews' "
@@ -618,15 +664,15 @@ def test_published_v87_sqlite_late_failure_rolls_back_table_copy(db_factory, col
     before = _catalog_rows(old)
     catalog_before = _workspace_constraint_and_index_catalog(old)
     old.close_connection()
-    migrate = sqlite_steps._migrate_from_v91_to_v92_sqlite
+    migrate = sqlite_steps._migrate_from_v102_to_v103_sqlite
 
-    def fail_after_v92(ctx, connection):
+    def fail_after_v103(ctx, connection):
         migrate(ctx, connection)
-        assert ctx.db._get_db_version(connection) == 92
+        assert ctx.db._get_db_version(connection) == 103
         raise CharactersRAGDBError("injected late SQLite migration failure")
 
     with monkeypatch.context() as failure:
-        failure.setattr(sqlite_steps, "_migrate_from_v91_to_v92_sqlite", fail_after_v92)
+        failure.setattr(sqlite_steps, "_migrate_from_v102_to_v103_sqlite", fail_after_v103)
         with pytest.raises(CharactersRAGDBError, match="injected late SQLite migration failure"):
             db_factory()
 
@@ -980,10 +1026,10 @@ def pg_bootstrap_harness(monkeypatch):
         )
 
         def status(
-            _ctx, connection, *, repair_fts=False, repair_flashcard_sessions=False, repair_ingestion_receipts=False,
+            _ctx, connection, *, repair_fts=False, repair_flashcard_sessions=False, repair_receipts=False,
         ):
             repairing = connection is migration_connection
-            assert (repair_fts, repair_flashcard_sessions, repair_ingestion_receipts) == (repairing,) * 3
+            assert (repair_fts, repair_flashcard_sessions, repair_receipts) == (repairing,) * 3
             checks.append((connection, version))
             return version == target_version
 

@@ -13,12 +13,15 @@ import {
 import type { MetricsHistoryPoint } from '../types';
 import type {
   MonitoringMetricSeriesKey,
+  HistoryIssue,
   MonitoringMetricsSeriesVisibility,
 } from '@/lib/monitoring-metrics';
 
 type MetricsChartProps = {
   metricsHistory: MetricsHistoryPoint[];
   rangeLabel: string;
+  historyLoading?: boolean;
+  historyIssue?: HistoryIssue | null;
   seriesVisibility: MonitoringMetricsSeriesVisibility;
   onToggleSeries: (series: MonitoringMetricSeriesKey) => void;
 };
@@ -34,21 +37,30 @@ const SERIES_DEFINITIONS: SeriesDefinition[] = [
   { key: 'cpu', label: 'CPU %', color: 'hsl(var(--chart-1))', axis: 'percent' },
   { key: 'memory', label: 'Memory %', color: 'hsl(var(--chart-2))', axis: 'percent' },
   { key: 'diskUsage', label: 'Disk %', color: 'hsl(var(--chart-3))', axis: 'percent' },
-  { key: 'throughput', label: 'Throughput', color: 'hsl(var(--chart-4))', axis: 'count' },
-  { key: 'activeConnections', label: 'Connections', color: 'hsl(var(--chart-5))', axis: 'count' },
+  { key: 'throughput', label: 'Requests/s', color: 'hsl(var(--chart-4))', axis: 'count' },
+  { key: 'activeConnections', label: 'Auth DB connections', color: 'hsl(var(--chart-5))', axis: 'count' },
   { key: 'queueDepth', label: 'Queue Depth', color: '#ef4444', axis: 'count' },
 ];
 
 const formatCount = (value: unknown): string => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '0';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   if (value >= 1000000) return `${(value / 1000000).toFixed(1)}M`;
   if (value >= 1000) return `${(value / 1000).toFixed(1)}K`;
   return Math.round(value).toString();
 };
 
+function formatMeasurement(value: unknown, key: string): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  if (['cpu', 'memory', 'diskUsage'].includes(key)) return `${value.toFixed(1)}%`;
+  if (key === 'throughput') return value.toLocaleString(undefined, { maximumSignificantDigits: 3 });
+  return formatCount(value);
+}
+
 export default function MetricsChart({
   metricsHistory,
   rangeLabel,
+  historyLoading = false,
+  historyIssue,
   seriesVisibility,
   onToggleSeries,
 }: MetricsChartProps) {
@@ -62,7 +74,7 @@ export default function MetricsChart({
           System Metrics ({rangeLabel})
         </CardTitle>
         <CardDescription>
-          CPU, memory, disk usage, throughput, active connections, and queue depth.
+          Observed on this API process. Each interval shows its latest measured values.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -93,7 +105,10 @@ export default function MetricsChart({
 
         {metricsHistory.length === 0 ? (
           <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
-            Collecting metrics data...
+            {historyLoading ? 'Loading metrics history…'
+              : historyIssue === 'unsupported' ? 'Metrics history is unsupported by this server.'
+              : historyIssue === 'failed' ? 'Metrics history could not be loaded.'
+              : 'No metrics history available for this range.'}
           </div>
         ) : visibleSeries.length === 0 ? (
           <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
@@ -101,7 +116,7 @@ export default function MetricsChart({
           </div>
         ) : (
           <>
-          <div role="img" aria-label={`System metrics chart showing ${metricsHistory.length} data points for ${visibleSeries.map((s) => s.label).join(', ')} over ${rangeLabel}`}>
+          <div role="img" aria-label={`System metrics chart showing ${metricsHistory.length} data point${metricsHistory.length === 1 ? '' : 's'} for ${visibleSeries.map((s) => s.label).join(', ')} over ${rangeLabel}`}>
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%" minHeight={1} minWidth={1}>
                 <LineChart data={metricsHistory}>
@@ -127,11 +142,7 @@ export default function MetricsChart({
                     }}
                     formatter={(value, name, item) => {
                       const key = String(item?.dataKey ?? name ?? '');
-                      if (['cpu', 'memory', 'diskUsage'].includes(key)) {
-                        const percent = typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1) : '—';
-                        return [`${percent}%`, SERIES_DEFINITIONS.find((series) => series.key === key)?.label ?? key];
-                      }
-                      return [formatCount(value), SERIES_DEFINITIONS.find((series) => series.key === key)?.label ?? key];
+                      return [formatMeasurement(value, key), SERIES_DEFINITIONS.find((series) => series.key === key)?.label ?? key];
                     }}
                   />
                   {visibleSeries.map((series) => (
@@ -171,9 +182,7 @@ export default function MetricsChart({
                       <td className="px-2 py-1">{point.label}</td>
                       {visibleSeries.map((series) => (
                         <td key={series.key} className="text-right px-2 py-1">
-                          {series.axis === 'percent'
-                            ? `${typeof point[series.key] === 'number' ? point[series.key].toFixed(1) : point[series.key]}%`
-                            : formatCount(point[series.key])}
+                          {formatMeasurement(point[series.key], series.key)}
                         </td>
                       ))}
                     </tr>

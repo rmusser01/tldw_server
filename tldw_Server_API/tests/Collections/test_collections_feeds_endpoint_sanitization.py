@@ -445,3 +445,37 @@ async def test_create_feed_subscription_first_run_failure_log_is_sanitized(monke
     assert "/private/feeds-first-run.db" not in rendered
     assert "exploded" not in rendered
     assert "9" not in rendered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_job", [False, True])
+async def test_url_edit_checks_validated_source_inside_the_chosen_write(monkeypatch, with_job):
+    source = _source_row(settings={
+        "collections_origin": collections_feeds.FEED_ORIGIN,
+        "collections_feed_job_id": 9,
+    })
+    db = MagicMock()
+    db.get_source.return_value = source
+    db.get_job.return_value = _job_row()
+    write = db.update_feed_and_job if with_job else db.update_source
+    write.side_effect = collections_feeds.WatchlistSourceConflictError()
+
+    async def validate(url, tenant):
+        assert url == "https://example.com/new.xml"
+        return None
+
+    monkeypatch.setattr(collections_feeds, "feed_validation_error", validate)
+    with pytest.raises(HTTPException) as exc:
+        await collections_feeds.update_feed_subscription(
+            feed_id=7,
+            payload=CollectionsFeedUpdateRequest(
+                url="https://example.com/new.xml", active=False if with_job else None,
+            ),
+            current_user=SimpleNamespace(id=42),
+            db=db,
+        )
+    assert exc.value.status_code == 409
+    write.assert_called_once()
+    assert write.call_args.kwargs["expected_source"] is source
+    (db.update_source if with_job else db.update_feed_and_job).assert_not_called()
+    db.set_job_history.assert_not_called()

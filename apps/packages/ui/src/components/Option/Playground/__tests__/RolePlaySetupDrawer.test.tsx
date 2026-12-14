@@ -3,6 +3,9 @@ import React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useStoreMessageOption } from "@/store/option"
+import { useStoreChatModelSettings } from "@/store/model"
+import { useBuddyManagementStore } from "@/store/buddy-management"
+import { PROMPT_TEMPLATES } from "../SystemPromptTemplates"
 import { useActorStore } from "@/store/actor"
 import { HistorySelectionContext, useHistorySelection } from "@/hooks/chat/useHistorySelection"
 import { createDefaultActorSettings, type ActorSettings } from "@/types/actor"
@@ -75,14 +78,37 @@ vi.mock("@/utils/safe-storage", async (original) => ({
   })
 }))
 
+const instructionsSources = vi.hoisted(() => ({ defaultText: "" }))
+vi.mock("@/services/tldw-server", async (original) => ({
+  ...(await original<typeof import("@/services/tldw-server")>()),
+  systemPromptForNonRagOption: async () => instructionsSources.defaultText
+}))
+vi.mock("@/db/dexie/helpers", async (original) => ({
+  ...(await original<typeof import("@/db/dexie/helpers")>()),
+  getPromptById: async () => null
+}))
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string, values?: Record<string, unknown>) =>
-      (fallback || key).replace(/\{\{(\w+)\}\}/g, (_match, token) =>
-        values?.[token] == null ? "" : String(values[token])
+    // Both call forms: t(key, fallback, values) and t(key, { defaultValue, ...values }).
+    t: (
+      key: string,
+      fallback?: string | Record<string, unknown>,
+      values?: Record<string, unknown>
+    ) => {
+      const options = typeof fallback === "object" ? fallback : values
+      const text =
+        typeof fallback === "string"
+          ? fallback
+          : typeof options?.defaultValue === "string"
+            ? options.defaultValue
+            : key
+      return text.replace(/\{\{(\w+)\}\}/g, (_match, token) =>
+        options?.[token] == null ? "" : String(options[token])
       )
+    }
   })
 }))
+const originalBuddyShow = useBuddyManagementStore.getState().show
 
 vi.mock("@/components/Common/AssistantSelect", () => ({
   AssistantSelect: () => <button data-testid="role-play-identity-select">Mira</button>
@@ -118,41 +144,53 @@ vi.mock("../playground-features", () => ({
       icon: null,
       settings: {}
     }
-  ],
-  SystemPromptTemplatesModal: ({
-    open,
-    onSelect
-  }: {
-    open: boolean
-    onSelect: (template: {
-      id: string
-      title: string
-      content: string
-      category: string
-    }) => void
-  }) =>
-    open ? (
-      <div role="dialog" aria-label="System prompts">
-        <button
-          type="button"
-          onClick={() =>
-            onSelect({
-              id: "detective",
-              title: "Detective",
-              content: "Observe everything.",
-              category: "roleplay"
-            })
-          }>
-          Use Detective
-        </button>
-      </div>
-    ) : null
+  ]
 }))
 
 vi.mock("antd", async (importOriginal) => {
   const actual = await importOriginal<typeof import("antd")>()
   return {
-    Modal: {
+    Modal: Object.assign(
+      ({
+        open,
+        title,
+        children,
+        footer,
+        onCancel,
+        maskClosable
+      }: {
+        open?: boolean
+        title?: React.ReactNode
+        children: React.ReactNode
+        footer?: React.ReactNode
+        onCancel?: () => void
+        maskClosable?: boolean
+      }) => {
+        if (open && onCancel) actorSettingsMocks.closes.push(onCancel)
+        return open ? (
+          // Mirrors antd: a backdrop click closes only when maskClosable allows it.
+          <div
+            className="ant-modal-wrap"
+            onClick={(event) => {
+              if (event.target === event.currentTarget && maskClosable !== false)
+                onCancel?.()
+            }}>
+            <section
+              role="dialog"
+              aria-label={String(title)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") onCancel?.()
+              }}>
+              <button type="button" onClick={onCancel}>
+                Close drawer
+              </button>
+              {children}
+              {footer}
+            </section>
+          </div>
+        ) : null
+      },
+      {
       useModal: () => {
         const [modal, holder] = actual.Modal.useModal()
         return [
@@ -166,36 +204,8 @@ vi.mock("antd", async (importOriginal) => {
           holder
         ]
       }
-    },
-    Drawer: ({
-      open,
-      title,
-      children,
-      footer,
-      onClose
-    }: {
-      open?: boolean
-      title?: React.ReactNode
-      children: React.ReactNode
-      footer?: React.ReactNode
-      onClose?: () => void
-    }) => {
-      if (open && onClose) actorSettingsMocks.closes.push(onClose)
-      return open ? (
-        <section
-          role="dialog"
-          aria-label={String(title || "Role-play setup")}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") onClose?.()
-          }}>
-          <button type="button" onClick={onClose}>
-            Close drawer
-          </button>
-          {children}
-          {footer}
-        </section>
-      ) : null
-    },
+      }
+    ),
     Button: React.forwardRef<
       HTMLButtonElement,
       {
@@ -203,8 +213,10 @@ vi.mock("antd", async (importOriginal) => {
         onClick?: () => void
         htmlType?: string
         "aria-label"?: string
+        "aria-expanded"?: boolean
+        "aria-controls"?: string
       }
-    >(({ children, onClick, htmlType, "aria-label": ariaLabel }, ref) => {
+    >(({ children, onClick, htmlType, "aria-label": ariaLabel, "aria-expanded": ariaExpanded, "aria-controls": ariaControls }, ref) => {
       if (children === "Retry" && onClick)
         actorSettingsMocks.retries.push(onClick)
       return (
@@ -212,6 +224,8 @@ vi.mock("antd", async (importOriginal) => {
           ref={ref}
           type={htmlType === "submit" ? "submit" : "button"}
           aria-label={ariaLabel}
+          aria-expanded={ariaExpanded}
+          aria-controls={ariaControls}
           onClick={onClick}>
           {children}
         </button>
@@ -500,6 +514,10 @@ describe("RolePlaySetupDrawer", () => {
     installSettingsLocks()
     useActorStore.getState().reset()
     selectDeclaredChat("history-1", "server-1")
+    instructionsSources.defaultText = ""
+    useStoreMessageOption.setState({ selectedSystemPrompt: null })
+    useStoreChatModelSettings.setState({ systemPrompt: undefined, systemPromptTemplateId: undefined })
+    useBuddyManagementStore.setState({ hostReady: false, currentName: null, show: originalBuddyShow })
     actorSettingsMocks.captureCurrentActorSceneTarget
       .mockReset()
       .mockImplementation((_controller, commandIsCurrent) =>
@@ -519,10 +537,7 @@ describe("RolePlaySetupDrawer", () => {
     vi.unstubAllGlobals()
   })
 
-  it("starts with character and keeps preview and reuse behind compact disclosures", async () => {
-    actorSettingsMocks.getActorSceneForChat.mockImplementation(async ({ target }) =>
-      sceneRead(target, createDefaultActorSettings())
-    )
+  it("is the Character & scene sheet", async () => {
     renderDrawer({
       onSavedSetupDraftNameChange: vi.fn(),
       onSaveRolePlaySetup: vi.fn(),
@@ -531,31 +546,51 @@ describe("RolePlaySetupDrawer", () => {
       onRenameSavedSetup: vi.fn(),
       onDeleteSavedSetup: vi.fn()
     })
-    await screen.findByRole("dialog", { name: "Role-play setup" })
+    await screen.findByRole("dialog", { name: "Character & scene" })
     await waitFor(() => expect(actorSettingsMocks.getActorSceneForChat).toHaveBeenCalled())
-
-    const character = screen.getByTestId("role-play-identity-select")
-    const preview = screen.getByText("Preview changes")
-    const reuse = screen.getByText("Saved role-play setups", { selector: "summary" })
-    expect(character.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(character.compareDocumentPosition(reuse) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(preview.closest("details")).not.toHaveAttribute("open")
-    expect(reuse.closest("details")).not.toHaveAttribute("open")
-    const sceneDetails = screen.getByText("Scene details").closest("details")
-    expect(sceneDetails).not.toHaveAttribute("open")
-    fireEvent.click(screen.getByText("Scene details"))
-    expect(sceneDetails).toHaveAttribute("open")
-    fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
-      target: { value: "A staged scene note" }
-    })
-    expect(sceneDetails).toHaveAttribute("open")
+    for (const gone of ["Generation style", "Reset generation", "Clear identity", "Preview changes"])
+      expect(screen.queryByText(gone)).not.toBeInTheDocument()
+    expect(screen.queryByText("Scene details")).not.toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "Scene notes" })).toBeVisible()
   })
 
-  it("loads actor settings and renders before/after role-play state", async () => {
+  it("opens Saved setups from the footer", async () => {
+    renderDrawer({
+      onSavedSetupDraftNameChange: vi.fn(),
+      onSaveRolePlaySetup: vi.fn(),
+      onPreviewSavedSetup: vi.fn(),
+      onApplySavedSetup: vi.fn(),
+      onRenameSavedSetup: vi.fn(),
+      onDeleteSavedSetup: vi.fn()
+    })
+    await screen.findByRole("dialog", { name: "Character & scene" })
+    const toggle = screen.getByRole("button", { name: "Saved setups" })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByRole("region", { name: "Saved setups" })).not.toBeInTheDocument()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("region", { name: "Saved setups" })).toBeInTheDocument()
+  })
+
+  it("keeps edits when the backdrop is clicked", async () => {
+    const onClose = vi.fn()
+    renderDrawer({ onClose })
+    await screen.findByRole("dialog", { name: "Character & scene" })
+    const notes = await screen.findByRole("textbox", { name: "Scene notes" })
+    fireEvent.change(notes, { target: { value: "Rain on the pier" } })
+    const wrap = document.querySelector(".ant-modal-wrap") as HTMLElement
+    fireEvent.mouseDown(wrap)
+    fireEvent.mouseUp(wrap)
+    fireEvent.click(wrap)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue("Rain on the pier")
+  })
+
+  it("loads actor settings and renders the character, behavior and scene", async () => {
     renderDrawer()
 
     expect(
-      await screen.findByRole("dialog", { name: "Role-play setup" })
+      await screen.findByRole("dialog", { name: "Character & scene" })
     ).toBeInTheDocument()
 
     await waitFor(() =>
@@ -568,15 +603,9 @@ describe("RolePlaySetupDrawer", () => {
     expect(screen.getAllByText("Character").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Mira").length).toBeGreaterThan(0)
     expect(screen.getAllByText("Behavior").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Character Actor").length).toBeGreaterThan(0)
     expect(screen.getByTestId("role-play-identity-select")).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Choose behavior template" })
-    ).toBeInTheDocument()
-    expect(screen.getAllByText("Generation style").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Creative").length).toBeGreaterThan(0)
-    expect(screen.getByText(/1 detail/)).toBeInTheDocument()
-    expect(screen.getByText(/2 pinned/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("None"))
+    expect(screen.getByText(/\d+ tokens/)).toBeInTheDocument()
   })
 
   it("announces scene setting loading as a status", async () => {
@@ -596,7 +625,7 @@ describe("RolePlaySetupDrawer", () => {
     )
 
     resolveActor(sceneRead(target))
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
   })
 
   it("retries a real shared scene read instead of replacing unread storage with defaults", async () => {
@@ -730,7 +759,7 @@ describe("RolePlaySetupDrawer", () => {
       onClose: vi.fn()
     }
     const view = render(<RolePlaySetupDrawer {...props} />)
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await screen.findByText(
       /Identity and behavior were applied, but scene settings could not be saved/
@@ -785,7 +814,7 @@ describe("RolePlaySetupDrawer", () => {
     renderDrawer()
 
     expect(
-      await screen.findByRole("dialog", { name: "Role-play setup" })
+      await screen.findByRole("dialog", { name: "Character & scene" })
     ).toBeInTheDocument()
     expect(await screen.findByLabelText("Scene notes")).toHaveValue(
       "The room smells like ozone."
@@ -814,7 +843,7 @@ describe("RolePlaySetupDrawer", () => {
     const onApply = vi.fn()
     renderDrawer({ onClose, onApply })
 
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
 
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -822,23 +851,95 @@ describe("RolePlaySetupDrawer", () => {
     expect(actorSettingsMocks.saveActorSettingsForChat).not.toHaveBeenCalled()
   })
 
-  it("applies all staged changes with one apply callback", async () => {
+  it("sends behavior edits to Instructions", async () => {
+    useStoreChatModelSettings.setState({ systemPrompt: "Speak plainly." })
+    const onEditInstructions = vi.fn()
+    renderDrawer({ onEditInstructions })
+    await screen.findByText(/\d+ tokens/)
+    const behavior = screen.getByTestId("role-play-behavior")
+
+    await waitFor(() => expect(behavior).toHaveTextContent("Typed"))
+    expect(screen.queryByRole("button", { name: "Choose behavior template" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Clear behavior" })).toBeNull()
+    fireEvent.click(within(behavior).getByRole("button", { name: "Edit in Instructions" }))
+
+    expect(onEditInstructions).toHaveBeenCalledTimes(1)
+  })
+
+  it("names the default behavior when none is set", async () => {
+    instructionsSources.defaultText = "You are a helpful assistant."
+    renderDrawer({ beforeState: { ...beforeState, behavior: null }, onEditInstructions: vi.fn() })
+    await screen.findByText(/\d+ tokens/)
+    await waitFor(() =>
+      expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Default")
+    )
+  })
+
+  it("names the behavior as the Instructions sheet does", async () => {
+    const template = PROMPT_TEMPLATES[0]
+    const readBehavior = async (expected: string) => {
+      const view = renderDrawer({ onEditInstructions: vi.fn() })
+      const behavior = screen.getByTestId("role-play-behavior")
+      await waitFor(() => expect(behavior).toHaveTextContent(expected))
+      const text = behavior.textContent
+      view.unmount()
+      return text
+    }
+    useStoreChatModelSettings.setState({
+      systemPromptTemplateId: template.id,
+      systemPrompt: template.content + " Be terse."
+    })
+    expect(await readBehavior(`Template · ${template.title}`)).toContain("(edited)")
+    useStoreChatModelSettings.setState({ systemPromptTemplateId: undefined, systemPrompt: "Be terse." })
+    expect(await readBehavior("Typed")).not.toContain("(edited)")
+    useStoreChatModelSettings.setState({ systemPrompt: "" })
+    await readBehavior("None")
+  })
+
+  it("names the character's own prompt in a saved character chat", async () => {
+    renderDrawer({ instructionsCharacter: { name: "Mira", saved: true }, onEditInstructions: vi.fn() })
+    await waitFor(() =>
+      expect(screen.getByTestId("role-play-behavior")).toHaveTextContent("Mira's own prompt")
+    )
+  })
+
+  it("hides Avatar while the avatar host isn't ready", async () => {
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    expect(screen.queryByRole("heading", { name: "Avatar" })).toBeNull()
+  })
+
+  it("opens Avatar settings over the sheet and keeps the draft", async () => {
+    const show = vi.fn()
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Clockwork owl", show })
+    renderDrawer()
+    await screen.findByText(/\d+ tokens/)
+    expect(screen.getByRole("heading", { name: "Avatar" })).toBeInTheDocument()
+    expect(screen.getByText("Clockwork owl")).toBeInTheDocument()
+    expect(screen.getByText("Decoration only; doesn't change the conversation")).toBeInTheDocument()
+    fireEvent.change(screen.getByRole("textbox", { name: "Scene notes" }), {
+      target: { value: "Edited scene" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Change" }))
+    expect(show).toHaveBeenCalledExactlyOnceWith(
+      { scope_type: "conversation", scope_id: "server-1" },
+      null
+    )
+    expect(screen.getByRole("dialog", { name: "Character & scene" })).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: "Scene notes" })).toHaveValue("Edited scene")
+  })
+
+  it("applies the staged scene with one apply callback", async () => {
     const onApply = vi.fn()
     renderDrawer({ onApply })
 
-    await screen.findByText(/1 detail/)
-    fireEvent.click(screen.getByRole("button", { name: "Clear identity" }))
-    fireEvent.click(screen.getByRole("button", { name: "Clear behavior" }))
-    fireEvent.click(screen.getByRole("button", { name: "Reset generation" }))
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Clear scene" }))
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
 
     await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1))
     expect(onApply).toHaveBeenCalledWith(
       expect.objectContaining({
-        clearIdentity: true,
-        clearBehavior: true,
-        resetGenerationStyle: true,
         sceneSettings: expect.objectContaining({
           isEnabled: false,
           notes: ""
@@ -862,36 +963,11 @@ describe("RolePlaySetupDrawer", () => {
     })
   })
 
-  it("stages behavior templates and generation style before applying", async () => {
-    const onApply = vi.fn()
-    renderDrawer({ onApply })
-
-    await screen.findByText(/1 detail/)
-    fireEvent.click(screen.getByRole("button", { name: "Choose behavior template" }))
-    fireEvent.click(screen.getByRole("button", { name: "Use Detective" }))
-    fireEvent.click(screen.getByRole("radio", { name: "Precise" }))
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }))
-
-    await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1))
-    expect(onApply).toHaveBeenCalledWith(
-      expect.objectContaining({
-        behaviorTemplate: {
-          id: "detective",
-          title: "Detective",
-          content: "Observe everything.",
-          category: "roleplay"
-        },
-        generationPresetKey: "precise"
-      }),
-      expect.objectContaining({ isCurrent: expect.any(Function), onDestination: expect.any(Function) })
-    )
-  })
-
   it("resets scene draft to default actor settings", async () => {
     const onApply = vi.fn()
     renderDrawer({ onApply })
 
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Reset scene" }))
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
 
@@ -905,8 +981,8 @@ describe("RolePlaySetupDrawer", () => {
     const onClose = vi.fn()
     const { returnFocusRef } = renderDrawer({ onClose })
 
-    await screen.findByText(/1 detail/)
-    fireEvent.keyDown(screen.getByRole("dialog", { name: "Role-play setup" }), { key: "Escape" })
+    await screen.findByText(/\d+ tokens/)
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Character & scene" }), { key: "Escape" })
 
     expect(onClose).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(document.activeElement).toBe(returnFocusRef.current))
@@ -968,13 +1044,13 @@ describe("RolePlaySetupDrawer", () => {
       onDeleteSavedSetup: vi.fn()
     })
 
-    await screen.findByText(/1 detail/)
-    fireEvent.click(screen.getByText("Saved role-play setups", { selector: "summary" }))
+    await screen.findByText(/\d+ tokens/)
+    fireEvent.click(screen.getByRole("button", { name: "Saved setups" }))
     expect(
-      screen.getByRole("list", { name: "Saved role-play setup list" })
+      screen.getByRole("list", { name: "Saved setup list" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("listitem", { name: "Mira detective scene role-play setup" })
+      screen.getByRole("listitem", { name: "Mira detective scene setup" })
     ).toBeInTheDocument()
     expect(screen.getByText("Mira detective scene")).toBeInTheDocument()
     expect(screen.queryByText("Generic writing template")).not.toBeInTheDocument()
@@ -1023,7 +1099,8 @@ describe("RolePlaySetupDrawer", () => {
       onDeleteSavedSetup
     })
 
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
+    fireEvent.click(screen.getByRole("button", { name: "Saved setups" }))
     fireEvent.click(screen.getByRole("button", { name: "Delete Mira detective scene" }))
 
     expect(onDeleteSavedSetup).not.toHaveBeenCalled()
@@ -1038,17 +1115,6 @@ describe("RolePlaySetupDrawer", () => {
 
     fireEvent.click(confirmButton)
     expect(onDeleteSavedSetup).toHaveBeenCalledWith("saved-role-play")
-  })
-
-  it("exposes generation style choices as radios", async () => {
-    renderDrawer()
-
-    await screen.findByText(/1 detail/)
-    const group = screen.getByRole("radiogroup", { name: "Generation style" })
-    expect(within(group).getByRole("radio", { name: "Creative" })).toBeChecked()
-    expect(within(group).getByRole("radio", { name: "Balanced" })).not.toBeChecked()
-    expect(within(group).getByRole("radio", { name: "Precise" })).not.toBeChecked()
-    expect(within(group).getByRole("radio", { name: "Custom" })).not.toBeChecked()
   })
 
   it("applies saved role-play setup scene through the actor settings save path", async () => {
@@ -1091,7 +1157,8 @@ describe("RolePlaySetupDrawer", () => {
       onDeleteSavedSetup: vi.fn()
     })
 
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
+    fireEvent.click(screen.getByRole("button", { name: "Saved setups" }))
     fireEvent.click(
       screen.getByRole("button", { name: "Apply Mira detective scene" })
     )
@@ -1118,7 +1185,38 @@ describe("RolePlaySetupDrawer", () => {
     )
   })
 
-  it("saves the staged role-play setup metadata", async () => {
+  // A library prompt alone leaves no text to save, so the setup must not carry its name.
+  it("saves no behavior when only a library prompt is selected", async () => {
+    const onSaveRolePlaySetup = vi.fn()
+    renderDrawer({
+      beforeState: {
+        ...beforeState,
+        behavior: { source: "custom", title: "Research brief", modified: false }
+      },
+      currentSystemPrompt: "",
+      savedRolePlaySetups: [],
+      savedSetupDraftName: "Mira saved",
+      savedSetupNameFallback: "Mira setup",
+      onSavedSetupDraftNameChange: vi.fn(),
+      onSaveRolePlaySetup,
+      onPreviewSavedSetup: vi.fn(),
+      onApplySavedSetup: vi.fn(),
+      onRenameSavedSetup: vi.fn(),
+      onDeleteSavedSetup: vi.fn()
+    })
+
+    await screen.findByText(/\d+ tokens/)
+    fireEvent.click(screen.getByRole("button", { name: "Saved setups" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save setup" }))
+
+    expect(onSaveRolePlaySetup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        rolePlay: expect.objectContaining({ behavior: null })
+      })
+    )
+  })
+
+  it("saves the current setup with the chat's generation style", async () => {
     const onSaveRolePlaySetup = vi.fn()
     renderDrawer({
       currentSystemPrompt: "Observe everything.",
@@ -1134,10 +1232,9 @@ describe("RolePlaySetupDrawer", () => {
       onDeleteSavedSetup: vi.fn()
     })
 
-    await screen.findByText(/1 detail/)
-    fireEvent.click(screen.getByRole("button", { name: "Choose behavior template" }))
-    fireEvent.click(screen.getByRole("button", { name: "Use Detective" }))
-    fireEvent.click(screen.getByRole("radio", { name: "Precise" }))
+    await screen.findByRole("dialog", { name: "Character & scene" })
+    fireEvent.click(screen.getByRole("button", { name: "Saved setups" }))
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Save setup" }))
 
     expect(onSaveRolePlaySetup).toHaveBeenCalledWith(
@@ -1152,13 +1249,13 @@ describe("RolePlaySetupDrawer", () => {
           },
           behavior: expect.objectContaining({
             source: "template",
-            templateId: "detective",
-            templateTitle: "Detective",
-            templateCategory: "roleplay",
+            templateId: "character-actor",
+            templateTitle: "Character Actor",
+            templateCategory: null,
             systemPrompt: "Observe everything."
           }),
           generation: expect.objectContaining({
-            presetKey: "precise"
+            presetKey: "creative"
           }),
           context: {
             ragPinnedCount: 2,
@@ -1182,7 +1279,7 @@ describe("RolePlaySetupDrawer", () => {
       }
     )
     renderDrawer({ onApply })
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     expect(actorSettingsMocks.saveActorSettingsForChat).not.toHaveBeenCalled()
     await act(async () => {
@@ -1209,7 +1306,7 @@ describe("RolePlaySetupDrawer", () => {
   it("does not persist or display a scene after identity application is cancelled", async () => {
     const onClose = vi.fn()
     renderDrawer({ onApply: async () => false, onClose })
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await act(async () => { await Promise.resolve() })
     expect(actorSettingsMocks.saveActorSettingsForChat).not.toHaveBeenCalled()
@@ -1222,7 +1319,7 @@ describe("RolePlaySetupDrawer", () => {
     actorSettingsMocks.saveActorSettingsForChat.mockReturnValueOnce(pending)
     const onClose = vi.fn()
     const view = renderDrawer({ onApply: async () => true, onClose })
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await waitFor(() => expect(actorSettingsMocks.saveActorSettingsForChat).toHaveBeenCalled())
     const before = useActorStore.getState()
@@ -1238,7 +1335,7 @@ describe("RolePlaySetupDrawer", () => {
     const onApply = vi.fn(async () => true)
     const onClose = vi.fn()
     renderDrawer({ onApply, onClose })
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await screen.findByText(/Identity and behavior were applied, but scene settings could not be saved/)
     expect(onApply).toHaveBeenCalledTimes(1)
@@ -1256,7 +1353,7 @@ describe("RolePlaySetupDrawer", () => {
     const onClose = vi.fn()
     const props = { beforeState, historyId: "history-1", serverChatId: "server-1", onClose, onApply: async () => true }
     const view = render(<RolePlaySetupDrawer {...props} open />)
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await waitFor(() => expect(actorSettingsMocks.saveActorSettingsForChat).toHaveBeenCalled())
     view.rerender(<RolePlaySetupDrawer {...props} open={false} />)
@@ -1287,7 +1384,7 @@ describe("RolePlaySetupDrawer", () => {
         return () => captured === actionRevision
       }
     })
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.click(screen.getByRole("button", { name: "Apply" }))
     await waitFor(() =>
       expect(actorSettingsMocks.saveActorSettingsForChat).toHaveBeenCalled()
@@ -1344,7 +1441,7 @@ describe("RolePlaySetupDrawer", () => {
       onApply
     }
     const view = render(<RolePlaySetupDrawer {...props} />)
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.change(screen.getByLabelText("Scene notes"), {
       target: { value: "Keep my edited scene after detachment" }
     })
@@ -1420,7 +1517,7 @@ describe("RolePlaySetupDrawer", () => {
           serverChatId="server-1"
         />
       )
-      await screen.findByText(/1 detail/)
+      await screen.findByText(/\d+ tokens/)
       fireEvent.change(screen.getByLabelText("Scene notes"), {
         target: { value: "Pending old scene" }
       })
@@ -1486,7 +1583,7 @@ describe("RolePlaySetupDrawer", () => {
     const onClose = vi.fn()
     const guard = () => () => current
     renderDrawer({ onApply: async () => true, captureApplyGuard: guard, onClose })
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     const publications: ReturnType<typeof useActorStore.getState>[] = []
     const unsubscribe = useActorStore.subscribe((state) => {
       publications.push(state)
@@ -1530,7 +1627,7 @@ describe("RolePlaySetupDrawer", () => {
       onApply: async () => true
     }
     const view = render(<RolePlaySetupDrawer {...props} />)
-    await screen.findByText(/1 detail/)
+    await screen.findByText(/\d+ tokens/)
     fireEvent.change(screen.getByLabelText("Scene notes"), {
       target: { value: "Older staged edit" }
     })
@@ -1577,7 +1674,7 @@ describe("RolePlaySetupDrawer", () => {
           />
         </HistorySelectionContext.Provider>
       )
-      await screen.findByText(/1 detail/)
+      await screen.findByText(/\d+ tokens/)
       fireEvent.change(screen.getByLabelText("Scene notes"), {
         target: { value: "Keep this source's staged scene" }
       })
@@ -1617,7 +1714,7 @@ describe("RolePlaySetupDrawer", () => {
           />
         </HistorySelectionContext.Provider>
       )
-      await screen.findByText(/1 detail/)
+      await screen.findByText(/\d+ tokens/)
       fireEvent.change(screen.getByLabelText("Scene notes"), {
         target: { value: "Keep this source's staged scene" }
       })
@@ -1644,7 +1741,7 @@ describe("RolePlaySetupDrawer", () => {
         fireEvent.click(screen.getByRole("button", { name: "Close drawer" }))
       else
         fireEvent.keyDown(
-          screen.getByRole("dialog", { name: "Role-play setup" }),
+          screen.getByRole("dialog", { name: "Character & scene" }),
           { key: "Escape" }
         )
       expect(onClose).toHaveBeenCalledOnce()

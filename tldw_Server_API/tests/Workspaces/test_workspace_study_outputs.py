@@ -83,6 +83,44 @@ def test_upgrade_installs_both_tables_from_the_previous_version(db: CharactersRA
         upgraded.close_connection()
 
 
+@pytest.mark.parametrize("engine", ["sqlite", "postgres"])
+@pytest.mark.parametrize("study_preview", [False, True], ids=["document-workspace", "study-preview"])
+def test_upgrade_installs_both_tables_from_native_predecessor(engine, study_preview, request, tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.chacha.research_study_schema import RESEARCH_STUDY_SCHEMA
+
+    class BeforeStudyMerge(CharactersRAGDB):
+        _CURRENT_SCHEMA_VERSION = 86
+        _POSTGRES_SCHEMA_VERSION = 92
+
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if engine == "postgres" else None
+    )
+    args = {"db_path": str(tmp_path / "previous.db"), "client_id": "1", "backend": backend}
+    prior = BeforeStudyMerge(**args)
+    try:
+        prior.workspace_store.upsert_workspace("ws-1", "Research")
+        if study_preview:
+            with prior.transaction() as conn:
+                conn.execute("DROP TABLE document_chat_links")
+                for statement in RESEARCH_STUDY_SCHEMA:
+                    conn.execute(statement)
+    finally:
+        prior.close_connection()
+
+    upgraded = CharactersRAGDB(**args)
+    try:
+        upgraded.execute_query("SELECT 1 FROM document_chat_links").fetchall()
+        upgraded.execute_query("SELECT 1 FROM research_study_outputs").fetchall()
+        assert upgraded.workspace_store.get_workspace("ws-1") is not None
+        version = upgraded.execute_query(
+            "SELECT version FROM db_schema_version WHERE schema_name=?", (upgraded._SCHEMA_NAME,)
+        ).fetchone()["version"]
+        assert version == (CharactersRAGDB._POSTGRES_SCHEMA_VERSION if backend else CharactersRAGDB._CURRENT_SCHEMA_VERSION)
+    finally:
+        upgraded.close_connection()
+
+
 async def _allow_rate_limit() -> None:
     pass
 

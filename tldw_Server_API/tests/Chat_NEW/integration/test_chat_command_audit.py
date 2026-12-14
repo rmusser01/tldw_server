@@ -1,5 +1,7 @@
 import pytest
 
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+
 
 @pytest.fixture
 def command_audit_events(monkeypatch):
@@ -54,8 +56,7 @@ def test_chat_command_audit_logged_system_mode(
     events = command_audit_events(credentialed_test_client)
 
     # Avoid provider network calls
-    from tldw_Server_API.app.core.Chat import chat_service
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **kwargs: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", lambda **kwargs: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
 
     payload = {"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "/time"}], "stream": False}
     response = credentialed_test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
@@ -68,14 +69,13 @@ def command_moderation_at_capacity(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from tldw_Server_API.app.core.Chat import chat_service
-    from tldw_Server_API.app.core.Moderation import async_execution, moderation_service
     from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Moderation import async_execution, moderation_service
 
     rejected = AsyncMock(side_effect=ModerationExecutionError("capacity_exhausted"))
     monkeypatch.setattr(async_execution, "_run_moderation_offload", rejected)
     monkeypatch.setattr(
-        chat_service,
+        _gateway,
         "perform_chat_api_call",
         lambda **_: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]},
     )
@@ -120,7 +120,6 @@ def test_command_respects_input_policy_when_moderation_is_busy(
 def test_command_audit_flush_failure_stops_provider_dispatch(
     monkeypatch, credentialed_test_client, auth_headers, command_audit_events, command_moderation_at_capacity,
 ):
-    from tldw_Server_API.app.core.Chat import chat_service
 
     command_moderation_at_capacity(enabled=False, input_enabled=False)
     events = command_audit_events(credentialed_test_client, fail_flush=True)
@@ -131,7 +130,7 @@ def test_command_audit_flush_failure_stops_provider_dispatch(
         provider_calls += 1
         return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", provider)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", provider)
     response = credentialed_test_client.post(
         "/api/v1/chat/completions",
         json={"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "/time"}], "stream": False},
@@ -157,7 +156,7 @@ def test_chat_command_audit_logged_preface_mode(
     def fake_call(**kwargs):
         captured_msg["messages"] = kwargs.get("messages_payload")
         return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
     payload = {"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "/time"}], "stream": False}
     response = credentialed_test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
@@ -199,8 +198,7 @@ def test_chat_command_rbac_enforcement(monkeypatch, test_client, auth_headers, c
 
     events = command_audit_events(test_client)
 
-    from tldw_Server_API.app.core.Chat import chat_service
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", lambda **kwargs: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", lambda **kwargs: {"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
 
     payload = {"model": "openai/gpt-4o-mini", "messages": [{"role": "user", "content": "/time"}], "stream": False}
 
@@ -230,6 +228,7 @@ def test_chat_command_weather_default_location_system_mode(
 
     # Provide default_location via config.txt loader
     import configparser
+
     from tldw_Server_API.app.core.Chat import command_router
     cp = configparser.ConfigParser()
     cp.add_section('Chat-Commands')
@@ -251,7 +250,7 @@ def test_chat_command_weather_default_location_system_mode(
     def fake_call(**kwargs):
         captured["system_message"] = kwargs.get("system_message")
         return {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
     events = command_audit_events(credentialed_test_client)
 

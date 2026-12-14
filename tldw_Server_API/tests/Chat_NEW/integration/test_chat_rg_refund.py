@@ -59,7 +59,7 @@ def test_rg_refund_on_provider_error(monkeypatch, test_client, auth_headers):
 
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
     payload = {
         "model": "openai/gpt-4o-mini",
@@ -118,7 +118,7 @@ def test_rg_refund_on_streaming_error(monkeypatch, test_client, auth_headers):
     def fail_call(**_kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
     payload = {
         "model": "openai/gpt-4o-mini",

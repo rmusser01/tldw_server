@@ -245,9 +245,9 @@ def search(term: str, page: int = 1, results_per_page: int = 10) -> tuple[list[d
 def _parse_abs_details(page: BeautifulSoup) -> tuple[str | None, str | None, str | None]:
     """Read citation metadata, falling back to the heading and author byline."""
     metadata: dict[str, list[str]] = {}
-    for tag in page.find_all("meta", attrs={"name": True, "content": True}):
-        name = str(tag["name"]).lower()
-        value = str(tag["content"]).strip()
+    for meta in page.find_all("meta", attrs={"name": True, "content": True}):
+        name = str(meta["name"]).lower()
+        value = str(meta["content"]).strip()
         if value and name in {"citation_title", "citation_author", "citation_date"}:
             metadata.setdefault(name, []).append(value)
 

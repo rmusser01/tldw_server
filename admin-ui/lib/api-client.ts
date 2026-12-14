@@ -8,6 +8,7 @@ import {
   requestText,
 } from './http';
 import type { JsonResponse } from './http';
+import type { ApiKeyInventoryPage } from './api-keys-hub';
 import type { DashboardActivityApiResponse } from './dashboard-activity';
 import { normalizeListResponse, normalizePagedResponse } from './normalize';
 import type {
@@ -25,6 +26,9 @@ import type {
   ByokValidationRunListResponse,
   CompliancePosture,
   ComplianceReportSchedule,
+  JobSlaPolicy,
+  JobSlaBreach,
+  JobAttachment,
   DigestPreference,
   EffectivePermissionsResponse,
   EmailDeliveryListResponse,
@@ -41,6 +45,8 @@ import type {
   MaintenanceRotationRunListResponse,
   OrgMember,
   Organization,
+  OrganizationInvite,
+  OrganizationInviteCreate,
   OrgMembership,
   OrgUsageSummary,
   Plan,
@@ -48,9 +54,12 @@ import type {
   RegistrationCode,
   RetentionPoliciesResponse,
   RetentionPolicyPreviewResponse,
+  RolePermissionMatrixPage,
   SecurityAlertStatus,
   SecurityHealthData,
   Subscription,
+  HostedBillingCapabilities,
+  ByokUsagePage,
   DependencyUptimeStats,
   SystemDependenciesResponse,
   Team,
@@ -1089,9 +1098,9 @@ export const canonicalWebhookApi = Object.freeze({
   redeliverWebhook: redeliverCanonicalWebhook,
 });
 
-function requestRouterAnalytics(path: string, params?: Record<string, string>) {
+function requestRouterAnalytics(path: string, params?: Record<string, string>, signal?: AbortSignal) {
   const queryParams = params ? new URLSearchParams(params).toString() : '';
-  return requestJson(`/admin/router-analytics/${path}${queryParams ? `?${queryParams}` : ''}`);
+  return requestJson(`/admin/router-analytics/${path}${queryParams ? `?${queryParams}` : ''}`, { signal });
 }
 
 const isIncidentWebhookNotifyResponse = (
@@ -1256,9 +1265,37 @@ export async function removeTeamMember(teamId: string, memberId: string | number
   });
 }
 
+function providerKeyMetadata(response: unknown, kind: 'org' | 'user', id: number): ProviderSecret[] {
+  const envelope = response as { user_id?: number; items?: Record<string, unknown>[] } | null;
+  if (!Array.isArray(envelope?.items) || (kind === 'user' && envelope.user_id !== id)) {
+    throw new Error('Provider key scope unavailable');
+  }
+  return envelope.items.map(row => {
+    if (!row || typeof row.provider !== 'string' || (kind === 'org' && (row.scope_type !== 'org' || row.scope_id !== id))) {
+      throw new Error('Unexpected provider key scope');
+    }
+    return {
+      provider: row.provider,
+      key_hint: typeof row.key_hint === 'string' ? row.key_hint : null,
+      last_used_at: typeof row.last_used_at === 'string' ? row.last_used_at : null,
+    };
+  });
+}
+
 /**
  * API client for tldw_server admin operations
  */
+async function getSubscriptionsPage(params: Record<string, QueryParamValue> = {}, signal?: AbortSignal) {
+  const query = buildQueryString(params);
+  const page = await requestJson<{ items: Subscription[]; total: number }>(
+    `/admin/billing/subscriptions${query ? `?${query}` : ''}`, { signal }
+  );
+  if (!Array.isArray(page?.items) || !Number.isSafeInteger(page.total) || page.total < 0) {
+    throw new Error('Invalid subscription ledger response');
+  }
+  return page;
+}
+
 export const api = {
   // ============================================
   // Dashboard & Stats
@@ -1307,7 +1344,7 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  getUser: (userId: string) => requestJson<User>(`/admin/users/${userId}`),
+  getUser: (userId: string) => requestJson<User & { can_manage: boolean }>(`/admin/users/${userId}`),
   getUserOrgMemberships: (userId: string) => requestJson<OrgMembership[]>(`/admin/users/${userId}/org-memberships`),
   getUserTeamMemberships: (userId: string) => requestJson<TeamMembership[]>(`/admin/users/${userId}/team-memberships`),
   getUserEffectivePermissions: (userId: string) =>
@@ -1371,6 +1408,7 @@ export const api = {
     method: 'POST',
   }),
   getCurrentUser: () => requestJson<User>('/users/me'),
+  getCurrentUserCapabilities: () => requestJson<{ user_id: number | null; can_access_admin: boolean }>('/users/me/capabilities'),
 
   // ============================================
   // Registration Codes
@@ -1395,6 +1433,8 @@ export const api = {
   // ============================================
   // API Key Management
   // ============================================
+  getApiKeyInventory: (params: Record<string, string>) =>
+    requestJson<ApiKeyInventoryPage>(`/admin/api-keys/inventory?${new URLSearchParams(params)}`),
   getUserApiKeys: (
     userId: string,
     params?: {
@@ -1414,6 +1454,7 @@ export const api = {
   }),
   rotateApiKey: (userId: string, keyId: string) => requestJson<ApiKeyMutationResponse>(`/admin/users/${userId}/api-keys/${keyId}/rotate`, {
     method: 'POST',
+    body: JSON.stringify({}),
   }),
   revokeApiKey: (userId: string, keyId: string) => requestJson(`/admin/users/${userId}/api-keys/${keyId}`, {
     method: 'DELETE',
@@ -1425,9 +1466,20 @@ export const api = {
   // ============================================
   // Organizations
   // ============================================
-  getOrganizations: (params?: Record<string, string>) => {
-    const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/orgs${queryParams ? `?${queryParams}` : ''}`);
+  getOrganizationsPage: async (params?: Record<string, string>) => {
+    const query = new URLSearchParams(params).toString();
+    const response = await requestJson(`/admin/orgs${query ? `?${query}` : ''}`);
+    return normalizePagedResponse<Organization>(response, ['items']);
+  },
+  getOrganizations: async (filters?: { q?: string; org_id?: string }): Promise<Organization[]> => {
+    const organizations: Organization[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await api.getOrganizationsPage({ ...filters, limit: '100', offset: String(offset) });
+      organizations.push(...page.items);
+      offset += page.items.length;
+      if (offset >= page.total || page.items.length === 0) return organizations;
+    }
   },
   getOrganization: (orgId: string) => requestJson<Organization>(`/orgs/${orgId}`),
   createOrganization: (data: Record<string, unknown>) => requestJson('/admin/orgs', {
@@ -1453,13 +1505,13 @@ export const api = {
     method: 'PATCH',
     body: JSON.stringify(data),
   }),
-  createOrgInvite: (orgId: string, data: Record<string, unknown>) => requestJson(`/orgs/${orgId}/invite`, {
+  createOrgInvite: (orgId: string, data: OrganizationInviteCreate) => requestJson<OrganizationInvite>(`/orgs/${encodeURIComponent(orgId)}/invites`, {
     method: 'POST',
     body: JSON.stringify(data),
   }),
   getOrgInvites: (orgId: string, params?: Record<string, string>) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/orgs/${encodeURIComponent(orgId)}/invites${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson<{ items: OrganizationInvite[]; total: number }>(`/orgs/${encodeURIComponent(orgId)}/invites${queryParams ? `?${queryParams}` : ''}`);
   },
   revokeOrgInvite: (orgId: string, inviteId: string) =>
     requestJson(`/orgs/${encodeURIComponent(orgId)}/invites/${encodeURIComponent(inviteId)}`, {
@@ -1470,7 +1522,9 @@ export const api = {
   // Teams
   // ============================================
   getTeam,
-  getTeams: (orgId: string) => requestJson<Team[]>(`/admin/orgs/${orgId}/teams`),
+  getTeams: (orgId: string, page?: { limit: number; offset: number }) => requestJson<Team[]>(
+    `/admin/orgs/${orgId}/teams${page ? `?limit=${page.limit}&offset=${page.offset}` : ''}`
+  ),
   createTeam: (orgId: string, data: Record<string, unknown>) => requestJson(`/admin/orgs/${orgId}/teams`, {
     method: 'POST',
     body: JSON.stringify(data),
@@ -1496,14 +1550,17 @@ export const api = {
   // ============================================
   // Roles & Permissions (RBAC)
   // ============================================
+  getRoleMatrixPage: (page: number, limit: number) => requestJson<RolePermissionMatrixPage>(
+    `/admin/roles/matrix?roles_limit=${limit}&roles_offset=${(page - 1) * limit}`
+  ),
   getRoles: () => requestJson('/admin/roles'),
   getRole: (roleId: string) => requestJson(`/admin/roles/${roleId}`),
   createRole: (data: Record<string, unknown>) => requestJson('/admin/roles', {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  updateRole: (roleId: string, data: Record<string, unknown>) => requestJson(`/admin/roles/${roleId}`, {
-    method: 'PUT',
+  updateRole: (roleId: string, data: { description: string | null }) => requestJson(`/admin/roles/${encodeURIComponent(roleId)}`, {
+    method: 'PATCH',
     body: JSON.stringify(data),
   }),
   deleteRole: (roleId: string) => requestJson(`/admin/roles/${roleId}`, {
@@ -1516,7 +1573,10 @@ export const api = {
   removePermissionFromRole: (roleId: string, permissionId: string) => requestJson(`/admin/roles/${roleId}/permissions/${permissionId}`, {
     method: 'DELETE',
   }),
-  getRoleUsers: (roleId: string) => requestJson(`/admin/roles/${roleId}/users`),
+  getRoleUsers: (roleId: string, limit: number, offset: number) =>
+    requestJson<{ items: Pick<User, 'id' | 'username' | 'email'>[]; total: number }>(
+      `/admin/roles/${encodeURIComponent(roleId)}/users?limit=${limit}&offset=${offset}`
+    ),
   getPermissions: () => requestJson('/admin/permissions'),
   getPermission: (permId: string) => requestJson(`/admin/permissions/${permId}`),
   createPermission: (data: Record<string, unknown>) => requestJson('/admin/permissions', {
@@ -1527,7 +1587,7 @@ export const api = {
     method: 'PUT',
     body: JSON.stringify(data),
   }),
-  deletePermission: (permId: string) => requestJson(`/admin/permissions/${permId}`, {
+  deleteToolPermission: (name: string) => requestJson(`/admin/permissions/tools/${encodeURIComponent(name)}`, {
     method: 'DELETE',
   }),
   // Tool permissions
@@ -1540,23 +1600,21 @@ export const api = {
   // ============================================
   // Provider Secrets (BYOK)
   // ============================================
-  getUserByokKeys: (userId: string) => requestJson(`/admin/users/${userId}/byok-keys`),
-  getAdminUserByokKeys: (userId: string) => requestJson(`/admin/keys/users/${userId}`),
-  createUserByokKey: (userId: string, data: Record<string, unknown>) => requestJson(`/admin/users/${userId}/byok-keys`, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  }),
-  deleteUserByokKey: (userId: string, provider: string) => requestJson(`/admin/users/${userId}/byok-keys/${provider}`, {
-    method: 'DELETE',
-  }),
-  getOrgByokKeys: (orgId: string) => requestJson<ProviderSecret[]>(`/admin/orgs/${orgId}/byok-keys`),
-  createOrgByokKey: (orgId: string, data: Record<string, unknown>) => requestJson(`/admin/orgs/${orgId}/byok-keys`, {
-    method: 'POST',
-    body: JSON.stringify(data),
-  }),
-  deleteOrgByokKey: (orgId: string, provider: string) => requestJson(`/admin/orgs/${orgId}/byok-keys/${provider}`, {
-    method: 'DELETE',
-  }),
+  getByokUsagePage: (params: Record<string, QueryParamValue>, signal?: AbortSignal) =>
+    requestJson<ByokUsagePage>(`/admin/byok/usage?${buildQueryString(params)}`, { signal }),
+  getUserByokKeys: async (userId: string) =>
+    providerKeyMetadata(await api.getAdminUserByokKeys(userId), 'user', Number(userId)),
+  getAdminUserByokKeys: (userId: string) => requestJson(`/admin/keys/users/${encodeURIComponent(userId)}`),
+  deleteUserByokKey: (userId: string, provider: string) =>
+    requestJson(`/admin/keys/users/${encodeURIComponent(userId)}/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
+  getOrgByokKeys: async (orgId: string) =>
+    providerKeyMetadata(await requestJson(`/orgs/${encodeURIComponent(orgId)}/keys/shared`), 'org', Number(orgId)),
+  getPlatformOrgByokKeys: async (orgId: number) =>
+    providerKeyMetadata(await api.getSharedProviderKeys({ scope_type: 'org', scope_id: orgId }), 'org', orgId),
+  createOrgByokKey: (orgId: string, data: { provider: string; api_key: string }) =>
+    requestJson(`/orgs/${encodeURIComponent(orgId)}/keys/shared`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteOrgByokKey: (orgId: string, provider: string) =>
+    requestJson(`/orgs/${encodeURIComponent(orgId)}/keys/shared/${encodeURIComponent(provider)}`, { method: 'DELETE' }),
   getOpenAIOAuthStatus: () => requestJson('/users/keys/openai/oauth/status'),
   startOpenAIOAuth: (data?: { credential_fields?: Record<string, unknown>; return_path?: string }) =>
     requestJson('/users/keys/openai/oauth/authorize', {
@@ -1578,9 +1636,9 @@ export const api = {
   // ============================================
   // Budgets
   // ============================================
-  getBudgets: (params?: Record<string, string>) => {
+  getBudgets: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/budgets${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/admin/budgets${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
   updateBudget: async (orgId: string, data: Record<string, unknown>) => {
     const normalizedOrgId = Number(orgId);
@@ -1698,10 +1756,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  deleteFeatureFlag: (flagKey: string, params: Record<string, string>) => {
+  deleteFeatureFlag: (flagKey: string, params: Record<string, string>, reason?: string) => {
     const queryParams = new URLSearchParams(params).toString();
     return requestJson(`/admin/feature-flags/${encodeURIComponent(flagKey)}?${queryParams}`, {
       method: 'DELETE',
+      ...(reason ? { body: JSON.stringify({ reason }) } : {}),
     });
   },
   getIncidents: (params?: Record<string, string>, options?: RequestInit) => {
@@ -1753,9 +1812,9 @@ export const api = {
   // ============================================
   // Audit Logs
   // ============================================
-  getAuditLogs: async (params?: Record<string, string>) => {
+  getAuditLogs: async (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    const response = await requestJson(`/admin/audit-log${queryParams ? `?${queryParams}` : ''}`);
+    const response = await requestJson(`/admin/audit-log${queryParams ? `?${queryParams}` : ''}`, { signal });
     const { items, total, limit, offset } = normalizePagedResponse(
       response,
       ['entries', 'items']
@@ -1929,9 +1988,9 @@ export const api = {
       body: JSON.stringify(data),
     }
   ),
-  getMonitoringMetrics: (params?: Record<string, string>) => {
+  getMonitoringMetrics: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/monitoring/metrics${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/monitoring/metrics${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
   getHealth: () => requestJson('/health'),
   getHealthMetrics: () => requestJson('/health/metrics'),
@@ -1946,32 +2005,36 @@ export const api = {
   // ============================================
   // Jobs
   // ============================================
-  getJobs: (params?: Record<string, string>) => {
+  getJobs: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/list${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/list${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  getJobDetail: (jobId: string | number, params?: Record<string, string>) => {
+  getJobDetail: (jobId: string | number, params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/${encodeURIComponent(String(jobId))}${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/${encodeURIComponent(String(jobId))}${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  getJobsStats: (params?: Record<string, string>) => {
+  getJobsThroughput: (params: Record<string, string>, signal?: AbortSignal) =>
+    requestJson<{ completed: number; average_processing_seconds: number | null }>(
+      `/jobs/throughput?${new URLSearchParams(params)}`, { signal }
+    ),
+  getJobsStats: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/stats${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/stats${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  getJobsStale: (params?: Record<string, string>) => {
+  getJobsStale: (params?: Record<string, string>, signal?: AbortSignal) => {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/jobs/stale${queryParams ? `?${queryParams}` : ''}`);
+    return requestJson(`/jobs/stale${queryParams ? `?${queryParams}` : ''}`, { signal });
   },
-  cancelJobs: (data: Record<string, unknown>) => requestJson('/jobs/batch/cancel', {
+  cancelJobs: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/batch/cancel', {
     method: 'POST',
     headers: { 'X-Confirm': 'true' },
     body: JSON.stringify(data),
   }),
-  retryJobsNow: (data: Record<string, unknown>) => requestJson('/jobs/retry-now', {
+  retryJobsNow: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/retry-now', {
     method: 'POST',
     body: JSON.stringify(data),
   }),
-  requeueQuarantinedJobs: (data: Record<string, unknown>) => requestJson('/jobs/batch/requeue_quarantined', {
+  requeueQuarantinedJobs: (data: Record<string, unknown>) => requestJson<{ affected: number }>('/jobs/batch/requeue_quarantined', {
     method: 'POST',
     headers: { 'X-Confirm': 'true' },
     body: JSON.stringify(data),
@@ -2000,17 +2063,17 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/admin/llm-usage/top-spenders${queryParams ? `?${queryParams}` : ''}`);
   },
-  getRouterAnalyticsStatus: (params?: Record<string, string>) => requestRouterAnalytics('status', params),
-  getRouterAnalyticsStatusBreakdowns: (params?: Record<string, string>) =>
-    requestRouterAnalytics('status/breakdowns', params),
-  getRouterAnalyticsQuota: (params?: Record<string, string>) => requestRouterAnalytics('quota', params),
-  getRouterAnalyticsProviders: (params?: Record<string, string>) => requestRouterAnalytics('providers', params),
-  getRouterAnalyticsAccess: (params?: Record<string, string>) => requestRouterAnalytics('access', params),
-  getRouterAnalyticsNetwork: (params?: Record<string, string>) => requestRouterAnalytics('network', params),
-  getRouterAnalyticsModels: (params?: Record<string, string>) => requestRouterAnalytics('models', params),
-  getRouterAnalyticsConversations: (params?: Record<string, string>) => requestRouterAnalytics('conversations', params),
-  getRouterAnalyticsLog: (params?: Record<string, string>) => requestRouterAnalytics('log', params),
-  getRouterAnalyticsMeta: (params?: Record<string, string>) => requestRouterAnalytics('meta', params),
+  getRouterAnalyticsStatus: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('status', params, signal),
+  getRouterAnalyticsStatusBreakdowns: (params?: Record<string, string>, signal?: AbortSignal) =>
+    requestRouterAnalytics('status/breakdowns', params, signal),
+  getRouterAnalyticsQuota: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('quota', params, signal),
+  getRouterAnalyticsProviders: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('providers', params, signal),
+  getRouterAnalyticsAccess: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('access', params, signal),
+  getRouterAnalyticsNetwork: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('network', params, signal),
+  getRouterAnalyticsModels: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('models', params, signal),
+  getRouterAnalyticsConversations: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('conversations', params, signal),
+  getRouterAnalyticsLog: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('log', params, signal),
+  getRouterAnalyticsMeta: (params?: Record<string, string>, signal?: AbortSignal) => requestRouterAnalytics('meta', params, signal),
 
   // ============================================
   // Resource Governor
@@ -2019,24 +2082,36 @@ export const api = {
     const queryParams = params ? new URLSearchParams(params).toString() : '';
     return requestJson(`/admin/rate-limit-events${queryParams ? `?${queryParams}` : ''}`);
   },
-  getResourceGovernorPolicy: (params?: { include_ids?: boolean }, signal?: AbortSignal) => {
-    const queryParams = params ? new URLSearchParams(
-      Object.entries(params).map(([k, v]) => [k, String(v)])
-    ).toString() : '';
-    return requestJson(`/resource-governor/policy${queryParams ? `?${queryParams}` : ''}`, { signal });
+  getResourceGovernorAudiences: (data: { audiences: Array<{ scope: string; scope_id: string }>; user_id?: number }, signal?: AbortSignal) =>
+    requestJson<{ items: Array<{ scope: string; scope_id: string; users: number | null; requests_24h: number | null; includes_user: boolean | null }> }>(
+      '/resource-governor/audiences', { method: 'POST', body: JSON.stringify(data), signal },
+    ),
+  getResourceGovernorPolicy: async (signal?: AbortSignal) => {
+    type RecordRow = { id: string; payload: Record<string, unknown>; version: number | null; updated_at?: string };
+    const snapshot = await requestJson<{ store: string; version: number; policies: Record<string, Record<string, unknown>> }>(
+      '/resource-governor/policy?include=full', { signal },
+    );
+    if (snapshot.store === 'db') {
+      const list = await requestJson<{ items: RecordRow[] }>('/resource-governor/policies?include_payload=true', { signal });
+      if (!Array.isArray(list.items) || list.items.some(row => !row.id || !isRecord(row.payload) || !Number.isInteger(row.version))) {
+        throw new Error('The policy store returned an incomplete record.');
+      }
+      return { store: 'db' as const, version: snapshot.version, items: list.items };
+    }
+    if (snapshot.store !== 'file' || !isRecord(snapshot.policies)) throw new Error('Active policy store unavailable.');
+    return {
+      store: 'file' as const,
+      version: snapshot.version,
+      items: Object.entries(snapshot.policies).map(([id, payload]): RecordRow => ({ id, payload, version: null })),
+    };
   },
-  simulateResourceGovernorPolicy: (data: Record<string, unknown>) =>
-    requestJson('/resource-governor/policy/simulate', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  updateResourceGovernorPolicy: (data: Record<string, unknown>) =>
-    requestJson('/resource-governor/policy', {
+  updateResourceGovernorPolicy: (id: string, data: { payload: Record<string, unknown>; mode: 'create' | 'update'; version?: number }) =>
+    requestJson<{ status: string; policy_id: string }>(`/resource-governor/policy/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
-  deleteResourceGovernorPolicy: (policyId: string) =>
-    requestJson(`/resource-governor/policy/${encodeURIComponent(policyId)}`, {
+  deleteResourceGovernorPolicy: (id: string, version: number) =>
+    requestJson<{ status: string; deleted: number }>(`/resource-governor/policy/${encodeURIComponent(id)}?version=${version}`, {
       method: 'DELETE',
     }),
 
@@ -2053,7 +2128,7 @@ export const api = {
       method: 'DELETE',
     }),
   getUserRateLimits: (userId: string) =>
-    requestJson(`/admin/users/${encodeURIComponent(userId)}/rate-limits`),
+    requestJson<Array<{ resource: string; limit_per_min: number | null; burst: number | null }>>(`/admin/users/${encodeURIComponent(userId)}/rate-limits`),
   setUserRateLimits: (userId: string, data: { resource: string; limit_per_min?: number | null; burst?: number | null }) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/rate-limits`, {
       method: 'POST',
@@ -2081,7 +2156,7 @@ export const api = {
   // ============================================
   getUserPermissionOverrides: (userId: string) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/overrides`),
-  addUserPermissionOverride: (userId: string, data: { permission_id: number; grant: boolean }) =>
+  addUserPermissionOverride: (userId: string, data: { permission_id: number; effect: 'allow' | 'deny' }) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/overrides`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -2107,9 +2182,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  deleteSharedProviderKey: (scopeType: string, scopeId: number, provider: string) =>
+  deleteSharedProviderKey: (scopeType: string, scopeId: number, provider: string, approval: {
+    reason: string; admin_password?: string; admin_reauth_token?: string;
+  }) =>
     requestJson(`/admin/keys/shared/${encodeURIComponent(scopeType)}/${encodeURIComponent(String(scopeId))}/${encodeURIComponent(provider)}`, {
       method: 'DELETE',
+      body: JSON.stringify(approval),
     }),
   testSharedProviderKey: (data: { scope_type: string; scope_id: number; provider: string; model?: string }) =>
     requestJson('/admin/keys/shared/test', {
@@ -2208,9 +2286,9 @@ export const api = {
     requestJson(`/admin/compliance/report-schedules/${encodeURIComponent(scheduleId)}`, {
       method: 'DELETE',
     }),
-  sendReportNow: (scheduleId: string) =>
-    requestJson<{ sent_count: number; total_recipients: number; errors: string[] }>(
-      `/admin/compliance/report-schedules/${encodeURIComponent(scheduleId)}/send-now`,
+  sendReportNow: (scheduleId: string, retryFailed = false) =>
+    requestJson<{ sent_count: number; simulated_count?: number; total_recipients: number; errors: string[] }>(
+      `/admin/compliance/report-schedules/${encodeURIComponent(scheduleId)}/send-now${retryFailed ? '?retry_failed=true' : ''}`,
       { method: 'POST' },
     ),
 
@@ -2236,7 +2314,7 @@ export const api = {
   // ============================================
   getUserVirtualKeys: (userId: string) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/virtual-keys`),
-  createUserVirtualKey: (userId: string, data: { name: string; scopes: string[] }) =>
+  createUserVirtualKey: (userId: string, data: { name: string; allowed_endpoints: string[] }) =>
     requestJson(`/admin/users/${encodeURIComponent(userId)}/virtual-keys`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -2295,38 +2373,38 @@ export const api = {
   // ============================================
   // Kanban FTS Maintenance
   // ============================================
-  runKanbanFtsMaintenance: () =>
-    requestJson('/admin/kanban/fts-maintenance', {
+  runKanbanFtsMaintenance: (userId: number) =>
+    requestJson<{ user_id: number; action: 'optimize'; status: string }>(`/admin/kanban/fts/optimize?user_id=${userId}`, {
       method: 'POST',
     }),
 
   // ============================================
   // Job SLA & Attachments
   // ============================================
-  getJobSlaPolicies: () => requestJson('/admin/jobs/sla/policies'),
-  createJobSlaPolicy: (data: Record<string, unknown>) =>
-    requestJson('/admin/jobs/sla/policy', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  deleteJobSlaPolicy: (data: { domain: string; queue: string; job_type: string }) =>
-    requestJson('/admin/jobs/sla/policy', {
-      method: 'DELETE',
-      body: JSON.stringify(data),
-    }),
-  getJobSlaBreaches: (params?: Record<string, string>) => {
-    const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/jobs/sla/breaches${queryParams ? `?${queryParams}` : ''}`);
+  getJobSlaPolicies: (scope?: Record<string, string>, signal?: AbortSignal) => {
+    const query = buildQueryString(scope ?? {});
+    return requestJson<JobSlaPolicy[]>(`/jobs/sla/policies${query ? `?${query}` : ''}`, { signal });
   },
-  getJobAttachments: (jobId: string | number, params?: Record<string, string>) => {
-    const queryParams = params ? new URLSearchParams(params).toString() : '';
-    return requestJson(`/admin/jobs/${encodeURIComponent(String(jobId))}/attachments${queryParams ? `?${queryParams}` : ''}`);
+  createJobSlaPolicy: (policy: JobSlaPolicy) =>
+    requestJson<{ ok: boolean }>('/jobs/sla/policy', { method: 'POST', body: JSON.stringify(policy) }),
+  deleteJobSlaPolicy: (identity: Pick<JobSlaPolicy, 'domain' | 'queue' | 'job_type'>) =>
+    requestJson<{ ok: boolean }>('/jobs/sla/policy', { method: 'DELETE', body: JSON.stringify(identity) }),
+  getJobSlaBreaches: (scope?: Record<string, string>, signal?: AbortSignal) => {
+    const query = buildQueryString(scope ?? {});
+    return requestJson<JobSlaBreach[]>(`/jobs/sla/breaches${query ? `?${query}` : ''}`, { signal });
   },
-  addJobAttachment: (jobId: string, data: FormData) =>
-    requestJson(`/admin/jobs/${encodeURIComponent(jobId)}/attachments`, {
-      method: 'POST',
-      body: data,
-    }),
+  getJobAttachments: (jobId: string | number, scope?: Record<string, string>, signal?: AbortSignal) => {
+    const query = buildQueryString(scope ?? {});
+    return requestJson<JobAttachment[]>(`/jobs/${encodeURIComponent(String(jobId))}/attachments${query ? `?${query}` : ''}`, { signal });
+  },
+  addJobAttachment: (jobId: string | number, data: { kind: string; content_text?: string; url?: string } | FormData, scope?: Record<string, string>) => {
+    const query = buildQueryString(scope ?? {});
+    const metadata = data instanceof FormData ? Object.fromEntries(data.entries()) : data;
+    return requestJson<JobAttachment>(`/jobs/${encodeURIComponent(String(jobId))}/attachments${query ? `?${query}` : ''}`, {
+      method: 'POST', body: JSON.stringify(metadata),
+    });
+  },
+
   rotateJobCrypto: () =>
     requestJson('/admin/jobs/crypto/rotate', {
       method: 'POST',
@@ -2362,30 +2440,19 @@ export const api = {
   // ============================================
   // Debug Tools
   // ============================================
-  debugResolveApiKey: (value: string, options?: { mode?: 'raw_key' | 'key_id' | 'user_id' }) => {
-    const mode = options?.mode ?? 'raw_key';
-    if (mode === 'key_id') {
-      return requestJson(`/authnz/debug/api-key-id?key_id=${encodeURIComponent(value)}`);
-    }
-    if (mode === 'user_id') {
-      return requestJson(`/authnz/debug/api-key-id?user_id=${encodeURIComponent(value)}`);
-    }
-    return requestJson('/authnz/debug/api-key-id', {
-      headers: { 'X-API-KEY': value },
-    });
-  },
-  debugGetBudgetSummary: (apiKey: string) =>
-    requestJson('/authnz/debug/budget-summary', {
-      headers: { 'X-API-KEY': apiKey },
-    }),
-  debugResolvePermissions: (userId: string) =>
-    requestJson(`/authnz/debug/permissions?user_id=${encodeURIComponent(userId)}`),
+  debugGetKeyTarget: (userId: number, keyId: number) => requestJson<{
+    api_key_id: number; user_id: number; name?: string | null; over_budget: boolean;
+    limits: Partial<Record<'llm_budget_day_tokens' | 'llm_budget_month_tokens' | 'llm_budget_day_usd' | 'llm_budget_month_usd', number | null>>;
+    day: { tokens: number; usd: number }; month: { tokens: number; usd: number };
+  }>(`/authnz/debug/users/${userId}/keys/${keyId}/budget`),
+  debugResolvePermissions: (userId: number) =>
+    requestJson<{ user_id: number; roles: string[]; effective_permissions: string[]; error?: string }>(
+      '/admin/debug/resolve-permissions', { method: 'POST', body: JSON.stringify({ user_id: userId }) },
+    ),
   debugValidateToken: (token: string) =>
-    requestJson('/authnz/debug/validate-token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    }),
+    requestJson<{ decoded: boolean; signature_verified: boolean; subject?: string; issuer?: string; expires_at?: string; error?: string }>(
+      '/admin/debug/validate-token', { method: 'POST', body: JSON.stringify({ token }) },
+    ),
 
   // ============================================
   // ACP Sessions (Admin)
@@ -2422,7 +2489,7 @@ export const api = {
     }),
   updateACPAgentConfig: (configId: number, data: Record<string, unknown>) =>
     requestJson(`/admin/acp/agents/${configId}`, {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(data),
     }),
   deleteACPAgentConfig: (configId: number) =>
@@ -2449,7 +2516,7 @@ export const api = {
         total_tokens: number;
         prompt_tokens: number;
         completion_tokens: number;
-        estimated_cost_usd: number;
+        estimated_cost_usd: number | null;
         error_count: number;
         avg_tokens_per_session: number;
       }>;
@@ -2470,7 +2537,7 @@ export const api = {
     }),
   updateACPPermissionPolicy: (policyId: number, data: Record<string, unknown>) =>
     requestJson(`/admin/acp/permission-policies/${policyId}`, {
-      method: 'PUT',
+      method: 'PATCH',
       body: JSON.stringify(data),
     }),
   deleteACPPermissionPolicy: (policyId: number) =>
@@ -2581,6 +2648,8 @@ export const api = {
   // ============================================
   // Plans & Billing
   // ============================================
+  getHostedBillingCapabilities: () =>
+    requestJson<HostedBillingCapabilities>('/admin/billing/capabilities'),
   getBillingAnalytics: () =>
     requestJson<BillingAnalytics>('/admin/billing/analytics'),
 
@@ -2598,9 +2667,17 @@ export const api = {
     requestJson(`/billing/plans/${encodeURIComponent(planId)}`, { method: 'DELETE' }),
 
   // Subscriptions
-  getSubscriptions: (params?: Record<string, QueryParamValue>) => {
-    const qs = buildQueryString(params);
-    return requestJson<Subscription[]>(`/billing/subscriptions${qs ? `?${qs}` : ''}`);
+  getSubscriptionsPage,
+  getSubscriptions: async (params: Record<string, QueryParamValue> = {}) => {
+    const subscriptions: Subscription[] = [];
+    let offset = 0;
+    for (;;) {
+      const page = await getSubscriptionsPage({ ...params, limit: 100, offset });
+      subscriptions.push(...page.items);
+      offset += page.items.length;
+      if (offset >= page.total) return subscriptions;
+      if (!page.items.length) throw new Error('Incomplete subscription ledger response');
+    }
   },
   getOrgSubscription: (orgId: number) =>
     requestJson<Subscription>(`/billing/orgs/${orgId}/subscription`),

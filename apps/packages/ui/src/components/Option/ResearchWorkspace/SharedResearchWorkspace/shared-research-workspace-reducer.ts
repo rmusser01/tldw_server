@@ -346,8 +346,26 @@ export const sharedResearchWorkspaceReducer = (
         errors: { ...state.errors, sources: null }
       }
     }
-    case "sourcesFailed":
+    case "sourcesFailed": {
+      if (
+        action.error.status === 404 ||
+        action.error.code === "shared_workspace_not_found"
+      ) {
+        return {
+          ...state,
+          status: "not-found",
+          errors: { ...state.errors, sources: action.error }
+        }
+      }
+      if (action.error.status === 401 || action.error.status === 403) {
+        return {
+          ...state,
+          status: "unavailable",
+          errors: { ...state.errors, sources: action.error }
+        }
+      }
       return { ...state, errors: { ...state.errors, sources: action.error } }
+    }
     case "selectionStarted":
       return {
         ...state,
@@ -378,8 +396,26 @@ export const sharedResearchWorkspaceReducer = (
         nextBefore: action.page.next_before,
         errors: { ...state.errors, history: null }
       }
-    case "historyFailed":
+    case "historyFailed": {
+      if (
+        action.error.status === 404 ||
+        action.error.code === "shared_workspace_not_found"
+      ) {
+        return {
+          ...state,
+          status: "not-found",
+          errors: { ...state.errors, history: action.error }
+        }
+      }
+      if (action.error.status === 401 || action.error.status === 403) {
+        return {
+          ...state,
+          status: "unavailable",
+          errors: { ...state.errors, history: action.error }
+        }
+      }
       return { ...state, errors: { ...state.errors, history: action.error } }
+    }
     case "previewStarted":
       return {
         ...state,
@@ -462,17 +498,31 @@ export const sharedResearchWorkspaceReducer = (
         rateLimitRemainingMs: 0,
         errors: { ...state.errors, submission: null }
       }
-    case "submissionFailed":
+    case "submissionFailed": {
+      const revokedNotFound =
+        action.error.status === 404 ||
+        action.error.code === "shared_workspace_not_found"
+      const revokedAuth =
+        action.error.status === 401 || action.error.status === 403
       return {
         ...state,
+        status: revokedNotFound
+          ? "not-found"
+          : revokedAuth
+            ? "unavailable"
+            : state.status,
         pendingSubmission:
-          action.retryableReceipt && state.pendingSubmission
+          !revokedNotFound &&
+          !revokedAuth &&
+          action.retryableReceipt &&
+          state.pendingSubmission
             ? { ...state.pendingSubmission, status: "retryable" }
             : null,
         rateLimitUntil: action.rateLimitUntil,
         rateLimitRemainingMs: action.rateLimitRemainingMs,
         errors: { ...state.errors, submission: action.error }
       }
+    }
     case "rateLimitTick": {
       if (state.rateLimitUntil === null) return state
       const remaining = Math.max(

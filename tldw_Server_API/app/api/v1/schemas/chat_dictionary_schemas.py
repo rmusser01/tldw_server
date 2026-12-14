@@ -360,7 +360,7 @@ class ChatDictionaryResponse(ChatDictionaryBase):
     created_at: datetime = Field(..., description="Creation timestamp")
     updated_at: datetime = Field(..., description="Last update timestamp")
     version: int = Field(..., description="Version number for optimistic locking")
-    entry_count: Optional[int] = Field(None, description="Number of entries in the dictionary")
+    entry_count: Optional[int] = Field(None, description="Total number of entries, including disabled entries")
     processing_priority: Optional[int] = Field(
         None,
         ge=1,
@@ -654,7 +654,7 @@ class DictionaryStatistics(BaseModel):
     probabilistic_entries: int = Field(0, description="Entries with probability below 1.0")
     timed_effect_entries: int = Field(0, description="Entries with any timed effect configured")
     groups: list[str] = Field(..., description="List of unique groups")
-    average_probability: float = Field(..., description="Average replacement probability")
+    average_probability: float = Field(..., description="Average replacement probability, or zero for an empty dictionary")
     created_at: datetime = Field(..., description="Dictionary creation timestamp")
     updated_at: datetime = Field(..., description="Dictionary last-update timestamp")
     zero_usage_entries: int = Field(0, description="Entries that have never fired")

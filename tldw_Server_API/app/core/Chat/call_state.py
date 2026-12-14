@@ -46,6 +46,7 @@ PARAMS: tuple[str, ...] = (
     "assistant_parent_message_id",
     "continuation_metadata",
     "selected_durable_text_only",
+    "on_projection_rejected",
     "normalize_string_response",
     "estimated_request_tokens",
 )
@@ -220,11 +221,7 @@ CHAT_COMPLETION_PARAMS: tuple[str, ...] = (
     "scope_type",
     "workspace_id",
     "chat_db",
-    "routing_decision_store",
     "current_user",
-    "Authorization",
-    "Token",
-    "X_API_KEY",
     "audit_service",
     "usage_log",
     "billing_org_id",
@@ -357,7 +354,7 @@ class ChatCompletionCall:
     """The state of one ``create_chat_completion`` call (TASK-13950.26 PR F): one slot per name, no defaults.
 
     The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
-    prologue builds it with ``from_call_locals(locals())``, which sets only the parameters.
+    prologue builds it with ``from_call_locals(locals())``, which copies only parameters read by the pipeline.
     """
 
     PARAMS = CHAT_COMPLETION_PARAMS
@@ -366,7 +363,7 @@ class ChatCompletionCall:
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> ChatCompletionCall:
-        """Build the state from the handler's ``locals()``, taken as its first statement (parameters only)."""
+        """Copy the pipeline's parameters from the handler's initial ``locals()``."""
         self = cls()
         for name in CHAT_COMPLETION_PARAMS:
             setattr(self, name, values[name])

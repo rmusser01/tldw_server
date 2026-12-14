@@ -1,5 +1,21 @@
 {
+  "guide": {
+    "pageHelp": "Help with this page",
+    "ask": "Ask about this page",
+    "question": "Question for the guide",
+    "submit": "Ask guide",
+    "cancel": "Cancel question",
+    "noModel": "Choose a model in Chat to ask the guide.",
+    "disclosure": "Your question and the help text for visible controls go to this Chat model.",
+    "failed": "The guide couldn't show a step. Try again or choose a tour below.",
+    "narrate": "Narrate tour",
+    "stop": "Stop narration",
+    "chat": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first.",
+    "knowledge": "Looking for something you saved? Open Knowledge to ask questions about your sources and check the citations.",
+    "analysis": "Have two sources to compare? Open Analysis to read their transcripts or summaries side by side."
+  },
   "controls": {
+    "avatarGuide": "Guide tours with an avatar",
     "back": "Back",
     "close": "Close",
     "finish": "Finish",
@@ -128,7 +144,7 @@
       "label": "Knowledge Basics",
       "description": "Search your indexed sources and review grounded answers with citations",
       "searchTitle": "Ask a Question",
-      "searchContent": "Ask a question your saved sources can answer, such as “What decisions were made in the last meeting?”",
+      "searchContent": "Type a question about your saved sources in this text field. For example, “What decisions were made in the last meeting?”",
       "sourcesTitle": "Choose Sources",
       "sourcesContent": "Select which source groups to query so answers stay scoped to what you care about.",
       "contextTitle": "Search Context Bar",

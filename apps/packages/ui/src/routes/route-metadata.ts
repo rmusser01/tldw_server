@@ -149,6 +149,7 @@ export const AUDITED_ROOT_ROUTE_PATHS = [
   "/media-trash",
   "/items",
   "/collections",
+  "/personal-collections",
   "/reading",
   "/notes",
   "/shared",
@@ -418,11 +419,13 @@ export const ROUTE_METADATA = [
     path: "/research-workspace",
     label: "Research Workspace",
     group: "workspace",
-    surface: "labs_beta",
+    surface: "default_self_hosted",
     availability: webAndExtension,
-    nav: "secondary",
+    nav: "primary",
+    commandPalette: "show",
     requiresBackend: true,
-    rationale: "Research workspace and source orchestration route."
+    rationale:
+      "Canonical first-slice research workbench (ADR-007, ADR-145) for source corpora, grounded chat, evidence inspection, and Studio outputs."
   }),
   defineRoute({
     path: "/explainer",
@@ -594,6 +597,18 @@ export const ROUTE_METADATA = [
     nav: "secondary",
     requiresBackend: true,
     rationale: "Reading list, highlights, templates, and digest workspace."
+  }),
+  defineRoute({
+    path: "/personal-collections",
+    label: "Personal collections",
+    group: "media_library",
+    surface: "default_self_hosted",
+    availability: webAndExtension,
+    nav: "secondary",
+    commandPalette: "show",
+    requiresAuth: true,
+    requiresBackend: true,
+    rationale: "Edit named collections of ordered references to personal library items."
   }),
   defineRoute({
     path: "/reading",
@@ -1737,16 +1752,6 @@ export const ROUTE_METADATA = [
     requiresH1: false,
     h1ExceptionReason: "Pre-governance page pending heading audit.",
     rationale: "Knowledge thread route addressed by thread id."
-  }),
-  defineRoute({
-    path: "/prototype-workspaces",
-    label: "Prototype Workspaces",
-    group: "workspace",
-    surface: "labs_beta",
-    smoke: "manual",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Prototype workspace experiments route."
   }),
   defineRoute({
     path: "/scheduled-tasks/results",

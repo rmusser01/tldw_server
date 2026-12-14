@@ -10,8 +10,8 @@ import { installAdminApiRoutes, setAuthenticatedSession } from './smoke-helpers'
 
 const DESTINATION_URL = 'https://receiver.example/private/control-plane-hook';
 const CREATE_SECRET = `whsec_${'c'.repeat(64)}`;
-const ROTATED_SECRET = `whsec_${'r'.repeat(64)}`;
-const SECOND_ROTATED_SECRET = `whsec_${'s'.repeat(64)}`;
+const ROTATED_SECRET = `whsec_${'d'.repeat(64)}`;
+const SECOND_ROTATED_SECRET = `whsec_${'e'.repeat(64)}`;
 const DELIVERY_ID = '11111111-1111-4111-8111-111111111111';
 
 const STATUS: WebhookStatus = {
@@ -199,10 +199,14 @@ test('manages the canonical webhook lifecycle without leaking one-time secrets',
 
     if (method === 'GET' && path === '/admin/webhooks/catalog') {
       await fulfillJson(route, {
-        api_version: '1',
+        api_version: '2026-07-01',
         events: [
+          { event_type: 'user.created', description: 'A user account was created.' },
+          { event_type: 'user.deleted', description: 'A user account was deleted.' },
           { event_type: 'incident.created', description: 'An incident was created.' },
-          { event_type: 'user.created', description: 'A user was created.' },
+          { event_type: 'incident.updated', description: 'An incident was updated.' },
+          { event_type: 'incident.resolved', description: 'An incident was resolved.' },
+          { event_type: 'incident.notify', description: 'An incident notification was requested.' },
         ],
         registration_limit: 100,
         active_limit: 25,

@@ -17,24 +17,24 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import SOURCE_FEATURE_VN_ASSETS
-from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository, legacy_generation_controls
-from tldw_Server_API.app.core.exceptions import LegacyDisplayReconciliationError, VNAssetGenerationError
-from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
-from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
-from tldw_Server_API.app.core.Image_Generation.config import get_image_generation_config, resolve_image_generation_model
-from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGenerationError
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig
-from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
-from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
-from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
-from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
     ERROR_ITEM_LIMIT_EXCEEDED,
     SLOT_STATUS_FAILED,
     SLOT_STATUS_REVIEWING,
 )
+from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository, legacy_generation_controls
+from tldw_Server_API.app.core.exceptions import LegacyDisplayReconciliationError, VNAssetGenerationError
+from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
+from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
+from tldw_Server_API.app.core.Image_Generation.config import get_image_generation_config, resolve_image_generation_model
+from tldw_Server_API.app.core.Image_Generation.exceptions import ImageGenerationError
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost
+from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
+from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
+from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
+from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSET_ENQUEUE_BATCH_JOB_TYPE,
     VN_ASSET_GENERATE_VARIANT_JOB_TYPE,
@@ -315,12 +315,20 @@ class VNAssetGenerationWorker:
                     partial(self.repo.list_batch_recipes, batch_id)
                 )
                 for recipe_row in recipes:
-                    await self._cleanup_cancelled_variant_storage(
-                        batch_id=batch_id, slot_id=int(recipe_row["slot_id"]),
-                        variant_index=int(recipe_row["variant_index"]),
-                        user_id=user_id, pack_id=pack_id,
-                    )
+                    sibling = int(recipe_row["slot_id"]), int(recipe_row["variant_index"])
+                    try:
+                        await self._cleanup_cancelled_variant_storage(
+                            batch_id=batch_id, slot_id=sibling[0], variant_index=sibling[1],
+                            user_id=user_id, pack_id=pack_id,
+                        )
+                    except Exception as exc:
+                        if sibling == (slot_id, variant_index):
+                            raise
+                        raise VNAssetGenerationError(
+                            "vn_asset_sibling_cleanup_retryable", retryable=True, batch_id=batch_id,
+                        ) from exc
             self._cancel_terminal_batch_jobs(
+                cancelled_v1=recipe_version == 1 and batch["status"] == "cancelled",
                 user_id=user_id,
                 pack_id=pack_id,
                 batch_id=batch_id,
@@ -827,7 +835,15 @@ class VNAssetGenerationWorker:
         if job_type == VN_ASSET_ENQUEUE_BATCH_JOB_TYPE:
             return self.handle_enqueue_batch(payload, job=job)
         if job_type == VN_ASSET_GENERATE_VARIANT_JOB_TYPE:
-            return await self.handle_generate_variant(payload, job=job)
+            try:
+                return await self.handle_generate_variant(payload, job=job)
+            except Exception as exc:  # noqa: BLE001 - Cancellation also takes precedence over adapter failures.
+                # Finishing only this delivery would hide a failed sibling cleanup.
+                if isinstance(exc, VNAssetGenerationError) and exc.code == "vn_asset_sibling_cleanup_retryable":
+                    raise
+                if not await self._finish_cancelled_delivery(job, payload):
+                    raise
+                raise WorkerLeaseLost from None
         if job_type == VN_PACK_EXPORT_JOB_TYPE:
             return await self.handle_export_pack(payload, job=job)
         if job_type == VN_PACK_IMPORT_PREVIEW_JOB_TYPE:
@@ -835,6 +851,46 @@ class VNAssetGenerationWorker:
         if job_type == VN_PACK_IMPORT_COMMIT_JOB_TYPE:
             return await self.handle_import_commit(payload, job=job)
         raise ValueError("unsupported_vn_asset_job_type")
+
+    async def _finish_cancelled_delivery(self, job: Mapping[str, Any], payload: Any) -> bool:
+        """Settle a cancelled V1 variant after its recoverable storage is cleaned up."""
+        job_id = _positive_int(_job_id(job))
+        if (
+            job.get("domain") != VN_ASSETS_DOMAIN or job_id is None
+            or not all(job.get(key) for key in ("uuid", "worker_id", "lease_id"))
+            or not isinstance(payload, Mapping)
+        ):
+            return False
+
+        batch_id, slot_id, variant_index, user_id, pack_id = (
+            payload.get(key) for key in ("batch_id", "slot_id", "variant_index", "user_id", "pack_id")
+        )
+        if (
+            any(type(value) is not int for value in (batch_id, slot_id, variant_index, user_id, pack_id))
+            or job.get("owner_user_id") != str(user_id)
+        ):
+            return False
+        outcome = await self.repo.get_variant_outcome_async(batch_id, slot_id, variant_index)
+        if outcome is None or outcome["outcome_status"] != "cancelled":
+            return False
+        batch = await self.repo.run_worker_replay_operation(partial(self.repo.get_batch, batch_id))
+        if (
+            batch is None or batch["recipe_version"] != 1 or batch["status"] != "cancelled"
+            or batch["pack_id"] != pack_id or batch["requested_by_user_id"] != user_id
+        ):
+            return False
+
+        await self._cleanup_cancelled_variant_storage(
+            batch_id=batch_id, slot_id=slot_id, variant_index=variant_index, user_id=user_id, pack_id=pack_id,
+        )
+        # A replacement lease may have taken over while cleanup ran. The exact
+        # lease compare-and-set leaves its delivery to the replacement worker.
+        await asyncio.to_thread(
+            self.jobs_manager.finalize_cancelled,
+            job_id, reason="vn_asset_batch_cancelled", expected_uuid=str(job["uuid"]),
+            worker_id=str(job["worker_id"]), lease_id=str(job["lease_id"]),
+        )
+        return True
 
     async def handle_export_pack(
         self,
@@ -1654,6 +1710,7 @@ class VNAssetGenerationWorker:
     def _cancel_terminal_batch_jobs(
         self,
         *,
+        cancelled_v1: bool,
         user_id: int,
         pack_id: int,
         batch_id: int,
@@ -1664,7 +1721,8 @@ class VNAssetGenerationWorker:
         if not callable(list_jobs) or not callable(cancel_job):
             return
         batch_group = vn_asset_batch_group(user_id=user_id, pack_id=pack_id, batch_id=batch_id)
-        for status in ("queued", "processing"):
+        statuses = ("queued",) if cancelled_v1 else ("queued", "processing")
+        for status in statuses:
             for job_row in list_jobs(
                 domain=VN_ASSETS_DOMAIN,
                 batch_group=batch_group,
@@ -1673,6 +1731,19 @@ class VNAssetGenerationWorker:
             ):
                 job_id = _positive_int(job_row.get("id"))
                 if job_id is None or job_id == current_job_id:
+                    continue
+                if cancelled_v1:
+                    # Only retire queued retries after cleanup. First deliveries
+                    # and active leases settle their own cancellation via the SDK.
+                    if (
+                        job_row.get("owner_user_id") == str(user_id)
+                        and job_row.get("job_type") == VN_ASSET_GENERATE_VARIANT_JOB_TYPE
+                        and job_row.get("uuid") and _positive_int(job_row.get("retry_count"))
+                    ):
+                        self.jobs_manager.finalize_cancelled(
+                            job_id, reason="vn_asset_batch_cancelled",
+                            expected_uuid=str(job_row["uuid"]), allow_queued=True,
+                        )
                     continue
                 cancel_job(job_id, reason="vn_asset_batch_terminal")
 

@@ -188,6 +188,7 @@ async def get_billing_overview(
 @router.get("/subscriptions")
 async def list_subscriptions(
     status: str | None = Query(None, description="Filter by subscription status"),
+    plan_id: str | None = Query(None, max_length=128, description="Filter by plan identifier"),
     limit: int = Query(100, ge=1, le=500, description="Page size"),
     offset: int = Query(0, ge=0, description="Page offset"),
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -210,7 +211,7 @@ async def list_subscriptions(
     """
     try:
         subscriptions, total = await billing_repo.list_subscriptions(
-            status=status, limit=limit, offset=offset
+            status=status, plan_id=plan_id, limit=limit, offset=offset
         )
 
         now = datetime.now(timezone.utc)

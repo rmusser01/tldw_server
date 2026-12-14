@@ -111,6 +111,8 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
 
   const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = React.useState(0)
   const [dismissedWikilinkKey, setDismissedWikilinkKey] = React.useState<string | null>(null)
+  // The Rich editor's [[query, so its suggestions search the whole library too (R2-LNK-01).
+  const [richWikilinkQueryText, setRichWikilinkQueryText] = React.useState('')
   const [largePreviewReady, setLargePreviewReady] = React.useState(true)
   const { config, loading, authorityLoading } = useCanonicalConnectionConfig()
   const capturedConfig = config ? { ...config } : null
@@ -224,7 +226,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
 
   // Autocomplete searches titles across the whole library, not just the
   // loaded list page (NE-02).
-  const wikilinkQueryText = activeWikilinkQuery?.query.trim() ?? ''
+  const wikilinkQueryText = activeWikilinkQuery?.query.trim() || richWikilinkQueryText.trim()
   const debouncedWikilinkQueryText = useDebounce(wikilinkQueryText, WIKILINK_SUGGEST_DEBOUNCE_MS)
   const { data: serverWikilinkCandidates } = useQuery<WikilinkCandidate[]>({
     queryKey: ['notes-wikilink-suggest', authorityScope, debouncedWikilinkQueryText, connectionAuthority, authorityEpoch],
@@ -495,5 +497,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     largePreviewReady,
     applyWikilinkSuggestion,
     handleEditorKeyDown,
+    serverWikilinkCandidates: serverLookupsEnabled ? serverWikilinkCandidates : undefined,
+    setRichWikilinkQueryText,
   }
 }

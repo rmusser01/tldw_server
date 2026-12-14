@@ -91,7 +91,7 @@ def saved_media_seams(monkeypatch):
             lambda _db, media_id, **_kwargs: text if media_id == 42 else "",
         )
         monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.resolve_model_context_window", window)
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
 
     return install
 
@@ -202,7 +202,7 @@ class TestChatCompletionsEndpoint:
             captured["messages"] = kwargs.get("messages_payload")
             return {"choices": [{"message": {"role": "assistant", "content": "provider ok"}}]}
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
         response = test_client.post(
             "/api/v1/chat/completions",
@@ -230,7 +230,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for chat macros")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -416,7 +416,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for streaming chat macros")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -467,7 +467,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not receive failed macro invocations")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -512,7 +512,7 @@ class TestChatCompletionsEndpoint:
         def fail_list(_service):
             raise RuntimeError("api_key=secret should not leak")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
         monkeypatch.setattr(ChatMacrosService, "list_macros", fail_list)
 
         try:
@@ -557,7 +557,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called when macro start is rate-limited")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
         monkeypatch.setattr("tldw_Server_API.app.core.Chat.rate_limiter.get_rate_limiter", lambda: DenyLimiter())
 
         try:
@@ -595,7 +595,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for invalid chat macros")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -632,7 +632,7 @@ class TestChatCompletionsEndpoint:
             calls.append(kwargs)
             return {"choices": [{"message": {"role": "assistant", "content": "provider fallback"}}]}
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
         response = test_client.post(
             "/api/v1/chat/completions",
@@ -829,7 +829,7 @@ class TestErrorHandling:
         from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
         def raise_auth(*args, **kwargs):
             raise ChatAuthenticationError("Invalid API key", provider="openai")
-        with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", new=raise_auth):
+        with patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', new=raise_auth):
             response = credentialed_test_client.post(
                 "/api/v1/chat/completions",
                 json={
@@ -850,7 +850,7 @@ class TestErrorHandling:
         from unittest.mock import patch
         def boom(*args, **kwargs):
             raise Exception("Unexpected error")
-        with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", new=boom):
+        with patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', new=boom):
             response = credentialed_test_client.post(
                 "/api/v1/chat/completions",
                 json={

@@ -481,7 +481,8 @@ describe('IncidentsPage Stage 3 workflows', () => {
       replayed: false,
       notifications: [
         { email: 'alice@example.com', status: 'sent' },
-        { email: 'bob@example.com', status: 'failed', error: 'SMTP timeout' },
+        { email: 'bob@example.com', status: 'failed', error: 'Delivery failed' },
+        { email: 'carol@example.com', status: 'failed', error: 'Delivery failed' },
       ],
     });
 
@@ -498,7 +499,7 @@ describe('IncidentsPage Stage 3 workflows', () => {
     // Fill in recipients and message
     const recipientsInput = screen.getByTestId('notify-recipients-input');
     const messageInput = screen.getByTestId('notify-message-input');
-    await user.type(recipientsInput, 'alice@example.com, bob@example.com');
+    await user.type(recipientsInput, 'alice@example.com, bob@example.com, carol@example.com');
     await user.type(messageInput, 'Please investigate urgently');
 
     // Send
@@ -508,7 +509,7 @@ describe('IncidentsPage Stage 3 workflows', () => {
       expect(apiMock.notifyIncidentStakeholders).toHaveBeenCalledWith(
         'inc-3',
         {
-          recipients: ['alice@example.com', 'bob@example.com'],
+          recipients: ['alice@example.com', 'bob@example.com', 'carol@example.com'],
           message: 'Please investigate urgently',
         },
         expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -521,7 +522,19 @@ describe('IncidentsPage Stage 3 workflows', () => {
     });
     expect(screen.getByText('alice@example.com')).toBeInTheDocument();
     expect(screen.getByText('bob@example.com')).toBeInTheDocument();
-    expect(toastSuccessMock).toHaveBeenCalledWith('Notification sent to 1/2 recipient(s)');
+    expect(toastErrorMock).toHaveBeenCalledWith('Stakeholder delivery: 1 sent, 2 failed');
+    apiMock.notifyIncidentStakeholders.mockResolvedValueOnce({
+      notifications: [
+        { email: 'bob@example.com', status: 'failed' },
+        { email: 'carol@example.com', status: 'failed' },
+      ],
+    });
+    await user.click(screen.getByRole('button', { name: 'Retry failed recipients' }));
+    const [original, retry] = apiMock.notifyIncidentStakeholders.mock.calls;
+    expect(retry?.[1]).toEqual({ recipients: ['bob@example.com', 'carol@example.com'], message: 'Please investigate urgently' });
+    expect(retry?.[2]).not.toBe(original?.[2]);
+    expect(toastErrorMock).toHaveBeenCalledWith('Stakeholder delivery: 0 sent, 2 failed');
+    expect(toastSuccessMock).not.toHaveBeenCalled();
     expect(reloadMock).toHaveBeenCalled();
   });
 

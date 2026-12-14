@@ -302,15 +302,20 @@ export function NotificationLifecycleProvider({
 
     let unreadRevision = 0
     let unreadRequest: Promise<void> | undefined
+    // Set once a count read sent after the stream cursor was taken succeeds.
+    // Any row that count missed has a later ID, so the stream replays it.
+    let countFollowsCursor = false
     const readCurrentCount = async () => {
       try {
         while (isCurrent()) {
           const revision = unreadRevision
+          const sentAfterCursor = cursorCurrentRef.current
           try {
             const result = await getUnreadCount({ signal: requestAbort.signal })
             if (!isCurrent()) return
             if (revision !== unreadRevision) continue
             unreadCurrentRef.current = true
+            if (sentAfterCursor) countFollowsCursor = true
             const unreadCount = Math.max(0, Number(result?.unread_count) || 0)
             const active = canBeActive()
             updateCurrent(generation, (current) => {
@@ -358,7 +363,7 @@ export function NotificationLifecycleProvider({
         after: cursor,
         onOpen: () => {
           if (!isCurrent()) return
-          awaitingOpeningHeartbeat = hadStreamAttempt || !unreadCurrentRef.current
+          awaitingOpeningHeartbeat = hadStreamAttempt || !countFollowsCursor || !unreadCurrentRef.current
           hadStreamAttempt = true
           streamOpenRef.current = true
           updateCurrent(generation, (current) => ({
@@ -441,6 +446,7 @@ export function NotificationLifecycleProvider({
               (maximum, item) => Math.max(maximum, Number(item.id) || 0),
               0
             )
+            cursorCurrentRef.current = true
           } catch (error) {
             if (!isCurrent()) return
             if (applyFailure(error, generation) === "terminal") return
@@ -452,7 +458,6 @@ export function NotificationLifecycleProvider({
         if (nextCursor !== undefined) await refreshUnread()
         else await readUnread()
         if (isCurrent() && nextCursor !== undefined) {
-          cursorCurrentRef.current = true
           openStream(nextCursor)
         }
       } finally {

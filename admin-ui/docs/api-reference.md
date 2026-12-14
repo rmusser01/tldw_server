@@ -164,6 +164,14 @@ Delete a registration code.
 
 ## 4. API Key Management
 
+### GET /admin/api-keys/inventory
+
+Returns a page of authorized key metadata, the filtered total, and scope-wide hygiene counts.
+The page accepts `org_id`, `owner_id`, `status`, `q`, `created_before`, `hygiene`, `page` and `limit` (1–100).
+Set `include_usage=true` to include tokens and estimated USD cost from the retained LLM request ledger for keys on this page.
+A missing key in the usage map has no recorded usage. A null map means attribution was unavailable or omitted.
+Scoped operators can read owners in organizations where both have active memberships.
+
 ### GET /admin/users/{userId}/api-keys
 List API keys for a user.
 
@@ -188,12 +196,12 @@ Revoke an API key.
 Audit trail for a specific key.
 
 ### GET /admin/api-keys/{keyId}/usage
-Usage summary for a specific key.
+Returns usage for a registered key identified by its numeric directory ID or embedded key identifier. Platform administrators can read any uniquely identified key. An organization administrator must have an active membership in an organization where the key owner also has an active membership. An unknown, ambiguous or out-of-scope identifier returns `404`.
 
 **Response:** `ApiKeyUsageSummary`
 
 ### GET /admin/api-keys/usage/top
-Top API keys by usage.
+Platform administrators can read the global ranking by token consumption.
 
 **Query:** `limit` (int, default 10)
 
@@ -399,7 +407,7 @@ Set rate limits for a user.
 Aggregated rate-limit summary.
 
 ### GET /admin/rate-limit-events
-Recent rate-limit violation events.
+Optional time-windowed rate-limit events endpoint. On deployments without this route, Resource Governor displays cumulative rejection counters from the metrics scrape.
 
 ---
 
@@ -407,6 +415,9 @@ Recent rate-limit violation events.
 
 ### GET /admin/users/{userId}/byok-keys
 List BYOK keys for a user.
+
+### GET /admin/byok/usage
+Returns a bounded page of per-user, per-provider requests, tokens and USD costs recorded with `credential_source=user`. The default window is 30 days. Use `org_id` to restrict the report to recorded billing organization IDs, and `limit` and `offset` to page through matching groups. Missing source or user/provider attribution is reported in `unattributed_requests`. No current key details are used. Process counters displayed on the BYOK dashboard are platform-wide.
 
 ### GET /admin/keys/users/{userId}
 Admin view of user BYOK keys.
@@ -456,7 +467,9 @@ Create a shared provider key.
 **Body:** `{ scope_type: string, scope_id: number, provider: string, api_key: string }`
 
 ### DELETE /admin/keys/shared/{scopeType}/{scopeId}/{provider}
-Delete a shared provider key.
+Revoke a shared provider key and record the acting administrator, scope, provider and reason.
+Send a JSON body with a `reason` of 8–500 characters. Multi-user and enterprise sessions
+also require the acting administrator's `admin_password` or a valid `admin_reauth_token`.
 
 ### POST /admin/keys/shared/test
 Test a shared provider key.
@@ -480,14 +493,14 @@ Get a single validation run.
 List org budgets.
 
 ### PUT /admin/budgets/{orgId}
-Update a budget. Falls back to POST if 404/405.
+Update a budget. `budgets.provider_budgets` maps a provider to optional `day_usd` and `month_usd` caps. A null provider entry removes its cap. Omitted providers retain their settings. Falls back to POST if 404/405.
 
 ---
 
 ## 12. ACP (Agent Client Protocol)
 
 ### GET /admin/acp/sessions
-List ACP sessions.
+List ACP sessions. The standalone Sessions view pages through the filtered results and exports the current page. It resolves the distinct owners displayed on that page through `GET /admin/users/{userId}`.
 
 **Query:** `agent_type`, `status`, `limit`, `offset`
 
@@ -509,10 +522,13 @@ List agent configurations.
 Get a single agent config.
 
 ### POST /admin/acp/agents
-Create an agent config.
+Create an agent config in the shared ACP sessions database. Workers using the same database see the same configuration after a restart. Runtime registry entries have their own lifecycle.
+
+### PATCH /admin/acp/agents/{configId}
+Update the supplied agent fields. Set `default_token_budget` and `default_auto_terminate_at_budget` at the top level. A supplied `parameters` object replaces that object.
 
 ### PUT /admin/acp/agents/{configId}
-Update an agent config.
+Replace the agent configuration using the creation payload. Omitted optional settings take their defaults.
 
 ### DELETE /admin/acp/agents/{configId}
 Delete an agent config.
@@ -528,8 +544,11 @@ List ACP permission policies.
 ### POST /admin/acp/permission-policies
 Create an ACP permission policy.
 
+### PATCH /admin/acp/permission-policies/{policyId}
+Update the supplied policy fields. Omitted organization, team and rules retain their stored values.
+
 ### PUT /admin/acp/permission-policies/{policyId}
-Update an ACP permission policy.
+Replace the policy using the creation payload. Omitted optional settings take their defaults.
 
 ### DELETE /admin/acp/permission-policies/{policyId}
 Delete an ACP permission policy.
@@ -581,7 +600,9 @@ Snooze an alert.
 Escalate an alert.
 
 ### GET /monitoring/metrics
-Monitoring metrics.
+Returns retained observations on the responding API process. Send ISO timestamps with a UTC offset in `start` (inclusive) and `end` (exclusive). `granularity` accepts `1m`, `5m`, `15m`, `1h`, `6h` or `1d`, up to 512 intervals per request. Each `items` entry includes the latest actual measurement per series in its interval. Missing observations are omitted. Retention follows the process metrics ring and resets on restart.
+
+Host percentages and HTTP requests per second are recorded during resource sampling. Active connections measure the AuthNZ database pool where available. Queue depth is ready plus scheduled Jobs from observed unfiltered stats and requires the same role and domain access as those stats. `series=queue_depth` requests just that series.
 
 ### GET /monitoring/notifications/settings
 Get notification settings.
@@ -675,7 +696,7 @@ Add an event to an incident timeline.
 Delete an incident.
 
 ### POST /admin/incidents/{incidentId}/notify
-Notify stakeholders about an incident.
+Notify stakeholders about an incident. Each recipient has a durable outcome. An interrupted SMTP submission with no acknowledgement returns `unknown`. Targeted retry includes only recipients with a confirmed failure.
 
 **Body:** `{ recipients: string[], message?: string }`
 
@@ -742,7 +763,7 @@ List email delivery records.
 ### GET /admin/audit-log
 Paginated audit log entries.
 
-**Query:** `page`, `limit`, `action`, `user_id`, `resource`
+Use `limit` (up to 1,000) and `offset` for pagination. Filter by `org_id`, `user_id`, `resource`, `start`, `end`, or `action` (exact or trailing `*` prefix). The `action_group` presets are `destructive`, `login`, `security`, and `admin`. Use `admin_users_only=true` for actions by an administrator. Counts and pages apply the same filters and organization scope.
 
 **Response:** `{ entries: AuditLog[], total, limit, offset }`
 
@@ -834,10 +855,13 @@ Health status of all LLM providers.
 ### GET /admin/system/logs
 Paginated system logs.
 
+The server applies an exact `request_id` and the permitted user and organization scope before counting and paging. Use `query_mode=regex` with `query` to search message, logger, module, function, and request ID. Regex patterns are case-sensitive, limited to 256 characters, and time-bounded. The default `literal` mode searches message substrings.
+
 ### GET /admin/maintenance
 Get maintenance mode status.
 
 ### PUT /admin/maintenance
+The optional `reason` field records the operator’s explanation on the maintenance audit event.
 Enable or disable maintenance mode.
 
 ### GET /admin/feature-flags
@@ -847,11 +871,16 @@ List feature flags.
 Create or update a feature flag.
 
 ### DELETE /admin/feature-flags/{flagKey}
+Scope and target IDs select the override. An optional JSON body containing `reason` records the operator’s explanation alongside that scope.
 Delete a feature flag.
 
 ---
 
 ## 24. Data Ops
+
+### GET /admin/audit-log/export and GET /admin/users/export
+
+The Data Ops preview requests one JSON row to count matches under the current filters and organization. Choose up to 1,000 rows per download and use the slice controls to reach subsequent rows. Each link fixes the format, filters, offset and limit. The count reflects the data at preview time. Concurrent changes can shift later offset-based downloads. The browser handles the response and its server-supplied filename directly. Cancelling a preview or download cancels the upstream request. A completed server-side batch is bounded by the selected limit.
 
 ### GET /admin/backups
 List backups.
@@ -918,6 +947,10 @@ List background jobs.
 ### GET /jobs/{jobId}
 Get job details.
 
+### GET /jobs/throughput
+
+Returns the count of distinct completed jobs in the last 24 hours and mean processing time in seconds for jobs with valid start and completion times. The count includes live and archived jobs in the permitted domain, queue and job type. Missing duration samples return null. Recent-table status and limit only affect the table. Click Apply filters to commit edited filters. Failed panel reads can be retried independently.
+
 ### GET /jobs/stats
 Job queue statistics.
 
@@ -937,25 +970,29 @@ Requeue quarantined jobs.
 
 **Header:** `X-Confirm: true`
 
-### GET /admin/jobs/sla/policies
-List job SLA policies.
+### GET /jobs/sla/policies
 
-### POST /admin/jobs/sla/policy
-Create a job SLA policy.
+Returns an array of policies keyed by `domain`, `queue`, and `job_type`. The same three query filters are available for the list and breaches. A scoped Jobs administrator must supply their authorized domain.
 
-### DELETE /admin/jobs/sla/policy
-Delete a job SLA policy.
+### POST /jobs/sla/policy
 
-**Body:** `{ domain: string, queue: string, job_type: string }`
+Creates or updates the matching policy. `max_queue_latency_seconds` and `max_duration_seconds` are optional integer thresholds. A null threshold has no limit. `enabled` controls breach detection.
 
-### GET /admin/jobs/sla/breaches
-List SLA breaches.
+### DELETE /jobs/sla/policy
 
-### GET /admin/jobs/{jobId}/attachments
-List attachments for a job.
+The JSON body identifies the policy by `domain`, `queue`, and `job_type`.
 
-### POST /admin/jobs/{jobId}/attachments
-Upload an attachment (multipart/form-data).
+### GET /jobs/sla/breaches
+
+Lists queued or processing jobs that currently exceed an enabled matching policy. Each row includes `job_id` and `breach_kinds`.
+
+### GET /jobs/{jobId}/attachments
+
+Lists attachment metadata for the selected job in the requested domain. Pass `job_uuid` to keep the selection anchored to the same job after archiving. Each row includes `id`, `kind`, `content_text`, `url`, and `created_at`. Historical attachment rows without a verified job UUID stay in storage and are excluded from this response.
+
+### POST /jobs/{jobId}/attachments
+
+Appends JSON metadata with `kind` and optional `content_text` and `url`. Pass the job's domain and UUID in the query to bind the attachment to the selected job.
 
 ### POST /admin/jobs/crypto/rotate
 Rotate job encryption keys.
@@ -980,6 +1017,7 @@ Detailed LLM usage records.
 Top LLM spenders.
 
 ### GET /admin/router-analytics/{subpath}
+All usage tabs and their filter choices accept the active organization through `org_id`. Omitting it uses the principal’s authorized aggregate. The standalone page reloads metadata on an organization switch or explicit refresh.
 Router analytics. Subpaths: `status`, `status/breakdowns`, `quota`, `providers`, `access`, `network`, `models`, `conversations`, `log`, `meta`.
 
 ---
@@ -987,25 +1025,29 @@ Router analytics. Subpaths: `status`, `status/breakdowns`, `quota`, `providers`,
 ## 27. Resource Governor
 
 ### GET /resource-governor/policy
-Get resource governor policy.
+Read the active store and snapshot version. Use `include=ids` for identifiers or `include=full` for effective policy documents. File-backed policies are read-only in the admin UI.
 
-**Query:** `include_ids` (boolean)
+### POST /resource-governor/audiences
+Estimate the eligible users and their LLM requests in the last 24 hours for up to 200 explicit audience selectors in one request. The server counts user-grouped usage and batches membership reads within the administrator's organization scope. Send `user_id` for an on-demand membership lookup. A missing source produces a null measure. Limiter dimensions such as `scopes: ["user"]` identify counters and do not establish an audience estimate.
 
-### POST /resource-governor/policy/simulate
-Simulate a policy change.
+### GET /resource-governor/policies
+List database-backed identifiers, versions, and update times. Add `include_payload=true` to return the complete configured documents alongside their versions.
 
-### PUT /resource-governor/policy
-Update the resource governor policy.
+### PUT /resource-governor/policy/{policyId}
+Send `payload` as the complete policy document. Use `mode=create` to insert an unused identifier or `mode=update` with the displayed `version` to replace that revision. A competing write returns HTTP 409. The active database store accepts these editor operations.
 
 ### DELETE /resource-governor/policy/{policyId}
-Delete a resource governor policy.
+Send the displayed `version` as a query parameter to delete that revision. Review the returned `deleted` count.
 
 ---
 
 ## 28. Billing & Plans
 
+### GET /admin/billing/capabilities
+Reports the hosted plan, feature registry, and onboarding HTTP methods active on this deployment. Standalone subscription reporting has its own schema check. The browser billing setting enables the screens, and these method capabilities govern hosted controls.
+
 ### GET /admin/billing/analytics
-Billing analytics dashboard data.
+Revenue analytics from the hosted ledger. A measured empty ledger returns zero. Disabled billing or a failed ledger read returns HTTP 503, and the standalone page offers a retry.
 
 **Response:** `BillingAnalytics`
 
@@ -1028,8 +1070,8 @@ Update a plan.
 ### DELETE /billing/plans/{planId}
 Delete a plan.
 
-### GET /billing/subscriptions
-List all subscriptions.
+### GET /admin/billing/subscriptions
+List subscriptions with joined organization and plan details. Supply `status` or `plan_id` to narrow the ledger and `limit` and `offset` to page through it. The response contains `items` and the full matching `total`. The standalone list labels its current-page export, while the dashboard and organization directory account for all pages. Plan-deletion previews read the active and trialing totals for the selected plan.
 
 ### GET /billing/orgs/{orgId}/subscription
 Get an org's subscription.
@@ -1077,12 +1119,14 @@ Create an onboarding session (org + subscription).
 ## 29. Compliance
 
 ### GET /admin/compliance/posture
-Overall compliance posture.
+MFA and key rotation are measured independently. An unavailable source has null counts and percentage. A measured zero remains numeric. The overall score is null until both sources are available. The historical 20-point audit contribution is an assumed baseline (`audit_basis: "assumed_baseline"`), so the response leaves `audit_logging_enabled` null. Dashboard and email reports use the same measurements.
 
 **Response:** `CompliancePosture`
 
 ### GET /admin/compliance/report-schedules
-List compliance report schedules.
+List compliance report schedules. Enabled schedules have a UTC `next_run_at`. The AuthNZ scheduler checks each minute. Daily, weekly and calendar-month schedules keep their original time. An overdue schedule runs once when the worker resumes. `DISABLE_AUTHNZ_SCHEDULER` pauses automatic dispatch.
+
+`last_sent_at` identifies the last confirmed transport success. `last_delivery` includes the attempt time, trigger, and delivery outcome for each recipient. SMTP acceptance of the message counts as sent even if the later QUIT exchange fails. A disconnect while awaiting acceptance leaves the recipient unconfirmed. The worker resumes pending recipients after its ten-minute claim expires. The mock mail provider records simulated recipients separately and leaves the last successful send unchanged.
 
 **Response:** `{ items: ComplianceReportSchedule[], total: number }`
 
@@ -1098,9 +1142,9 @@ Update a report schedule.
 Delete a report schedule.
 
 ### POST /admin/compliance/report-schedules/{scheduleId}/send-now
-Send a scheduled report immediately.
+Send a scheduled report immediately. Use `?retry_failed=true` to retry confirmed failures using the saved report and current eligible recipients. A conflicting active attempt or an empty retry set returns HTTP 409.
 
-**Response:** `{ sent_count, total_recipients, errors }`
+**Response:** `{ sent_count, simulated_count, total_recipients, errors }`
 
 ---
 
@@ -1147,7 +1191,7 @@ List available MCP tools.
 List MCP modules.
 
 ### GET /mcp/modules/health
-MCP module health.
+Module health is keyed by module ID under `health`. Each entry carries `status`, `message`, `checks` and `last_check`.
 
 ### GET /mcp/health
 Overall MCP health.
@@ -1157,7 +1201,7 @@ Overall MCP health.
 ## 33. Voice Commands & Assistant
 
 ### GET /voice/commands
-List voice commands.
+List the current user's commands and built-in commands. The standalone list fetches the catalog once, including disabled commands, and filters by action type and text locally. Filtering scans the loaded commands and their phrases once per filter change. The count and export use the same filtered list. Built-in commands (owner ID 0) support viewing, phrase matching and validation. Editing, toggling and deletion require an owned command.
 
 ### GET /voice/commands/{commandId}
 Get a voice command.
@@ -1211,9 +1255,7 @@ List workflow templates.
 List virtual keys for a user.
 
 ### POST /admin/users/{userId}/virtual-keys
-Create a virtual key.
-
-**Body:** `{ name: string, scopes: string[] }`
+The user detail form creates an LLM virtual key for the selected endpoints. It sends `name` and an explicit, nonempty `allowed_endpoints` array containing `chat.completions`, `embeddings`, or both. The response includes the one-time key. The list returns general key `scope` and `last_used_at` metadata.
 
 ### DELETE /admin/users/{userId}/virtual-keys/{keyId}
 Delete a virtual key.
@@ -1234,8 +1276,8 @@ Get notes title auto-generation settings.
 ### POST /admin/notes/title-settings
 Update notes title settings.
 
-### POST /admin/kanban/fts-maintenance
-Run Kanban FTS index maintenance.
+### POST /admin/kanban/fts/optimize?user_id={userId}
+Optimize one authorized user's Kanban full-text index. The operation completes synchronously and returns `user_id`, `action` and `status`.
 
 ### POST /admin/maintenance/rotation-runs
 Create a credential/key rotation run.
@@ -1250,18 +1292,14 @@ Get a rotation run.
 
 ## 36. Debug Tools
 
-### GET /authnz/debug/api-key-id
-Resolve API key details. Pass key via `X-API-KEY` header, or use query params `key_id` or `user_id`.
+### GET /authnz/debug/users/{userId}/keys/{keyId}/budget
 
-### GET /authnz/debug/budget-summary
-Budget summary for an API key. Pass key via `X-API-KEY` header.
+Returns the selected record’s name, owning user, UTC-day and rolling 30-day token and USD usage, configured limits and budget status. The operator authenticates with the current session. A missing key for that user returns 404. The legacy `/authnz/debug/api-key-id` and `/authnz/debug/budget-summary` routes inspect the authenticated credential itself.
 
-### GET /authnz/debug/permissions
-Resolve permissions for a user.
+### POST /admin/debug/resolve-permissions
 
-**Query:** `user_id`
+Send `{ "user_id": 17 }` to read the subject’s roles and effective permissions under the server’s user-scope check.
 
-### POST /authnz/debug/validate-token
-Validate a JWT token.
+### POST /admin/debug/validate-token
 
-**Body:** `{ token: string }`
+Send the token in the JSON `token` field. The server decodes the claims and returns separate `decoded` and `signature_verified` fields. This decoder leaves the signature unverified.

@@ -17,6 +17,7 @@ from tldw_Server_API.app.services.lifecycle_worker_specs import (
 )
 from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
+from tldw_Server_API.app.services.startup_rollback import on_startup_failure
 
 
 @dataclass
@@ -58,8 +59,12 @@ async def initialize_startup_worker_bootstrap(
     )
     worker_specs = _collect_startup_worker_specs(context)
     worker_lifecycle_session = None
+    lifespan_owns_session = False
     try:
         worker_lifecycle_session = await _start_lifecycle_workers(context, worker_specs)
+        lifespan_owns_session = on_startup_failure(
+            _stop_lifecycle_workers_after_tail_failure, worker_lifecycle_session, logger=logger,
+        )
         await _run_startup_non_worker_tail(
             app=app,
             app_settings=app_settings,
@@ -72,10 +77,8 @@ async def initialize_startup_worker_bootstrap(
         )
     except (Exception, asyncio.CancelledError):
         consolidation_lifespan.close()
-        await _stop_lifecycle_workers_after_tail_failure(
-            worker_lifecycle_session,
-            logger=logger,
-        )
+        if not lifespan_owns_session:
+            await _stop_lifecycle_workers_after_tail_failure(worker_lifecycle_session, logger=logger)
         raise
     if owns_consolidation_startup:
         consolidation_lifespan.activate()

@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import EmbeddingsABTestConfig
 from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_jobs_worker as worker
 from tldw_Server_API.app.core.Evaluations import embeddings_abtest_service as service
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import EmbeddingsABTestConfig
 
 pytestmark = pytest.mark.integration
 

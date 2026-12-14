@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import ApiKeysPage from '../page';
 import { api } from '@/lib/api-client';
 
+let org: { id: number } | null = null;
 const confirmMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
@@ -39,7 +40,7 @@ vi.mock('@/components/ResponsiveLayout', () => ({
 }));
 
 vi.mock('@/components/OrgContextSwitcher', () => ({
-  useOrgContext: () => ({ selectedOrg: null }),
+  useOrgContext: () => ({ selectedOrg: org }),
   OrgContextSwitcher: () => <div data-testid="org-switcher" />,
 }));
 
@@ -58,7 +59,7 @@ vi.mock('@/lib/use-url-state', () => ({
   useUrlState: (_key: string, options?: { defaultValue?: string }) => [options?.defaultValue ?? '', vi.fn()],
   useUrlPagination: () => ({
     page: 1,
-    pageSize: 25,
+    pageSize: 20,
     setPage: setPageMock,
     setPageSize: setPageSizeMock,
     resetPagination: resetPaginationMock,
@@ -68,6 +69,8 @@ vi.mock('@/lib/use-url-state', () => ({
 vi.mock('@/lib/api-client', () => ({
   api: {
     getUsersPage: vi.fn(),
+    getUsers: vi.fn(),
+    getApiKeyInventory: vi.fn(),
     getUserApiKeys: vi.fn(),
     rotateApiKey: vi.fn(),
     createApiKey: vi.fn(),
@@ -78,6 +81,8 @@ vi.mock('@/lib/api-client', () => ({
 }));
 
 type ApiMock = {
+  getApiKeyInventory: ReturnType<typeof vi.fn>;
+  getUsers: ReturnType<typeof vi.fn>;
   getUsersPage: ReturnType<typeof vi.fn>;
   getUserApiKeys: ReturnType<typeof vi.fn>;
   rotateApiKey: ReturnType<typeof vi.fn>;
@@ -89,7 +94,16 @@ type ApiMock = {
 
 const apiMock = api as unknown as ApiMock;
 
+const inventoryPage = () => ({
+  items: [
+    { id: 101, key_prefix: 'sk-alice', status: 'active', created_at: '2026-02-15T00:00:00Z', owner_user_id: 1, owner_username: 'alice', owner_email: 'alice@example.com' },
+    { id: 202, key_prefix: 'sk-bob', status: 'active', created_at: '2026-02-14T00:00:00Z', owner_user_id: 2, owner_username: 'bob', owner_email: 'bob@example.com' },
+  ],
+  total: 2, summary: { active: 2, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
+});
+
 beforeEach(() => {
+  org = null;
   confirmMock.mockResolvedValue(true);
   toastSuccessMock.mockClear();
   toastErrorMock.mockClear();
@@ -106,31 +120,11 @@ beforeEach(() => {
     limit: 100,
   });
 
-  apiMock.getUserApiKeys.mockImplementation(async (userId: string) => {
-    if (userId === '1') {
-      return [{
-        id: 101,
-        key_prefix: 'sk-alice',
-        status: 'active',
-        created_at: '2026-02-15T00:00:00Z',
-        expires_at: null,
-        last_used_at: '2026-02-16T00:00:00Z',
-      }];
-    }
-    if (userId === '2') {
-      return [{
-        id: 202,
-        key_prefix: 'sk-bob',
-        status: 'active',
-        created_at: '2026-02-14T00:00:00Z',
-        expires_at: null,
-        last_used_at: '2026-02-16T00:00:00Z',
-      }];
-    }
-    return [];
+  apiMock.getUsers.mockImplementation(async ({ search }) => {
+    return [{ id: 3, username: 'charlie', email: 'charlie@example.com' }].filter(user => user.username.includes(search));
   });
-
-  apiMock.rotateApiKey.mockResolvedValue({ status: 'stored' });
+  apiMock.getApiKeyInventory.mockResolvedValue(inventoryPage());
+  apiMock.rotateApiKey.mockImplementation(async (owner, id) => ({ key: 'fixture-replacement-' + owner + '-' + id }));
   apiMock.createApiKey.mockResolvedValue({ key: 'sk-new-test-key-123' });
   apiMock.getTopApiKeyUsage.mockResolvedValue({ items: [] });
   apiMock.revokeApiKey.mockResolvedValue({ status: 'revoked' });
@@ -160,7 +154,7 @@ describe('ApiKeysPage', () => {
       expect(confirmMock).toHaveBeenCalledWith(
         expect.objectContaining({
           title: 'Rotate selected keys',
-          message: 'Rotate 2 key(s)? Existing keys will stop working immediately.',
+          message: expect.stringMatching(/alice.*101.*bob.*202/i),
         })
       );
     });
@@ -201,43 +195,75 @@ describe('ApiKeysPage', () => {
 
     await user.click(await screen.findByRole('button', { name: /Create Key/i }));
 
-    const ownerSelect = await screen.findByLabelText('User');
-    expect(within(ownerSelect).getByRole('option', { name: 'alice' })).toBeInTheDocument();
-    expect(within(ownerSelect).getByRole('option', { name: 'bob' })).toBeInTheDocument();
-    expect(within(ownerSelect).getByRole('option', { name: 'charlie' })).toBeInTheDocument();
+    await user.type(within(screen.getByRole('dialog')).getByPlaceholderText('Search by username or email'), 'charlie');
+    const result = await screen.findByRole('button', { name: /charlie/ });
+    await user.click(result);
+    expect(apiMock.getUsers).toHaveBeenCalledWith({ search: 'charlie', limit: '20' });
   });
 
-  it('shows expiring-soon warning banner when keys expire within 7 days', async () => {
-    const nearFuture = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
-
-    apiMock.getUserApiKeys.mockImplementation(async (userId: string) => {
-      if (userId === '1') {
-        return [{
-          id: 101,
-          key_prefix: 'sk-expiring',
-          status: 'active',
-          created_at: '2026-02-15T00:00:00Z',
-          expires_at: nearFuture,
-          last_used_at: '2026-02-16T00:00:00Z',
-        }];
-      }
-      return [{
-        id: 202,
-        key_prefix: 'sk-bob',
-        status: 'active',
-        created_at: '2026-02-14T00:00:00Z',
-        expires_at: null,
-        last_used_at: '2026-02-16T00:00:00Z',
-      }];
-    });
-
+  it('keeps a pending creation open for its submitted owner until the key is saved', async () => {
+    const user = userEvent.setup();
+    const pending = createDeferred<{ key: string }>();
+    apiMock.createApiKey.mockReturnValueOnce(pending.promise);
     render(<ApiKeysPage />);
+    await user.click(await screen.findByRole('button', { name: 'Create Key' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByPlaceholderText('Search by username or email'), 'charlie');
+    await user.click(await dialog.findByRole('button', { name: /charlie/ }));
+    await user.type(dialog.getByLabelText('Key Name'), 'Handoff');
+    await user.click(dialog.getByRole('button', { name: 'Create Key' }));
+    expect(apiMock.createApiKey).toHaveBeenCalledWith('3', { name: 'Handoff', scope: 'read', expires_in_days: 90 });
+    expect(dialog.getByRole('button', { name: 'Clear selected user' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await act(async () => { pending.resolve({ key: 'fixture-issued-charlie' }); });
+    expect(await dialog.findByText(/Save.*charlie.*#3/)).toBeInTheDocument();
+    expect(dialog.getByText('fixture-issued-charlie')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.click(dialog.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(apiMock.createApiKey).toHaveBeenCalledTimes(1);
+  });
 
-    await waitFor(() => {
-      expect(screen.getByText(/1 key expires within 7 days/i)).toBeInTheDocument();
+  it('reports a completed creation with no returned value against its submitted owner', async () => {
+    const user = userEvent.setup();
+    apiMock.createApiKey.mockResolvedValueOnce({});
+    render(<ApiKeysPage />);
+    await user.click(await screen.findByRole('button', { name: 'Create Key' }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByPlaceholderText('Search by username or email'), 'charlie');
+    await user.click(await dialog.findByRole('button', { name: /charlie/ }));
+    await user.type(dialog.getByLabelText('Key Name'), 'Handoff');
+    await user.click(dialog.getByRole('button', { name: 'Create Key' }));
+    expect(await dialog.findByText(/charlie.*#3.*server returned no key value/i)).toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: 'Create Key' })).toBeNull();
+    expect(toastSuccessMock).not.toHaveBeenCalledWith('API key created', expect.anything());
+  });
+
+  it('uses scope-wide hygiene totals even when the expiring key is on another page', async () => {
+    apiMock.getApiKeyInventory.mockResolvedValue({
+      items: [], total: 0, summary: { active: 21, needs_rotation: 0, expiring_soon: 1, expiring_week: 1, inactive: 0 },
     });
-
+    render(<ApiKeysPage />);
+    expect(await screen.findByText(/1 key expires within 7 days/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /View expiring keys/i })).toBeInTheDocument();
+  });
+
+  it('reads one bounded key page for a thousand owners without any per-owner requests', async () => {
+    apiMock.getApiKeyInventory.mockResolvedValue({
+      items: Array.from({ length: 20 }, (_, i) => ({ id: i, owner_user_id: i + 1, owner_username: 'owner' + i,
+        owner_email: 'example@invalid.test', key_prefix: 'prefix-' + i, status: 'active' })),
+      total: 1000, summary: { active: 1000, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 },
+    });
+    render(<ApiKeysPage />);
+    expect(await screen.findByText('1000 keys matched')).toBeInTheDocument();
+    expect(screen.getAllByRole('checkbox', { name: /^Select key/ })).toHaveLength(20);
+    expect(apiMock.getApiKeyInventory).toHaveBeenCalledTimes(1);
+    expect(apiMock.getApiKeyInventory).toHaveBeenCalledWith(expect.objectContaining({ page: '1', limit: '20' }));
+    expect(apiMock.getUserApiKeys).not.toHaveBeenCalled();
+    expect(apiMock.getUsersPage).not.toHaveBeenCalled();
   });
 
   it('disables both bulk actions while a bulk rotation is in progress', async () => {
@@ -276,4 +302,96 @@ describe('ApiKeysPage', () => {
       await Promise.resolve();
     });
   });
+});
+
+it.each([[0, '$0.00'], [47, '$0.12']])('renders recorded page usage and labels keys with no record', async (tokens, cost) => {
+  org = { id: 7 };
+  apiMock.getApiKeyInventory.mockResolvedValue({ ...inventoryPage(),
+    usage: { '101': { total_tokens: tokens, estimated_cost_usd: tokens === 0 ? 0 : 0.12 } } });
+  render(<ApiKeysPage />);
+  const alice = (await screen.findByText('sk-alice')).closest('tr')!;
+  expect(apiMock.getApiKeyInventory).toHaveBeenCalledWith(expect.objectContaining({ org_id: '7', include_usage: 'true' }));
+  expect(apiMock.getTopApiKeyUsage).not.toHaveBeenCalled();
+  expect(within(alice).getByText(String(tokens))).toBeInTheDocument();
+  expect(within(alice).getByText(String(cost))).toBeInTheDocument();
+  const bob = screen.getByText('sk-bob').closest('tr')!;
+  expect(within(bob).getByText('No recorded usage')).toBeInTheDocument();
+  expect(within(bob).queryByText('$0.00')).toBeNull();
+});
+
+it('retains inventory with an explicit unavailable usage status', async () => {
+  apiMock.getApiKeyInventory.mockResolvedValue({ ...inventoryPage(), usage: null });
+  render(<ApiKeysPage />);
+  expect(await screen.findByText('sk-alice')).toBeInTheDocument();
+  expect(screen.getByText(/usage attribution unavailable/i)).toBeInTheDocument();
+  expect(screen.queryByText('$0.00')).toBeNull();
+  expect(apiMock.getTopApiKeyUsage).not.toHaveBeenCalled();
+});
+
+it('refreshes page attribution when the selected organization changes', async () => {
+  org = { id: 7 };
+  apiMock.getApiKeyInventory.mockImplementation(async ({ org_id }) => {
+    const row = inventoryPage().items[org_id === '7' ? 0 : 1];
+    return { ...inventoryPage(), items: [row], total: 1,
+      usage: { [String(row.id)]: { total_tokens: org_id === '7' ? 777 : 888, estimated_cost_usd: 0.01 } } };
+  });
+  const { rerender } = render(<ApiKeysPage />);
+  expect(await screen.findByText('777')).toBeInTheDocument();
+  org = { id: 8 };
+  rerender(<ApiKeysPage />);
+  expect(await screen.findByText('888')).toBeInTheDocument();
+  expect(screen.queryByText('777')).toBeNull();
+  expect(screen.queryByText('sk-alice')).toBeNull();
+  expect(apiMock.getApiKeyInventory).toHaveBeenCalledTimes(2);
+  expect(apiMock.getTopApiKeyUsage).not.toHaveBeenCalled();
+});
+
+it('labels one-time rotation results and retries only the rejected owner', async () => {
+  const user = userEvent.setup();
+  apiMock.rotateApiKey.mockImplementationOnce(async () => ({ key: 'temporary-test-value' }))
+    .mockRejectedValueOnce(new Error('Denied')).mockResolvedValueOnce({ key: 'temporary-retry-value' });
+  render(<ApiKeysPage />);
+  await user.click(await screen.findByLabelText('Select all keys'));
+  await user.click(screen.getByRole('button', { name: 'Rotate Selected (2)' }));
+  expect(await screen.findByText(/Replacement for alice.*101/)).toBeInTheDocument();
+  expect(screen.getByText(/bob.*202.*Denied/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Select key sk-bob')).toHaveProperty('checked', true);
+  expect(screen.getByLabelText('Select key sk-alice')).toHaveProperty('checked', false);
+  await user.click(screen.getByRole('button', { name: 'Rotate Selected (1)' }));
+  expect(await screen.findByText(/Replacement for bob.*202/)).toBeInTheDocument();
+  expect(apiMock.rotateApiKey.mock.calls).toEqual([['1','101'],['2','202'],['2','202']]);
+  await user.click(screen.getByRole('button', { name: /Dismiss replacement for alice/ }));
+  expect(screen.queryByText('temporary-test-value')).toBeNull();
+  expect(screen.getByText('temporary-retry-value')).toBeInTheDocument();
+});
+
+it('clears selections and aborts a pending confirmation when the organization changes', async () => {
+  const user = userEvent.setup();
+  const approval = createDeferred<boolean>();
+  confirmMock.mockReturnValue(approval.promise);
+  org = { id: 1 };
+  const { rerender } = render(<ApiKeysPage />);
+  await user.click(await screen.findByLabelText('Select key sk-alice'));
+  await user.click(screen.getByRole('button', { name: 'Rotate Selected (1)' }));
+  org = { id: 2 };
+  apiMock.getApiKeyInventory.mockRejectedValueOnce(new Error('Org B unavailable'));
+  rerender(<ApiKeysPage />);
+  await screen.findByText('Org B unavailable');
+  await act(async () => { approval.resolve(true); });
+  expect(apiMock.rotateApiKey).not.toHaveBeenCalled();
+  expect(screen.queryByText('sk-alice')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Rotate Selected (1)' })).toBeNull();
+});
+
+it('keeps suspended keys visible and independently revocable while disabling rotation', async () => {
+  const user = userEvent.setup();
+  apiMock.getApiKeyInventory.mockResolvedValue({ total: 1,
+    items: [{ id: 42, owner_user_id: 4, owner_username: 'suspended-owner', key_prefix: 'prefix-suspended', status: 'suspended' }],
+    summary: { active: 0, needs_rotation: 0, expiring_soon: 0, expiring_week: 0, inactive: 0 } });
+  render(<ApiKeysPage />);
+  await user.click(await screen.findByLabelText('Select key prefix-suspended'));
+  expect(within(screen.getByText('prefix-suspended').closest('tr')!).getByText('Suspended')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Rotate Selected/ })).toBeDisabled();
+  await user.click(screen.getByRole('button', { name: /Revoke Selected/ }));
+  await waitFor(() => expect(apiMock.revokeApiKey).toHaveBeenCalledWith('4', '42'));
 });

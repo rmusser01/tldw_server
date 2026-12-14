@@ -24,6 +24,57 @@ pytestmark = pytest.mark.unit
 DIGEST = "a" * 64
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reported", "enabled"), [(True, True), (False, True), (True, False), (None, True)])
+async def test_rejected_nonstream_projection_settles_logged_usage_once(monkeypatch, reported, enabled):
+    """Projection failure must not refund a completed provider invocation."""
+    from tldw_Server_API.app.core.Billing import enforcement
+    from tldw_Server_API.app.core.Chat import completion_pipeline, response_processor
+
+    logged = AsyncMock()
+    monkeypatch.setattr(completion_pipeline._usage_tracker, "log_llm_usage", logged)
+    monkeypatch.setattr(chat_service, "_estimate_tokens_from_messages", lambda _: 7)
+    monkeypatch.setattr(enforcement, "enforcement_enabled", lambda: enabled)
+    monkeypatch.setattr(completion_execution, "_queued_execution_enabled", lambda _: False)
+    state = MagicMock(
+        selected_durable=True, selected_provider="mock", model="mock",
+        _rg_handle_id="reserved", rg_finalized=False, _billing_enforcer_entered=True,
+    )
+    commit = AsyncMock(side_effect=None if reported else RuntimeError("commit failed"))
+    state.request.app.state.rg_governor.commit = commit
+    state._billing_enforcer.settle_actual = AsyncMock()
+    reply = {"choices": [{"message": {"role": "assistant", "content": "text", "tool_calls": [{}]}}]}
+    if reported:
+        reply["usage"] = {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}
+    elif reported is None:
+        reply["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    async def collect(**kwargs):
+        call = SimpleNamespace(**kwargs)
+        call.llm_response = reply
+        call.request = None
+        call.cleaned_args = {}
+        call.llm_start_time = 0
+        await response_processor.collect_non_stream_reply(call)
+
+    monkeypatch.setattr(chat_service, "execute_non_stream_call", collect)
+    with pytest.raises(HTTPException) as rejected:
+        await asyncio.wait_for(completion_execution._run_chat_non_stream_branch(state, None, "chat"), 2)
+    assert rejected.value.status_code == 409
+    assert rejected.value.detail == {"code": "unsupported_history_result_projection"}
+    logged.assert_awaited_once()
+    total = logged.await_args.kwargs["total_tokens"]
+    assert total == (13 if reported else 8)
+    if not reported:
+        assert logged.await_args.kwargs["estimated"] is True
+    commit.assert_awaited_once_with("reserved", actuals={"tokens": total})
+    assert state.rg_finalized is True
+    if enabled:
+        state._billing_enforcer.settle_actual.assert_awaited_once_with(total)
+    else:
+        state._billing_enforcer.settle_actual.assert_not_awaited()
+
+
 def selected_request(db, cid, uid, cursor=None, **fields):
     snapshot = snapshot_to_wire(
         db.get_conversation_history_snapshot(cid, owner_client_id=db.client_id, owner_key="owner")
@@ -293,7 +344,7 @@ async def test_wire_verifier_reads_body_not_model_defaults():
 
 
 @pytest.mark.asyncio
-async def test_admission_serializes_the_full_envelope_but_estimates_only_inference():
+async def test_admission_serializes_the_full_envelope_but_estimates_only_inference(monkeypatch):
     payload = {
         "model": "local",
         "messages": [{"role": "user", "content": "question"}],
@@ -306,15 +357,11 @@ async def test_admission_serializes_the_full_envelope_but_estimates_only_inferen
         enforce_image_size=False,
         max_image_bytes=None,
     )
-    deps = SimpleNamespace(
-        validate_request_payload=AsyncMock(return_value=(True, "")),
-        validate_request_size=MagicMock(),
-        MAX_MESSAGES_PER_REQUEST=32,
-        MAX_IMAGES_PER_REQUEST=4,
-        MAX_TEXT_LENGTH=1024,
-    )
-    await completion_admission._revalidate_injected_request(state, deps)
-    (serialized,), kwargs = deps.validate_request_size.call_args
+    validate_size = MagicMock()
+    monkeypatch.setattr(completion_admission, "validate_request_payload", AsyncMock(return_value=(True, "")))
+    monkeypatch.setattr(completion_admission, "validate_request_size", validate_size)
+    await completion_admission._revalidate_injected_request(state)
+    (serialized,), kwargs = validate_size.call_args
     assert not kwargs
     assert json.loads(serialized) == payload
     assert json.loads(state.request_json) == {

@@ -35,15 +35,58 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.migrations import migrate_evaluations_database
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.Evaluations.benchmark_scoring import parse_benchmark_reply
 from tldw_Server_API.app.core.Evaluations.benchmark_utils import BenchmarkInput
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
-from tldw_Server_API.app.core.Evaluations.scoring import normalize_judge_score
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 # Evaluations SQLite connections wait this long for a lock before failing.
 _SQLITE_BUSY_TIMEOUT_MS = 10_000
+
+
+def _parse_metric_reply(response: str, *, require_grade: bool) -> tuple[float | None, str]:
+    """Require a complete judge field, not a rubric example or a different output format."""
+    if not isinstance(response, str):
+        return None, ""
+    if require_grade:
+        grade = re.search(
+            r"\bGRADE[*_\t ]*:[*_\t \[]*(correct|incorrect|not[_ ]attempted)[\t *_\]]*(?=\r?$|EXPLANATION[ \t]*:)",
+            response, re.MULTILINE | re.IGNORECASE,
+        )
+        return (float(grade[1].lower() == "correct"), response.strip()) if grade else (None, "")
+
+    if response.lstrip().startswith(("{", "[")):
+        try:
+            json.loads(response)
+        except (ValueError, RecursionError):
+            if response.lstrip().startswith("{"):
+                return None, ""
+        else:
+            return parse_benchmark_reply(response, scale_max=10)
+
+    # Keep the shared parser's scale and denominator checks, but only feed it
+    # complete fields. A judge may echo "Score is 10 for a correct answer".
+    number = r"(?:\d+(?:\.\d+)?|\.\d+)"
+    scale = rf"[ \t]*(?:/|out[ \t]+of)[ \t]*{number}"
+    end = r"[ \t*_.]*(?=\r?$|EXPLANATION[ \t]*:)"
+    for pattern in (
+        rf"\b(?:score|rating)[*_\t ]*(?::|=|\bis\b)[*_\t ]*{number}[*_]*(?:{scale})?(?:[ \t]+points?)?{end}",
+        rf"^[ \t]*{number}{scale}[ \t]+points?{end}",
+        rf"^[ \t]*{number}(?:{scale})?[ \t]*\r?$",
+    ):
+        field = re.search(pattern, response, re.MULTILINE | re.IGNORECASE)
+        if field:
+            score, _ = parse_benchmark_reply(field[0].strip(), scale_max=10)
+            explanation = response
+            if "\n" in response:
+                explanation = "\n".join(
+                    line for line in response.split("\n")
+                    if not re.fullmatch(r"\s*\d+(?:\.\d+)?\s*(?:/\s*10)?\s*", line)
+                )
+            return score, explanation.strip()
+    return None, ""
 
 
 class EvaluationManager:
@@ -662,81 +705,16 @@ class EvaluationManager:
                 logger.error("Custom metric judge returned an error")
                 return {"metric_name": metric_name, "score": None, "explanation": response, "raw_output": None}
 
-            # Parse response with strict validation
-            import json as json_module
-
-            # A JSON object is the most reliable; anything else (prose, a bare number) is read by the patterns below
-            score = None
-            explanation = response
-
-            try:
-                parsed = json_module.loads(response)
-            except (json_module.JSONDecodeError, ValueError):
-                parsed = None
-            if require_grade:
-                grade = re.search(
-                    r'\bGRADE[*_\t ]*:[*_\t \[]*(correct|incorrect|not[_ ]attempted)[\t *_\]]*(?=\r?$|EXPLANATION[ \t]*:)',
-                    response, re.MULTILINE | re.IGNORECASE
-                )
-                if grade:
-                    score = 1.0 if grade.group(1).lower() == "correct" else 0.0
-            elif isinstance(parsed, dict):
-                raw_score = parsed.get('score')
-                if isinstance(raw_score, str):  # {"score": "8"}: a numeric string is a score a human would read; "1_0" is not
-                    raw_score = float(raw_score) if re.fullmatch(r'\d+(?:\.\d+)?', raw_score.strip()) else None
-                # The prompt asks for 1-10, so 1 is the worst rating (-> 0.0). A value
-                # in [0, 1) is a judge that already normalized; it passes through
-                # rather than being rescaled (0.8 must not become 0.08).
-                if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool) and 0 <= raw_score <= 10:
-                    score = normalize_judge_score(raw_score, scale_min=1.0, scale_max=10.0)
-                if 'explanation' in parsed:
-                    explanation = str(parsed['explanation'])
-            else:
-                # Fallback to regex parsing with strict validation
-                # Only accept scores that are clearly delimited (e.g., "Score: 8"); a number in exponent
-                # form ("1e308", "15e3", "3.0e2") is not a 1-10 score, so no part of it is read as one: the
-                # digits are an atomic group, so the lookahead cannot be dodged by giving back a digit
-                number = r'((?>\d+(?:\.\d+)?))(?![eE][-+]?\d)'
-                score_end = r'[ \t*_]*(?=\r?$|EXPLANATION[ \t]*:)'
-                field_end = rf'(?:[ \t]*/[ \t]*10)?(?:[ \t]+points?)?{score_end}'
-                score_patterns = [
-                    # the labelled "SCORE: 8" (also "**SCORE:** 8") wins over prose such as "Score 10 for a correct answer"
-                    rf'\b(?:score|rating)[*_\t ]*:[*_\t ]*{number}{field_end}',
-                    # a separator is required: a restated rubric ("Score 10 for a correct answer") is not the score
-                    rf'\bscore[ \t]*(?:=|is)[ \t]*{number}{field_end}',
-                    rf'^[ \t]*{number}[ \t]*/[ \t]*10[ \t]+points?{score_end}',
-                    rf'^{number}\s*$'  # Just a number on its own line
-                ]
-
-                for pattern in score_patterns:
-                    match = re.search(pattern, response, re.MULTILINE | re.IGNORECASE)  # benchmarks ask "SCORE:"
-                    if match:
-                        try:
-                            raw_score = float(match.group(1))
-                            # Same 1-10 contract as the JSON branch above.
-                            if 0 <= raw_score <= 10:
-                                score = normalize_judge_score(raw_score, scale_min=1.0, scale_max=10.0)
-                                break
-                        except (ValueError, IndexError):
-                            continue
-
-                # Extract explanation (everything after first score mention or first newline)
-                if '\n' in response:
-                    lines = response.split('\n')
-                    # Skip lines that contain just the score
-                    explanation_lines = [l for l in lines if not re.match(r'^\s*\d+(?:\.\d+)?\s*(?:/\s*10)?\s*$', l)]
-                    explanation = '\n'.join(explanation_lines).strip()
-
-            # No valid score found: the item is unscored (None), not a 0.5 placeholder
+            score, explanation = _parse_metric_reply(response, require_grade=require_grade)
             if score is None:
-                logger.warning("Custom metric judge returned an unscored response")
-
-            return {
-                "metric_name": metric_name,
-                "score": score,
-                "explanation": explanation.strip(),
-                "raw_output": response
-            }
+                return {
+                    "metric_name": metric_name,
+                    "score": None,
+                    "error": "invalid_judge_score",
+                    "explanation": "No valid judge score.",
+                    "raw_output": None,
+                }
+            return {"metric_name": metric_name, "score": score, "explanation": explanation, "raw_output": response}
 
         except LLMQuotaExceededError:
             raise  # the user's limit is not a 0.0 score

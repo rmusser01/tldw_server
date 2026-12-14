@@ -1614,11 +1614,13 @@ def get_voice_manager() -> VoiceManager:
     return _voice_manager
 
 
-async def init_voice_manager():
-    """Initialize the voice manager and start background tasks"""
+async def init_voice_manager() -> bool:
+    """Return whether this call started the voice manager's background task."""
     manager = get_voice_manager()
+    previous = manager._cleanup_task
     await manager.start_background_tasks()
     logger.info("Voice manager initialized")
+    return manager._cleanup_task is not previous
 
 
 async def shutdown_voice_manager() -> bool:

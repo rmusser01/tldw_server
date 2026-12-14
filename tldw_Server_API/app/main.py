@@ -1271,29 +1271,33 @@ async def lifespan(app: FastAPI):
         None: Yields once to allow the application to run; when resumed performs orderly shutdown and resource cleanup.
     """
     _startup_trace("lifespan: entered")
-    from tldw_Server_API.app.core.Usage.llm_accounting import set_accounting_loop
+    from tldw_Server_API.app.core.Usage.llm_accounting import get_accounting_loop, set_accounting_loop
+    from tldw_Server_API.app.services.startup_rollback import on_startup_failure, rollback_failed_startup
 
-    set_accounting_loop(asyncio.get_running_loop())
-    from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
+    async with rollback_failed_startup(lambda: _apply_shutdown_transition_gate(app, READINESS_STATE)):
+        previous_loop = get_accounting_loop()
+        set_accounting_loop(asyncio.get_running_loop())
+        on_startup_failure(set_accounting_loop, previous_loop)
+        from tldw_Server_API.app.core.Usage.llm_roots import ensure_llm_state_executor
 
-    ensure_llm_state_executor(asyncio.get_running_loop())
-    from tldw_Server_API.app.core.Utils.app_services import app_services
-    from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
-        LifespanWorkerRuntimeState,
-    )
-    from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
+        ensure_llm_state_executor(asyncio.get_running_loop())
+        from tldw_Server_API.app.core.Utils.app_services import app_services
+        from tldw_Server_API.app.services.lifespan_worker_runtime_state import (
+            LifespanWorkerRuntimeState,
+        )
+        from tldw_Server_API.app.services.personalization_consolidation import ConsolidationLifespan
 
-    consolidation_lifespan = ConsolidationLifespan()
-    worker_runtime = LifespanWorkerRuntimeState(consolidation_lifespan=consolidation_lifespan)
-    services = app_services()
-    app.state.services = services
-    # Fail fast if the assembled app contains duplicate method+path route registrations.
-    _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
-    from tldw_Server_API.app.services.lifespan_startup_sequence import (
-        run_lifespan_startup_sequence,
-    )
+        consolidation_lifespan = ConsolidationLifespan()
+        on_startup_failure(consolidation_lifespan.close)
+        worker_runtime = LifespanWorkerRuntimeState(consolidation_lifespan=consolidation_lifespan)
+        services = app_services()
+        app.state.services = services
+        # Fail fast if the assembled app contains duplicate method+path route registrations.
+        _fail_on_duplicate_route_method_pairs(app, context="lifespan startup")
+        from tldw_Server_API.app.services.lifespan_startup_sequence import (
+            run_lifespan_startup_sequence,
+        )
 
-    try:
         startup_sequence_handles = await run_lifespan_startup_sequence(
             app=app,
             worker_runtime=worker_runtime,
@@ -1312,17 +1316,14 @@ async def lifespan(app: FastAPI):
             startup_guard_exceptions=_STARTUP_GUARD_EXCEPTIONS,
             import_exceptions=_IMPORT_EXCEPTIONS,
         )
-    except (Exception, asyncio.CancelledError):
-        consolidation_lifespan.close()
-        raise
-    heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
+        heavy_startup_handles = startup_sequence_handles.heavy_startup_handles
 
-    # Note: Audit service now uses dependency injection
-    # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
-    logger.info("App Startup: Audit service available via dependency injection")
+        # Note: Audit service now uses dependency injection
+        # No need to initialize globally - use get_audit_service_for_user dependency in endpoints
+        logger.info("App Startup: Audit service available via dependency injection")
 
-    try:
         _run_startup_config_validation()
+
         from tldw_Server_API.app.services.startup_auth import refresh_provider_override_snapshot
         from tldw_Server_API.app.services.startup_openapi import warm_openapi_schema
 
@@ -1331,6 +1332,8 @@ async def lifespan(app: FastAPI):
         await refresh_provider_override_snapshot(services.db_pool)
         app.state.personalization_consolidation_lifespan = consolidation_lifespan
         consolidation_lifespan.activate()
+
+    try:
         yield
     finally:
         consolidation_lifespan.close()

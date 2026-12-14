@@ -541,6 +541,7 @@ class RegistrationService:
                     registration_code_org_id=code_info.get("org_id") if code_info else None,
                     registration_code_org_role=code_info.get("org_role") if code_info else None,
                     registration_code_team_id=code_info.get("team_id") if code_info else None,
+                    source_request_id=source_request_id,
                 )
 
                 if event_preparation is not None:
@@ -943,6 +944,7 @@ class RegistrationService:
         registration_code_org_id: Optional[int] = None,
         registration_code_org_role: Optional[str] = None,
         registration_code_team_id: Optional[int] = None,
+        source_request_id: str | None = None,
     ):
         """Log registration in audit log"""
         try:
@@ -957,6 +959,9 @@ class RegistrationService:
                 "registration_code_org_role": registration_code_org_role,
                 "registration_code_team_id": registration_code_team_id,
             }
+
+            if source_request_id:
+                details["request_id"] = source_request_id
 
             if self._is_postgres_backend():
                 # PostgreSQL

@@ -9,14 +9,16 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
+
 pytestmark = pytest.mark.unit
 
+from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_helpers import (
     get_or_create_character_context,
     invalidate_default_character_id_cache,
 )
-from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 
 
 class _CountingChatDB:
@@ -146,19 +148,15 @@ async def test_endpoint_estimates_the_initialized_inference_payload_once(monkeyp
     ))
     state.enforce_image_size = False
     state.max_image_bytes = 1024
-    deps = SimpleNamespace(
-        validate_request_payload=AsyncMock(return_value=(True, "")),
-        validate_request_size=Mock(),
-        MAX_MESSAGES_PER_REQUEST=40,
-        MAX_IMAGES_PER_REQUEST=8,
-        MAX_TEXT_LENGTH=1000,
-    )
+    validate_size = Mock()
+    monkeypatch.setattr(completion_admission, "validate_request_payload", AsyncMock(return_value=(True, "")))
+    monkeypatch.setattr(completion_admission, "validate_request_size", validate_size)
     estimate = Mock(return_value=37)
     monkeypatch.setattr(completion_admission, "estimate_tokens_from_json", estimate)
 
-    await completion_admission._revalidate_injected_request(state, deps)
+    await completion_admission._revalidate_injected_request(state)
 
-    deps.validate_request_size.assert_called_once_with(json.dumps(payload))
+    validate_size.assert_called_once_with(json.dumps(payload))
     assert json.loads(state.request_json) == {"messages": messages}
     estimate.assert_called_once_with(state.request_json)
     assert state._estimated_request_tokens == 37
@@ -205,7 +203,7 @@ async def _enqueue_with_non_stream(
         "moderation_getter": lambda: None,
     }
     base.update(kwargs_extra)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     with pytest.raises(HTTPException) as excinfo:
         await chat_service.execute_non_stream_call(**base)
@@ -249,7 +247,7 @@ async def test_streaming_token_estimate_threaded(monkeypatch):
     """Streaming queue admission receives the threaded estimate without recompute."""
     calls = _estimate_counter(monkeypatch)
     queue = _AdmissionRejectQueue()
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: queue)
 
     with pytest.raises(HTTPException) as excinfo:
         await chat_service.execute_streaming_call(
@@ -344,7 +342,10 @@ async def test_saved_media_analysis_updates_cached_token_estimate(monkeypatch):
 
     large_media_text = "word " * 500
 
-    monkeypatch.setattr(DB_Deps, "_resolve_media_db_for_user", lambda _user: object())
+    async def media_db_for_user(request, user):
+        assert user.id == 1
+        yield object()
+
     monkeypatch.setattr(
         media_analysis,
         "get_media_source_projection",
@@ -368,7 +369,9 @@ async def test_saved_media_analysis_updates_cached_token_estimate(monkeypatch):
         request_model_was_explicit=True,
         selected_provider="openai",
         selected_model="gpt-4o",
-        request=SimpleNamespace(),
+        request=SimpleNamespace(app=SimpleNamespace(
+            dependency_overrides={DB_Deps.get_media_db_for_user: media_db_for_user},
+        )),
         current_user=SimpleNamespace(id=1),
         media_analysis_id=42,
         analyzed_source_sha256=None,

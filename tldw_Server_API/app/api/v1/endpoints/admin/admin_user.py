@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from loguru import logger
 from pydantic import BaseModel, EmailStr, Field
 
@@ -32,6 +32,7 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import MessageResponse
 from tldw_Server_API.app.core.Admin_Webhooks.domain import normalize_request_id
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.services import admin_users_service
+from tldw_Server_API.app.services.admin_guardrails_service import StepUpPasswordRefused
 from tldw_Server_API.app.services.admin_system_ops_service import (
     revoke_invitation as svc_revoke_invitation,
 )
@@ -104,6 +105,7 @@ async def list_users(
     role: str | None = None,
     admin_capable: bool = Query(False, description="Restrict to admin-capable assignees"),
     is_active: bool | None = None,
+    is_verified: bool | None = None,
     mfa_enabled: bool | None = Query(None, description="Filter by MFA status: true=enabled, false=disabled"),
     search: str | None = None,
     org_id: int | None = Query(None, description="Restrict to a specific organization"),
@@ -145,6 +147,7 @@ async def list_users(
             role=role,
             admin_capable=admin_capable,
             is_active=is_active,
+            is_verified=is_verified,
             mfa_enabled=mfa_enabled,
             search=search,
             org_id=org_id,
@@ -469,15 +472,19 @@ async def update_user(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db: Any = Depends(get_db_transaction),
     password_service=Depends(get_password_service_dep),
-) -> MessageResponse:
-    return await admin_users_service.update_user(
-        principal,
-        user_id,
-        request,
-        db,
-        password_service,
-        is_pg_fn=_get_is_pg_fn(),
-    )
+) -> MessageResponse | JSONResponse:
+    try:
+        return await admin_users_service.update_user(
+            principal,
+            user_id,
+            request,
+            db,
+            password_service,
+            is_pg_fn=_get_is_pg_fn(),
+        )
+    except StepUpPasswordRefused as refused:
+        # Returned, not raised: a raise rolls the request transaction back and the count with it (TASK-16022).
+        return JSONResponse(status_code=refused.status_code, content={"detail": refused.detail})
 
 
 @router.post("/users/{user_id}/security-unlock", response_model=SecurityUnlockResponse)
@@ -499,15 +506,19 @@ async def reset_user_password(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db: Any = Depends(get_db_transaction),
     password_service=Depends(get_password_service_dep),
-) -> AdminPasswordResetResponse:
-    result = await admin_users_service.reset_user_password(
-        principal,
-        user_id,
-        request,
-        db,
-        password_service,
-        is_pg_fn=_get_is_pg_fn(),
-    )
+) -> AdminPasswordResetResponse | JSONResponse:
+    try:
+        result = await admin_users_service.reset_user_password(
+            principal,
+            user_id,
+            request,
+            db,
+            password_service,
+            is_pg_fn=_get_is_pg_fn(),
+        )
+    except StepUpPasswordRefused as refused:
+        # Returned, not raised: a raise rolls the request transaction back and the count with it (TASK-16022).
+        return JSONResponse(status_code=refused.status_code, content={"detail": refused.detail})
     return AdminPasswordResetResponse(**result)
 
 
@@ -518,15 +529,19 @@ async def set_user_mfa_requirement(
     principal: AuthPrincipal = Depends(get_auth_principal),
     db: Any = Depends(get_db_transaction),
     password_service=Depends(get_password_service_dep),
-) -> AdminMfaRequirementResponse:
-    result = await admin_users_service.set_user_mfa_requirement(
-        principal,
-        user_id,
-        request,
-        db,
-        password_service,
-        is_pg_fn=_get_is_pg_fn(),
-    )
+) -> AdminMfaRequirementResponse | JSONResponse:
+    try:
+        result = await admin_users_service.set_user_mfa_requirement(
+            principal,
+            user_id,
+            request,
+            db,
+            password_service,
+            is_pg_fn=_get_is_pg_fn(),
+        )
+    except StepUpPasswordRefused as refused:
+        # Returned, not raised: a raise rolls the request transaction back and the count with it (TASK-16022).
+        return JSONResponse(status_code=refused.status_code, content={"detail": refused.detail})
     return AdminMfaRequirementResponse(**result)
 
 

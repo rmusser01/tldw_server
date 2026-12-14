@@ -81,17 +81,18 @@ class DatasetLoader:
 
     @staticmethod
     def load_csv(source: str, delimiter: str = ',') -> list[dict[str, Any]]:
-        """Load CSV dataset from file or URL."""
-        if source.startswith(('http://', 'https://')):
+        """Read a local or HTTP CSV, preserving spaces and line endings in its fields."""
+        if source.startswith(("http://", "https://")):
             r = fetch(method="GET", url=source, timeout=15)
             try:
                 data = r.text
             finally:
                 with contextlib.suppress(Exception):
                     r.close()
-            return [dict(row) for row in csv.DictReader(io.StringIO(data, newline=""), delimiter=delimiter)]
+            with io.StringIO(data, newline="") as stream:
+                return [dict(row) for row in csv.DictReader(stream, delimiter=delimiter)]
 
-        with open(source, encoding='utf-8', newline="") as f:
+        with open(source, encoding="utf-8", newline="") as f:
             return [dict(row) for row in csv.DictReader(f, delimiter=delimiter)]
 
     @staticmethod

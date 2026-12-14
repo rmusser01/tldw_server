@@ -241,7 +241,15 @@ export const pageAssistModel = async ({
     extraBody ?? currentChatModelSettings.extraBody
   )
   const userDefaultModelSettings = await getAllDefaultModelSettings()
+  let modelSettings = await getModelSettings(model)
+  if (selectedModel.provider && Object.keys(modelSettings).length === 0) {
+    // Normal Chat previously stored these settings under the unqualified ID.
+    modelSettings = await getModelSettings(selectedModel.modelId)
+  }
 
+  // A captured snapshot supplies defaults; live chat edits are overrides.
+  const primarySettings = generationSettings ? modelSettings : currentChatModelSettings
+  const fallbackSettings = generationSettings ? currentChatModelSettings : modelSettings
   const {
     keepAlive,
     temperature,
@@ -264,72 +272,97 @@ export const pageAssistModel = async ({
     reasoningEffort
   } = {
     keepAlive:
-      currentChatModelSettings?.keepAlive ??
+      primarySettings?.keepAlive ??
+      fallbackSettings?.keepAlive ??
       userDefaultModelSettings?.keepAlive,
     temperature:
-      currentChatModelSettings?.temperature ??
+      primarySettings?.temperature ??
+      fallbackSettings?.temperature ??
       userDefaultModelSettings?.temperature,
     frequencyPenalty:
-      currentChatModelSettings?.frequencyPenalty ??
+      primarySettings?.frequencyPenalty ??
+      fallbackSettings?.frequencyPenalty ??
       userDefaultModelSettings?.frequencyPenalty,
     presencePenalty:
-      currentChatModelSettings?.presencePenalty ??
+      primarySettings?.presencePenalty ??
+      fallbackSettings?.presencePenalty ??
       userDefaultModelSettings?.presencePenalty,
-    topK: currentChatModelSettings?.topK ?? userDefaultModelSettings?.topK,
-    topP: currentChatModelSettings?.topP ?? userDefaultModelSettings?.topP,
+    topK:
+      primarySettings?.topK ??
+      fallbackSettings?.topK ??
+      userDefaultModelSettings?.topK,
+    topP:
+      primarySettings?.topP ??
+      fallbackSettings?.topP ??
+      userDefaultModelSettings?.topP,
     numCtx:
-      currentChatModelSettings?.numCtx ?? userDefaultModelSettings?.numCtx,
+      primarySettings?.numCtx ??
+      fallbackSettings?.numCtx ??
+      userDefaultModelSettings?.numCtx,
     seed: currentChatModelSettings?.seed,
     numGpu:
-      currentChatModelSettings?.numGpu ?? userDefaultModelSettings?.numGpu,
+      primarySettings?.numGpu ??
+      fallbackSettings?.numGpu ??
+      userDefaultModelSettings?.numGpu,
     numPredict:
-      currentChatModelSettings?.numPredict ??
+      primarySettings?.numPredict ??
+      fallbackSettings?.numPredict ??
       userDefaultModelSettings?.numPredict,
     useMMap:
-      currentChatModelSettings?.useMMap ?? userDefaultModelSettings?.useMMap,
-    minP: currentChatModelSettings?.minP ?? userDefaultModelSettings?.minP,
+      primarySettings?.useMMap ??
+      fallbackSettings?.useMMap ??
+      userDefaultModelSettings?.useMMap,
+    minP:
+      primarySettings?.minP ??
+      fallbackSettings?.minP ??
+      userDefaultModelSettings?.minP,
     repeatLastN:
-      currentChatModelSettings?.repeatLastN ??
+      primarySettings?.repeatLastN ??
+      fallbackSettings?.repeatLastN ??
       userDefaultModelSettings?.repeatLastN,
     repeatPenalty:
-      currentChatModelSettings?.repeatPenalty ??
+      primarySettings?.repeatPenalty ??
+      fallbackSettings?.repeatPenalty ??
       userDefaultModelSettings?.repeatPenalty,
-    tfsZ: currentChatModelSettings?.tfsZ ?? userDefaultModelSettings?.tfsZ,
+    tfsZ:
+      primarySettings?.tfsZ ??
+      fallbackSettings?.tfsZ ??
+      userDefaultModelSettings?.tfsZ,
     numKeep:
-      currentChatModelSettings?.numKeep ?? userDefaultModelSettings?.numKeep,
+      primarySettings?.numKeep ??
+      fallbackSettings?.numKeep ??
+      userDefaultModelSettings?.numKeep,
     numThread:
-      currentChatModelSettings?.numThread ??
+      primarySettings?.numThread ??
+      fallbackSettings?.numThread ??
       userDefaultModelSettings?.numThread,
     useMlock:
-      currentChatModelSettings?.useMlock ?? userDefaultModelSettings?.useMlock,
+      primarySettings?.useMlock ??
+      fallbackSettings?.useMlock ??
+      userDefaultModelSettings?.useMlock,
     reasoningEffort:
-      currentChatModelSettings?.reasoningEffort ??
+      primarySettings?.reasoningEffort ??
+      fallbackSettings?.reasoningEffort ??
       userDefaultModelSettings?.reasoningEffort
   }
 
-  let modelSettings = await getModelSettings(model)
-  if (selectedModel.provider && Object.keys(modelSettings).length === 0) {
-    // Normal Chat previously stored these settings under the unqualified ID.
-    modelSettings = await getModelSettings(selectedModel.modelId)
-  }
-
-  const _keepAlive = modelSettings?.keepAlive || keepAlive || ""
+  const _keepAlive = keepAlive || ""
   const payload = {
     keepAlive: _keepAlive.length > 0 ? _keepAlive : undefined,
-    temperature: generationSettings ? modelSettings?.temperature ?? temperature : modelSettings?.temperature || temperature,
-    topK: modelSettings?.topK || topK,
-    topP: generationSettings ? modelSettings?.topP ?? topP : modelSettings?.topP || topP,
-    numCtx: modelSettings?.numCtx || numCtx,
-    numGpu: modelSettings?.numGpu || numGpu,
-    numPredict: generationSettings ? modelSettings?.numPredict ?? numPredict : modelSettings?.numPredict || numPredict,
-    useMMap: modelSettings?.useMMap || useMMap,
-    minP: modelSettings?.minP || minP,
-    repeatPenalty: modelSettings?.repeatPenalty || repeatPenalty,
-    repeatLastN: modelSettings?.repeatLastN || repeatLastN,
-    tfsZ: modelSettings?.tfsZ || tfsZ,
-    numKeep: modelSettings?.numKeep || numKeep,
-    numThread: modelSettings?.numThread || numThread,
-    useMlock: modelSettings?.useMlock || useMlock
+    temperature,
+    topK,
+    topP,
+    numCtx,
+    numGpu,
+    numPredict,
+    useMMap,
+    minP,
+    repeatPenalty,
+    repeatLastN,
+    tfsZ,
+    numKeep,
+    numThread,
+    useMlock
   }
 
   signal?.throwIfAborted()
@@ -339,8 +372,8 @@ export const pageAssistModel = async ({
     model: normalizedModelId,
     temperature: payload.temperature,
     topP: payload.topP,
-    frequencyPenalty: modelSettings?.frequencyPenalty ?? frequencyPenalty,
-    presencePenalty: modelSettings?.presencePenalty ?? presencePenalty,
+    frequencyPenalty,
+    presencePenalty,
     // Providers reject fields they don't support, so these go only where the
     // server says they are accepted (#3283).
     // The server takes a whole number for top_k.
@@ -351,11 +384,9 @@ export const pageAssistModel = async ({
     minP: modelSamplingFields.includes("min_p") ? payload.minP : undefined,
     maxTokens: payload.numPredict,
     streaming: true,
-    reasoningEffort: isValidReasoningEffort(modelSettings?.reasoningEffort)
-      ? modelSettings.reasoningEffort
-      : isValidReasoningEffort(reasoningEffort)
-        ? reasoningEffort
-        : undefined,
+    reasoningEffort: isValidReasoningEffort(reasoningEffort)
+      ? reasoningEffort
+      : undefined,
     toolChoice: toolRequest.toolChoice,
     tools: toolRequest.tools,
     // Durable workspace turns do not use tools or the mutable tool budget.

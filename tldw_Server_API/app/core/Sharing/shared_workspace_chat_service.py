@@ -450,6 +450,7 @@ _REVIEWED_ABSENT_PIPELINE_KWARGS = frozenset(
         "claims_budget_usd",
         "claims_budget_tokens",
         "claims_budget_strict",
+        "answer_override",
         "faithfulness_llm",
         # #4103 runtime fields only run_rag_pipeline callers set; the shared call has no kwargs
         "evaluation_fixed_base",

@@ -20,7 +20,9 @@ import {
   normalizeRateLimitValue,
   validateRateLimitInputs,
 } from '@/lib/rate-limits';
-import { Role, Permission, User } from '@/types';
+import { Role, Permission } from '@/types';
+import { Pagination } from '@/components/ui/pagination';
+import { useResourceState } from '@/lib/use-resource-state';
 import { Label } from '@/components/ui/label';
 import { FormSkeleton } from '@/components/ui/skeleton';
 import Link from 'next/link';
@@ -140,16 +142,43 @@ const mergeRateLimitsFromResponse = (
   return merged;
 };
 
+function RoleMembers({ roleId }: { roleId: string }) {
+  const [page, setPage] = useState(1);
+  return <RoleMemberPage key={page} roleId={roleId} page={page} changePage={setPage} />;
+}
+
+function RoleMemberPage({ roleId, page, changePage }: { roleId: string; page: number; changePage: (page: number) => void }) {
+  const load = useCallback(() => api.getRoleUsers(roleId, USER_LIST_LIMIT, (page - 1) * USER_LIST_LIMIT), [roleId, page]);
+  const { value, error, loading, reload } = useResourceState({ load, initialValue: { items: [], total: 0 } });
+  return (
+    <Card><CardHeader><CardTitle className="flex items-center gap-2"><Users className="h-5 w-5" />Assigned Users</CardTitle></CardHeader>
+      <CardContent>
+        {loading ? <p>Loading assigned users…</p> : error ? <div role="alert">{error} <Button onClick={reload}>Retry assigned users</Button></div>
+          : value.total === 0 ? <p>No users have this role assigned.</p> : <>
+            <ul>{value.items.map((user) => <li key={user.id} className="p-2">
+              <Link href={`/users/${user.id}`}>{user.username}</Link>
+              <p className="text-xs text-muted-foreground">{user.email}</p>
+            </li>)}</ul>
+            <Pagination currentPage={page} pageSize={USER_LIST_LIMIT} totalItems={value.total} totalPages={Math.ceil(value.total / USER_LIST_LIMIT)} onPageChange={changePage} />
+          </>}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function RoleDetailPage() {
   const params = useParams();
+  const roleId = params.id as string;
+  return <RoleDetail key={roleId} roleId={roleId} />;
+}
+
+function RoleDetail({ roleId }: { roleId: string }) {
   const router = useRouter();
   const confirm = useConfirm();
-  const roleId = params.id as string;
 
   const [role, setRole] = useState<Role | null>(null);
   const [allPermissions, setAllPermissions] = useState<Permission[]>([]);
   const [rolePermissions, setRolePermissions] = useState<Set<number>>(new Set());
-  const [roleUsers, setRoleUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isDeletingRole, setIsDeletingRole] = useState(false);
@@ -159,7 +188,6 @@ export default function RoleDetailPage() {
 
   // Edit mode
   const [editMode, setEditMode] = useState(false);
-  const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
 
   // Rate Limits
@@ -197,11 +225,10 @@ export default function RoleDetailPage() {
       setWarning('');
       setToolPermissionsError('');
 
-      const [roleData, allPermsData, rolePermsData, usersData, toolPermsData] = await Promise.allSettled([
+      const [roleData, allPermsData, rolePermsData, toolPermsData] = await Promise.allSettled([
         api.getRole(roleId),
         api.getPermissions(),
         api.getRolePermissions(roleId),
-        api.getRoleUsers(roleId),
         api.getRoleToolPermissions(roleId),
       ]);
 
@@ -222,6 +249,7 @@ export default function RoleDetailPage() {
       };
 
       if (roleData.status === 'rejected') {
+        setRole(null);
         setError(getErrorMessage(roleData.reason, 'Failed to load role details'));
         return;
       }
@@ -229,7 +257,6 @@ export default function RoleDetailPage() {
       if (roleData.status === 'fulfilled') {
         const roleValue = roleData.value as Role & { rate_limits?: RateLimits };
         setRole(roleValue);
-        setEditName(roleValue.name || '');
         setEditDescription(roleValue.description || '');
         // Set rate limits from role data if available
         if (roleValue.rate_limits) {
@@ -259,12 +286,6 @@ export default function RoleDetailPage() {
         setRolePermissions(permIds);
       } else {
         errors.push(getErrorMessage(rolePermsData.reason, 'Failed to load role permissions'));
-      }
-
-      if (usersData.status === 'fulfilled') {
-        setRoleUsers(Array.isArray(usersData.value) ? usersData.value : []);
-      } else {
-        errors.push(getErrorMessage(usersData.reason, 'Failed to load role users'));
       }
 
       if (toolPermsData.status === 'fulfilled') {
@@ -325,10 +346,6 @@ export default function RoleDetailPage() {
   };
 
   const handleSaveRole = async () => {
-    if (!editName.trim()) {
-      setError('Role name is required');
-      return;
-    }
     const trimmedDescription = editDescription.trim();
     if (trimmedDescription.length > MAX_DESCRIPTION_LENGTH) {
       setError(`Description must be ${MAX_DESCRIPTION_LENGTH} characters or less`);
@@ -339,8 +356,7 @@ export default function RoleDetailPage() {
       setSaving(true);
       setError('');
       await api.updateRole(roleId, {
-        name: editName.trim(),
-        description: trimmedDescription || undefined,
+        description: trimmedDescription || null,
       });
       setSuccess('Role updated successfully');
       setEditMode(false);
@@ -354,7 +370,6 @@ export default function RoleDetailPage() {
   };
 
   const handleCancelEdit = () => {
-    setEditName(role?.name || '');
     setEditDescription(role?.description || '');
     setEditMode(false);
   };
@@ -556,7 +571,7 @@ export default function RoleDetailPage() {
           ) : !role ? (
             <>
               <Alert variant="destructive">
-                <AlertDescription>Role not found</AlertDescription>
+                <AlertDescription>{error || 'Role not found'}</AlertDescription>
               </Alert>
               <Button onClick={() => router.push('/roles')} className="mt-4">
                 <ArrowLeft className="mr-2 h-4 w-4" />
@@ -574,16 +589,7 @@ export default function RoleDetailPage() {
                   <div>
                     <div className="flex items-center gap-3">
                       <Shield className="h-8 w-8 text-primary" />
-                      {editMode ? (
-                        <Input
-                          value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          className="text-2xl font-bold h-auto py-1"
-                          placeholder="Role name"
-                        />
-                      ) : (
-                        <h1 className="text-3xl font-bold">{role.name}</h1>
-                      )}
+                      <h1 className="text-3xl font-bold">{role.name}</h1>
                       {role.is_system && (
                         <Badge variant="secondary">
                           <Lock className="mr-1 h-3 w-3" />
@@ -594,6 +600,7 @@ export default function RoleDetailPage() {
                     {editMode ? (
                       <>
                         <Input
+                          aria-label="Role description"
                           value={editDescription}
                           onChange={(e) => setEditDescription(e.target.value)}
                           className="mt-2 text-sm"
@@ -728,51 +735,7 @@ export default function RoleDetailPage() {
                 </Card>
 
                 {/* Users with this role */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Users className="h-5 w-5" />
-                      Users
-                    </CardTitle>
-                    <CardDescription>
-                      {roleUsers.length} user{roleUsers.length !== 1 ? 's' : ''} with this role
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    {roleUsers.length === 0 ? (
-                      <div className="text-center text-muted-foreground py-8">
-                        No users have this role assigned.
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {roleUsers.slice(0, USER_LIST_LIMIT).map((user) => (
-                          <Link
-                            key={user.id}
-                            href={`/users/${user.id}`}
-                            className="flex items-center gap-3 p-2 rounded-lg hover:bg-muted transition-colors"
-                          >
-                            <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center">
-                              <span className="text-xs font-medium">
-                                {user.username?.charAt(0).toUpperCase() || '?'}
-                              </span>
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <div className="font-medium truncate">{user.username}</div>
-                              <div className="text-xs text-muted-foreground truncate">
-                                {user.email}
-                              </div>
-                            </div>
-                          </Link>
-                        ))}
-                        {roleUsers.length > USER_LIST_LIMIT && (
-                          <p className="text-sm text-muted-foreground text-center pt-2">
-                            +{roleUsers.length - USER_LIST_LIMIT} more users
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
+                <RoleMembers roleId={roleId} />
               </div>
 
               {/* Rate Limits and Tool Permissions */}

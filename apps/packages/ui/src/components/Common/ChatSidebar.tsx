@@ -637,7 +637,7 @@ export function ChatSidebar({
           <NotesDockButton
             appearance="ghost"
             tooltipPlacement="right"
-            ariaLabel={t("option:notesDock.tooltipSidebar", "Open Notes Dock")}
+            ariaLabel={t("option:notesDock.tooltipSidebar", "Quick note")}
           />
 
           <QuickChatHelperButton
@@ -983,7 +983,7 @@ export function ChatSidebar({
               appearance="ghost"
               className="shrink-0"
               tooltipPlacement="top"
-              ariaLabel={t("option:notesDock.tooltipSidebar", "Open Notes Dock")}
+              ariaLabel={t("option:notesDock.tooltipSidebar", "Quick note")}
             />
             <QuickChatHelperButton
               variant="inline"

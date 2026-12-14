@@ -5,7 +5,7 @@
 
 import { bgRequest, bgUpload } from "@/services/background-proxy"
 import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
-import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
+import { getTldwTTSSelection } from "@/services/tts"
 import type {
   ClaimCluster,
   JobPreviewResult,
@@ -75,6 +75,7 @@ import type {
   WatchlistSchedulePreviewResponse,
   WatchlistSettings,
   WatchlistSource,
+  WatchlistSourceWriteResult,
   WatchlistSourceCreate,
   WatchlistSourceUpdate,
   WatchlistTag,
@@ -388,12 +389,17 @@ export const getWatchlistSource = async (sourceId: number): Promise<WatchlistSou
   })
 }
 
+// The server can spend eight seconds on each group of eight feed probes.
+const feedValidationTimeoutMs = (feedCount: number): number =>
+  30_000 + 10_000 * Math.ceil(feedCount / 8)
+
 export const createWatchlistSource = async (
   source: WatchlistSourceCreate
-): Promise<WatchlistSource> => {
-  return bgRequest<WatchlistSource>({
+): Promise<WatchlistSource & WatchlistSourceWriteResult> => {
+  return bgRequest<WatchlistSource & WatchlistSourceWriteResult>({
     path: "/api/v1/watchlists/sources",
     method: "POST",
+    ...(source.source_type === "rss" ? { timeoutMs: feedValidationTimeoutMs(1) } : {}),
     body: source
   })
 }
@@ -405,6 +411,7 @@ export const updateWatchlistSource = async (
   return bgRequest<WatchlistSource>({
     path: `/api/v1/watchlists/sources/${sourceId}` as any,
     method: "PATCH",
+    ...(updates.url || updates.source_type === "rss" ? { timeoutMs: feedValidationTimeoutMs(1) } : {}),
     body: updates
   })
 }
@@ -414,6 +421,13 @@ export const deleteWatchlistSource = async (
 ): Promise<SourceDeleteResponse> => {
   return bgRequest<SourceDeleteResponse>({
     path: `/api/v1/watchlists/sources/${sourceId}` as any,
+    method: "DELETE"
+  })
+}
+
+export const detachWatchlistSource = async (watchlistId: number, sourceId: number): Promise<void> => {
+  return bgRequest<void>({
+    path: `/api/v1/watchlists/${watchlistId}/sources/${sourceId}`,
     method: "DELETE"
   })
 }
@@ -433,13 +447,14 @@ export const bulkCreateSources = async (
   return bgRequest<SourcesBulkCreateResponse>({
     path: "/api/v1/watchlists/sources/bulk",
     method: "POST",
+    timeoutMs: feedValidationTimeoutMs(sources.filter((source) => source.source_type === "rss").length),
     body: { sources }
   })
 }
 
 export const importOpml = async (
   file: File,
-  options?: { active?: boolean; tags?: string[]; group_id?: number; watchlist_id?: number }
+  options?: { active?: boolean; tags?: string[]; group_id?: number; watchlist_id?: number; feedCount?: number }
 ): Promise<SourcesImportResponse> => {
   const data = await file.arrayBuffer()
   const fields: Record<string, unknown> = {}
@@ -450,6 +465,7 @@ export const importOpml = async (
   return bgUpload<SourcesImportResponse>({
     path: "/api/v1/watchlists/sources/import",
     method: "POST",
+    timeoutMs: feedValidationTimeoutMs(options?.feedCount ?? 1),
     file: { name: file.name, type: file.type || "text/xml", data },
     fields: Object.keys(fields).length ? fields : undefined
   })
@@ -696,8 +712,9 @@ export interface WatchlistAudioSettingsTestRequest {
 export const testWatchlistAudioSettings = async (
   payload: WatchlistAudioSettingsTestRequest
 ): Promise<ArrayBuffer> => {
-  const model = payload.model || (await getTldwTTSModel())
-  const voice = payload.voice || (await getTldwTTSVoice())
+  const legacy = !payload.model || !payload.voice ? await getTldwTTSSelection("legacy") : undefined
+  const model = payload.model || legacy?.model
+  const voice = payload.voice || legacy?.voice
 
   return bgRequest<ArrayBuffer>({
     path: "/api/v1/audio/speech",

@@ -4,7 +4,6 @@ import {
   Table,
   Button,
   Space,
-  Tag,
   Typography,
   Popconfirm,
   Empty,
@@ -22,6 +21,7 @@ import {
   Edit2,
   Search
 } from "lucide-react"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { useAudiobookProjects, useCurrentProject } from "@/hooks/useAudiobookProjects"
 import type { AudiobookProject } from "@/db/dexie/types"
 
@@ -106,25 +106,28 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
     return `${mins}m`
   }
 
-  const getStatusTag = (status: AudiobookProject["status"]) => {
+  const getStatusBadge = (status: AudiobookProject["status"]) => {
     switch (status) {
       case "completed":
         return (
-          <Tag color="success" icon={<CheckCircle className="h-3 w-3" />}>
+          <Badge variant="success">
+            <CheckCircle className="size-3 shrink-0" aria-hidden="true" />
             {t("audiobook:projects.statusCompleted", "Completed")}
-          </Tag>
+          </Badge>
         )
       case "in_progress":
         return (
-          <Tag color="processing" icon={<Clock className="h-3 w-3" />}>
+          <Badge variant="info">
+            <Clock className="size-3 shrink-0" aria-hidden="true" />
             {t("audiobook:projects.statusInProgress", "In Progress")}
-          </Tag>
+          </Badge>
         )
       default:
         return (
-          <Tag color="default" icon={<Edit2 className="h-3 w-3" />}>
+          <Badge variant="secondary">
+            <Edit2 className="size-3 shrink-0" aria-hidden="true" />
             {t("audiobook:projects.statusDraft", "Draft")}
-          </Tag>
+          </Badge>
         )
     }
   }
@@ -152,7 +155,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
       dataIndex: "status",
       key: "status",
       width: 130,
-      render: (status: AudiobookProject["status"]) => getStatusTag(status)
+      render: (status: AudiobookProject["status"]) => getStatusBadge(status)
     },
     {
       title: t("audiobook:projects.columnChapters", "Chapters"),

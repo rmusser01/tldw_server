@@ -62,14 +62,14 @@ import {
   useVisualIdentityExpressionAvailability,
   useVisualIdentityResolver
 } from "@/hooks/useVisualIdentityResolver"
-import { VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
+import { normalizeVisualIdentityExpressionKey, VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
 import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason, savedReplyStatusOffersActions } from "@/hooks/chat/saved-reply-actions"
 import { variantBranchCursor } from "@/utils/newest-leaf-path"
 import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import { usePageAssist } from "@/context"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
-import { DEFAULT_TLDW_TTS_MODEL, DEFAULT_TTS_PROVIDER } from "@/services/tts"
+import { DEFAULT_TTS_PROVIDER } from "@/services/tts"
 import {
   MacroRunDetailDrawer,
   PlaygroundMessageMacroAddon
@@ -268,13 +268,11 @@ export const PlaygroundChat = ({
   const resolvedDynamicUIAction = onDynamicUIAction ?? bridgedDynamicUIAction
   const [openReasoning] = useStorage("openReasoning", false)
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   // One audio status for all rows: a row-level hook gave every row its own
   // polling audio-health observers.
   const { healthState: audioHealthState, voicesAvailable: audioVoicesAvailable } = useTldwAudioStatus({
     enabled: messages.length > 0,
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
   const rowAudioStatus = React.useMemo(
     () => ({ healthState: audioHealthState, voicesAvailable: audioVoicesAvailable }),
@@ -1145,6 +1143,16 @@ export const PlaygroundChat = ({
     moodExpressionKey: latestAssistantMood,
     enabled: Boolean(visualStageActor)
   })
+  // The resolver can still hold the previous actor or expression while a
+  // request is pending. Never lend that image to a newly admitted reply.
+  const resolvedStage = visualIdentityResolution.resolution
+  const currentPortrait =
+    characterIdentityEnabled && resolvedStage?.actor_kind === "character" &&
+    String(resolvedStage.actor_id) === String(selectedCharacter?.id) &&
+    normalizeVisualIdentityExpressionKey(resolvedStage.requested_expression_key) ===
+      normalizeVisualIdentityExpressionKey(stageExpressionKey)
+      ? resolvedStage
+      : null
   const visualExpressionKeys = React.useMemo(
     () => VISUAL_IDENTITY_EXPRESSION_OPTIONS.map((option) => option.key),
     []
@@ -1625,6 +1633,11 @@ export const PlaygroundChat = ({
             const rowIndex = block.index
             const rowId = message.id
             const rowIsBot = message.isBot
+            const emotePortrait =
+              rowIsBot && rowIndex === messages.length - 1 && !message.visualAssetUrl &&
+              message.moodLabel && Array.isArray(message.metadataExtra?.emote_events)
+                ? currentPortrait
+                : null
             const previousUserMessage = previousUserMessageByIndex.get(block.index) ?? null
             const resolvedMessageType = resolveMessageType(message, block.index)
             const isImageGenerationAssistantEvent =
@@ -1705,6 +1718,7 @@ export const PlaygroundChat = ({
                 documents={message?.documents}
                 actionInfo={actionInfo}
                 serverChatId={serverChatId}
+                savedChatFiles={message.savedChatFiles}
                 serverMessageId={message.serverMessageId}
                 messageId={message.id}
                 pinned={Boolean(message.pinned)}
@@ -1730,9 +1744,10 @@ export const PlaygroundChat = ({
                 visualPackVersionId={message.visualPackVersionId ?? null}
                 visualExpressionKey={message.visualExpressionKey ?? null}
                 visualAssetId={message.visualAssetId ?? null}
-                visualAssetUrl={message.visualAssetUrl ?? null}
+                visualAssetUrl={message.visualAssetUrl ?? emotePortrait?.asset_url ?? null}
+                visualPreviewUrl={message.visualPreviewUrl ?? emotePortrait?.preview_url ?? null}
                 visualFallbackReason={message.visualFallbackReason ?? null}
-                visualIsAnimated={message.visualIsAnimated ?? null}
+                visualIsAnimated={message.visualIsAnimated ?? emotePortrait?.is_animated ?? null}
                 searchQuery={normalizedSearchQuery || undefined}
                 searchMatch={resolveSearchMatch(block.index)}
                 message_type={resolvedMessageType}

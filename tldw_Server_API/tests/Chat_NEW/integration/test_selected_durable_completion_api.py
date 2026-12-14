@@ -14,14 +14,14 @@ import pytest
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import chat as endpoint
-from tldw_Server_API.app.core.Chat import chat_service, rate_limiter
+from tldw_Server_API.app.core.Chat import chat_service, completion_stream_response, persistence_service, rate_limiter
 from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection
 from tldw_Server_API.app.core.Chat.history_selection_schemas import HistoryAdmissionReferenceV1
 from tldw_Server_API.app.core.Chat.history_wire import selected_durable_request_digest
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Moderation import moderation_service
 from tldw_Server_API.app.core.Resource_Governance import cost_units
-from tldw_Server_API.app.core.Usage import quota_checks
+from tldw_Server_API.app.core.Usage import quota_checks, usage_tracker
 
 pytestmark = pytest.mark.integration
 
@@ -106,13 +106,13 @@ def install_chat_governor(selected_api, monkeypatch):
 def recorded_usage(monkeypatch):
     """Observe usage calls without suppressing their writes to the isolated ledger."""
     usage = []
-    log_usage = chat_service.log_llm_usage
+    log_usage = usage_tracker.log_llm_usage
 
     async def record_usage(**kwargs):
         usage.append(kwargs)
         await log_usage(**kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", record_usage)
+    monkeypatch.setattr(usage_tracker, "log_llm_usage", record_usage)
     return usage
 
 
@@ -125,7 +125,6 @@ def selected_stream_transport(monkeypatch, unified):
 def receipt_only_stream_metadata(selected_stream_transport, monkeypatch):
     from tldw_Server_API.app.core.Chat import streaming_utils
 
-    monkeypatch.setattr(chat_service, "CHAT_STREAM_INCLUDE_METADATA", False)
     monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", False)
 
 
@@ -372,8 +371,6 @@ def test_selected_durable_partial_generation_boundary_reopens_with_metadata(
     selected_api, monkeypatch, generation_status
 ):
     """A finite provider plus save-boundary metadata exercises HTTP/SQLite, not native Stop."""
-    from tldw_Server_API.app.core.Chat import chat_service
-
     client, db, cid, headers = selected_api
     body = body_for(client, cid, headers, stream=True)
     generation = {
@@ -383,7 +380,7 @@ def test_selected_durable_partial_generation_boundary_reopens_with_metadata(
         "finish_reason": "stop",
         "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
     }
-    save = chat_service.save_assistant_message
+    save = persistence_service.save_assistant_message
     seen_payloads = []
 
     async def partial_generation_boundary(**kwargs):
@@ -398,7 +395,7 @@ def test_selected_durable_partial_generation_boundary_reopens_with_metadata(
         seen_payloads.append(payload)
         return await save(**{**kwargs, "payload": payload})
 
-    monkeypatch.setattr(chat_service, "save_assistant_message", partial_generation_boundary)
+    monkeypatch.setattr(persistence_service, "save_assistant_message", partial_generation_boundary)
     response = client.post("/api/v1/chat/completions", headers=headers, json=body)
     assert response.status_code == 200, response.text
     assert len(seen_payloads) == 1
@@ -823,7 +820,7 @@ def test_receipt_is_server_owned_verified_atomic_result(
     uid = body["tldw_turn"]["user_message_id"]
 
     if settled_before_admission:
-        prime = endpoint._prime_provider_stream_response
+        prime = completion_stream_response._prime_provider_stream_response
 
         async def prime_after_settlement(response, error_state):
             buffered, code, has_output, _ = await prime(response, error_state)
@@ -832,7 +829,7 @@ def test_receipt_is_server_owned_verified_atomic_result(
                 chunks.append(chunk)
             return tuple(chunks), code, has_output, True
 
-        monkeypatch.setattr(endpoint, "_prime_provider_stream_response", prime_after_settlement)
+        monkeypatch.setattr(completion_stream_response, "_prime_provider_stream_response", prime_after_settlement)
 
     def provider(*args, **kwargs):
         assert "tldw_turn" not in kwargs
@@ -1539,7 +1536,7 @@ def test_completed_stream_billing_has_one_owner_even_before_preflight_returns(
     client, db, cid, headers = isolated_usage_api
     body = body_for(client, cid, headers, stream)
     charges, ledger = hosted_billing_accounting
-    prime = endpoint._prime_provider_stream_response
+    prime = completion_stream_response._prime_provider_stream_response
 
     async def prime_after_completion(response, error_state):
         buffered, code, has_output, _ = await prime(response, error_state)
@@ -1554,7 +1551,7 @@ def test_completed_stream_billing_has_one_owner_even_before_preflight_returns(
         assert len(ledger) == 1
         return result
 
-    monkeypatch.setattr(endpoint, "_prime_provider_stream_response", prime_after_completion)
+    monkeypatch.setattr(completion_stream_response, "_prime_provider_stream_response", prime_after_completion)
 
     def provider(*args, **kwargs):
         if stream:

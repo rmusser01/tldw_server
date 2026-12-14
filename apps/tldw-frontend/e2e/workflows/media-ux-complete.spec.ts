@@ -48,7 +48,10 @@ test.describe('Complete Media UX against isolated simulated outcomes', () => {
     await screenshot(page, 'webui-empty-first-source-resumed');
     await wizard.getByRole('button', { name: 'Review 2 saved sources', exact: true }).click();
     await expect(wizard).not.toBeVisible();
-    await expect(page).toHaveURL(/\/media-multi(?:\?|$)/, { timeout: 45_000 });
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/media' && url.searchParams.get('view') === 'compare',
+      { timeout: 45_000 }
+    );
     await expect(page.getByTestId('media-review-reading-window')).toContainText('of 2 selected');
     await expect(
       page.getByRole('button', { name: 'Chat about selection (2)', exact: true })
@@ -119,7 +122,10 @@ test.describe('Complete Media UX against isolated simulated outcomes', () => {
       )
       .toBeGreaterThan(0);
     await history.getByRole('button', { name: 'Review 4 saved items', exact: true }).click();
-    await expect(page).toHaveURL(/\/media-multi(?:\?|$)/, { timeout: 45_000 });
+    await expect(page).toHaveURL(
+      (url) => url.pathname === '/media' && url.searchParams.get('view') === 'compare',
+      { timeout: 45_000 }
+    );
     await expect(page.getByTestId('media-review-reading-window')).toContainText('of 4 selected');
     await screenshot(page, 'webui-mobile-saved-set');
   });
@@ -159,9 +165,9 @@ test.describe('Complete Media UX against isolated simulated outcomes', () => {
     await expect(page.getByTestId('media-ingest-jobs-panel').getByRole('listitem')).toHaveCount(10);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: /Select media: Understanding retrieval/ }).click();
-    await expect(page.getByRole('button', { name: 'Back to results', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Results', exact: true })).toBeVisible();
     await screenshot(page, 'webui-mobile-content');
-    await page.getByRole('button', { name: 'Back to results', exact: true }).click();
+    await page.getByRole('button', { name: 'Results', exact: true }).click();
     await page.getByTestId('media-bulk-mode-toggle').click();
     await page.getByTestId('results-select-1').check();
     await page.getByTestId('results-select-2').check();
@@ -222,8 +228,9 @@ test.describe('Complete Media UX against isolated simulated outcomes', () => {
     await expect(page.getByTestId('media-review-reading-context')).toContainText(
       'Understanding retrieval'
     );
-    await first.focus();
-    await first.press('Enter');
+    // Keyboard preview goes through the row's preview button; the row itself is a
+    // plain container so the checkbox is not nested in another control.
+    await first.getByRole('button', { name: 'Understanding retrieval: a field guide', exact: true }).press('Enter');
     await expect(page.getByTestId('media-review-reading-context')).toContainText(
       'Understanding retrieval'
     );

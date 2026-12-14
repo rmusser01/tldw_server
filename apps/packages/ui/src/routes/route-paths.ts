@@ -12,7 +12,6 @@ export const isChatWorkspaceMode = (search: string | URLSearchParams): boolean =
 
 export const RESEARCH_PATH = "/research"
 export const WORKSPACES_PATH = "/workspaces"
-export const PROTOTYPE_WORKSPACES_PATH = "/prototype-workspaces"
 export const RESEARCH_WORKSPACE_PATH = "/research-workspace"
 export const DOCUMENT_WORKSPACE_PATH = "/document-workspace"
 export const CLAIMS_REVIEW_PATH = "/claims-review"

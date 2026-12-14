@@ -1423,7 +1423,7 @@ def test_driver_rollback_aliases_do_not_bypass_exact_command_check(statement: st
 
 
 def test_evaluation_guard_schema_is_limited_to_the_exact_backend_statements():
-    from tldw_Server_API.app.core.DB_Management.evaluation_ledger_schema import (
+    from tldw_Server_API.app.core.Security.evaluation_ledger_guard_sql import (
         PG_EVAL_GUARD_FUNCTION,
         PG_EVAL_GUARD_TRIGGER,
         SQLITE_EVAL_GUARD,

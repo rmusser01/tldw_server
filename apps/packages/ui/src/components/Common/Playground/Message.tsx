@@ -1,3 +1,4 @@
+import { SavedChatFiles } from "./SavedChatFiles"
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import { getMessageDeleteFeedback } from "@/utils/message-delete-feedback"
 import { replaceUserDisplayNamePlaceholders } from "@/utils/chat-display-name"
@@ -49,6 +50,7 @@ import { useFeedback } from "@/hooks/useFeedback"
 import { useImplicitFeedback } from "@/hooks/useImplicitFeedback"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
+import { useAnnouncingMessage } from "@/hooks/useAntdMessage"
 import { getSourceFeedbackKey } from "@/utils/feedback"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { ChatScope } from "@/types/chat-scope"
@@ -107,7 +109,6 @@ import {
 import { hasVisibleAssistantResponse } from "./message-visibility"
 import { isDeepResearchCompletionMetadata } from "@/components/Option/Playground/research-chat-context"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 import type { DynamicUISurface } from "@/types/dynamic-ui"
@@ -335,6 +336,7 @@ type Props = {
   onRewindToHere?: () => void
   temporaryChat?: boolean
   onStopStreaming?: () => void
+  savedChatFiles?: import("@/services/saved-chat-files").SavedChatFileSet
   serverChatId?: string | null
   serverMessageId?: string | null
   messageId?: string
@@ -530,9 +532,9 @@ const PlaygroundMessageImpl = (props: Props) => {
     DEFAULT_CHAT_SETTINGS.renderMermaidDiagrams
   )
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   const { t } = useTranslation(["common", "playground"])
-  const { message: messageApi } = App.useApp()
+  const { message: appMessage } = App.useApp()
+  const messageApi = useAnnouncingMessage(appMessage)
   const { capabilities } = useServerCapabilities()
   const uiMode = useUiModeStore((state) => state.mode)
   const [developerToolsEnabled] = useChatDeveloperTools()
@@ -549,8 +551,7 @@ const PlaygroundMessageImpl = (props: Props) => {
   const { cancel, isSpeaking, speak } = useTTS()
   const ownAudioStatus = useTldwAudioStatus({
     enabled: props.audioStatus === undefined,
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
   const { healthState: audioHealthState, voicesAvailable } =
     props.audioStatus ?? ownAudioStatus
@@ -2363,9 +2364,11 @@ const PlaygroundMessageImpl = (props: Props) => {
         {...props}
         saveDisabledReason={editSaveDisabledReason}
         saveAndSubmitDisabledReason={editSaveAndSubmitDisabledReason}
+        savedOriginals={<SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>}
         editMode={editMode}
         onEditModeChange={setEditMode}
         role={resolvedRole}
+        ariaLabel={messageAriaLabel}
         onDelete={props.onDeleteMessage ? handleDelete : undefined}
         variants={props.variants}
         activeVariantIndex={resolvedVariantIndex}
@@ -2511,6 +2514,7 @@ const PlaygroundMessageImpl = (props: Props) => {
             ? "rounded-lg ring-1 ring-primary/35 ring-offset-1 ring-offset-bg"
             : ""
       }`}>
+      <SavedChatFiles chatId={props.serverChatId} messageId={props.serverMessageId} supplied={props.savedChatFiles} scope={props.scope}/>
       {/* "Generating..." indicator while streaming on the latest assistant message */}
       {isActiveResponse && !props.message && (
         <div className="flex self-start items-center gap-2 px-4 py-2 text-xs text-text-muted">
@@ -3070,7 +3074,7 @@ const PlaygroundMessageImpl = (props: Props) => {
                       className={`${MARKDOWN_BASE_CLASSES} ${assistantTextClass}`}
                       searchQuery={props.searchQuery}
                       headingOffset={props.headingOffset}
-                      codeBlockVariant="compact"
+                      variant="compact"
                       artifactContextId={`${mermaidArtifactBaseContextId}-greeting`}
                       enableMermaidArtifactActions={enableAssistantMermaidDiagrams}
                       enableMermaidDiagrams={enableAssistantMermaidDiagrams}

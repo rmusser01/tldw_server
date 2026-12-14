@@ -64,6 +64,8 @@ vi.mock("@/hooks/useStorageMigrations", () => ({
   useStorageMigrations: () => undefined
 }))
 
+const setWebSearchMock = vi.hoisted(() => vi.fn())
+
 vi.mock("@/hooks/useMessageOption", () => ({
   useMessageOption: () => ({
     clearChat: vi.fn(),
@@ -71,7 +73,7 @@ vi.mock("@/hooks/useMessageOption", () => ({
     chatMode: "normal",
     setChatMode: vi.fn(),
     webSearch: false,
-    setWebSearch: vi.fn()
+    setWebSearch: setWebSearchMock
   })
 }))
 
@@ -120,6 +122,7 @@ vi.mock("@/hooks/keyboard/useKeyboardShortcuts", async (original) => {
     useChatShortcuts: () => undefined,
     useSidebarShortcuts: actual.useSidebarShortcuts,
     useQuickChatShortcuts: actual.useQuickChatShortcuts,
+    useWebSearchShortcuts: actual.useWebSearchShortcuts,
     useModeNavigationShortcuts: () => undefined
   }
 })
@@ -609,6 +612,14 @@ describe("OptionLayout bypass block (#2889)", () => {
     expect(main).toHaveAttribute("id", "main-content")
     expect(main).toHaveAttribute("tabindex", "-1")
   })
+})
+
+// The command palette advertises Alt+W for web search; the shell must bind it.
+it("toggles web search with the Alt+W shortcut the command palette shows", () => {
+  setWebSearchMock.mockClear()
+  render(<MemoryRouter initialEntries={["/chat"]}><OptionLayout><div /></OptionLayout></MemoryRouter>)
+  fireEvent.keyDown(document, { key: "w", altKey: true })
+  expect(setWebSearchMock).toHaveBeenCalledWith(true)
 })
 
 it.each(["/chat", "/settings"])("places the history validator above sidebar consumers on %s", pathname => {

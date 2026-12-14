@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useForm, FormProvider } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -57,6 +57,7 @@ export default function RolesPage() {
   const [showCreatePermission, setShowCreatePermission] = useState(false);
   const [creatingPermission, setCreatingPermission] = useState(false);
   const [deletingPermissionIds, setDeletingPermissionIds] = useState<Set<string>>(() => new Set());
+  const pendingToolDeletes = useRef(new Set<string>());
   const permissionForm = useForm<PermissionFormData>({
     resolver: zodResolver(permissionSchema),
     defaultValues: {
@@ -171,33 +172,27 @@ export default function RolesPage() {
     }
   });
 
-  const handleDeletePermission = async (perm: Permission) => {
-    const permissionId = perm.id.toString();
-    if (deletingPermissionIds.has(permissionId)) return;
-    const confirmed = await confirm({
-      title: 'Delete Permission',
-      message: `Are you sure you want to delete the permission "${perm.name}"?`,
-      confirmText: 'Delete',
-      variant: 'danger',
-      icon: 'delete',
-    });
-    if (!confirmed) return;
-
+  const handleDeleteToolPermission = async (perm: Permission) => {
+    const id = String(perm.id);
+    if (!perm.name.startsWith('tools.execute:') || perm.name.includes('/') || pendingToolDeletes.current.has(id)) return;
+    pendingToolDeletes.current.add(id);
+    setDeletingPermissionIds(new Set(pendingToolDeletes.current));
     try {
-      setDeletingPermissionIds((prev) => new Set(prev).add(permissionId));
-      await api.deletePermission(permissionId);
-      success('Permission Deleted', `Permission "${perm.name}" has been deleted`);
-      loadData();
-    } catch (err: unknown) {
-      logger.error('Failed to delete permission', { component: 'RolesPage', error: err instanceof Error ? err.message : String(err) });
-      showError('Failed to delete permission', err instanceof Error ? err.message : 'Please try again.');
-    } finally {
-      setDeletingPermissionIds((prev) => {
-        if (!prev.has(permissionId)) return prev;
-        const next = new Set(prev);
-        next.delete(permissionId);
-        return next;
+      const confirmed = await confirm({
+        title: 'Delete tool permission',
+        message: `Delete ${perm.name} from the catalog and remove assignments for this tool permission?`,
+        confirmText: 'Delete tool permission',
+        variant: 'danger',
       });
+      if (!confirmed) return;
+      await api.deleteToolPermission(perm.name);
+      success('Tool permission deleted', perm.name);
+      await loadData();
+    } catch (err) {
+      showError('Failed to delete tool permission', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      pendingToolDeletes.current.delete(id);
+      setDeletingPermissionIds(new Set(pendingToolDeletes.current));
     }
   };
 
@@ -373,7 +368,7 @@ export default function RolesPage() {
                   <div>
                     <CardTitle>Permissions</CardTitle>
                     <CardDescription>
-                      {permissions.length} permission{permissions.length !== 1 ? 's' : ''} available
+                      {permissions.length} permission{permissions.length !== 1 ? 's' : ''} available. General permissions stay in the catalog. Manage role grants in the permission matrix.
                     </CardDescription>
                   </div>
                   <Dialog open={showCreatePermission} onOpenChange={setShowCreatePermission}>
@@ -437,6 +432,7 @@ export default function RolesPage() {
                         {permissions.map((perm) => {
                           const permissionId = perm.id.toString();
                           const isDeleting = deletingPermissionIds.has(permissionId);
+                          const canDeleteTool = perm.name.startsWith('tools.execute:') && !perm.name.includes('/');
                           return (
                           <TableRow key={perm.id}>
                             <TableCell>
@@ -448,18 +444,13 @@ export default function RolesPage() {
                               </div>
                             </TableCell>
                             <TableCell className="text-right">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => handleDeletePermission(perm)}
-                                title={isDeleting ? 'Deleting permission' : 'Delete permission'}
-                                aria-label={isDeleting ? 'Deleting permission' : 'Delete permission'}
-                                disabled={isDeleting}
-                                loading={isDeleting}
-                                className="text-red-500 hover:text-red-500"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
+                              {canDeleteTool && (
+                                <Button variant="ghost" size="sm"
+                                  aria-label={`Delete ${perm.name}`} disabled={isDeleting}
+                                  onClick={() => void handleDeleteToolPermission(perm)}>
+                                  <Trash2 className="h-4 w-4" />
+                                </Button>
+                              )}
                             </TableCell>
                           </TableRow>
                           );

@@ -2470,5 +2470,11 @@
   },
   "reasoning_invalidEdit": {
     "message": "Enter thinking text and keep any thinking tags balanced."
+  },
+  "modelSettings_conversation_instructionsElsewhere": {
+    "message": "Instructions are set in their own window."
+  },
+  "modelSettings_conversation_editInInstructions": {
+    "message": "Edit in Instructions"
   }
 }

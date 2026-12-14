@@ -11,6 +11,7 @@ export type UseResourceStateOptions<T> = {
   deps?: readonly unknown[];
   enabled?: boolean;
   initialValue: T;
+  resetValue?: T;
   defaultError?: string;
   resetOnError?: boolean;
 };
@@ -34,14 +35,16 @@ export const useResourceState = <T>({
   deps = NO_DEPS,
   enabled = true,
   initialValue,
+  resetValue = initialValue,
   defaultError = 'Failed to load data',
   resetOnError = true,
 }: UseResourceStateOptions<T>): UseResourceStateResult<T> => {
-  const initialValueRef = useRef(initialValue);
-  const [value, setValue] = useState<T>(initialValueRef.current);
+  const resetValueRef = useRef(resetValue);
+  const [value, setValue] = useState<T>(initialValue);
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState('');
   const depsRef = useRef<readonly unknown[]>(deps);
+  const activeLoader = useRef<(() => Promise<void>) | null>(null);
 
   if (depsChanged(depsRef.current, deps)) {
     depsRef.current = deps;
@@ -49,40 +52,41 @@ export const useResourceState = <T>({
 
   const stableDeps = depsRef.current;
 
-  const runLoad = useCallback(async (signal?: AbortSignal) => {
-    try {
-      setLoading(true);
-      setError('');
-      const data = await load({ signal });
-      setValue(data);
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        return;
-      }
-      const message = err instanceof Error && err.message ? err.message : defaultError;
-      setError(message);
-      if (resetOnError) {
-        setValue(initialValueRef.current);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [defaultError, load, resetOnError]);
-
   useEffect(() => {
     if (!enabled) {
       setLoading(false);
       return undefined;
     }
 
-    const controller = new AbortController();
-    void runLoad(controller.signal);
-    return () => controller.abort();
-  }, [enabled, runLoad, stableDeps]);
+    let controller: AbortController | undefined;
+    const run = async () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      setLoading(true);
+      setError('');
+      try {
+        const data = await load({ signal });
+        if (!signal.aborted) setValue(data);
+      } catch (err: unknown) {
+        if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
+        setError(err instanceof Error && err.message ? err.message : defaultError);
+        if (resetOnError) setValue(resetValueRef.current);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    };
+    activeLoader.current = run;
+    void run();
+    return () => {
+      activeLoader.current = null;
+      controller?.abort();
+    };
+  }, [defaultError, enabled, load, resetOnError, stableDeps]);
 
   const reload = useCallback(async () => {
-    await runLoad();
-  }, [runLoad]);
+    await activeLoader.current?.();
+  }, []);
 
   return { value, loading, error, reload };
 };

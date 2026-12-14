@@ -12,11 +12,35 @@ from tldw_Server_API.app.core.Utils.generation_metadata import (
     GENERATION_STATUS_STOPPED,
     USAGE_KEYS,
     GenerationMetadataError,
-    build_generation_metadata,
-    sanitize_generation_metadata,
+    build_generation_metadata as _build_generation_metadata,
+    sanitize_generation_metadata as _sanitize_generation_metadata,
     sanitize_usage,
     validate_generation_metadata,
 )
+
+
+def _ordered_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Keep chat wire keys deterministic without duplicating shared validation."""
+    if "usage" in metadata:
+        metadata["usage"] = dict(sorted(metadata["usage"].items()))
+    return dict(sorted(metadata.items()))
+
+
+def sanitize_generation_metadata(value: Any) -> dict[str, Any]:
+    """Return valid chat metadata in alphabetical order."""
+    return _ordered_metadata(_sanitize_generation_metadata(value))
+
+
+def build_generation_metadata(
+    *, generation_status: str, model_id: Any = None, provider: Any = None,
+    finish_reason: Any = None, usage: Any = None,
+) -> dict[str, Any]:
+    """Build ordered settlement metadata with the shared validation rules."""
+    return _ordered_metadata(_build_generation_metadata(
+        generation_status=generation_status, model_id=model_id, provider=provider,
+        finish_reason=finish_reason, usage=usage,
+    ))
+
 
 # Only the server's save callback may issue this terminal event.
 MOONSHOT_REASONING_EVENT = "moonshot_history_reasoning"

@@ -196,6 +196,8 @@ const renderPage = () => {
   )
 }
 
+const openAssistMenu = () => fireEvent.click(screen.getByRole("button", { name: "Assist" }))
+
 describe("NotesManagerPage stage 10 AI content assist actions", () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -257,6 +259,21 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
     })
   })
 
+  it("keeps the assist actions in one Assist menu so the toolbar fits one row (R2-WRI-02)", async () => {
+    renderPage()
+    fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), {
+      target: { value: "Some draft content" }
+    })
+    expect(screen.queryByTestId("notes-assist-summarize")).not.toBeInTheDocument()
+    expect(screen.queryByText("Formatting")).not.toBeInTheDocument()
+
+    openAssistMenu()
+
+    expect(await screen.findByRole("menuitem", { name: "Summarize" })).toHaveAttribute("data-testid", "notes-assist-summarize")
+    expect(screen.getByRole("menuitem", { name: "Expand outline" })).toHaveAttribute("data-testid", "notes-assist-expand-outline")
+    expect(screen.getByRole("menuitem", { name: "Suggest tags" })).toHaveAttribute("data-testid", "notes-assist-suggest-keywords")
+  })
+
   it("applies summarize assist only after confirmation and reports latest assist", async () => {
     renderPage()
     const textarea = screen.getByPlaceholderText("Write your note here... (Markdown supported)")
@@ -267,7 +284,8 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
           "Research notes explain baseline outcomes. They compare two model variants. Final section captures open questions."
       }
     })
-    fireEvent.click(screen.getByTestId("notes-assist-summarize"))
+    openAssistMenu()
+    fireEvent.click(await screen.findByTestId("notes-assist-summarize"))
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()
@@ -286,7 +304,7 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       target: { value: "manual update after summary" }
     })
     await waitFor(() => {
-      expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent("Editing: Manual")
+      expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
     })
   })
 
@@ -300,13 +318,14 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       target: { value: "Keep this draft exactly as typed." }
     })
 
-    fireEvent.click(screen.getByTestId("notes-assist-summarize"))
+    openAssistMenu()
+    fireEvent.click(await screen.findByTestId("notes-assist-summarize"))
 
     await waitFor(() => {
       expect(mockConfirmDanger).toHaveBeenCalled()
     })
     expect(textarea.value).toBe("Keep this draft exactly as typed.")
-    expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent("Editing: Manual")
+    expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
   })
 
   it("suggests keywords with explicit selection and reports latest assist after apply", async () => {
@@ -319,7 +338,8 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       }
     })
 
-    await user.click(screen.getByTestId("notes-assist-suggest-keywords"))
+    await user.click(screen.getByRole("button", { name: "Assist" }))
+    await user.click(await screen.findByTestId("notes-assist-suggest-keywords"))
 
     await screen.findByTestId("notes-assist-keyword-suggestions-modal", {}, { timeout: 10_000 })
 
@@ -356,13 +376,14 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       }
     })
 
-    fireEvent.click(screen.getByTestId("notes-assist-suggest-keywords"))
+    openAssistMenu()
+    fireEvent.click(await screen.findByTestId("notes-assist-suggest-keywords"))
     const modal = await screen.findByTestId("notes-assist-keyword-suggestions-modal")
     expect(modal).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
 
     await waitFor(() => {
-      expect(screen.getByTestId("notes-editor-provenance")).toHaveTextContent("Editing: Manual")
+      expect(screen.queryByTestId("notes-editor-provenance")).not.toBeInTheDocument()
     })
     const editorKeywordsControl = screen.getByTestId("notes-keywords-editor")
     expect(within(editorKeywordsControl).queryByText("quantum")).not.toBeInTheDocument()
@@ -376,7 +397,8 @@ describe("NotesManagerPage stage 10 AI content assist actions", () => {
       expect(screen.getByDisplayValue("Alpha note")).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByTestId("notes-assist-summarize"))
+    openAssistMenu()
+    fireEvent.click(await screen.findByTestId("notes-assist-summarize"))
     expect(await screen.findByTestId("notes-undo-assist")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("notes-open-button-note-b"))

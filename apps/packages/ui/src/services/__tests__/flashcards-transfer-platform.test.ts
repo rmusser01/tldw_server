@@ -73,7 +73,7 @@ describe("private Flashcards producer platform boundary", () => {
     mocks.extension = true
     mocks.createTab.mockResolvedValue({ id: 4 })
     await transferStudyPackSource(() => studyIntent, { newTab: true })
-    expect(mocks.createTab).toHaveBeenCalledWith({ url: expect.stringMatching(/^chrome-extension:\/\/test\/options.html#\/flashcards\?tab=importExport&study_pack_handoff=/) })
+    expect(mocks.createTab).toHaveBeenCalledWith({ url: expect.stringMatching(/^chrome-extension:\/\/test\/options.html#\/flashcards\?tab=create&study_pack_handoff=/) })
     expect(mocks.createTab.mock.calls[0][0].url).not.toMatch(/Private|private-note/)
     expect(mocks.removeTab).not.toHaveBeenCalled()
   })

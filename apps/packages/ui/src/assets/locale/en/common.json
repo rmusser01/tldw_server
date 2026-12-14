@@ -336,6 +336,10 @@
       "conversation": "Conversation",
       "advanced": "Advanced",
       "actor": "Scene Director"
+    },
+    "conversation": {
+      "instructionsElsewhere": "Instructions are set in their own window.",
+      "editInInstructions": "Edit in Instructions"
     }
   },
   "copilot": {

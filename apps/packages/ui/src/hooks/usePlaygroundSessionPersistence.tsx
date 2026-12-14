@@ -627,10 +627,22 @@ export function usePlaygroundSessionPersistence() {
 
   // Restore session from persisted state
   const restoreSessionState = useCallback(async (): Promise<PlaygroundSessionRestoreOutcome> => {
-    if (hasCurrentServerChatSelection(useStoreMessageOption.getState().serverChatId)) return "cancelled"
+    const { serverChatId: activeChatId, chatDraftAddress: address } = useStoreMessageOption.getState()
+    if (hasCurrentServerChatSelection(activeChatId)) return "cancelled"
     // Account changes require an explicit reopen, not a fresh automatic lease.
     if (selectionRef.current?.canAutomaticallyLoad?.() === false) return "cancelled"
     if (!sessionScopeReady) return "cancelled"
+    if (address?.kind === "native" && address.id === activeChatId) {
+      // The native loader may finish the user's selection before startup reads its bookmark.
+      const bookmark = selectionRef.current?.getStoredReference()
+      const matchesSelection = bookmark
+        ? bookmark.owner_kind === "native" && bookmark.conversation_id === activeChatId
+        : sessionStore.serverChatId === activeChatId
+      if (!matchesSelection || sessionStore.chatDraftHandle?.address?.kind === "fresh") {
+        initialRestoreSettledRef.current = true
+        return "cancelled"
+      }
+    }
     selectionRef.current?.beginLoad()
     let selectionCurrent = selectionRef.current?.fence() || (() => true)
     const initialSelection = initialSourceSelectionRef.current

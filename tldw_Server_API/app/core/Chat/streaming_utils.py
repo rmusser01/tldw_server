@@ -1830,7 +1830,7 @@ class StreamingResponseHandler:
                 self._attach_stream_metadata(payload)
                 yield sse_data(payload)
                 break
-            yield f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n"
+            yield _trusted_local_stream_frame(f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n")
 
     async def _flush_buffered_prefix_on_provider_error(self) -> tuple[str | None, bool]:
         """Keep the already moderated prefix, even when a later provider frame is rejected."""

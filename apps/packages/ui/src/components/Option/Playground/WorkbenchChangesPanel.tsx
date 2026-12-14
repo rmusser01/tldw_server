@@ -70,10 +70,10 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
     return (
       <div
         data-testid="workbench-changes-empty"
-        className="flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-text-muted"
+        className="flex flex-col items-center justify-center gap-2 p-6 text-center text-caption text-text-muted"
       >
         <FileDiffIcon className="size-6 text-text-muted" aria-hidden="true" />
-        <p className="font-medium text-text">No turn file changes yet</p>
+        <p className="text-body font-medium text-text">No turn file changes yet</p>
         <p>
           File edits made during an agent turn appear here with unified diffs,
           anchored feedback, and SHA-256 guarded undo.
@@ -139,17 +139,19 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
   }
 
   return (
-    <div data-testid="workbench-changes-panel" className="flex flex-col gap-3 p-3 text-xs text-text">
+    <div data-testid="workbench-changes-panel" className="flex min-w-0 flex-col gap-3 p-3 text-caption text-text">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-        <div className="flex items-center gap-2">
-          <FileDiffIcon className="size-4 text-primary" aria-hidden="true" />
-          <span className="font-semibold text-text">Turn changes</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-2 text-body font-semibold text-text">
+            <FileDiffIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            Turn changes
+          </span>
           {turnDiffs.length > 1 ? (
             <select
               aria-label="Select turn attempt"
               value={activeDiff.attempt_id}
               onChange={(e) => setSelectedAttemptId(e.target.value)}
-              className="rounded border border-border bg-surface2 px-2 py-0.5 text-xs text-text"
+              className="min-h-8 min-w-0 max-w-full rounded-md border border-border bg-surface2 py-1 pl-2 pr-8 text-caption text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               {turnDiffs.map((d) => (
                 <option key={d.attempt_id} value={d.attempt_id}>
@@ -163,7 +165,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
           type="button"
           disabled={undoBusy || activeDiff.reverted}
           onClick={() => void handleUndo()}
-          className="inline-flex items-center gap-1 rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex min-h-8 items-center gap-1 rounded-md border border-border bg-surface2 px-2.5 py-1 font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RotateCcw className="size-3.5" aria-hidden="true" />
           {activeDiff.reverted ? "Reverted" : "Undo turn"}
@@ -174,10 +176,10 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
         <div
           role="alert"
           data-testid="workbench-undo-conflict-banner"
-          className="flex items-start gap-2 rounded-md border border-danger/50 bg-surface2 p-2.5 text-xs text-danger"
+          className="flex items-start gap-2 rounded-md border border-danger/50 bg-surface2 p-2.5 text-danger"
         >
           <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span>{conflictBanner}</span>
+          <span className="min-w-0 break-words">{conflictBanner}</span>
         </div>
       ) : null}
 
@@ -190,7 +192,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               type="button"
               onClick={() => setSelectedFilePath(file.path)}
               className={cn(
-                "rounded-md border px-2 py-1 font-mono text-[11px] transition",
+                "min-h-7 min-w-0 max-w-full break-words rounded-md border px-2 py-1 text-start font-mono transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus",
                 active
                   ? "border-primary bg-surface2 font-medium text-text"
                   : "border-border bg-surface text-text-muted hover:text-text"
@@ -204,33 +206,33 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
       </div>
 
       {activeFile ? (
-        <div className="rounded-lg border border-border bg-surface2/60">
-          <div className="flex items-center justify-between border-b border-border px-2.5 py-1.5">
-            <code className="font-mono text-[11px] font-medium text-text">
+        <div className="min-w-0 rounded-lg border border-border bg-surface2/60">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-2.5 py-1.5">
+            <code className="min-w-0 max-w-full break-words font-mono font-medium text-text">
               {activeFile.path}
             </code>
             <button
               type="button"
               disabled={undoBusy || activeFile.reverted}
               onClick={() => void handleUndo([activeFile.path])}
-              className="rounded border border-border px-2 py-0.5 text-[11px] text-text-muted hover:bg-surface hover:text-text disabled:opacity-50"
+              className="min-h-7 rounded-md border border-border px-2 py-0.5 text-text-muted hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
             >
               Undo file
             </button>
           </div>
-          <div className="max-h-64 overflow-auto p-2 font-mono text-[11px] leading-relaxed">
+          <div className="max-h-64 overflow-auto p-2 font-mono leading-relaxed">
             {parsedPatch.length > 0 ? (
               parsedPatch.map((pf) =>
                 pf.hunks.map((hunk, hIdx) => (
                   <div key={hunk.id} className="mb-2">
-                    <div className="mb-0.5 flex items-center justify-between rounded bg-surface px-1.5 py-0.5 text-[10px] text-text-muted">
+                    <div className="mb-0.5 flex flex-wrap items-center justify-between gap-1.5 rounded bg-surface px-1.5 py-0.5 text-text-muted">
                       <span>
                         @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
                       </span>
                       <button
                         type="button"
                         onClick={() => setFeedbackHunkIndex(hIdx)}
-                        className="text-primary hover:underline"
+                        className="min-h-7 rounded-md px-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                       >
                         Anchor hunk #{hIdx}
                       </button>
@@ -239,7 +241,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
                       <div
                         key={lIdx}
                         className={cn(
-                          "whitespace-pre-wrap px-1.5",
+                          "whitespace-pre-wrap break-words px-1.5",
                           line.type === "add" && "bg-primary/10 text-text",
                           line.type === "remove" && "bg-danger/10 text-danger"
                         )}
@@ -252,7 +254,7 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
                 ))
               )
             ) : (
-              <pre className="whitespace-pre-wrap text-text">{activeFile.patch || "(no diff lines)"}</pre>
+              <pre className="whitespace-pre-wrap break-words text-text">{activeFile.patch || "(no diff lines)"}</pre>
             )}
           </div>
         </div>
@@ -260,25 +262,25 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
 
       {activeFile && onAddFeedback ? (
         <form onSubmit={handleFeedbackSubmit} className="flex flex-col gap-1.5 rounded-lg border border-border bg-surface p-2.5">
-          <div className="flex items-center justify-between text-[11px] text-text-muted">
-            <span className="inline-flex items-center gap-1 font-medium text-text">
-              <MessageSquarePlus className="size-3.5 text-primary" aria-hidden="true" />
+          <div className="flex items-start gap-1 font-medium text-text">
+            <MessageSquarePlus className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <span className="min-w-0 break-words">
               Anchored feedback ({activeFile.path} · hunk #{feedbackHunkIndex})
             </span>
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             <input
               type="text"
               value={feedbackDraft}
               onChange={(e) => setFeedbackDraft(e.target.value)}
               placeholder="Leave feedback on this hunk..."
               aria-label="Hunk feedback comment"
-              className="min-w-0 flex-1 rounded-md border border-border bg-surface2 px-2 py-1 text-xs text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             />
             <button
               type="submit"
               disabled={!feedbackDraft.trim()}
-              className="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
+              className="min-h-8 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
             >
               Comment
             </button>
@@ -288,9 +290,9 @@ export const WorkbenchChangesPanel: React.FC<WorkbenchChangesPanelProps> = ({
               {fileFeedback.map((fb) => (
                 <li
                   key={fb.id}
-                  className="rounded border border-border bg-surface2 px-2 py-1 text-[11px] text-text"
+                  className="break-words rounded border border-border bg-surface2 px-2 py-1 text-text"
                 >
-                  <span className="font-mono text-[10px] text-text-muted">
+                  <span className="font-mono text-text-muted">
                     hunk #{fb.hunk_index}:{" "}
                   </span>
                   {fb.comment}

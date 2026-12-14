@@ -607,6 +607,8 @@ class TestUnifiedPipelineFeatures:
                 chunk_language="fr",
             ),
             await capture_namespace(index_namespace="index-b"),
+            await capture_namespace(search_mode="hybrid", hybrid_alpha=0.0),
+            await capture_namespace(search_mode="hybrid", hybrid_alpha=1.0),
         ]
         collection_a = RetrievalPlan(
             query="scope query",

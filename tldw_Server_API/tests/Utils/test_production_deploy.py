@@ -6,10 +6,12 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -532,6 +534,10 @@ class RecordingRunner:
             return CommandResult(0, image.encode("utf-8"), b"")
         if "pg_dump" in args:
             return CommandResult(0, b"custom-postgres-dump", b"")
+        if "pg_restore" in args and args[-1] == "--list":
+            return CommandResult(0, b"1; 1259 1 TABLE public ordinary_table owner\n", b"")
+        if "psql" in args:
+            return CommandResult(0, b"f\n", b"")
         if "cp" in args and "redis:/data/dump.rdb" in args:
             Path(args[-1]).write_bytes(b"REDIS0011fixture")
         if "production_app-data:/data:ro" in joined:
@@ -618,6 +624,10 @@ def test_deploy_runs_every_gate_before_final_start(tmp_path: Path, passing_deplo
     manifest = deploy(config, runner=runner)
 
     commands = _commands(recorded_runner)
+    dump_call = next(call[0] for call in recorded_runner.calls if "pg_dump" in call[0])
+    assert dump_call[dump_call.index("--host") + 1] == "/var/run/postgresql"
+    assert dump_call[dump_call.index("--port") + 1] == "5432"
+    assert all(name in dump_call for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS"))
     markers = (
         "config --format json",
         "docker pull registry/tldw:sha-1234567",
@@ -860,6 +870,32 @@ def test_app_restore_rejects_unsafe_archive_before_touching_live_data(tmp_path: 
 
     assert (destination / "original").read_text(encoding="utf-8") == "keep"
     assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.parametrize("protected", ["archive", "destination", "neither"])
+def test_app_volume_restore_checks_sqlite_preference_state(tmp_path: Path, protected: str) -> None:
+    source, destination = tmp_path / "source.db", tmp_path / "data"
+    relative = Path("user_databases/101/ChaChaNotes.db")
+    target = destination / relative
+    target.parent.mkdir(parents=True)
+    for label, path in (("archive", source), ("destination", target)):
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("CREATE TABLE sentinel (value TEXT)")
+            conn.execute("INSERT INTO sentinel VALUES (?)", (label,))
+            if protected == label:
+                conn.execute("CREATE TABLE conversation_tool_preferences (placeholder TEXT)")
+    archive = tmp_path / "app-data.tar"
+    archive.write_bytes(_tar_bytes(member_name=relative.as_posix(), payload=source.read_bytes()))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    original = target.read_bytes()
+
+    if protected == "neither":
+        _run_embedded_script(production_deploy._RESTORE_APP_SCRIPT, archive, digest, destination)
+        assert target.read_bytes() == source.read_bytes()
+    else:
+        with pytest.raises(RuntimeError, match="conversation_preference_restore_requires"):
+            _run_embedded_script(production_deploy._RESTORE_APP_SCRIPT, archive, digest, destination)
+        assert target.read_bytes() == original
 
 
 def test_app_restore_rolls_back_live_entries_when_replacement_fails(
@@ -1199,12 +1235,46 @@ def test_rollback_verifies_and_restores_all_artifacts_before_prior_image_start(
     assert manifest_path.read_bytes() == source_manifest
     assert tuple(config.backup_dir.glob("rollback-*.json"))
     restore_calls = tuple(call[0] for call in runner.calls)
+    postgres_probe = next(call for call in restore_calls if "psql" in call)
+    postgres_write = next(call for call in restore_calls if "pg_restore" in call and "--clean" in call)
+    for call in (postgres_probe, postgres_write):
+        assert call[call.index("--host") + 1] == "/var/run/postgresql"
+        assert call[call.index("--port") + 1] == "5432"
+        assert all(name in call for name in ("PGHOSTADDR", "PGSERVICE", "PGOPTIONS"))
+    assert "BEGIN READ ONLY" in postgres_probe and "SET LOCAL search_path = pg_catalog" in postgres_probe
     assert manifest.artifacts[1].sha256 in next(
         " ".join(call) for call in restore_calls if "production_redis_data:/data" in " ".join(call)
     )
     assert manifest.artifacts[2].sha256 in next(
         " ".join(call) for call in restore_calls if "production_app-data:/data" in " ".join(call)
     )
+
+
+@pytest.mark.parametrize("protected", ["archive", "destination", "unknown"])
+def test_rollback_refuses_unverified_preference_state_before_postgres_restore(
+    tmp_path: Path, passing_deployment_checks: None, protected: str,
+) -> None:
+    config = _config(tmp_path)
+    manifest, manifest_path = _manifest(config.backup_dir, compose_file=config.compose_file)
+    archive = (manifest_path.parent / next(row.path for row in manifest.artifacts if row.kind == "postgresql")).read_bytes()
+    recorder = RecordingRunner()
+
+    def runner(argv, env, input_bytes):
+        result = recorder(argv, env, input_bytes)
+        if "pg_restore" in argv and "--list" in argv:
+            assert input_bytes == archive
+            table = b"conversation_tool_preferences" if protected == "archive" else b"unrelated_table"
+            return CommandResult(0, b"1; 1259 1 TABLE public " + table + b" owner\n", b"")
+        if "psql" in argv:
+            state = {"destination": b"t\n", "archive": b"f\n", "unknown": b""}
+            return CommandResult(0, state[protected], b"")
+        return result
+
+    reason = "could not be verified" if protected == "unknown" else "conversation_preference_restore_requires"
+    with pytest.raises(DeploymentError, match=reason):
+        rollback(config, manifest_path, runner=runner)
+    assert not any("pg_restore --clean" in command for command in _commands(recorder))
+    assert not any("stop redis" in command or "up -d --remove-orphans" in command for command in _commands(recorder))
 
 
 @pytest.mark.unit

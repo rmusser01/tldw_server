@@ -459,14 +459,20 @@ def compute_token_cost(
         prompt_rate, completion_rate, _estimated = catalog.get_rates(provider, model)
     else:
         # Search all providers for the best match (prefer exact over partial)
-        prompt_rate, completion_rate, _estimated = _lookup_model_across_providers(catalog, model)
+        rates = find_model_token_rates(model)
+        prompt_rate, completion_rate, _estimated = rates or (
+            UNKNOWN_BILLABLE_RATE["prompt"], UNKNOWN_BILLABLE_RATE["completion"], True,
+        )
 
     cost = (prompt_tokens * prompt_rate + completion_tokens * completion_rate) / 1000.0
     return round(cost, 6)
 
 
-def _lookup_model_across_providers(catalog: PricingCatalog, model: str) -> tuple[float, float, bool]:
-    """Search all providers for a model, preferring exact matches."""
+def find_model_token_rates(model: str | None, *, exact_only: bool = False) -> tuple[float, float, bool] | None:
+    """Find catalog rates per thousand tokens, returning None for an unpriced model."""
+    if not model:
+        return None
+    catalog = get_pricing_catalog()
     mdl = canonical_anthropic_model_id(model).lower()
 
     # First pass: exact match across all providers
@@ -474,12 +480,15 @@ def _lookup_model_across_providers(catalog: PricingCatalog, model: str) -> tuple
         if mdl in prov_map:
             r = prov_map[mdl]
             if isinstance(r, dict) and r.get("placeholder"):
-                return UNKNOWN_BILLABLE_RATE["prompt"], UNKNOWN_BILLABLE_RATE["completion"], True
+                return None
             return (
                 float(r.get("prompt", 0.0)),
                 float(r.get("completion", 0.0)),
                 bool(r.get("estimated", False)),
             )
+
+    if exact_only:
+        return None
 
     # Second pass: partial match across all providers, preferring the most
     # specific catalog key.
@@ -492,11 +501,10 @@ def _lookup_model_across_providers(catalog: PricingCatalog, model: str) -> tuple
                 best_key_length = len(mk)
     if best_match is not None:
         if isinstance(best_match, dict) and best_match.get("placeholder"):
-            return UNKNOWN_BILLABLE_RATE["prompt"], UNKNOWN_BILLABLE_RATE["completion"], True
+            return None
         return float(best_match.get("prompt", 0.0)), float(best_match.get("completion", 0.0)), True
 
-    # Fallback: same conservative default as PricingCatalog.get_rates
-    return UNKNOWN_BILLABLE_RATE["prompt"], UNKNOWN_BILLABLE_RATE["completion"], True
+    return None
 
 
 def list_provider_models(provider: str) -> list[str]:

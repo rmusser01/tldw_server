@@ -24,6 +24,8 @@ export interface TutorialStep {
   contentKey: string
   /** Fallback content if i18n key not found */
   contentFallback: string
+  /** Optional authored dialogue for the same step in an avatar-guided tour. */
+  guide?: { key: string; fallback: string }
   /** Placement of the tooltip relative to the target */
   placement?: Placement
   /** Whether to disable the beacon (pulsing dot) for this step */
@@ -72,6 +74,8 @@ export interface TutorialDefinition {
   /** The steps that make up this tutorial */
   /** Wait for the intro step's page content before offering the first-visit prompt. */
   requireFirstTargetForPrompt?: boolean
+  /** Wait for this selector instead, when the prompt needs more than the intro step's target. */
+  promptTarget?: string
   steps: TutorialStep[]
   /** IDs of other tutorials that should be completed first (optional) */
   prerequisites?: string[]

@@ -15,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import datetime as dt
 import json
 import os
+import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
@@ -29,6 +31,8 @@ from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
+from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
 from tldw_Server_API.app.core.DB_Management.backends.base import (
@@ -59,6 +63,8 @@ from tldw_Server_API.app.services.recurring_schedule_inventory import ScheduleSt
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
+
+from .recurring_cron import RecurringCronExecutor, RecurringCronTrigger, occurrence_key
 
 _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -144,13 +150,13 @@ class InvalidScheduleTiming(ValueError):
     """The effective cron expression or time zone is invalid."""
 
 
-def schedule_cron_trigger(cron: str, timezone: str | None) -> CronTrigger:
+def schedule_cron_trigger(cron: str, timezone: str | None) -> RecurringCronTrigger:
     """Build the trigger used to validate and run a recurring schedule."""
     zone = os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC") if timezone is None else timezone
     if not zone:
         raise InvalidScheduleTiming("Invalid cron or timezone. Timezone must be an IANA name.")
     try:
-        return CronTrigger.from_crontab(cron, timezone=zone)
+        return RecurringCronTrigger.from_crontab(cron, timezone=zone)
     except (LookupError, TypeError, ValueError) as exc:
         raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
 
@@ -166,16 +172,24 @@ def _next_run_iso(schedule: WorkflowSchedule) -> str | None:
 
 
 class _WFRecurringScheduler:
+    _cron_heartbeat: float = 5
+    _draining_confirmations = False
+
     def __init__(self) -> None:
         self._core_scheduler: Scheduler | None = None
         self._aps: AsyncIOScheduler | None = None
+        self._cron_executor: RecurringCronExecutor | None = None
         self._db = WorkflowsSchedulerDB()
         self._lock = asyncio.Lock()
+        self._scan_lock = asyncio.Lock()
         self._started = False
-        # Cache of per-user scheduler DB handles
         self._db_cache: dict[int, WorkflowsSchedulerDB] = {}
+        self._sqlite_stores: dict[str | None, WorkflowsSchedulerDB] = {}
         self._rescan_task: asyncio.Task | None = None
+        self._confirmations: set[asyncio.Task[None]] = set()
+        self._research_wait_cursor: str | None = None
         self._schedule_sources: dict[str, int] = {}
+        self._changes_during_scan: set[str] | None = None
 
     async def start(self) -> None:
         async with self._lock:
@@ -183,6 +197,7 @@ class _WFRecurringScheduler:
                 return
             # Rebuild DB handles on each cold start to pick up env/path changes.
             self._db_cache.clear()
+            self._sqlite_stores.clear()
             previous_db = self._db
             self._db = WorkflowsSchedulerDB()
             if previous_db.backend.config.backend_type == BackendType.POSTGRESQL:
@@ -191,7 +206,8 @@ class _WFRecurringScheduler:
             self._core_scheduler = await get_global_scheduler()
             # Start APScheduler for cron
             tz = os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-            self._aps = AsyncIOScheduler(timezone=tz)
+            self._cron_executor = RecurringCronExecutor(self._confirm_cron_batch)
+            self._aps = AsyncIOScheduler(timezone=tz, executors={"default": self._cron_executor})
             self._aps.start(paused=True)
             await self._refresh_cron_owner()
             # Periodic rescan to pick up new/removed schedules
@@ -200,16 +216,17 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                 interval = 30
             leadership = self._core_scheduler.leader_election
-            heartbeat = max(1, min(5, leadership.config.leader_ttl_seconds // 3)) if leadership else 5
+            self._cron_heartbeat = max(1, min(5, leadership.config.leader_ttl_seconds // 3)) if leadership else 5
 
             async def _rescan_loop():
                 loop = asyncio.get_running_loop()
                 next_scan = loop.time() + interval
                 while True:
                     try:
-                        await asyncio.sleep(min(interval, heartbeat))
+                        await asyncio.sleep(min(interval, self._cron_heartbeat))
                         if await self._refresh_cron_owner() and loop.time() >= next_scan:
                             await self._rescan_once()
+                            await self._recover_research_waits()
                             next_scan = loop.time() + interval
                     except asyncio.CancelledError:
                         break
@@ -233,12 +250,16 @@ class _WFRecurringScheduler:
         if self._aps.state == STATE_PAUSED:
             self._aps.remove_all_jobs()
             await self._load_all()
+            await self._recover_research_waits()
             self._aps.resume()
         return True
 
     async def _may_submit_cron(self) -> bool:
         if self._aps is None or self._aps.state != STATE_RUNNING:
             return False
+        return await self._holds_cron_lease()
+
+    async def _holds_cron_lease(self) -> bool:
         leadership = self._core_scheduler.leader_election if self._core_scheduler else None
         return leadership is not None and await leadership.is_leader(_CRON_LEASE)
 
@@ -252,55 +273,45 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: rescan task cancel failed: {e}")
             self._rescan_task = None
-            try:
-                if self._aps:
-                    self._aps.pause()
-                    self._aps.shutdown(wait=False)
-            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Workflows scheduler: APS shutdown failed: {e}")
-            try:
-                if self._core_scheduler:
-                    leadership = self._core_scheduler.leader_election
-                    if leadership is not None:
-                        await leadership.release_leadership(_CRON_LEASE)
-                    await self._core_scheduler.stop()
-            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"Workflows scheduler: core scheduler stop failed: {e}")
-            self._aps = None
-            self._core_scheduler = None
-            # Ensure per-user DB handles are rebuilt on next start so tests/env
-            # changes (e.g. USER_DB_BASE_DIR) do not leak stale scheduler paths.
-            self._db_cache.clear()
-            self._started = False
-            logger.info("Workflows recurring scheduler stopped")
+            async with self._scan_lock:
+                try:
+                    if self._aps:
+                        self._aps.pause()
+                        self._aps.shutdown(wait=False)
+                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                    logger.debug(f"Workflows scheduler: APS shutdown failed: {e}")
+                pending = tuple(self._confirmations)
+                if pending:
+                    # Pausing stops new submissions, but skips already decided by
+                    # APS must reach the cursor before we surrender the lease.
+                    self._draining_confirmations = True
+                    try:
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    finally:
+                        self._draining_confirmations = False
+                try:
+                    if self._core_scheduler:
+                        leadership = self._core_scheduler.leader_election
+                        if leadership is not None:
+                            await leadership.release_leadership(_CRON_LEASE)
+                        await self._core_scheduler.stop()
+                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
+                    logger.debug(f"Workflows scheduler: core scheduler stop failed: {e}")
+                self._aps = None
+                self._core_scheduler = None
+                # Ensure per-user DB handles are rebuilt on next start so tests/env
+                # changes (e.g. USER_DB_BASE_DIR) do not leak stale scheduler paths.
+                self._db_cache.clear()
+                self._sqlite_stores.clear()
+                self._started = False
+                logger.info("Workflows recurring scheduler stopped")
 
     async def _load_all(self) -> None:
-        """Scan all user directories and register their schedules."""
-        loaded = 0
+        """Register schedules from the available durable stores."""
         try:
-            seen_schedule_ids: set[str] = set()
-            for uid in self._schedule_scan_user_ids():
-                try:
-                    items = self._list_registered_schedules(uid)
-                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
-                    items = []
-                for s in items:
-                    if not s.enabled or s.id in seen_schedule_ids:
-                        continue
-                    seen_schedule_ids.add(s.id)
-                    self._schedule_sources[s.id] = uid
-                    effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
-                    acp_cfg = getattr(s, "acp_config_json", None)
-                    if acp_cfg:
-                        self._add_acp_job(s, effective_uid)
-                    else:
-                        self._add_job(s, effective_uid)
-                    loaded += 1
+            await self._reconcile_schedules(remove_missing=False)
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler load_all failed: {e}")
-        if loaded:
-            logger.info(f"Workflows scheduler: registered {loaded} schedule(s)")
 
     def _schedule_scan_user_ids(self) -> list[int]:
         return sorted(self._schedule_store_inventory().owners)
@@ -328,12 +339,21 @@ class _WFRecurringScheduler:
         return inventory
 
     def _get_db(self, user_id: int) -> WorkflowsSchedulerDB:
-        """Reuse the shared PostgreSQL database or open the user’s SQLite database."""
-        if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
+        """Reuse one handle per physical scheduler database."""
+        config = self._db.backend.config
+        if config.backend_type == BackendType.POSTGRESQL:
             return self._db
-        if user_id not in self._db_cache:
-            self._db_cache[user_id] = WorkflowsSchedulerDB(user_id=user_id)
-        return self._db_cache[user_id]
+        cached = self._db_cache.get(user_id)
+        if cached is not None:
+            return cached
+        path = WorkflowsSchedulerDB.resolve_config(user_id).sqlite_path
+        if path == config.sqlite_path:
+            db = self._db
+        else:
+            db = self._sqlite_stores.get(path)
+            if db is None:
+                db = self._sqlite_stores.setdefault(path, WorkflowsSchedulerDB(user_id=user_id))
+        return self._db_cache.setdefault(user_id, db)
 
     def _existing_schedule_store(self, user_id: int) -> contextlib.AbstractContextManager[WorkflowsSchedulerDB | None]:
         if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
@@ -372,37 +392,98 @@ class _WFRecurringScheduler:
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
             return fallback_user_id
 
+    async def _recover_research_waits(self) -> None:
+        from tldw_Server_API.app.core.Workflows.research_wait_bridge import schedule_research_wait_recovery
+
+        try:
+            self._research_wait_cursor = await schedule_research_wait_recovery(self._research_wait_cursor)
+        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+            logger.exception("Workflow research wait recovery scan failed")
+
     async def _rescan_once(self) -> None:
         if not self._aps:
             return
         if await self._may_submit_cron():
-            await self._recover_schedule_retirements(self._schedule_scan_user_ids())
-        # Collect desired enabled schedule IDs from all users
-        desired: set[str] = set()
-        seen_schedule_ids: set[str] = set()
+            await self._recover_schedule_retirements()
+        await self._reconcile_schedules(remove_missing=True)
+
+    def _read_schedule_stores(self) -> tuple[ScheduleStoreInventory, dict[int, list[WorkflowSchedule]]]:
+        """Discover stores and read one paginated snapshot of each physical database."""
         inventory = self._schedule_store_inventory()
+        postgres = self._db.backend.config.backend_type == BackendType.POSTGRESQL
+        sources: dict[str | None, int] = {}
+        schedules: dict[int, list[WorkflowSchedule]] = {}
         for uid in sorted(inventory.owners):
             try:
-                items = self._list_registered_schedules(uid)
+                cached = self._db_cache.get(uid)
+                if postgres:
+                    path = None
+                elif cached is not None:
+                    path = cached.backend.config.sqlite_path
+                else:
+                    path = WorkflowsSchedulerDB.resolve_config(uid).sqlite_path
+                if path in sources:
+                    if sources[path] in inventory.failed_reads:
+                        inventory.failed_reads.add(uid)
+                    continue
+                sources[path] = uid
+                schedules[uid] = self._list_registered_schedules(uid)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: list_schedules failed for user {uid}: {e}")
                 inventory.failed_reads.add(uid)
-                continue
-            for s in items:
-                if not s.enabled or s.id in seen_schedule_ids:
-                    continue
-                seen_schedule_ids.add(s.id)
-                desired.add(s.id)
-                self._schedule_sources[s.id] = uid
-                effective_uid = self._resolve_schedule_owner_id(s, fallback_user_id=uid)
-                acp_cfg = getattr(s, "acp_config_json", None)
-                if acp_cfg:
-                    self._add_acp_job(s, effective_uid)
-                else:
-                    self._add_job(s, effective_uid)
+        # A previously discovered owner can disappear while another owner
+        # still maps to its temporarily unreadable SQLite store.
+        failed_paths = {path for path, uid in sources.items() if uid in inventory.failed_reads}
+        if failed_paths and not postgres:
+            inventory.failed_reads.update(
+                uid for uid, db in self._db_cache.copy().items()
+                if db.backend.config.sqlite_path in failed_paths
+            )
+        return inventory, schedules
+
+    async def _reconcile_schedules(self, *, remove_missing: bool) -> None:
+        async with self._scan_lock:
+            aps = self._aps
+            if remove_missing and aps is None:
+                return
+            changed: set[str] = set()
+            self._changes_during_scan = changed
+            read = asyncio.create_task(asyncio.to_thread(self._read_schedule_stores))
+            try:
+                inventory, schedules = await asyncio.shield(read)
+            except asyncio.CancelledError:
+                # Join the reader before shutdown can clear its DB handles.
+                with contextlib.suppress(*_WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS):
+                    await read
+                raise
+            finally:
+                self._changes_during_scan = None
+            if aps is not self._aps:
+                return
+
+            desired = changed.copy()
+            for uid, items in schedules.items():
+                for schedule in items:
+                    if not schedule.enabled or schedule.id in desired:
+                        continue
+                    desired.add(schedule.id)
+                    self._schedule_sources[schedule.id] = uid
+                    owner = self._resolve_schedule_owner_id(schedule, fallback_user_id=uid)
+                    if schedule.acp_config_json:
+                        self._add_acp_job(schedule, owner)
+                    else:
+                        self._add_job(schedule, owner)
+            if remove_missing and aps is not None:
+                self._remove_missing_jobs(aps, inventory, desired)
+            elif loaded := len(desired) - len(changed):
+                logger.info("Workflows scheduler: registered {} schedule(s)", loaded)
+
+    def _remove_missing_jobs(
+        self, aps: AsyncIOScheduler, inventory: ScheduleStoreInventory, desired: set[str]
+    ) -> None:
         # Remove jobs that no longer exist or are disabled
         try:
-            jobs = {job.id: job for job in self._aps.get_jobs()}
+            jobs = {job.id: job for job in aps.get_jobs()}
             # A legacy SQLite store can contain another user's schedules. Use
             # the physical source from the last scan while keeping callback ownership intact.
             self._schedule_sources = {sid: uid for sid, uid in self._schedule_sources.items() if sid in jobs}
@@ -417,14 +498,43 @@ class _WFRecurringScheduler:
                 if not inventory.can_remove_missing(source):
                     continue
                 try:
-                    self._aps.remove_job(jid)
+                    aps.remove_job(jid)
                     self._schedule_sources.pop(jid, None)
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                     logger.debug(f"Workflows scheduler: failed to remove job {jid}: {e}")
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to reconcile jobs: {e}")
 
-    async def _recover_schedule_retirements(self, schedule_owners: list[int]) -> None:
+    async def _recover_schedule_retirements(self) -> None:
+        """Keep store contexts on one worker and lease renewal on the scheduler loop."""
+        loop = asyncio.get_running_loop()
+        stopped = threading.Event()
+
+        def still_leader() -> bool:
+            if stopped.is_set():
+                return False
+            check = asyncio.run_coroutine_threadsafe(self._may_submit_cron(), loop)
+            return check.result() and not stopped.is_set()
+
+        worker = asyncio.create_task(asyncio.to_thread(self._retire_pending_schedules, still_leader))
+        try:
+            # Discovery can outlast the lease before the first per-row check.
+            while not worker.done():
+                done, _ = await asyncio.wait({worker}, timeout=self._cron_heartbeat)
+                if not done and not await self._may_submit_cron():
+                    stopped.set()
+                    if self._aps and self._aps.state == STATE_RUNNING:
+                        self._aps.pause()
+                    break
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            stopped.set()
+            with contextlib.suppress(*_WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS):
+                await worker
+            raise
+
+    def _retire_pending_schedules(self, still_leader: Callable[[], bool]) -> None:
+        """Discover retirement journals and check leadership before each retirement."""
         from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
         shared_scheduler = self._db.backend.config.backend_type == BackendType.POSTGRESQL
@@ -435,7 +545,7 @@ class _WFRecurringScheduler:
                     known = WatchlistsDatabase.list_shared_retirement_owners(content)
                 owners = [int(owner) for owner in known if owner.isascii() and owner.isdecimal() and not owner.startswith("0")]
             else:
-                owners = self._local_schedule_user_ids() if shared_scheduler else schedule_owners
+                owners = self._local_schedule_user_ids() if shared_scheduler else self._schedule_scan_user_ids()
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
             logger.warning("Watchlist schedule retirement discovery unavailable")
             return
@@ -452,7 +562,7 @@ class _WFRecurringScheduler:
                             continue
                         delete = partial(store.delete_schedule, user_id=str(owner))
                         for job_id, schedule_id in pending:
-                            if not await self._may_submit_cron():
+                            if not still_leader():
                                 return
                             _retire_watchlist_schedule(db, job_id, schedule_id, store, delete)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
@@ -505,11 +615,11 @@ class _WFRecurringScheduler:
             # Persist jitter metadata for watchlist schedules
             try:
                 if jitter_sec != schedule.jitter_sec:
-                    self._get_db(effective_uid).update_schedule(schedule.id, {"jitter_sec": jitter_sec})
+                    self._get_db(self._schedule_sources.get(schedule.id, effective_uid)).update_schedule(schedule.id, {"jitter_sec": jitter_sec})
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to persist jitter for {schedule.id}: {e}")
 
-            trigger.jitter = jitter_sec or None
+            trigger.spread(schedule.id, jitter_sec)
             self._register_cron_job(
                 schedule, effective_uid, self._run_schedule, trigger,
                 max_instances=max_instances, coalesce=coalesce, misfire_grace_time=misfire_grace_time,
@@ -560,8 +670,8 @@ class _WFRecurringScheduler:
         return schedule.cron, schedule.timezone, bool(schedule.acp_config_json)
 
     def _register_cron_job(
-        self, schedule: WorkflowSchedule, user_id: int, callback: Callable[..., Awaitable[None]],
-        trigger: CronTrigger, *, max_instances: int, coalesce: bool, misfire_grace_time: int,
+        self, schedule: WorkflowSchedule, user_id: int, callback: Callable[..., Awaitable[bool | None]],
+        trigger: RecurringCronTrigger, *, max_instances: int, coalesce: bool, misfire_grace_time: int,
     ) -> None:
         if self._aps is None:
             return
@@ -569,6 +679,30 @@ class _WFRecurringScheduler:
         args = (schedule.id, user_id)
         kwargs = {"expected_cron": self._cron_definition(schedule)}
         options = {"max_instances": max_instances, "coalesce": coalesce, "misfire_grace_time": misfire_grace_time}
+        db = self._get_db(self._schedule_sources.get(schedule.id, user_id))
+        cursor = schedule.dispatch_cursor
+        now = datetime.now(dt.timezone.utc)
+        due = trigger.delivery_time(datetime.fromisoformat(cursor)) if cursor else None
+        if due is None:
+            # Pre-upgrade non-jittered schedules already stored an exact APS
+            # due time. Random legacy jitter has no recoverable nominal slot.
+            earliest = now
+            if not trigger.jitter and schedule.next_run_at:
+                with contextlib.suppress(ValueError):
+                    stored = datetime.fromisoformat(schedule.next_run_at)
+                    if stored.tzinfo is not None:
+                        earliest = stored
+            due = trigger.get_next_fire_time(None, earliest)
+        # Bound restart enumeration by the delivery window. Older slots have
+        # already missed their grace period. Persist UTC for cross-store CAS.
+        if due is not None and due < now - dt.timedelta(seconds=misfire_grace_time):
+            due = trigger.get_next_fire_time(None, now - dt.timedelta(seconds=misfire_grace_time))
+        if due is not None:
+            restored = trigger.nominal_time(due).isoformat()
+            if cursor != restored and not db.advance_dispatch_cursor(schedule, cursor, restored):
+                # A concurrent registration, edit or acknowledgement owns the
+                # cursor. Reconciliation will reload its authoritative value.
+                return
         if (
             job is not None
             and job.args == args
@@ -580,10 +714,13 @@ class _WFRecurringScheduler:
             # Preserve the pending occurrence whenever the trigger is unchanged.
             if any(getattr(job, key) != value for key, value in options.items()):
                 job.modify(**options)
+            if (due is not None and due <= now and job.next_run_time > now and self._cron_executor
+                    and not self._cron_executor.active(schedule.id)):
+                job.modify(next_run_time=due)
         else:
             job = self._aps.add_job(
                 callback, trigger=trigger, id=schedule.id, args=args, kwargs=kwargs,
-                replace_existing=True, **options,
+                replace_existing=True, **options, **({"next_run_time": due} if due is not None else {}),
             )
         try:
             next_run = job.next_run_time
@@ -592,20 +729,62 @@ class _WFRecurringScheduler:
                 with contextlib.suppress(ValueError):
                     stored_next = datetime.fromisoformat(stored_next)
             if next_run is not None and next_run != stored_next:
-                self._get_db(user_id).set_history(schedule.id, next_run_at=next_run.isoformat())
+                db.set_history(schedule.id, next_run_at=next_run.isoformat())
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to set next_run_at for {schedule.id}: {e}")
 
+    def _confirm_cron_batch(self, job, expected: datetime, following: datetime) -> None:
+        """Bridge synchronous APS callbacks (including max-instance skips) to the lease check."""
+        if self._draining_confirmations:
+            return
+        schedule_id, user_id = job.args
+        expected_cron = job.kwargs["expected_cron"]
+
+        async def confirm() -> None:
+            try:
+                check = self._holds_cron_lease if self._draining_confirmations else self._may_submit_cron
+                if not await check():
+                    return
+                db = self._get_db(self._schedule_sources.get(schedule_id, user_id))
+                schedule = db.get_schedule(schedule_id)
+                if schedule and self._cron_definition(schedule) == expected_cron:
+                    db.confirm_dispatch_batch(
+                        schedule, expected.astimezone(dt.timezone.utc).isoformat(),
+                        following.astimezone(dt.timezone.utc).isoformat(),
+                    )
+            except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
+                logger.exception("Workflow cron confirmation failed for {}", schedule_id)
+
+        task = asyncio.create_task(confirm())
+        self._confirmations.add(task)
+        task.add_done_callback(self._confirmations.discard)
+
+    @staticmethod
+    def _admission(schedule: WorkflowSchedule, owner: int, scheduled_for: datetime | None) -> dict[str, Any]:
+        metadata = {"user_id": str(owner)}
+        if scheduled_for is None:
+            return {"metadata": metadata}
+        metadata.update(tenant_id=schedule.tenant_id, schedule_id=schedule.id,
+                        scheduled_for=scheduled_for.astimezone(dt.timezone.utc).isoformat())
+        return {
+            "metadata": metadata,
+            "recurring_occurrence": occurrence_key(schedule.tenant_id, owner, schedule.id, scheduled_for),
+        }
+
     async def _run_acp_schedule(
-        self, schedule_id: str, user_id: int, *, expected_cron: tuple[str, str | None, bool] | None = None
-    ) -> None:
+        self, schedule_id: str, user_id: int, *, expected_cron: tuple[str, str | None, bool] | None = None,
+        scheduled_for: datetime | None = None,
+    ) -> bool | None:
         """Execute an ACP schedule by submitting an ``acp_run`` task."""
         import json as _json
 
-        db = self._get_db(user_id)
+        db = self._get_db(self._schedule_sources.get(schedule_id, user_id))
         s = db.get_schedule(schedule_id)
         if not s or (expected_cron is not None and expected_cron != self._cron_definition(s)):
             return
+        if scheduled_for is not None and db.dispatch_already_confirmed(s, scheduled_for.astimezone(dt.timezone.utc).isoformat()):
+            return
+        user_id = self._resolve_schedule_owner_id(s, fallback_user_id=user_id)
         if not s.enabled:
             try:
                 db.set_history(schedule_id, last_status="skipped_disabled")
@@ -641,6 +820,7 @@ class _WFRecurringScheduler:
 
         payload = {
             "user_id": user_id,
+            "tenant_id": s.tenant_id,
             "prompt": acp_config.get("prompt", ""),
             "cwd": acp_config.get("cwd", "."),
             "agent_type": acp_config.get("agent_type"),
@@ -654,14 +834,14 @@ class _WFRecurringScheduler:
         try:
             if self._core_scheduler is None:
                 logger.warning("Core Scheduler not initialized; skipping ACP schedule run")
-                return
+                return False
             if expected_cron is not None and not await self._may_submit_cron():
-                return
+                return False
             task_id = await self._core_scheduler.submit(
                 handler="acp_run",
                 payload=payload,
                 queue_name="acp",
-                metadata={"user_id": str(user_id)},
+                **self._admission(s, user_id, scheduled_for),
             )
             logger.info(f"Scheduled acp_run submitted: task_id={task_id} schedule_id={s.id}")
             try:
@@ -674,15 +854,17 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, last_status="error")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e2:
                 logger.debug(f"Workflows scheduler: failed to set error status for ACP schedule {schedule_id}: {e2}")
+            return False
 
     async def _run_schedule(
-        self, schedule_id: str, user_id: int | None = None, *, expected_cron: tuple[str, str | None, bool] | None = None
-    ) -> None:
+        self, schedule_id: str, user_id: int | None = None, *, expected_cron: tuple[str, str | None, bool] | None = None,
+        scheduled_for: datetime | None = None,
+    ) -> bool | None:
         # Fetch latest schedule in case it was modified
         # Backward compatibility: determine user_id from stored schedule when not provided
         db = None
         if user_id is not None:
-            db = self._get_db(int(user_id))
+            db = self._get_db(self._schedule_sources.get(schedule_id, int(user_id)))
             s = db.get_schedule(schedule_id)
         else:
             s = self.get(schedule_id)
@@ -693,6 +875,8 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                 db = self._db
         if not s or not s.enabled or (expected_cron is not None and expected_cron != self._cron_definition(s)):
+            return
+        if scheduled_for is not None and db.dispatch_already_confirmed(s, scheduled_for.astimezone(dt.timezone.utc).isoformat()):
             return
         try:
             fallback_owner_id = (
@@ -718,20 +902,21 @@ class _WFRecurringScheduler:
             logger.debug(f"Workflows scheduler: failed to set pending status for {schedule_id}: {e}")
         payload = build_schedule_payload(s)
         payload["user_id"] = str(owner_user_id)
-        # Presence gating: optionally skip when user is offline
-        try:
-            if getattr(s, "require_online", False):
-                sm = await get_session_manager()
-                sessions = await sm.get_active_sessions(owner_user_id)
-                if not sessions:
-                    # mark skipped and compute next run time
-                    try:
-                        db.set_history(schedule_id, last_status="skipped_offline", next_run_at=_next_run_iso(s))
-                    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-                        db.set_history(schedule_id, last_status="skipped_offline")
-                    return
-        except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as _e:
-            logger.debug(f"Presence gating check failed for schedule {schedule_id}: {_e}")
+        if getattr(s, "require_online", False):
+            try:
+                manager = await get_session_manager()
+                sessions = await manager.get_active_sessions(owner_user_id, strict=True)
+            except (AuthNZDatabaseError, SessionError, *_WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS) as exc:
+                logger.debug("Presence check unavailable for schedule {} ({})", schedule_id, type(exc).__name__)
+                skipped_status = "skipped_presence_unavailable"
+            else:
+                skipped_status = None if sessions else "skipped_offline"
+            if skipped_status is not None:
+                try:
+                    db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s))
+                except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.debug("Failed to record {} for schedule {} ({})", skipped_status, schedule_id, type(exc).__name__)
+                return
         # Optionally mint a short-lived, scoped bearer token and inject into run secrets
         try:
             use_vk = env_flag_enabled("WORKFLOWS_MINT_VIRTUAL_KEYS")
@@ -755,7 +940,7 @@ class _WFRecurringScheduler:
         try:
             if self._core_scheduler is None:
                 logger.warning("Core Scheduler not initialized; skipping schedule run")
-                return
+                return False
             handler_name, queue_name = resolve_schedule_submission_target(payload)
             if handler_name == "watchlist_run" and expected_cron is not None and s.workflow_id is None:
                 target_id = payload["inputs"]["watchlist_job_id"]
@@ -785,12 +970,12 @@ class _WFRecurringScheduler:
                         return
             await ensure_schedule_queue_worker(self._core_scheduler, queue_name)
             if expected_cron is not None and not await self._may_submit_cron():
-                return
+                return False
             task_id = await self._core_scheduler.submit(
                 handler=handler_name,
                 payload=payload,
                 queue_name=queue_name,
-                metadata={"user_id": str(owner_user_id)},
+                **self._admission(s, owner_user_id, scheduled_for),
             )
             logger.info(f"Scheduled {handler_name} submitted: task_id={task_id} schedule_id={s.id}")
             try:
@@ -803,8 +988,14 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, last_status="error")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set error status for {schedule_id}: {e}")
+            return False
 
     # CRUD wrappers
+    def _note_schedule_change(self, schedule_id: str) -> None:
+        """Prevent an in-flight snapshot from replacing a local change."""
+        if self._changes_during_scan is not None:
+            self._changes_during_scan.add(schedule_id)
+
     def create(self, *, tenant_id: str, user_id: str, workflow_id: int | None, name: str | None, cron: str, timezone: str | None, inputs: dict[str, Any], run_mode: str, validation_mode: str, enabled: bool, concurrency_mode: str = "skip", misfire_grace_sec: int = 300, coalesce: bool = True, require_online: bool = False, acp_config_json: str | None = None, schedule_id: str | None = None, managed_watchlist_job_id: int | None = None) -> str:
         sid = schedule_id or uuid4().hex
         db = self._get_db(int(user_id))
@@ -827,6 +1018,7 @@ class _WFRecurringScheduler:
             acp_config_json=acp_config_json,
             managed_watchlist_job_id=managed_watchlist_job_id,
         )
+        self._note_schedule_change(sid)
         s = db.get_schedule(sid)
         if s and s.enabled:
             if s.acp_config_json:
@@ -853,8 +1045,10 @@ class _WFRecurringScheduler:
             schedule_cron_trigger(cron, timezone)
         if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
             # The active timer publishes its next occurrence after the new definition is saved.
-            update = {**update, "next_run_at": None}
+            update = {**update, "next_run_at": None, "dispatch_cursor": None}
         ok = db.update_schedule(schedule_id, update)
+        if ok:
+            self._note_schedule_change(schedule_id)
         s = db.get_schedule(schedule_id)
         if s:
             if s.enabled:
@@ -889,6 +1083,8 @@ class _WFRecurringScheduler:
                 self._aps.remove_job(schedule_id)
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: failed to remove job {schedule_id}: {e}")
+        if deleted:
+            self._note_schedule_change(schedule_id)
         return deleted
 
     def get(self, schedule_id: str) -> WorkflowSchedule | None:
@@ -925,13 +1121,18 @@ class _WFRecurringScheduler:
             logger.debug(f"Workflows scheduler: failed to locate schedule {schedule_id}: {e}")
         return None
 
-    def list(self, *, tenant_id: str, user_id: str | None = None, limit: int = 50, offset: int = 0) -> builtins.list[WorkflowSchedule]:
+    def list(
+        self, *, tenant_id: str, user_id: str | None = None, limit: int = 50,
+        offset: int = 0, acp_only: bool = False,
+    ) -> builtins.list[WorkflowSchedule]:
         # Require user_id to select correct per-user DB
         if not user_id:
             return []
         try:
             db = self._get_db(int(user_id))
-            return db.list_schedules(tenant_id=tenant_id, user_id=user_id, limit=limit, offset=offset)
+            return db.list_schedules(
+                tenant_id=tenant_id, user_id=user_id, limit=limit, offset=offset, acp_only=acp_only,
+            )
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
             logger.debug(f"Workflows scheduler: list failed for user {user_id}: {e}")
             return []
