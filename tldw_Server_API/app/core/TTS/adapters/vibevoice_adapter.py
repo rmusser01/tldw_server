@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 
 import numpy as np
 
@@ -181,6 +181,14 @@ class _LoadOptions:
     warmup: bool
 
 
+class _Variant(TypedDict):
+    """Static metadata for a supported VibeVoice checkpoint."""
+
+    path: str
+    context: int
+    frame_rate: float
+
+
 class VibeVoiceAdapter(TTSAdapter):
     """
     Adapter for Microsoft VibeVoice - Expressive long-form multi-speaker conversational audio.
@@ -189,24 +197,24 @@ class VibeVoiceAdapter(TTSAdapter):
     """
 
     # Model variants available
-    MODEL_VARIANTS = {
+    MODEL_VARIANTS: dict[str, _Variant] = {
         "1.5B": {
             "path": "microsoft/VibeVoice-1.5B",
             "context": 64000,  # 64K context (~90 min generation)
-            "frame_rate": 7.5   # Hz
+            "frame_rate": 7.5,  # Hz
         },
         "7B": {
             # Official 7B repository
             "path": "vibevoice/VibeVoice-7B",
             "context": 32000,  # 32K context (~45 min generation)
-            "frame_rate": 7.5   # Hz
+            "frame_rate": 7.5,  # Hz
         },
         "7B-Q8": {
             # Community 8-bit quantized 7B variant (reduced VRAM usage)
             "path": "FabioSarracino/VibeVoice-Large-Q8",
             "context": 32000,
-            "frame_rate": 7.5
-        }
+            "frame_rate": 7.5,
+        },
     }
 
     # Voice presets loaded from files
@@ -240,8 +248,8 @@ class VibeVoiceAdapter(TTSAdapter):
         self.frame_rate = variant_config["frame_rate"]
 
         # Device configuration with MPS support
-        if self.config.get("vibevoice_device"):
-            self.device = self.config.get("vibevoice_device")
+        if configured_device := self.config.get("vibevoice_device"):
+            self.device = configured_device
         elif _torch_cuda_available(allow_import=True):
             self.device = "cuda"
         elif _torch_mps_available(allow_import=True):
