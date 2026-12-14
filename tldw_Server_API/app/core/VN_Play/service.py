@@ -2401,6 +2401,7 @@ class VNPlayService:
         self, generation: Mapping[str, Any], snapshots: Mapping[int, Mapping[str, Any]] | None = None
     ) -> dict[str, Any]:
         snapshot_id = int(generation["generation_profile_snapshot_id"])
+        snapshot: Mapping[str, Any] | None
         if snapshots is None:
             snapshot = VNProfileSnapshotRepository.initialized(self.repo.db).get_profile_snapshot(
                 snapshot_id, owner_user_id=self.owner_user_id
