@@ -951,7 +951,7 @@ def test_list_notes(client: TestClient):
     assert items[0]["id"] == note1_id
     assert items[0]["content"] == "Content for Note 1"
     mock_chacha_db_instance.list_notes.assert_called_once_with(
-        limit=10, offset=0, sort_by="last_modified", sort_order="desc"
+        limit=10, offset=0, sort_by="last_modified", sort_order="desc", pinned_first=False
     )
 
 
