@@ -70,6 +70,11 @@ async def get_usage_top(
 
 @router.post("/usage/aggregate", response_model=UsageAggregateResponse)
 async def run_usage_aggregate(day: str | None = Query(None, description="YYYY-MM-DD")) -> UsageAggregateResponse:
+    """Rebuild HTTP usage for one UTC day. An omitted day selects today in UTC.
+
+    Returns the completed day, 422 for an invalid YYYY-MM-DD date, or 500 if
+    storage fails or skips the rebuild.
+    """
     try:
         return await admin_usage_service.run_usage_aggregate(day)
     except HTTPException:
@@ -164,6 +169,11 @@ async def export_usage_top_csv(
 
 @router.post("/llm-usage/aggregate", response_model=UsageAggregateResponse)
 async def run_llm_usage_aggregate(day: str | None = Query(None, description="YYYY-MM-DD")) -> UsageAggregateResponse:
+    """Rebuild LLM usage for one UTC day. An omitted day selects today in UTC.
+
+    Returns the completed day, 422 for an invalid YYYY-MM-DD date, or 500 if
+    storage fails or skips the rebuild.
+    """
     try:
         return await admin_usage_service.run_llm_usage_aggregate(day)
     except HTTPException:

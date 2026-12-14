@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     LLMTopSpenderRow,
     LLMTopSpendersResponse,
@@ -15,17 +13,19 @@ from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     LLMUsageLogRow,
     LLMUsageSummaryResponse,
     LLMUsageSummaryRow,
+    UsageAggregateResponse,
     UsageDailyResponse,
     UsageDailyRow,
     UsageTopResponse,
     UsageTopRow,
 )
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.services import admin_scope_service
-from tldw_Server_API.app.services.llm_usage_aggregator import aggregate_llm_usage_daily
-from tldw_Server_API.app.services.usage_aggregator import aggregate_usage_daily
 
 _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -890,13 +890,29 @@ async def get_usage_top(
         raise HTTPException(status_code=500, detail="Failed to load usage top data") from exc
 
 
-async def run_usage_aggregate(day: str | None) -> dict:
-    try:
-        await aggregate_usage_daily(day=day)
-        return {"status": "ok", "day": day}
-    except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Manual usage aggregation failed/skipped")
-        return {"status": "skipped", "reason": "aggregation failed or was skipped", "day": day}
+async def _run_manual_aggregate(day: str | None, *, llm: bool) -> UsageAggregateResponse:
+    """Validate the UTC day before touching storage and report only completed rollups."""
+    today = datetime.now(timezone.utc).date()
+    if day is None:
+        target = today
+    else:
+        try:
+            target = date.fromisoformat(day)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Expected a date in YYYY-MM-DD format") from exc
+        if target.isoformat() != day:
+            raise HTTPException(status_code=422, detail="Expected a date in YYYY-MM-DD format")
+
+    repo = AuthnzUsageRepo(await get_db_pool())
+    aggregate = repo.aggregate_llm_usage_daily_for_day if llm else repo.aggregate_usage_daily_for_day
+    if not await aggregate(day=target, today=today):
+        raise HTTPException(status_code=500, detail="Usage aggregation could not complete")
+    return UsageAggregateResponse(status="ok", day=target.isoformat())
+
+
+async def run_usage_aggregate(day: str | None) -> UsageAggregateResponse:
+    """Rebuild the requested HTTP usage day without background error recovery."""
+    return await _run_manual_aggregate(day, llm=False)
 
 
 async def export_usage_daily_csv(
@@ -963,17 +979,9 @@ async def export_usage_top_csv(
         raise HTTPException(status_code=500, detail="Failed to export usage top CSV") from exc
 
 
-async def run_llm_usage_aggregate(day: str | None) -> dict:
-    try:
-        await aggregate_llm_usage_daily(day=day)
-        return {"status": "ok", "day": day}
-    except _ADMIN_USAGE_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Manual LLM usage aggregation failed/skipped: {exc}")
-        return {
-            "status": "skipped",
-            "reason": "Manual LLM usage aggregation failed or was skipped",
-            "day": day,
-        }
+async def run_llm_usage_aggregate(day: str | None) -> UsageAggregateResponse:
+    """Rebuild the requested LLM usage day without background error recovery."""
+    return await _run_manual_aggregate(day, llm=True)
 
 
 async def get_llm_usage(
