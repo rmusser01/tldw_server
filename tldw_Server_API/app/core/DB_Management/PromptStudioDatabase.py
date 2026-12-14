@@ -1410,6 +1410,10 @@ class PromptStudioDatabase:
     def get_project(self, project_id: int, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return ProjectsRepository(self._impl).get(project_id, include_deleted)
 
+    def get_project_stats(self, project_id: int) -> dict[str, Any]:
+        """Read the project totals from a single database snapshot."""
+        return ProjectsRepository(self._impl).stats(project_id)
+
     def list_projects(
         self,
         user_id: Optional[str] = None,

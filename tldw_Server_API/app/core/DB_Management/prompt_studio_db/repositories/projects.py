@@ -104,6 +104,42 @@ class ProjectsRepository:
         except DB_ERRORS as exc:
             raise DatabaseError(f"Failed to get project {project_id}: {exc}") from exc  # noqa: TRY003
 
+    def stats(self, project_id: int) -> dict[str, Any]:
+        """Aggregate each population once, joining only the two single-row totals."""
+        query = """
+            SELECT
+                (SELECT COUNT(*) FROM prompt_studio_prompts
+                 WHERE project_id = ? AND deleted = FALSE) AS prompt_count,
+                (SELECT COUNT(*) FROM prompt_studio_signatures
+                 WHERE project_id = ? AND deleted = FALSE) AS signature_count,
+                cases.test_case_count, cases.golden_test_count,
+                (SELECT COUNT(*) FROM prompt_studio_evaluations WHERE project_id = ?) AS evaluation_count,
+                (SELECT COUNT(*) FROM prompt_studio_optimizations WHERE project_id = ?) AS optimization_count,
+                runs.total_test_runs, runs.total_tokens_used, runs.total_cost
+            FROM (
+                SELECT COUNT(*) AS test_case_count,
+                       COUNT(CASE WHEN is_golden = TRUE THEN 1 END) AS golden_test_count
+                FROM prompt_studio_test_cases
+                WHERE project_id = ? AND deleted = FALSE
+            ) AS cases
+            CROSS JOIN (
+                SELECT COUNT(*) AS total_test_runs,
+                       COALESCE(SUM(tokens_used), 0) AS total_tokens_used,
+                       COALESCE(SUM(cost_estimate), 0) AS total_cost
+                FROM prompt_studio_test_runs
+                WHERE project_id = ?
+            ) AS runs
+        """
+
+        def _read() -> dict[str, Any]:
+            cursor = self.session._execute(query, (project_id,) * 6)
+            return self.session._row_to_dict(cursor, cursor.fetchone())
+
+        try:
+            return run_with_contention_retry(_read)
+        except DB_ERRORS as exc:
+            raise DatabaseError("Failed to get project statistics") from exc
+
     def get_by_name(self, name: str, user_id: str) -> Optional[dict[str, Any]]:
         """The newest live project with this name for this owner."""
         db = self.session

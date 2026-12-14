@@ -639,32 +639,7 @@ async def get_project_stats(
         Project statistics
     """
     try:
-        conn = db.get_connection()
-        cursor = conn.cursor()
-
-        # Get various counts
-        stats_queries = {
-            "prompt_count": "SELECT COUNT(*) FROM prompt_studio_prompts WHERE project_id = ? AND deleted = 0",
-            "signature_count": "SELECT COUNT(*) FROM prompt_studio_signatures WHERE project_id = ? AND deleted = 0",
-            "test_case_count": "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = 0",
-            "golden_test_count": "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = 0 AND is_golden = 1",
-            "evaluation_count": "SELECT COUNT(*) FROM prompt_studio_evaluations WHERE project_id = ?",
-            "optimization_count": "SELECT COUNT(*) FROM prompt_studio_optimizations WHERE project_id = ?",
-            "total_test_runs": "SELECT COUNT(*) FROM prompt_studio_test_runs WHERE project_id = ?",
-            "total_tokens_used": "SELECT COALESCE(SUM(tokens_used), 0) FROM prompt_studio_test_runs WHERE project_id = ?",
-            "total_cost": "SELECT COALESCE(SUM(cost_estimate), 0) FROM prompt_studio_test_runs WHERE project_id = ?"
-        }
-
-        stats = {}
-        for key, query in stats_queries.items():
-            cursor.execute(query, (project_id,))
-            stats[key] = cursor.fetchone()[0]
-
-        return StandardResponse(
-            success=True,
-            data=stats
-        )
-
+        return StandardResponse(success=True, data=db.get_project_stats(project_id))
     except DatabaseError as e:
         logger.error("Database error getting project stats")
         raise map_db_error_to_http(e, default_detail="Failed to get project statistics") from e
