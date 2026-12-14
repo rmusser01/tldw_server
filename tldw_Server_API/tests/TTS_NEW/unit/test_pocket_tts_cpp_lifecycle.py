@@ -257,3 +257,23 @@ async def test_service_leases_one_real_normalized_upload_per_owner(tmp_path, mon
     finally:
         for request in requests:
             service._cleanup_transient_pocket_tts_cpp_voice_path(request)
+
+
+async def test_failed_voice_cache_pruning_releases_unpublished_lease(cache, monkeypatch):
+    """Failed request setup cannot leave the cached file protected from pruning."""
+    voices, _, _ = cache
+    monkeypatch.setattr(voice_manager, "get_voice_manager", lambda: voices)
+
+    def fail_pruning(*args, **kwargs):
+        raise OSError("Cannot inspect cache")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.TTS.tts_service_v2.prune_materialized_voice_cache", fail_pruning
+    )
+    service = TTSServiceV2()
+    request = TTSRequest(text="one", voice="custom:voice-1", format=AudioFormat.PCM)
+    with pytest.raises(TTSGenerationError):
+        await service._apply_custom_voice_reference(request, 1, "pocket_tts_cpp")
+    service._cleanup_transient_pocket_tts_cpp_voice_path(request)
+    directory = runtime.get_runtime_dir(voice_manager=voices, user_id=1)
+    assert not runtime.get_active_provider_managed_voice_paths(directory)

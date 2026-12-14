@@ -341,14 +341,18 @@ async def discard_cli_stdout(stream: asyncio.StreamReader) -> None:
 
 
 @contextlib.asynccontextmanager
-async def supervise_cli(command: list[str]) -> AsyncIterator[asyncio.subprocess.Process]:
+async def supervise_cli(command: list[str]) -> AsyncIterator[tuple[asyncio.subprocess.Process, asyncio.StreamReader]]:
     """Own both pipes until the CLI is reaped, including cancelled HTTP requests."""
     process = await asyncio.create_subprocess_exec(
         *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    diagnostics = asyncio.create_task(_read_diagnostic_tail(process.stderr))
+    stdout, stderr = process.stdout, process.stderr
+    diagnostics = None
     try:
-        yield process
+        if stdout is None or stderr is None:
+            raise RuntimeError("PocketTTS.cpp requires both output pipes")
+        diagnostics = asyncio.create_task(_read_diagnostic_tail(stderr))
+        yield process, stdout
     finally:
         with CancelScope(shield=True):
             if process.returncode is None:
@@ -356,10 +360,12 @@ async def supervise_cli(command: list[str]) -> AsyncIterator[asyncio.subprocess.
                     process.kill()
             # An exited child can still leave buffered stdout behind on early close.
             try:
-                await discard_cli_stdout(process.stdout)
+                if stdout is not None:
+                    await discard_cli_stdout(stdout)
             finally:
                 await process.wait()
-                await diagnostics
+                if diagnostics is not None:
+                    await diagnostics
 
 
 async def _has_later_output(stdout: asyncio.StreamReader, timeout: float) -> bool:
@@ -421,10 +427,10 @@ async def probe_cli_streaming_incremental(
         profile=profile,
     )
 
-    async with supervise_cli(command) as process:
-        incremental = await _has_later_output(process.stdout, timeout)
+    async with supervise_cli(command) as (process, stdout):
+        incremental = await _has_later_output(stdout, timeout)
         async with asyncio.timeout(timeout):
-            await discard_cli_stdout(process.stdout)
+            await discard_cli_stdout(stdout)
             returncode = await process.wait()
         if returncode != 0:
             raise RuntimeError(f"PocketTTS.cpp probe failed with exit code {returncode}")

@@ -210,13 +210,13 @@ class PocketTTSCppAdapter(TTSAdapter):
                 profile=self.profile,
             )
 
-            async with supervise_cli(command) as process:
+            async with supervise_cli(command) as (process, audio_stream):
                 try:
                     async with asyncio.timeout(self.timeout):
                         if use_stdout:
-                            stdout = await process.stdout.read()
+                            stdout = await audio_stream.read()
                         else:
-                            await discard_cli_stdout(process.stdout)
+                            await discard_cli_stdout(audio_stream)
                         returncode = await process.wait()
                 except TimeoutError as exc:
                     raise TTSTimeoutError(
@@ -443,10 +443,10 @@ class PocketTTSCppAdapter(TTSAdapter):
             remainder = bytearray()
             async with contextlib.AsyncExitStack() as stack:
                 stack.callback(writer.close)
-                process = await stack.enter_async_context(supervise_cli(command))
+                process, audio_stream = await stack.enter_async_context(supervise_cli(command))
                 while True:
                     try:
-                        chunk = await asyncio.wait_for(process.stdout.read(4096), timeout=self.timeout)
+                        chunk = await asyncio.wait_for(audio_stream.read(4096), timeout=self.timeout)
                     except TimeoutError as exc:
                         raise TTSTimeoutError(
                             "Timed out waiting for PocketTTS.cpp CLI stream chunk",
