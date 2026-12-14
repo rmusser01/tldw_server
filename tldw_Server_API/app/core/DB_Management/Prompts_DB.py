@@ -336,6 +336,8 @@ class PromptsDatabase:
 
         # Initialize thread-local storage for connections
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._open_connections: set[sqlite3.Connection] = set()
 
         # Flag to track successful initialization before logging completion
         initialization_successful = False
@@ -385,11 +387,7 @@ class PromptsDatabase:
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                 logging.warning(f"Thread-local connection to {self.db_path_str} was closed. Reopening.")
                 is_closed = True
-                try:
-                    conn.close()
-                except _PROMPTS_NONCRITICAL_EXCEPTIONS as e:
-                    logging.warning(f"Failed to close database connection: {e}")
-                self._local.conn = None
+                self.close_connection()
 
         if is_closed:
             try:
@@ -399,6 +397,9 @@ class PromptsDatabase:
                     check_same_thread=False,  # Required for threading.local
                     timeout=1.0  # seconds; keep short to avoid long blocking on locks
                 )
+                self._local.conn = conn
+                with self._connections_lock:
+                    self._open_connections.add(conn)
                 conn.row_factory = sqlite3.Row
                 journal_mode = self._sqlite_journal_mode()
                 if journal_mode:
@@ -418,29 +419,42 @@ class PromptsDatabase:
                     self._unicode_contains,
                     deterministic=True,
                 )
-                self._local.conn = conn
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
             except sqlite3.Error as e:
                 logging.error(f"Failed to connect to database at {self.db_path_str}: {e}", exc_info=True)
-                self._local.conn = None
+                self.close_connection()
                 raise DatabaseError(f"Failed to connect to database '{self.db_path_str}': {e}") from e  # noqa: TRY003
         return self._local.conn
 
     def get_connection(self) -> sqlite3.Connection:
         return self._get_thread_connection()
 
-    def close_connection(self):
-        if hasattr(self._local, 'conn') and self._local.conn is not None:
-            try:
-                conn = self._local.conn
-                self._local.conn = None
-                conn.close()
-                logging.debug(f"Closed connection for thread {threading.current_thread().name}.")
-            except sqlite3.Error as e:
-                logging.warning(f"Error closing connection: {e}")
-            finally:
-                if hasattr(self._local, 'conn'): self._local.conn = None  # noqa: E701
+    def close_connection(self) -> None:
+        """Release only this thread's handle, including temporary setup connections."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            self._local.conn = None
+            with self._connections_lock:
+                self._open_connections.discard(conn)
+            self._close_handle(conn)
+
+    @staticmethod
+    def _close_handle(conn: sqlite3.Connection) -> None:
+        """A failed close must not prevent the remaining handles from closing."""
+        try:
+            conn.close()
+        except sqlite3.Error as exc:
+            logging.warning("Error closing prompt connection: {}", type(exc).__name__)
+
+    def close_all_connections(self) -> None:
+        """Release every thread's handle once the last borrower has finished."""
+        with self._connections_lock:
+            connections = self._open_connections
+            self._open_connections = set()
+            self._local = threading.local()
+        for conn in connections:
+            self._close_handle(conn)
 
     # Simple alias for test fixtures and callers expecting a generic close()
     def close(self):
@@ -579,6 +593,8 @@ class PromptsDatabase:
                     logging.error(f"Rollback FAILED: {type(rb_err).__name__}", exc_info=False)
                     if getattr(self._local, "conn", None) is conn:
                         self._local.conn = None
+                    with self._connections_lock:
+                        self._open_connections.discard(conn)
                     try:
                         conn.close()
                     except Exception as close_err:  # noqa: BLE001
