@@ -12,7 +12,7 @@ import random
 import re
 import threading
 import zipfile
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Buffer, Generator, Iterator, Sequence
 from importlib import resources
 from itertools import batched, islice
 from pathlib import Path
@@ -44,7 +44,7 @@ class _ResponseReader(io.RawIOBase):
     def readable(self) -> bool:
         return True
 
-    def readinto(self, buffer: bytearray) -> int:
+    def readinto(self, buffer: Buffer, /) -> int:
         if self.stop and self.stop.is_set():
             return 0
         while not self.pending:
@@ -52,8 +52,9 @@ class _ResponseReader(io.RawIOBase):
             if chunk is None:
                 return 0
             self.pending = memoryview(chunk)
-        count = min(len(buffer), len(self.pending))
-        buffer[:count] = self.pending[:count]
+        target = memoryview(buffer).cast("B")
+        count = min(len(target), len(self.pending))
+        target[:count] = self.pending[:count]
         self.pending = self.pending[count:]
         return count
 
@@ -114,7 +115,7 @@ class DatasetLoader:
     @staticmethod
     def iter_rows(
         source: str, data_format: str, *, delimiter: str = ",", stop: threading.Event | None = None
-    ) -> Iterator[dict[str, Any]]:
+    ) -> Generator[dict[str, Any], None, None]:
         """Read a JSON envelope or stream complete CSV and JSONL records."""
         if data_format == "json":
             data = _json_document(source, stop)
@@ -155,7 +156,7 @@ class DatasetLoader:
     @staticmethod
     def iter_huggingface(
         dataset_id: str, split: str = "test", revision: str | None = None, name: str | None = None
-    ) -> Iterator[dict[str, Any]]:
+    ) -> Generator[dict[str, Any], None, None]:
         """Ask the provider for an iterable dataset and close it even on early termination."""
         try:
             from datasets import load_dataset
@@ -313,7 +314,7 @@ def _dataset_rows(
     delimiter: str,
     subset: str,
     stop: threading.Event | None,
-) -> Iterator[dict[str, Any]]:
+) -> Generator[dict[str, Any], None, None]:
     """Choose a transport by the configured format, with support for verified archives and folders."""
     if benchmark_name == "bullshit_benchmark" and data_format == "custom":
         yield from BenchmarkDatasetLoader.load_bullshit_benchmark(source)
@@ -383,7 +384,7 @@ def iter_benchmark_dataset(
     delimiter: str = ",",
     subset: str = "diamond",
     stop: threading.Event | None = None,
-) -> Iterator[dict[str, Any]]:
+) -> Generator[dict[str, Any], None, None]:
     """Resolve the registered source once and filter normalized records in input order."""
     from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 

@@ -340,3 +340,13 @@ def test_oversized_document_or_line_fails_closed(kind, monkeypatch, serve):
     with pytest.raises(ValueError, match="exceeds"):
         loaders.load_benchmark_dataset("custom", source=_URL + "." + kind)
     assert closed == [True]
+
+
+def test_response_reader_counts_bytes_in_writable_views() -> None:
+    """A raw read reports bytes, including when the caller uses a wider element type."""
+    reader = loaders._ResponseReader(iter([b"abcdEF"]), None)
+    target = bytearray(4)
+    assert reader.readinto(memoryview(target).cast("H")) == 4
+    assert target == b"abcd"
+    assert reader.readinto(target) == 2
+    assert target[:2] == b"EF"
