@@ -170,14 +170,18 @@ async def create_file_artifact(
     summary="List picker-safe managed reference images",
 )
 async def get_reference_images(
+    before_file_id: int | None = Query(default=None, gt=0, le=9223372036854775807),
     media_db = Depends(get_media_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> ReferenceImageListResponse:
     try:
-        items = await _reference_images.list_reference_image_candidates(media_db, user_id=current_user.id)
+        items = await _reference_images.list_reference_image_candidates(
+            media_db, user_id=current_user.id, before_file_id=before_file_id,
+        )
     except ReferenceImageOperationalError as exc:
         raise HTTPException(status_code=503, detail="reference_image_storage_unavailable") from exc
     return ReferenceImageListResponse(
+        next_before_file_id=items.next_before_file_id,
         items=[
             ReferenceImageListItem(
                 file_id=item.file_id,

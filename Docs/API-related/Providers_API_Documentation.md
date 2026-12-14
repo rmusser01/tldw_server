@@ -245,6 +245,8 @@ Image capability notes:
 - `capabilities.image_reference_input` indicates whether the backend or resolved backend/model combination accepts a managed image reference input for `POST /api/v1/files/create`.
 - Clients should treat missing or false `image_reference_input` as unsupported and avoid assuming prompt-only fallback.
 - Reference-guided requests use `payload.reference_file_id` and are expected to source eligible files from `GET /api/v1/files/reference-images`.
+- The picker returns up to 100 images and checks at most 200 candidate records per request. If `next_before_file_id` is present and non-null, pass it as `before_file_id` on the next request, even if the current page has no eligible images.
+- Managed references must fit both the configured inline byte limit and the pixel budget. Listings reuse verified dimensions for unchanged local files. Generation always re-reads and verifies the selected file.
 
 ## Notes
 - The presence and values for models depend on your `tldw_Server_API/Config_Files/config.txt` and environment variables. Some providers may be listed as not configured if API keys or endpoints are missing.
