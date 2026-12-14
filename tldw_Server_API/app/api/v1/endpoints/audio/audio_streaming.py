@@ -3931,8 +3931,8 @@ async def websocket_tts_realtime(
 
         # Read initial config or text frame
         try:
-            raw_msg = await wait_for(receive_audio_websocket_text(websocket), timeout=10.0)
-            first = json.loads(raw_msg)
+            initial_frame = await wait_for(receive_audio_websocket_text(websocket), timeout=10.0)
+            first = json.loads(initial_frame)
         except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"TTS realtime WS initial frame parse failed: {exc}")
             await _send_error("bad_request", "Initial config or text frame required", close=False)
