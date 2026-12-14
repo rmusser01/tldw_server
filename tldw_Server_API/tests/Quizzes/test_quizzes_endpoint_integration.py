@@ -357,6 +357,70 @@ def test_create_question_returns_404_for_missing_quiz(client_with_quizzes_db: Te
     assert response.json()["detail"] == "Quiz not found (Entity: quizzes, ID: 999)"
 
 
+@pytest.mark.parametrize("operation", ["patch", "soft", "hard"])
+def test_wrong_quiz_leaves_both_questions_and_counts_unchanged(
+    client_with_quizzes_db: TestClient, quizzes_db: CharactersRAGDB, operation: str
+) -> None:
+    db = quizzes_db
+    first = db.create_quiz(name="First")
+    second = db.create_quiz(name="Second")
+    local = db.create_question(first, "true_false", "First?", "true")
+    other = db.create_question(second, "true_false", "Second?", "false")
+
+    def snapshot() -> tuple:
+        return db.get_quiz(first), db.get_quiz(second), db.get_question(local), db.get_question(other)
+
+    before = snapshot()
+    url = f"/api/v1/quizzes/{first}/questions/{other}"
+    if operation == "patch":
+        response = client_with_quizzes_db.patch(url, json={"question_text": "Changed"}, headers=AUTH_HEADERS)
+    else:
+        response = client_with_quizzes_db.delete(url, params={"hard": operation == "hard"}, headers=AUTH_HEADERS)
+    assert response.status_code == 404
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_question_delete_rechecks_parent_at_write(
+    quizzes_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, hard: bool
+) -> None:
+    db = quizzes_db
+    first = db.create_quiz(name="First")
+    second = db.create_quiz(name="Second")
+    question = db.create_question(second, "true_false", "Second?", "false")
+    before = db.get_question(question)
+    # Simulate a selection that still shows the requested parent at read time.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            db,
+            "_get_question_row_for_mutation",
+            lambda *args, **kwargs: dict(before, quiz_id=first, activity_type="questions"),
+        )
+        assert not db.delete_question(question, hard_delete=hard, quiz_id=first)
+    assert db.get_question(question) == before
+    assert db.delete_question(question, hard_delete=hard, quiz_id=second)
+    assert db.get_quiz(second)["total_questions"] == 0
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_question_stale_version_retains_conflict(
+    client_with_quizzes_db: TestClient, quizzes_db: CharactersRAGDB, method: str
+) -> None:
+    quiz = quizzes_db.create_quiz(name="Versioned")
+    question = quizzes_db.create_question(quiz, "true_false", "Original?", "true")
+    before = quizzes_db.get_question(question)
+    url = f"/api/v1/quizzes/{quiz}/questions/{question}"
+    stale = before["version"] + 1
+    if method == "PATCH":
+        response = client_with_quizzes_db.patch(
+            url, json={"question_text": "Changed", "expected_version": stale}, headers=AUTH_HEADERS
+        )
+    else:
+        response = client_with_quizzes_db.delete(url, params={"expected_version": stale}, headers=AUTH_HEADERS)
+    assert response.status_code == 409
+    assert quizzes_db.get_question(question) == before
+
+
 def test_question_update_and_delete_happy_path(client_with_quizzes_db: TestClient):
     create_quiz_response = client_with_quizzes_db.post(
         "/api/v1/quizzes",
