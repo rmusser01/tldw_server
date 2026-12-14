@@ -609,3 +609,26 @@ async def test_realtime_close_releases_reader_suspended_at_frame(realtime: Any) 
     assert [chunk async for chunk in frames] == []
     await session.close()
     assert realtime.events == ["stream_closed", "abort", "adapter_closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finished", [False, True])
+async def test_realtime_close_drains_blocked_read(realtime: Any, finished: bool) -> None:
+    """Closing a stalled stream releases its private adapter before returning."""
+    session = (await _open_realtime(realtime, {"mode": "stream_wait"})).session
+
+    async def drain() -> list[bytes]:
+        return [chunk async for chunk in session.audio_stream()]
+
+    reader = asyncio.create_task(drain())
+    try:
+        await asyncio.wait_for(realtime.waiting.wait(), 2)
+        if finished:
+            await session.finish()
+        await asyncio.wait_for(session.close(), 2)
+        expected = ["finish", "stream_closed"] if finished else ["stream_closed", "abort"]
+        assert realtime.events == [*expected, "adapter_closed"]
+        assert await asyncio.wait_for(reader, 2) == [b"first"]
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)

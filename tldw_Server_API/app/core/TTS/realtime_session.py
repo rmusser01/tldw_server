@@ -72,7 +72,7 @@ class AdapterOwnedRealtimeSession(RealtimeTTSSession):
         self._cleanup.push_async_callback(release)
         self._cleanup.push_async_callback(self._abort)
         self._closed = False
-        self._pending_reads = 0
+        self._pending_reads: set[asyncio.Future[bytes]] = set()
         self._ended = False
         self._lock = asyncio.Lock()
 
@@ -117,12 +117,17 @@ class AdapterOwnedRealtimeSession(RealtimeTTSSession):
             await self._close_locked()
 
     async def _close_locked(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         if self._pending_reads:
-            # Wake a blocked reader. Only it can safely close its running iterator.
-            await self._abort()
-        else:
-            await await_owned_worker(self._cleanup.aclose())
+            # An abort hook need not wake a blocked read, especially after finish().
+            # Drain the provider calls before aclose() touches the running iterators.
+            reads = tuple(self._pending_reads)
+            for read in reads:
+                read.cancel()
+            self._cleanup.push_async_callback(asyncio.wait, reads)
+        await await_owned_worker(self._cleanup.aclose())
 
     async def audio_stream(self) -> AsyncGenerator[bytes, None]:
         """Allow late reads after finish, retaining the adapter until the last frame."""
@@ -135,13 +140,20 @@ class AdapterOwnedRealtimeSession(RealtimeTTSSession):
                 self._cleanup.push_async_callback(close)
             iterator = source.__aiter__()
             while not self._closed:
-                self._pending_reads += 1
+                read = asyncio.ensure_future(iterator.__anext__())
+                self._pending_reads.add(read)
                 try:
-                    chunk = await iterator.__anext__()
+                    chunk = await read
                 except StopAsyncIteration:
                     return
+                except asyncio.CancelledError:
+                    # Closing a session ends the stream. Preserve caller cancellation.
+                    caller = asyncio.current_task()
+                    if self._closed and caller is not None and not caller.cancelling():
+                        return
+                    raise
                 finally:
-                    self._pending_reads -= 1
+                    self._pending_reads.discard(read)
                 if not self._closed:
                     yield chunk
         finally:
