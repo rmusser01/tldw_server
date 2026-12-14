@@ -144,15 +144,15 @@ async def get_prompt_studio_status(
                     p = int(processing_by_type.get(jt, 0))
                     prompt_studio_metrics.update_job_queue_size(jt, q)
                     prompt_studio_metrics.metrics_manager.set_gauge(
-                        "jobs.processing", float(p), labels={"job_type": jt}
+                        "prompt_studio.jobs.processing", float(p), labels={"job_type": jt}
                     )
                     backlog = max(0, q - p)
                     prompt_studio_metrics.metrics_manager.set_gauge(
-                        "jobs.backlog", float(backlog), labels={"job_type": jt}
+                        "prompt_studio.jobs.backlog", float(backlog), labels={"job_type": jt}
                     )
                 # Aggregate stale processing value
                 prompt_studio_metrics.metrics_manager.set_gauge(
-                    "jobs.stale_processing",
+                    "prompt_studio.jobs.stale_processing",
                     float(leases.get("stale_processing", 0)),
                 )
             except Exception:

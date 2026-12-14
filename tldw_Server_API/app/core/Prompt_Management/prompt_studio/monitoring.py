@@ -9,8 +9,13 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Metrics.metrics_manager import MetricDefinition, MetricsRegistry, MetricType
-from tldw_Server_API.app.core.Metrics.traces import trace_operation
+from tldw_Server_API.app.core.Metrics.metrics_manager import (
+    MetricDefinition,
+    MetricsRegistry,
+    MetricType,
+    get_metrics_registry,
+)
+from tldw_Server_API.app.core.Metrics.traces import start_span
 
 ########################################################################################################################
 # Prompt Studio Metrics
@@ -18,9 +23,9 @@ from tldw_Server_API.app.core.Metrics.traces import trace_operation
 class PromptStudioMetrics:
     """Metrics collection for Prompt Studio operations."""
 
-    def __init__(self):
+    def __init__(self, registry: MetricsRegistry | None = None) -> None:
         """Initialize Prompt Studio metrics."""
-        self.metrics_manager = MetricsRegistry()
+        self.metrics_manager = registry if registry is not None else get_metrics_registry()
         self._register_metrics()
 
     def _register_metrics(self):
@@ -130,113 +135,123 @@ class PromptStudioMetrics:
         # Job queue metrics
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.queued",
+                name="prompt_studio.jobs.queued",
                 type=MetricType.GAUGE,
                 description="Number of queued jobs",
-                labels=["job_type"]
+                labels=["job_type"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.processing",
+                name="prompt_studio.jobs.processing",
                 type=MetricType.GAUGE,
                 description="Number of processing jobs",
-                labels=["job_type"]
+                labels=["job_type"],
+            )
+        )
+
+        # A worker may be tracking a job while the status route refreshes the DB snapshot.
+        self.metrics_manager.register_metric(
+            MetricDefinition(
+                name="prompt_studio.jobs.in_flight",
+                type=MetricType.UP_DOWN_COUNTER,
+                description="Jobs currently running in this Prompt Studio process",
+                labels=["job_type"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.completed",
+                name="prompt_studio.jobs.completed",
                 type=MetricType.COUNTER,
                 description="Total completed jobs",
-                labels=["job_type", "status"]
+                labels=["job_type", "status"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.duration_seconds",
+                name="prompt_studio.jobs.duration_seconds",
                 type=MetricType.HISTOGRAM,
                 description="Job processing duration",
                 unit="s",
                 labels=["job_type"],
-                buckets=[1, 5, 10, 30, 60, 300, 600, 1800]
+                buckets=[1, 5, 10, 30, 60, 300, 600, 1800],
             )
         )
 
         # Additional job metrics
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.queue_latency_seconds",
+                name="prompt_studio.jobs.queue_latency_seconds",
                 type=MetricType.HISTOGRAM,
                 description="Time spent in queue before processing",
                 unit="s",
                 labels=["job_type"],
-                buckets=[0.1, 0.5, 1, 2, 5, 10, 30, 60, 300]
+                buckets=[0.1, 0.5, 1, 2, 5, 10, 30, 60, 300],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.retries_total",
+                name="prompt_studio.jobs.retries_total",
                 type=MetricType.COUNTER,
                 description="Total job retries",
-                labels=["job_type"]
+                labels=["job_type"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.scheduled_total",
+                name="prompt_studio.jobs.scheduled_total",
                 type=MetricType.COUNTER,
                 description="Total jobs scheduled",
-                labels=["job_type"]
+                labels=["job_type"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.failures_total",
+                name="prompt_studio.jobs.failures_total",
                 type=MetricType.COUNTER,
                 description="Total job failures",
-                labels=["job_type", "reason"]
+                labels=["job_type", "reason"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.lease_renewals_total",
+                name="prompt_studio.jobs.lease_renewals_total",
                 type=MetricType.COUNTER,
                 description="Total lease renewals during processing",
-                labels=["job_type"]
+                labels=["job_type"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.reclaims_total",
+                name="prompt_studio.jobs.reclaims_total",
                 type=MetricType.COUNTER,
                 description="Total jobs reclaimed after lease expiry",
-                labels=["job_type"]
+                labels=["job_type"],
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.stale_processing",
+                name="prompt_studio.jobs.stale_processing",
                 type=MetricType.GAUGE,
-                description="Jobs in processing with missing/expired lease (aggregate)"
+                description="Jobs in processing with missing/expired lease (aggregate)",
             )
         )
 
         self.metrics_manager.register_metric(
             MetricDefinition(
-                name="jobs.backlog",
+                name="prompt_studio.jobs.backlog",
                 type=MetricType.GAUGE,
                 description="Backlog = queued - processing",
-                labels=["job_type"]
+                labels=["job_type"],
             )
         )
 
@@ -476,39 +491,27 @@ class PromptStudioMetrics:
         start_time = time.time()
 
         # Increment processing gauge
-        self.metrics_manager.increment(
-            "jobs.processing",
-            labels={"job_type": job_type}
-        )
+        self.metrics_manager.increment("prompt_studio.jobs.in_flight", labels={"job_type": job_type})
 
         try:
             yield
             # Success
             self.metrics_manager.increment(
-                "jobs.completed",
-                labels={"job_type": job_type, "status": "success"}
+                "prompt_studio.jobs.completed", labels={"job_type": job_type, "status": "success"}
             )
         except Exception:
             # Failure
             self.metrics_manager.increment(
-                "jobs.completed",
-                labels={"job_type": job_type, "status": "failed"}
+                "prompt_studio.jobs.completed", labels={"job_type": job_type, "status": "failed"}
             )
             raise
         finally:
             # Decrement processing gauge
-            self.metrics_manager.decrement(
-                "jobs.processing",
-                labels={"job_type": job_type}
-            )
+            self.metrics_manager.increment("prompt_studio.jobs.in_flight", value=-1, labels={"job_type": job_type})
 
             # Record duration
             duration = time.time() - start_time
-            self.metrics_manager.observe(
-                "jobs.duration_seconds",
-                duration,
-                labels={"job_type": job_type}
-            )
+            self.metrics_manager.observe("prompt_studio.jobs.duration_seconds", duration, labels={"job_type": job_type})
 
     ####################################################################################################################
     # Metric Recording Methods
@@ -569,11 +572,7 @@ class PromptStudioMetrics:
 
     def update_job_queue_size(self, job_type: str, queued_count: int):
         """Update job queue size."""
-        self.metrics_manager.set_gauge(
-            "jobs.queued",
-            queued_count,
-            labels={"job_type": job_type}
-        )
+        self.metrics_manager.set_gauge("prompt_studio.jobs.queued", queued_count, labels={"job_type": job_type})
 
     def update_websocket_connections(self, count: int):
         """Update WebSocket connection count."""
@@ -655,9 +654,9 @@ def monitor_prompt_execution(provider: str, model: str):
     """
     def decorator(func):
         async def async_wrapper(*args, **kwargs):
-            metrics = PromptStudioMetrics()
+            metrics = prompt_studio_metrics
             with metrics.track_prompt_execution(provider, model):
-                with trace_operation(f"prompt_execution_{provider}_{model}"):
+                with start_span(f"prompt_execution_{provider}_{model}"):
                     result = await func(*args, **kwargs)
 
                     # Extract metrics from result if available
@@ -674,9 +673,9 @@ def monitor_prompt_execution(provider: str, model: str):
                     return result
 
         def sync_wrapper(*args, **kwargs):
-            metrics = PromptStudioMetrics()
+            metrics = prompt_studio_metrics
             with metrics.track_prompt_execution(provider, model):
-                with trace_operation(f"prompt_execution_{provider}_{model}"):
+                with start_span(f"prompt_execution_{provider}_{model}"):
                     result = func(*args, **kwargs)
 
                     # Extract metrics from result if available
@@ -710,8 +709,8 @@ def monitor_optimization(strategy: str):
     """
     def decorator(func):
         async def async_wrapper(*args, **kwargs):
-            metrics = PromptStudioMetrics()
-            with metrics.track_optimization(strategy), trace_operation(f"optimization_{strategy}"):
+            metrics = prompt_studio_metrics
+            with metrics.track_optimization(strategy), start_span(f"optimization_{strategy}"):
                 result = await func(*args, **kwargs)
 
                 # Record improvement if available
@@ -725,8 +724,8 @@ def monitor_optimization(strategy: str):
                 return result
 
         def sync_wrapper(*args, **kwargs):
-            metrics = PromptStudioMetrics()
-            with metrics.track_optimization(strategy), trace_operation(f"optimization_{strategy}"):
+            metrics = prompt_studio_metrics
+            with metrics.track_optimization(strategy), start_span(f"optimization_{strategy}"):
                 result = func(*args, **kwargs)
 
                 # Record improvement if available
@@ -766,7 +765,7 @@ class PromptStudioHealthCheck:
         self.db = db
         self.job_manager = job_manager
         self.websocket_manager = websocket_manager
-        self.metrics = PromptStudioMetrics()
+        self.metrics = prompt_studio_metrics
 
     def check_health(self) -> dict[str, Any]:
         """
@@ -866,17 +865,26 @@ class PromptStudioHealthCheck:
         Returns:
             Metrics summary
         """
-        return self.metrics.metrics_manager.get_summary([
+        names = (
             "prompt_studio.executions.total",
             "prompt_studio.tokens.used",
             "prompt_studio.cost.total",
             "prompt_studio.tests.total",
             "prompt_studio.evaluations.score",
             "prompt_studio.optimizations.total",
-            "jobs.queued",
-            "jobs.processing",
-            "prompt_studio.websocket.connections"
-        ])
+            "prompt_studio.jobs.queued",
+            "prompt_studio.jobs.processing",
+            "prompt_studio.websocket.connections",
+        )
+        registry = self.metrics.metrics_manager
+        summary = {name: registry.get_metric_stats(name) for name in names}
+        summary["prompt_studio.jobs.in_flight"] = registry.get_cumulative_counter_totals_by_label(
+            "prompt_studio.jobs.in_flight", "job_type"
+        )
+        summary["prompt_studio.mcts.sims_total"] = registry.get_cumulative_counter_totals_by_label(
+            "prompt_studio.mcts.sims_total", "strategy"
+        )
+        return summary
 
 # Global metrics instance (singleton)
 # NOTE: This is created at module import time. Thread safety depends on the

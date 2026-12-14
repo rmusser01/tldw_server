@@ -49,6 +49,19 @@ def _patch_status_success_dependencies(monkeypatch):
     monkeypatch.setattr(prompt_studio_status.JobManager, "clear_rls_context", lambda: None)
 
 
+@pytest.mark.asyncio
+async def test_status_exports_studio_queue_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The DB snapshot is distinct from in-process work and general Jobs."""
+    _patch_status_success_dependencies(monkeypatch)
+    await prompt_studio_status.get_prompt_studio_status(
+        warn_seconds=30, user_context={"user_id": "user-1", "is_admin": False}
+    )
+    registry = get_metrics_registry()
+    for metric, expected in (("queued", 1), ("processing", 0), ("backlog", 1)):
+        stats = registry.get_metric_stats(f"prompt_studio.jobs.{metric}", {"job_type": "optimization"})
+        assert stats["latest"] == expected  # nosec B101
+
+
 def test_status_endpoint_sets_prometheus_gauges(prompt_studio_dual_backend_client):
 
 
