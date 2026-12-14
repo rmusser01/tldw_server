@@ -80,7 +80,10 @@ offline evaluation paths share.
    session row.
 3. Persona Live creates or focuses a live control session and mirrors current
    state into the process-local `SessionManager`.
-4. WebSocket turns enter through `/api/v1/persona/stream`.
+4. WebSocket turns enter through `/api/v1/persona/stream`. Send a JSON object
+   with a string `type` or `event`. Invalid text frames receive an `INVALID_FRAME`
+   error notice on the connection and leave session history unchanged. The
+   connection stays open. Unknown event names retain the scaffold reply.
 5. Runtime code loads the persisted session context, state docs, memory,
    exemplars, and policy rules.
 6. Tool plans are proposed, evaluated, and emitted for confirmation when needed.
