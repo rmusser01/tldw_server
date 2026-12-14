@@ -89,6 +89,15 @@ acknowledgement succeed. Jobs owns the durable terminal status. Providers and lo
 run again if the process dies before saving the stage result. Configure Redis persistence for the
 deployment's durability requirements and retain unacknowledged stream entries.
 
+The admission checks and the administrative queue views measure each configured
+consumer group's pending and unread entries. Acknowledged entries may stay in
+the stream for recovery without contributing to queue depth or age. Until a
+worker first creates its group at ID 0, all entries are unread. If stages share
+a stream, the queue reports the largest group backlog and the age of the oldest
+outstanding entry. Priority queues participate when enabled. When Redis omits
+group lag, snapshots page through the unread suffix up to the starting tail.
+Admission checks can stop counting once the depth limit is reached.
+
 The default dead-letter stream for each stage is its live stream plus `:dlq`. The worker and
 admin requeue routes honor `EMBEDDINGS_REDIS_DLQ_PREFIX` as an explicit prefix followed by the
 stage name. To recover earlier default worker records, temporarily select `embeddings:dlq` as
