@@ -5386,6 +5386,72 @@ class CollectionsDatabase:
         limit: int | None = None,
         sort: str | None = None,
     ) -> tuple[list[ContentItemRow], int]:
+        rows, tags_map, total = self._content_page(
+            ids=ids,
+            q=q,
+            tags=tags,
+            domain=domain,
+            date_from=date_from,
+            date_to=date_to,
+            status=status,
+            favorite=favorite,
+            job_id=job_id,
+            run_id=run_id,
+            origin=origin,
+            page=page,
+            size=size,
+            offset=offset,
+            limit=limit,
+            sort=sort,
+        )
+        return [self._row_to_content_item(row, tags_map.get(int(row["id"]), [])) for row in rows], total
+
+    def reading_export_ids(
+        self,
+        *,
+        status: list[str] | None,
+        tags: list[str] | None,
+        favorite: bool | None,
+        q: str | None,
+        domain: str | None,
+        page: int,
+        size: int,
+    ) -> list[int]:
+        """Freeze only the requested IDs, retaining search rank and tie order across batches."""
+        rows, _, _ = self._content_page(
+            origin="reading",
+            status=status,
+            tags=tags,
+            favorite=favorite,
+            q=q,
+            domain=domain,
+            page=page,
+            size=size,
+            ids_only=True,
+        )
+        return [int(row["id"]) for row in rows]
+
+    def _content_page(
+        self,
+        *,
+        ids: Iterable[int] | None = None,
+        q: str | None = None,
+        tags: Iterable[str] | None = None,
+        domain: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        status: Iterable[str] | None = None,
+        favorite: bool | None = None,
+        job_id: int | None = None,
+        run_id: int | None = None,
+        origin: str | None = None,
+        page: int = 1,
+        size: int = 20,
+        offset: int | None = None,
+        limit: int | None = None,
+        sort: str | None = None,
+        ids_only: bool = False,
+    ) -> tuple[list[dict[str, Any]], dict[int, list[str]], int]:
         where: list[str] = ["ci.user_id = ?"]
         params: list[Any] = [self.user_id]
         joins: list[str] = []
@@ -5437,7 +5503,7 @@ class CollectionsDatabase:
         if tag_filters:
             tag_ids = match_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, tag_filters, all_matches=True)
             if len(tag_ids) < len(tag_filters):
-                return [], 0
+                return [], {}, 0
             for ids in tag_ids.values():
                 marks = ", ".join("?" for _ in ids)
                 where.append(f"EXISTS (SELECT 1 FROM content_item_tags cit WHERE cit.item_id = ci.id AND cit.tag_id IN ({marks}))")  # nosec B608
@@ -5464,7 +5530,7 @@ class CollectionsDatabase:
             clause_params: list[Any],
             query_joins: list[str],
             fts_joined: bool,
-        ) -> tuple[list[ContentItemRow], int]:
+        ) -> tuple[list[dict[str, Any]], dict[int, list[str]], int]:
             where_sql = " AND ".join(where_clause) if where_clause else "1=1"
             joins_sql = f" {' '.join(query_joins)}" if query_joins else ""
             base_from = f"FROM content_items ci{joins_sql}"
@@ -5488,6 +5554,10 @@ class CollectionsDatabase:
                 order_by = "ci.title DESC, ci.id DESC"
             elif sort_key == "relevance" and fts_joined and not tag_filters or not sort_key and fts_joined and not tag_filters:
                 order_by = "bm25(content_items_fts) ASC, ci.updated_at DESC, ci.id DESC"
+            row_params = tuple(clause_params + [resolved_limit, resolved_offset])
+            if ids_only:
+                ids_sql = f"{subquery} ORDER BY {order_by} LIMIT ? OFFSET ?"
+                return self.backend.execute(ids_sql, row_params).rows, {}, 0
             rows_sql = f"""
                 SELECT
                     ci.id, ci.user_id, ci.origin, ci.origin_type, ci.origin_id, ci.url, ci.canonical_url,
@@ -5499,7 +5569,6 @@ class CollectionsDatabase:
                 ORDER BY {order_by}
                 LIMIT ? OFFSET ?
             """
-            row_params = tuple(clause_params + [resolved_limit, resolved_offset])
             with self._read_snapshot() as connection:
                 total = int(
                     self.backend.execute(
@@ -5519,8 +5588,7 @@ class CollectionsDatabase:
                     item_ids,
                     connection=connection,
                 )
-            content_rows = [self._row_to_content_item(r, tags_map.get(int(r.get("id")), [])) for r in rows]
-            return content_rows, total
+            return rows, tags_map, total
 
         if q:
             q = q.strip()
@@ -6037,6 +6105,22 @@ class CollectionsDatabase:
             ).rows
         return [ReadingListHighlightRow(**row) for row in rows], total
 
+    def list_highlights_by_items(self, item_ids: list[int]) -> dict[int, list[HighlightRow]]:
+        """Group one export batch of owned highlights in chronological order."""
+        if not item_ids:
+            return {}
+        placeholders = ",".join("?" for _ in item_ids)
+        query = (
+            "SELECT id, user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
+            "anchor_strategy, content_hash_ref, context_before, context_after, state "
+            "FROM reading_highlights WHERE user_id = ?"
+        )
+        query += f" AND item_id IN ({placeholders}) ORDER BY item_id, created_at, id"
+        grouped: dict[int, list[HighlightRow]] = {}
+        for row in self.backend.execute(query, (self.user_id, *item_ids)).rows:
+            grouped.setdefault(int(row["item_id"]), []).append(HighlightRow(**row))
+        return grouped
+
     def list_highlights_by_item(self, item_id: int, *, connection: Any | None = None) -> list[HighlightRow]:
         q = (
             "SELECT id, user_id, item_id, quote, start_offset, end_offset, color, note, created_at, "
@@ -6456,6 +6540,7 @@ class CollectionsDatabase:
         workspace_tag: str | None = None,
         metadata_origin: str | None = None,
         metadata_presentation_id: str | None = None,
+        schedule_id: str | None = None,
         delivery_status: str | None = None,
         include_deleted: bool = False,
         only_deleted: bool = False,
@@ -6490,6 +6575,23 @@ class CollectionsDatabase:
         if workspace_tag:
             where.append("workspace_tag = ?")
             params.append(workspace_tag)
+        if schedule_id:
+            # Legacy metadata is untrusted text. Guard JSON extraction before casting.
+            if self.backend_type == BackendType.POSTGRESQL:
+                schedule_value = (
+                    "CASE WHEN pg_input_is_valid(metadata_json, 'jsonb') THEN "
+                    "CASE WHEN jsonb_typeof(metadata_json::jsonb -> 'schedule_id') IN ('string', 'number') "
+                    "THEN metadata_json::jsonb ->> 'schedule_id' END END"
+                )
+            else:
+                schedule_value = (
+                    "CASE WHEN json_valid(metadata_json) THEN "
+                    "CASE WHEN json_type(metadata_json, '$.schedule_id') IN ('text', 'integer', 'real') "
+                    "THEN CAST(json_extract(metadata_json, '$.schedule_id') AS TEXT) END END"
+                )
+            # Preserve the previous str(meta.get("schedule_id")) comparison for missing IDs.
+            where.append(f"COALESCE({schedule_value}, 'None') = ?")
+            params.append(schedule_id)
         origin_expected: str | None = None
         if metadata_origin:
             origin = str(metadata_origin).strip()
@@ -6592,6 +6694,8 @@ class CollectionsDatabase:
 
         cq = f"SELECT COUNT(*) AS cnt FROM outputs WHERE {where_sql}"  # nosec B608
         total = int(self.backend.execute(cq, tuple(params), connection=connection).scalar or 0)
+        if offset >= total:
+            return [], total
         sq = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
