@@ -365,6 +365,7 @@ CHARACTER_STREAM_NEXT_TIMEOUT_SECONDS = 300.0
 CHARACTER_STREAM_CLOSE_TIMEOUT_SECONDS = 5.0
 
 THROTTLE_WINDOW_SIZE = 100
+_TURN_CARD_BATCH_SIZE = 500
 MAX_AUTHOR_NOTE_CHARS = 20_000
 MAX_ASSISTANT_OVERLAY_TEXT_CHARS = MAX_AUTHOR_NOTE_CHARS
 DEFAULT_AUTO_SUMMARY_THRESHOLD_MESSAGES = 40
@@ -3410,27 +3411,23 @@ def _resolve_chat_turn_context(
     settings = _extract_settings(settings_row)
     primary_character_id = conversation.get("character_id")
     participant_ids = _normalize_participant_character_ids(settings, primary_character_id)
+    # Bound SQL parameters even for large saved groups. Database order does not
+    # determine the primary speaker, alias precedence or round-robin order.
     participants: list[dict[str, Any]] = []
-    for participant_id in participant_ids:
-        card = db.get_character_card_by_id(participant_id)
-        if not isinstance(card, dict):
-            continue
-        name = str(card.get("name") or f"Character {participant_id}").strip()
-        if not name:
-            name = f"Character {participant_id}"
-        participants.append(
-            {"id": participant_id, "character": card, "name": name}
-        )
+    for start in range(0, len(participant_ids), _TURN_CARD_BATCH_SIZE):
+        batch = participant_ids[start : start + _TURN_CARD_BATCH_SIZE]
+        cards = db.get_character_cards_by_ids(batch)
+        for participant_id in batch:
+            card = cards.get(participant_id)
+            if not isinstance(card, dict):
+                continue
+            name = str(card.get("name") or "").strip() or f"Character {participant_id}"
+            participants.append({"id": participant_id, "character": card, "name": name})
 
     if not participants:
-        fallback_card = db.get_character_card_by_id(primary_character_id) or {}
-        fallback_id = _normalize_character_id(
-            fallback_card.get("id") or primary_character_id
-        ) or 0
-        fallback_name = str(fallback_card.get("name") or "Assistant").strip() or "Assistant"
-        participants = [
-            {"id": fallback_id, "character": fallback_card, "name": fallback_name}
-        ]
+        # A valid primary ID was already included in the first batch.
+        fallback_id = _normalize_character_id(primary_character_id) or 0
+        participants = [{"id": fallback_id, "character": {}, "name": "Assistant"}]
 
     turn_taking_mode = _normalize_turn_taking_mode(settings)
     if len(participants) <= 1:

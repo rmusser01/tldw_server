@@ -127,6 +127,9 @@ class _CompletionReadyChatSessionDb:
     def get_character_card_by_id(self, character_id: int) -> dict[str, Any]:
         return {"id": character_id, "name": "Assistant", "content": ""}
 
+    def get_character_cards_by_ids(self, character_ids: list[int]) -> dict[int, dict[str, Any]]:
+        return {character_id: self.get_character_card_by_id(character_id) for character_id in character_ids}
+
     def count_messages_for_conversation(self, *args: Any, **kwargs: Any) -> int:
         return 1
 
