@@ -256,3 +256,20 @@ async def test_missing_encoded_prefix_cannot_return_the_prompt(runtime):
             TTSRequest(text="Hello", voice_reference=reference(200), format=AudioFormat.WAV, stream=False)
         )
     model.generate.assert_not_called()
+
+
+async def test_decode_uses_the_processor_that_encoded_the_request(runtime):
+    """Releasing the adapter during generation must not swap out its decoder."""
+    adapter, processor, model = await initialized(runtime)
+    tokens = model.generate.return_value
+
+    def release_during_generation(**kwargs):
+        adapter.processor = None
+        adapter.model = None
+        return tokens
+
+    model.generate.side_effect = release_during_generation
+    request = TTSRequest(text="Speaker1: Hello!", voice="speaker1", format=AudioFormat.PCM)
+    audio = adapter._synthesize(request.text, request)
+    assert audio.size == tokens.size * 8000
+    assert processor.output_shapes == [tokens.shape]

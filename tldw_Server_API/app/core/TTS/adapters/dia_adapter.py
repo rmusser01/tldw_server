@@ -161,8 +161,8 @@ class DiaAdapter(TTSAdapter):
         self.sample_rate = 44100
 
         # Model instances
-        self.model = None
-        self.processor = None
+        self.model: Any | None = None
+        self.processor: Any | None = None
 
         # Dialogue processing
         self.auto_detect_speakers = self.config.get("dia_auto_detect_speakers", True)
@@ -250,7 +250,7 @@ class DiaAdapter(TTSAdapter):
             local_files_only=(not self.auto_download)
         )  # nosec B615
 
-        if not self._has_decoder():
+        if self.processor is None or not self._has_decoder():
             raise TTSModelLoadError("Dia requires a working audio decoder", provider=self.provider_name)
         codec_config = getattr(self.processor.audio_tokenizer, "config", None)
         rate = getattr(codec_config, "sampling_rate", None)
@@ -273,14 +273,15 @@ class DiaAdapter(TTSAdapter):
         if self.use_bf16:
             model_kwargs["torch_dtype"] = torch_mod.bfloat16
 
-        self.model = DiaForConditionalGeneration.from_pretrained(
+        model = DiaForConditionalGeneration.from_pretrained(
             self.model_path,
             revision=self.model_revision,
             local_files_only=(not self.auto_download),
             **model_kwargs,
         )  # nosec B615
-        self.model = self.model.to(self.device)
-        self.model.eval()
+        model = model.to(self.device)
+        model.eval()
+        self.model = model
         return True
 
     def _has_decoder(self) -> bool:
@@ -600,6 +601,10 @@ class DiaAdapter(TTSAdapter):
 
     def _synthesize(self, text: str, request: TTSRequest) -> np.ndarray:
         """Keep prompt processing, inference and waveform decoding off the event loop."""
+        # Keep the same codec alive through decoding even if the adapter is released.
+        processor, model = self.processor, self.model
+        if processor is None or model is None:
+            raise TTSProviderNotConfiguredError("Dia model not initialized", provider=self.provider_name)
         torch_mod = _get_torch(allow_import=True)
         if torch_mod is None:
             raise TTSProviderNotConfiguredError("Dia generation requires torch", provider=self.provider_name)
@@ -621,21 +626,21 @@ class DiaAdapter(TTSAdapter):
             prompt = {"audio": self._read_prompt(request.voice_reference), "sampling_rate": self.sample_rate}
 
         with torch_mod.no_grad():
-            inputs = self.processor(text=text, return_tensors="pt", padding=True, **prompt).to(self.device)
+            inputs = processor(text=text, return_tensors="pt", padding=True, **prompt).to(self.device)
             prompt_len = None
             if prompt:
-                prompt_len = self.processor.get_audio_prompt_len(inputs["decoder_attention_mask"])
+                prompt_len = processor.get_audio_prompt_len(inputs["decoder_attention_mask"])
                 if not isinstance(prompt_len, int) or prompt_len <= 1:
                     raise TTSInvalidVoiceReferenceError("Dia failed to encode reference audio", provider=self.provider_name)
             if request.seed is not None:
                 torch_mod.manual_seed(request.seed)
-            outputs = self.model.generate(**inputs, **gen_kwargs)
-            return self._decode_dia_output(outputs, prompt_len)
+            outputs = model.generate(**inputs, **gen_kwargs)
+            return self._decode_dia_output(processor, outputs, prompt_len)
 
-    def _decode_dia_output(self, tokens: Any, prompt_len: int | None) -> np.ndarray:
+    def _decode_dia_output(self, processor: Any, tokens: Any, prompt_len: int | None) -> np.ndarray:
         """Undo codebook delays and decode only newly generated audio."""
         kwargs = {"audio_prompt_len": prompt_len} if prompt_len is not None else {}
-        decoded = self.processor.batch_decode(tokens, **kwargs)
+        decoded = processor.batch_decode(tokens, **kwargs)
         if not isinstance(decoded, (list, tuple)) or len(decoded) != 1:
             raise TTSAudioProcessingError("Expected one decoded Dia waveform", provider=self.provider_name)
         waveform = decoded[0]
@@ -665,10 +670,6 @@ class DiaAdapter(TTSAdapter):
 
     async def _cleanup_resources(self):
         """Clean up Dia model resources"""
-        if self.model:
-            del self.model
-        if self.processor:
-            del self.processor
         self.model = None
         self.processor = None
 
