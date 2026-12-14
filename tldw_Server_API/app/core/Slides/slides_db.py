@@ -426,7 +426,7 @@ class SlidesDatabase:
         self._expected_file_identity: tuple[int, int, int] | None = None
         self._expected_directory_identities: tuple[tuple[Path, tuple[int, int, int]], ...] = ()
         self._local = threading.local()
-        self._ensure_schema()
+        self.get_connection()
 
     @classmethod
     def open_existing_complete(
@@ -523,8 +523,8 @@ class SlidesDatabase:
         if any(line.strip() for line in pending):
             raise SchemaError("Slides base schema contains an incomplete statement")
 
-    def _ensure_schema(self) -> None:
-        conn = self.get_connection()
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        """Verify the actual database opened for this thread before caching its handle."""
         try:
             if self._schema_is_complete(conn):
                 return
@@ -667,6 +667,8 @@ class SlidesDatabase:
                 if self._expected_file_identity is not None:
                     self._validate_opened_existing_connection(conn)
                 configure_sqlite_connection(conn)
+                if self._expected_file_identity is None:
+                    self._ensure_schema(conn)
             except Exception:
                 if conn is not None:
                     conn.close()

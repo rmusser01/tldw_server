@@ -1,25 +1,26 @@
 import asyncio
+import base64
 import io
 import json
+import sqlite3
 import threading
 import zipfile
+from types import SimpleNamespace
 
 import pytest
-from types import SimpleNamespace
-from fastapi import FastAPI
-from fastapi import HTTPException
-from fastapi import Response, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Slides_DB_Deps import get_slides_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import slides as slides_ep
 from tldw_Server_API.app.api.v1.endpoints.slides import router as slides_router
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Slides.slides_db import ConflictError as SlidesConflictError
 from tldw_Server_API.app.core.Slides.slides_db import InputError as SlidesInputError
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
@@ -1976,6 +1977,91 @@ def test_slides_restore_version_maps_input_error(slides_client, monkeypatch):
 
     assert response.status_code == 400
     assert response.json()["detail"] == "restore_version_invalid"
+
+
+def test_large_inline_deck_summary_queries_exclude_bodies(slides_client, monkeypatch):
+    buffer = io.BytesIO()
+    Image.new("RGB", (320, 320), "blue").save(buffer, format="PNG", compress_level=0)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    payload = {
+        "title": "Orchid deck",
+        "theme": "black",
+        "studio_data": {"origin": "blank", "default_voice": {"provider": "openai", "voice": "alloy"}},
+        "slides": [
+            {
+                "order": 0,
+                "layout": "content",
+                "title": "Slide",
+                "content": "Orchid",
+                "metadata": {"images": [{"mime": "image/png", "data_b64": encoded, "alt": "cover"}]},
+            }
+        ],
+    }
+    root = "/api/v1/slides/presentations"
+    created = slides_client.post(root, json=payload)
+    assert created.status_code == 201
+    deck = f"{root}/{created.json()['id']}"
+    second = slides_client.post(root, json={**payload, "title": "Orchid second"})
+    assert second.status_code == 201
+    revised = slides_client.patch(
+        deck,
+        json={"title": "Orchid revised", "studio_data": {"origin": "extension_capture"}},
+        headers={"If-Match": created.headers["ETag"]},
+    )
+    assert revised.status_code == 200
+
+    # Observe what actually crosses the SQLite boundary, before response filtering.
+    get_connection = SlidesDatabase.get_connection
+    columns = set()
+
+    def observe(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        columns.update(row.keys())
+        assert not any(isinstance(value, str) and len(value) > 8192 for value in values)
+        return row
+
+    def observe_connection(db):
+        conn = get_connection(db)
+        conn.row_factory = observe
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SlidesDatabase, "get_connection", observe_connection)
+        for url, key in (
+            (f"{root}?sort=title%20asc&limit=1", "presentations"),
+            (f"{root}/search?q=Orchid&limit=1", "presentations"),
+            (f"{deck}/versions?limit=1", "versions"),
+        ):
+            columns.clear()
+            response = slides_client.get(url)
+            assert response.status_code == 200
+            assert {"title", "version"} <= columns
+            assert columns.isdisjoint(
+                {
+                    "slides",
+                    "slides_text",
+                    "studio_data",
+                    "payload_json",
+                    "custom_css",
+                    "html_document",
+                }
+            )
+            page = response.json()
+            assert page["total"] == 2
+            assert page["has_more"] is True
+            assert page["next_offset"] == 1
+            [summary] = page[key]
+            assert summary["title"] in {"Orchid revised", "Orchid second"}
+            assert summary["version"] == (2 if summary["title"] == "Orchid revised" else 1)
+
+    detail = slides_client.get(f"{deck}/versions/1")
+    restored = slides_client.post(f"{deck}/versions/1/restore", headers={"If-Match": revised.headers["ETag"]})
+    for response in (detail, restored, slides_client.get(deck)):
+        assert response.status_code == 200
+        data = response.json()
+        assert data["title"] == payload["title"]
+        assert data["studio_data"] == payload["studio_data"]
+        assert data["slides"][0]["metadata"]["images"][0]["data_b64"] == encoded
 
 
 def test_slides_versions_and_restore(slides_client):
