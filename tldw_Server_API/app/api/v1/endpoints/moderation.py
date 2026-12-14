@@ -180,7 +180,7 @@ _policy_slots: RunVar[asyncio.Lock] = RunVar("moderation_policy_slot")
 
 def _policy_slot() -> asyncio.Lock:
     """Queue before offload so bursts cannot tie up executor threads waiting for the service lock."""
-    slot = _policy_slots.get(None)
+    slot: asyncio.Lock | None = _policy_slots.get(None)
     if slot is None:
         slot = asyncio.Lock()
         _policy_slots.set(slot)
@@ -417,7 +417,7 @@ async def get_moderation_settings() -> ModerationSettingsResponse:
 )
 async def update_moderation_settings(
     body: ModerationSettingsUpdate, request: Request, principal: CurrentPrincipal
-) -> ModerationSettingsResponse:
+) -> dict[str, Any]:
     """Update runtime moderation settings without persisting by default."""
     return await _edit_policy(request, principal, "moderation.settings.update", partial(_update_settings, body))
 
