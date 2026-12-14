@@ -161,7 +161,7 @@ budget; abandoned work cannot return a result or dispatch.
 (new); existing `test_skills_module.py`, `test_tool_execution_outcomes.py`,
 `test_model_completion_adapter.py`, and Skills `test_skill_executor.py`.
 
-**Status**: Not Started
+**Status**: In Progress (isolated rendering and settings only)
 
 - [ ] Add fake-port tests for schema and immutable server identity, combined
   character/byte boundaries including boilerplate, repeated placeholders, one
@@ -171,14 +171,16 @@ budget; abandoned work cannot return a result or dispatch.
   capture/release/port, late completion/exception, worker-slot exhaustion,
   shutdown, and timely receipts with delayed cleanup. Assert no provider
   dispatch after a cancelled/timed-out snapshot.
-- [ ] Add `tldw_Server_API/app/core/MCP_unified/modules/implementations/skills_runner_module.py`
-  and adjacent `skills_runner_settings.py` for the typed operator settings used
-  here and by composition. Validate exact schema, no payload overrides, and
+- [x] Add `skills_runner_settings.py` for strict, immutable operator selectors
+  and per-field resource limits. The module still needs to validate the
+  overall timeout relationship at initialization.
+- [ ] Add `tldw_Server_API/app/core/MCP_unified/modules/implementations/skills_runner_module.py`.
+  Validate exact schema, no payload overrides, and
   no SQL sanitizer for argument text. Project only explicit authenticated user
   and active team/organization fields into `ModelInvocationIdentity`; reject
   booleans and malformed IDs, use the documented canonical decimal user form
   populated by the server, and assign a new server UUIDv4 for a new dispatch.
-- [ ] Preserve existing shell-token and placeholder substitution semantics
+- [x] Preserve existing shell-token and placeholder substitution semantics
   without importing the executor into the runner. Keep the old read-only
   behavior; share pure substitution logic only where it stays equivalent.
   Count the final combined characters and bytes before joining materialized
@@ -214,6 +216,13 @@ budget; abandoned work cannot return a result or dispatch.
   only the exact success payload, with zero tools/supporting files.
 - [ ] Run the focused suites; review task lifetime, deadline scope, safe
   telemetry, and the end-to-end checkout-before-port test before committing.
+
+Rendering checkpoint (2026-12-13): `skills_runner_prompt.py` builds an
+in-memory request from already validated inputs. No module, checkout or
+model call is wired. The 29 focused tests include differential substitution,
+allocation ceilings on repeated placeholders and port-compatible selector
+checks. The four existing regression suites passed 269 tests. Independent
+review findings were addressed; Ruff, compilation and Bandit passed.
 
 ## Stage 4: Default-Off Composition And Public Admission
 **Goal**: Only an explicitly enabled, qualified, authorized caller can dispatch.
