@@ -560,11 +560,11 @@ async def test_export_keywords_api_sanitizes_failed_status_message(monkeypatch):
 @pytest.mark.asyncio
 async def test_import_prompts_api_sanitizes_unexpected_error():
     class _BrokenImportDb:
-        def fetch_all_prompt_names(self, *_args, **_kwargs):
-            return []
-
-        def add_prompt(self, *_args, **_kwargs):
+        def import_prompt(self, *_args, **_kwargs):
             raise OSError("import backend exploded")
+
+        def close_connection(self):
+            pass
 
     payload = schemas.PromptImportRequest(
         prompts=[

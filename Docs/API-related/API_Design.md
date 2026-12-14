@@ -120,6 +120,8 @@ This document outlines the current API design for the TL;DW Server (tldw_server)
 - Prompts & Prompt Studio
   - `GET /api/v1/prompts`, `POST /api/v1/prompts`, `PUT /api/v1/prompts/{id}`, `DELETE /api/v1/prompts/{id}`
   - `POST /api/v1/prompts/search`, `GET /api/v1/prompts/export`, `POST /api/v1/prompts/import`
+    - Import, bulk delete and bulk keyword updates use one slot in the shared FastAPI worker pool per request. When the pool is full, requests wait for a slot. Rows run sequentially on one worker connection, which closes when the batch finishes. Keyword lookups use pages of up to 900 IDs. Imports remember up to 900 recent duplicate suffixes. The request and response lists still scale with the number of submitted rows.
+    - Duplicate names are checked in the same transaction as each insert. Imports skip occupied names when `skip_duplicates` is true. Otherwise the server tries `duplicate 1 - name`, `duplicate 2 - name` and so on. Stored Trash labels count as occupied. A failed insert does not reserve its name.
     - Bulk import accepts legacy text prompts. Every item needs a nonblank name and either `details` or `content`. An empty `details` string is valid and takes precedence over `content`. The server checks these fields across the batch before saving any rows. Use `POST /api/v1/prompts` to save a structured definition.
   - `GET /api/v1/prompts/{id}/versions`, `POST /api/v1/prompts/{id}/versions/{version}/restore`
     - History lists authored snapshots with their native prompt definition and recorded keywords. Usage updates can leave gaps in version numbers. A restore creates a new version and preserves the current usage count and last-used time.
