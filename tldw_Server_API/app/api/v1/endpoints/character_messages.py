@@ -926,8 +926,9 @@ async def get_chat_messages(
 
         def _message_player(row: dict[str, Any]) -> str:
             extra = (roleplay_metadata.get(row["id"]) or {}).get("extra") or {}
-            if isinstance(extra, dict) and isinstance(extra.get("roleplayPlayerName"), str):
-                return extra["roleplayPlayerName"]
+            player = extra.get("roleplayPlayerName") if isinstance(extra, dict) else None
+            if isinstance(player, str):
+                return player
             return player_fallback or user_name
 
         # Compute total message count for pagination metadata

@@ -8564,8 +8564,7 @@ def _update_chat_settings_sync(
                 lock_for_update=True,
                 owner_client_id=str(current_user.id),
             )
-            conversation = resume_state.get("conversation")
-            _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+            conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id, scope)
             existing_settings = resume_state.get("settings") or {}
             merged_settings = _merge_conversation_settings(
                 existing_settings,

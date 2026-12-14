@@ -1921,8 +1921,8 @@ def _materialize_roleplay_behavior_settings_once(
         # A player change on a native fork must not consult the live character.
         if not current_values or not has_base_effective:
             raise InputError("The frozen character has no saved behavior.")
-        values = {**current_values, "behavior_controls": build_materialized_behavior_controls(merged_settings)}
-        return build_materialized_behavior_settings(values, max_bytes=max_bytes)
+        frozen_values = {**current_values, "behavior_controls": build_materialized_behavior_controls(merged_settings)}
+        return build_materialized_behavior_settings(frozen_values, max_bytes=max_bytes)
 
     if has_base_effective:
         sampling = dict(base_effective.get("sampling") or {})

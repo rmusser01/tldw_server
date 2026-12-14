@@ -50,7 +50,8 @@ def original_player_name(settings: Mapping[str, Any]) -> str | None:
     """Resolve the author for older transcript rows that predate per-message labels."""
     if "roleplayResumeV1" not in settings:
         return None
-    return settings.get(ORIGINAL_PLAYER_NAME, settings.get("roleplayPlayerName"))
+    name = settings.get(ORIGINAL_PLAYER_NAME, settings.get("roleplayPlayerName"))
+    return name if isinstance(name, str) else None
 
 
 def with_player_label(extra: Any, sender: str, name: str | None) -> Any:

@@ -167,7 +167,11 @@ def build_custom_system_prompt(
                 for marker, field in _TOKEN_FIELD_MAP.items()
             }
             values.update({"{{char}}": resolved_char, "{{user}}": resolved_user})
-            rendered = _TEMPLATE_TOKENS.sub(lambda match, fields=values: fields[match.group()], template)
+
+            def substitute(match: re.Match[str], fields: dict[str, str] = values) -> str:
+                return fields[match.group()]
+
+            rendered = _TEMPLATE_TOKENS.sub(substitute, template)
         else:
             rendered = template.replace("{{char}}", resolved_char).replace("{{user}}", resolved_user)
             for marker, field in _TOKEN_FIELD_MAP.items():

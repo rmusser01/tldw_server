@@ -13,7 +13,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
 
 def validate_roleplay_player_name(value: object) -> str:
     """Normalize a single-line display label before including it in a saved prompt."""
-    name = value.strip() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        raise InputError("The player name must be 1–128 characters of single-line plain text.")
+    name = value.strip()
     if not 1 <= len(name) <= 128 or any(category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in value):
         raise InputError("The player name must be 1–128 characters of single-line plain text.")
     return name

@@ -152,7 +152,11 @@ class ChatImportStore:
         conversation_id = conversation.get("id")
         created_at = conversation.get("created_at")
         last_modified = conversation.get("last_modified")
-        if not all(isinstance(value, str) and value for value in (conversation_id, created_at, last_modified)):
+        if not (
+            isinstance(conversation_id, str) and conversation_id
+            and isinstance(created_at, str) and created_at
+            and isinstance(last_modified, str) and last_modified
+        ):
             raise InputError("An imported chat needs an id, created_at and last_modified.")  # noqa: TRY003
         if not messages:
             raise InputError("An imported chat needs at least one message.")  # noqa: TRY003

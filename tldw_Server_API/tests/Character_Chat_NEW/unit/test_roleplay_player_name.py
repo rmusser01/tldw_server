@@ -191,3 +191,11 @@ def test_saved_player_description_is_literal_and_bound_to_both_prompt_contracts(
                 project_history_context(changed)
     finally:
         db.close_all_connections()
+
+
+def test_invalid_legacy_player_label_cannot_become_message_metadata():
+    """Older persisted settings may contain a non-text player value."""
+    from tldw_Server_API.app.core.DB_Management.chacha.message_store import original_player_name
+
+    settings = {"roleplayResumeV1": {}, "roleplayPlayerName": {"name": "Kit"}}
+    assert original_player_name(settings) is None
