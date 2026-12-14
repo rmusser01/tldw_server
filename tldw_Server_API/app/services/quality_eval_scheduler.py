@@ -18,9 +18,10 @@ This scheduler runs inside the FastAPI lifespan if enabled.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,43 +43,56 @@ class EvalRecord:
 
 
 def _load_eval_set(path: Path) -> list[EvalRecord]:
+    """Read at most 50 usable queries in dataset order."""
     items: list[EvalRecord] = []
-    if not path.exists():
-        logger.warning(f"RAG quality eval dataset not found at {path}")
-        return items
     try:
-        with path.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
+        with path.open("r", encoding="utf-8") as stream:
+            for line in stream:
                 try:
                     data = json.loads(line)
-                except Exception:
+                except (ValueError, RecursionError):
                     continue
-                q = str(data.get("query", "")).strip()
-                if not q:
+                if not isinstance(data, dict):
                     continue
-                items.append(EvalRecord(query=q, expect=data.get("expect"), namespace=data.get("namespace")))
-    except Exception as e:
-        logger.warning(f"Failed to load eval set: {e}")
+                query = data.get("query")
+                if not isinstance(query, str) or not query.strip():
+                    continue
+                items.append(
+                    EvalRecord(query=query.strip(), expect=data.get("expect"), namespace=data.get("namespace"))
+                )
+                if len(items) == 50:
+                    break
+    except (OSError, UnicodeError) as exc:
+        logger.warning("Failed to load RAG evaluation dataset: {}", type(exc).__name__)
     return items
 
 
-async def _run_eval_once(dataset_path: Path, dataset_label: str) -> None:
-    """Run a single evaluation pass and publish metrics."""
-    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline  # lazy import
+def _ratio(section: object, key: str) -> float | None:
+    """Return a measured fraction, including zero, without inventing a value for missing data."""
+    if not isinstance(section, Mapping):
+        return None
+    value = section.get(key)
+    if isinstance(value, bool) or not isinstance(value, (float, int, str)):
+        return None
     try:
-        items = _load_eval_set(dataset_path)
-        if not items:
-            return
+        ratio = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return ratio if 0 <= ratio <= 1 else None
 
-        faithfulness_scores: list[float] = []
-        coverage_scores: list[float] = []
-        # Keep the pass bounded; cap to 50 queries
-        for rec in items[:50]:
-            try:
-                resp = await run_rag_pipeline(RagRunConfig.from_kwargs(
+
+async def _run_eval_once(dataset_path: Path, dataset_label: str) -> None:
+    """Publish per-attempt sample counts and refresh faithfulness only after verification."""
+    from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
+
+    items = _load_eval_set(dataset_path)
+    faithfulness: list[float] = []
+    coverage: list[float] = []
+    failed = 0
+    for rec in items:
+        try:
+            resp = await run_rag_pipeline(
+                RagRunConfig.from_kwargs(
                     query=rec.query,
                     index_namespace=rec.namespace,
                     search_mode="hybrid",
@@ -86,40 +100,50 @@ async def _run_eval_once(dataset_path: Path, dataset_label: str) -> None:
                     enable_citations=True,
                     enable_generation=True,
                     enable_post_verification=True,
-                    # Keep it lean for nightly runs
                     adaptive_max_claims=12,
                     adaptive_time_budget_sec=10.0,
-                ))
-                # Extract faithfulness: 1 - unsupported ratio if present
-                md = getattr(resp, "metadata", {}) if hasattr(resp, "metadata") else (resp.get("metadata", {}) if isinstance(resp, dict) else {})
-                pv = md.get("post_verification") or {}
-                unsupported = float(pv.get("unsupported_ratio") or 0.0)
-                faithfulness_scores.append(max(0.0, min(1.0, 1.0 - unsupported)))
+                )
+            )
+        except Exception as exc:
+            failed += 1
+            logger.debug("RAG evaluation query failed: {}", type(exc).__name__)
+            continue
 
-                # Extract coverage from hard citations if present
-                hc = md.get("hard_citations") or {}
-                cov = hc.get("coverage")
-                if cov is not None:
-                    with contextlib.suppress(Exception):
-                        coverage_scores.append(max(0.0, min(1.0, float(cov))))
-            except Exception as e:
-                logger.debug(f"Eval query failed: {e}")
-                continue
+        if isinstance(resp, Mapping):
+            metadata = resp.get("metadata")
+            answer = resp.get("generated_answer")
+        else:
+            metadata = getattr(resp, "metadata", None)
+            answer = getattr(resp, "generated_answer", None)
+        if not isinstance(metadata, Mapping):
+            continue
+        measured = _ratio(metadata.get("hard_citations"), "coverage")
+        if measured is not None:
+            coverage.append(measured)
+        verification = metadata.get("post_verification")
+        if not isinstance(answer, str) or not answer.strip() or not isinstance(verification, Mapping):
+            continue
+        if verification.get("verification_available", True) is not True:
+            continue
+        unsupported = _ratio(verification, "unsupported_ratio")
+        if unsupported is not None:
+            faithfulness.append(1.0 - unsupported)
 
-        # Publish gauges (averages)
-        try:
-            if faithfulness_scores:
-                avg_faith = sum(faithfulness_scores) / len(faithfulness_scores)
-                set_gauge("rag_eval_faithfulness_score", avg_faith, labels={"dataset": dataset_label})
-            if coverage_scores:
-                avg_cov = sum(coverage_scores) / len(coverage_scores)
-                set_gauge("rag_eval_coverage_score", avg_cov, labels={"dataset": dataset_label})
-            import time as _t
-            set_gauge("rag_eval_last_run_timestamp", _t.time(), labels={"dataset": dataset_label})
-        except Exception as e:
-            logger.debug(f"Failed to publish eval gauges: {e}")
-    except Exception as e:
-        logger.warning(f"RAG quality evaluation run failed: {e}")
+    now = time.time()
+    labels = {"dataset": dataset_label}
+    try:
+        set_gauge("rag_eval_last_attempt_timestamp", now, labels=labels)
+        set_gauge("rag_eval_attempted_queries", len(items), labels=labels)
+        set_gauge("rag_eval_failed_queries", failed, labels=labels)
+        set_gauge("rag_eval_faithfulness_samples", len(faithfulness), labels=labels)
+        set_gauge("rag_eval_coverage_samples", len(coverage), labels=labels)
+        if coverage:
+            set_gauge("rag_eval_coverage_score", sum(coverage) / len(coverage), labels=labels)
+        if faithfulness:
+            set_gauge("rag_eval_faithfulness_score", sum(faithfulness) / len(faithfulness), labels=labels)
+            set_gauge("rag_eval_last_run_timestamp", now, labels=labels)
+    except Exception as exc:
+        logger.warning("Failed to publish RAG evaluation gauges: {}", type(exc).__name__)
 
 
 async def start_quality_eval_scheduler() -> asyncio.Task | None:
