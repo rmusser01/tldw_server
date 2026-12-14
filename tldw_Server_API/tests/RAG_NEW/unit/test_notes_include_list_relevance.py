@@ -1,7 +1,6 @@
 """An include list decides WHICH notes come back, not what order they come back in.
 
-Both include-list paths -- _retrieve_allowed_notes_via_sql and its ChaChaNotes
-sibling -- used to stamp score=1.0 on every row and return them in last_modified
+Both include-list paths -- the SQLite fallback and ChaChaNotes -- used to stamp score=1.0 on every row and return them in last_modified
 order, so a caller asking for relevance got recency wearing a perfect-relevance score.
 
 Cross-source rank fusion (ADR-053) stopped those rows crowding other sources out of a
@@ -63,7 +62,7 @@ def test_included_notes_come_back_in_relevance_order(
     """The database returns last_modified order; relevance reorders it."""
     retriever = _retriever(monkeypatch, _ROWS)
 
-    documents = retriever._retrieve_allowed_notes_via_sql(["1", "2", "3"], None, "alpha")
+    documents = retriever._retrieve_allowed_notes(["1", "2", "3"], None, "alpha")
 
     assert [document.metadata["note_id"] for document in documents] == ["2", "3", "1"]
     assert [document.score for document in documents] == [1.5, 0.5, 0.0]
@@ -76,7 +75,7 @@ def test_a_note_that_does_not_match_is_still_returned_but_scored_zero(
     """The include list is the filter -- no text match is REQUIRED, only scored."""
     retriever = _retriever(monkeypatch, _ROWS)
 
-    documents = retriever._retrieve_allowed_notes_via_sql(["1", "2", "3"], None, "alpha")
+    documents = retriever._retrieve_allowed_notes(["1", "2", "3"], None, "alpha")
 
     assert len(documents) == 3
     assert documents[-1].metadata["note_id"] == "1"
@@ -91,9 +90,14 @@ def test_the_chacha_include_path_scores_the_same_way(
     retriever = NotesDBRetriever.__new__(NotesDBRetriever)
     retriever.config = RetrievalConfig(max_results=10)
     by_id = {row["id"]: row for row in _ROWS}
-    retriever.chacha_db = type("_Db", (), {"get_note_by_id": staticmethod(lambda note_id: by_id.get(note_id))})()
 
-    documents = retriever._retrieve_allowed_notes_via_chacha(["1", "2", "3"], None, "alpha")
+    class Notes:
+        def get_notes_by_ids(self, ids: list[str], include_deleted: bool = False) -> list[dict[str, Any]]:
+            return [by_id[key] for key in ids]
+
+    retriever.chacha_db = Notes()
+
+    documents = retriever._retrieve_allowed_notes(["1", "2", "3"], None, "alpha")
 
     assert [document.metadata["note_id"] for document in documents] == ["2", "3", "1"]
     assert [document.score for document in documents] == [1.5, 0.5, 0.0]
