@@ -133,16 +133,23 @@ schema, and checkouts.
   the legacy best-effort checkpoint/close behavior. Assert actual release
   before the result is usable and include injected close failures on both
   backend paths. Do not create a missing owner database during a run.
-- [ ] Run focused tests and review logs at the sink for path, content, and raw
+- [x] Run focused tests and review logs at the sink for path, content, and raw
   exception leakage, including sources below the loader. Fix only selected
-  runner call paths. Verify SQLite and the real PostgreSQL fixture path;
-  document fixture-reported unavailability and run the PG cases in CI before
-  declaring this stage qualified.
+  runner call paths. Verify SQLite and the real PostgreSQL fixture path.
+- [ ] Run the PostgreSQL cases in CI before declaring this stage qualified.
+  The Linux `gap-verified-4` shard includes Skills on the nightly/release
+  tiers of `.github/workflows/ci.yml`; a light PR check alone is insufficient.
 
 Stage 2 local verification (2026-12-11): 603 passed, 22 PostgreSQL cases
 skipped by the fixture; the final focused rerun including SQLite replacement
-passed 105 tests. Compilation and Bandit passed. Restricted-role PostgreSQL
-qualification is still required before marking this stage complete.
+passed 105 tests. Compilation and Bandit passed.
+
+Local follow-up (2026-12-13, `1678d20074`): all 22 PostgreSQL integration
+cases passed with no skips, including same-name owners, unowned legacy rows
+and checkout release. Docker was unresponsive, so the repository fixtures
+used a temporary loopback PostgreSQL service via `TEST_DATABASE_URL` with
+`TLDW_TEST_NO_DOCKER=1` and `TLDW_TEST_POSTGRES_REQUIRED=1`. Snapshot, DB
+and registry-query unit tests passed (114). Hosted CI remains outstanding.
 
 ## Stage 3: Bounded Rendering, Dispatch, And Worker Ownership
 **Goal**: Validate, capture/release, render, and call one managed completion port.
