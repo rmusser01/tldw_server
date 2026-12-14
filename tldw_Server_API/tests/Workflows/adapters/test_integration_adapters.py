@@ -140,7 +140,7 @@ async def test_webhook_adapter_http_request(monkeypatch):
     mock_client = MagicMock()
     mock_client.__enter__ = MagicMock(return_value=mock_client)
     mock_client.__exit__ = MagicMock(return_value=False)
-    mock_client.request.return_value = mock_response
+    mock_client.stream.return_value.__enter__.return_value = mock_response
 
     with patch("tldw_Server_API.app.core.Workflows.adapters.integration.webhook.is_test_mode", return_value=False):
         with patch("tldw_Server_API.app.core.Workflows.adapters.integration.webhook._wf_create_client", return_value=mock_client):
@@ -150,7 +150,7 @@ async def test_webhook_adapter_http_request(monkeypatch):
                     context = {"user_id": "test_user_123", "tenant_id": "default"}
 
                     result = await run_webhook_adapter(config, context)
-                    assert result.get("dispatched") is True or result.get("error") is not None
+                    assert result == {"dispatched": True, "status_code": 200, "response_json": {"success": True}}
 
 
 # ==============================================================================
