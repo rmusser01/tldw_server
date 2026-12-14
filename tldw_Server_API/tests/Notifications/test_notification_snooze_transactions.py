@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Reminders.reminder_jobs import handle_reminder_job
+from tldw_Server_API.app.core.Reminders.reminders_service import RemindersService
 
 ROOT = "/api/v1/notifications"
 WHEN = "2026-06-01T09:00:00+00:00"
@@ -387,8 +388,6 @@ async def test_snooze_write_lock_is_acquired_off_the_request_loop(store, api, mo
 
 @pytest.mark.parametrize("change", ["delivery", "disable", "delete"])
 def test_legacy_task_change_and_cancellation_share_one_owner_assignment(store, api, monkeypatch, change):
-    from tldw_Server_API.app.core.Reminders.reminders_service import RemindersService
-
     first, second = _source(store), _source(store)
     for source in (first, second):
         store.dismiss_user_notification(source.id)
@@ -447,3 +446,80 @@ def test_legacy_task_change_and_cancellation_share_one_owner_assignment(store, a
     else:
         assert response.json()["deleted_tasks"] == 1
         assert other_handle.list_reminder_tasks(include_disabled=False) == []
+
+
+def test_current_snoozes_materialize_only_a_page_and_count(
+    store: CollectionsDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The archive size and unrelated active tasks must not affect the result size."""
+    with store.transaction() as conn:
+        store.backend.execute_many(
+            "INSERT INTO reminder_tasks (id, user_id, tenant_id, title, schedule_kind, run_at, created_at, updated_at) "
+            "VALUES (?, ?, 'default', 'Edited', 'one_time', ?, ?, ?)",
+            [(f"task-{index}", store.user_id, WHEN, WHEN, WHEN) for index in range(600)],
+            connection=conn,
+        )
+        store.backend.execute_many(
+            "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at, dismissed_at, "
+            "snooze_task_id, archived_at) VALUES (?, 'job_completed', ?, 'Ok', 'info', ?, ?, ?, ?)",
+            [
+                (
+                    store.user_id,
+                    str(index),
+                    WHEN,
+                    WHEN,
+                    f"task-{index}" if index < 100 else None,
+                    WHEN if index % 2 else None,
+                )
+                for index in range(10_000)
+            ],
+            connection=conn,
+        )
+    service = RemindersService(store.user_id, collections_db=store)
+    reads = []
+    execute = store.backend.execute
+
+    def observe(query: str, *args, **kwargs):
+        result = execute(query, *args, **kwargs)
+        if "user_notifications" in query.lower() or "reminder_tasks" in query.lower():
+            reads.append(len(result.rows))
+        return result
+
+    monkeypatch.setattr(store.backend, "execute", observe)
+    page, matches, total = service.list_snoozed_notifications(limit=10, offset=20)
+    assert total == 100  # nosec B101
+    assert [row.title for row in page] == [str(i) for i in range(79, 69, -1)]  # nosec B101
+    assert [matches[row.id].task_ids for row in page] == [(f"task-{row.title}",) for row in page]  # nosec B101
+    assert sorted(reads) == [1, 10]  # nosec B101
+    reads.clear()
+    assert service.list_notification_snoozes(notifications=page) == matches  # nosec B101
+    assert reads == [10]  # nosec B101
+    assert service.list_snoozed_notifications(limit=10, offset=110) == ([], {}, 100)  # nosec B101
+
+    # A single historical winner near the tail must not load unrelated dismissals.
+    store.create_reminder_task(
+        title="Snoozed: 9999", body="Ok", schedule_kind="one_time", run_at=WHEN, cron=None, timezone="UTC"
+    )
+    reads.clear()
+    page, _, total = service.list_snoozed_notifications(limit=10, offset=20)
+    assert total == 101  # nosec B101
+    assert [row.title for row in page] == [str(i) for i in range(80, 70, -1)]  # nosec B101
+    assert max(reads) <= 11 and len(reads) <= 4  # nosec B101
+
+
+def test_disabled_incomplete_and_foreign_snooze_links_do_not_own_an_inbox_slot(store: CollectionsDatabase) -> None:
+    service = RemindersService(store.user_id, collections_db=store)
+    other = CollectionsDatabase.from_backend(882, store.backend)
+    for db, enabled, run_at in ((store, False, WHEN), (store, True, None), (other, True, WHEN)):
+        task_id = db.create_reminder_task(
+            title="Snoozed: Review",
+            body="Today",
+            schedule_kind="one_time",
+            run_at=run_at,
+            cron=None,
+            timezone="UTC",
+            enabled=enabled,
+        )
+        source = _source(store)
+        store.set_user_notification_snooze_task(source.id, task_id, dismiss=True)
+    assert service.list_snoozed_notifications() == ([], {}, 0)  # nosec B101

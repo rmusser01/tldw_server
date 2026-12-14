@@ -1015,6 +1015,19 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "quick_ingest_plan_attempts",
 )
 
+# A partially linked or duplicate snooze still belongs to the earliest linked
+# notification. Apply dismissal, paging and archive-page filters only afterwards.
+_ACTIVE_SNOOZE_OWNERS = """
+    FROM reminder_tasks AS t
+    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id AND n.id = (
+        SELECT MIN(owner.id) FROM user_notifications AS owner
+        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+    )
+    WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+"""
+_UNLINKED_SNOOZE = " AND n.id IS NULL AND substr(t.title, 1, ?) = ?"
+
+
 _POSTGRES_COLLECTIONS_AUTHORITY_SQL = (
     "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
     "THEN has_schema_privilege(current_user,'public','CREATE') "
@@ -10060,6 +10073,49 @@ class CollectionsDatabase:
         all_rows.sort(key=lambda row: (str(row.get("created_at") or ""), int(row.get("id") or 0)), reverse=True)
         return [self._notification_row_from_db(row) for row in all_rows]
 
+    def count_notification_snoozes(self, *, title_prefix: str, connection: Any) -> tuple[int, bool]:
+        """Count active dismissed links and flag possible historical tasks in one read."""
+        row = self.backend.execute(
+            """
+            SELECT COUNT(CASE WHEN n.dismissed_at <> '' THEN 1 END) AS total,
+                   COUNT(CASE WHEN n.id IS NULL AND substr(t.title, 1, ?) = ? THEN 1 END) AS legacy
+            """
+            + _ACTIVE_SNOOZE_OWNERS,
+            (len(title_prefix), title_prefix, self.user_id),
+            connection=connection,
+        ).first
+        return int(row["total"]), bool(row["legacy"])
+
+    def list_linked_notification_snoozes(
+        self,
+        *,
+        limit: int,
+        offset: int = 0,
+        notification_ids: list[int] | None = None,
+        connection: Any,
+    ) -> list[tuple[UserNotificationRow, str]]:
+        """Read the requested linked page or annotate only the supplied archive IDs."""
+        query = "SELECT n.*, t.run_at AS snooze_until " + _ACTIVE_SNOOZE_OWNERS + " AND n.dismissed_at <> ''"
+        params: list[Any] = [self.user_id]
+        if notification_ids is not None:
+            if not notification_ids:
+                return []
+            query += " AND n.id IN (" + ", ".join("?" for _ in notification_ids) + ")"
+            params.extend(notification_ids)
+        query += " ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+        rows = self.backend.execute(query, tuple(params), connection=connection).rows
+        return [(self._notification_row_from_db(row), row["snooze_until"]) for row in rows]
+
+    def list_unlinked_snooze_tasks(self, *, title_prefix: str, connection: Any) -> list[ReminderTaskRow]:
+        """Reserve all explicit owners before considering a task for historical matching."""
+        rows = self.backend.execute(
+            "SELECT t.* " + _ACTIVE_SNOOZE_OWNERS + _UNLINKED_SNOOZE,
+            (self.user_id, len(title_prefix), title_prefix),
+            connection=connection,
+        ).rows
+        return [self._reminder_task_row_from_db(row) for row in rows]
+
     def list_user_notification_snooze_task_ids(
         self, *, include_undismissed: bool = False, connection: Any = None
     ) -> list[str]:
@@ -10079,18 +10135,40 @@ class CollectionsDatabase:
     def list_user_legacy_snooze_candidate_notifications(
         self,
         *,
+        title_prefix: str | None = None,
         limit: int = 100,
         offset: int = 0,
         connection: Any = None,
     ) -> list[UserNotificationRow]:
-        """Return dismissed legacy notifications that predate explicit snooze links."""
+        """Optionally restrict the historical scan to signatures of unowned active tasks."""
+        prefix_length = len(title_prefix or "")
         rows = self.backend.execute(
+            """
+            SELECT * FROM user_notifications
+            WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL
+              AND (? OR (title, message, COALESCE(link_type, ''), COALESCE(link_id, ''), COALESCE(link_url, '')) IN (
+                  SELECT substr(t.title, ?), COALESCE(t.body, ''), COALESCE(t.link_type, ''),
+                         COALESCE(t.link_id, ''), COALESCE(t.link_url, '')
+                  FROM reminder_tasks AS t
+                  WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+                    AND substr(t.title, 1, ?) = ?
+                    AND NOT EXISTS (
+                        SELECT 1 FROM user_notifications AS owner
+                        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+                    )
+              ))
+            ORDER BY dismissed_at, id LIMIT ? OFFSET ?
+            """,
             (
-                "SELECT * FROM user_notifications "
-                "WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL "
-                "ORDER BY dismissed_at, id LIMIT ? OFFSET ?"
+                self.user_id,
+                title_prefix is None,
+                prefix_length + 1,
+                self.user_id,
+                prefix_length,
+                title_prefix,
+                limit,
+                offset,
             ),
-            (self.user_id, limit, offset),
             connection=connection,
         ).rows
         return [self._notification_row_from_db(row) for row in rows]
