@@ -12,11 +12,14 @@ import shutil
 import sqlite3
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, BinaryIO
 
 from tldw_Server_API.app.core.Flashcards.asset_refs import build_flashcard_asset_markdown
+from tldw_Server_API.app.core.Utils.image_validation import validate_uploaded_image_bytes
 
 
 class APKGImportError(ValueError):
@@ -192,6 +195,69 @@ def _rewrite_media_html_to_markdown(
     return _IMG_TAG_RE.sub(repl, value)
 
 
+_MEDIA_FIELDS = ("front", "back", "extra", "notes")
+
+
+@dataclass(frozen=True)
+class _StagedImage:
+    offset: int
+    size: int
+    mime_type: str
+    width: int | None
+    height: int | None
+
+
+class APKGMediaPlan:
+    """Validate each referenced file once before starting the import transaction."""
+
+    def __init__(self, spool: BinaryIO, *, max_total_media_bytes: int) -> None:
+        self._spool = spool
+        self._images: dict[str, _StagedImage] = {}
+        self._limit = max_total_media_bytes
+        self._stored_bytes = 0
+
+    def stage(self, content: bytes, mime_type: str, original_filename: str) -> None:
+        """Budget one stored copy per accepted card, spooling only unique files."""
+        self._stored_bytes += len(content)
+        if self._stored_bytes > self._limit:
+            raise APKGImportError(f"APKG media exceeds max total size of {self._limit} bytes")
+        if original_filename in self._images:
+            return
+        valid, message, width, height = validate_uploaded_image_bytes(content, mime_type)
+        if not valid:
+            raise APKGImportError(message or "Invalid APKG image media")
+        offset = self._spool.tell()
+        self._spool.write(content)
+        self._images[original_filename] = _StagedImage(offset, len(content), mime_type, width, height)
+
+    def materialize(self, row: dict[str, Any], save_asset: Callable[..., str]) -> None:
+        """Create assets inside the caller's transaction, sharing IDs only within this card."""
+        if not self._images:
+            return
+        asset_ids: dict[str, str] = {}
+
+        def resolve(name: str) -> str | None:
+            image = self._images.get(name)
+            if image is None:
+                return None
+            if name not in asset_ids:
+                self._spool.seek(image.offset)
+                content = self._spool.read(image.size)
+                if len(content) != image.size:
+                    raise OSError("Incomplete staged APKG image")
+                asset_ids[name] = save_asset(
+                    image_bytes=content,
+                    mime_type=image.mime_type,
+                    original_filename=name,
+                    width=image.width,
+                    height=image.height,
+                )
+            return asset_ids[name]
+
+        for field in _MEDIA_FIELDS:
+            row[field] = _rewrite_media_html_to_markdown(row[field], resolve)
+
+
 def _read_note_batch(
     conn: sqlite3.Connection, batch_ids: list[Any],
 ) -> Iterator[tuple[sqlite3.Row, sqlite3.Row | None, bool]]:
@@ -246,6 +312,16 @@ def import_rows_from_apkg_bytes(
     )
 
 
+@contextlib.contextmanager
+def _open_apkg_archive(source: BinaryIO) -> Iterator[zipfile.ZipFile]:
+    """Member checksum and compression errors can surface after opening the ZIP."""
+    try:
+        with zipfile.ZipFile(source) as archive:
+            yield archive
+    except (zipfile.BadZipFile, zlib.error) as exc:
+        raise APKGImportError("Invalid APKG archive") from exc
+
+
 def import_rows_from_apkg_file(
     source: BinaryIO,
     *,
@@ -266,12 +342,7 @@ def import_rows_from_apkg_file(
     if size > max_archive_bytes:
         raise APKGImportError(f"APKG archive exceeds max size of {max_archive_bytes} bytes")
     source.seek(0)
-    try:
-        zf = zipfile.ZipFile(source)
-    except zipfile.BadZipFile as exc:
-        raise APKGImportError("Invalid APKG archive") from exc
-
-    with zf, tempfile.TemporaryDirectory() as tmp_dir:
+    with _open_apkg_archive(source) as zf, tempfile.TemporaryDirectory() as tmp_dir:
         archive_members = zf.infolist()
         if len(archive_members) > max_archive_members:
             raise APKGImportError(f"APKG archive exceeds max entry count of {max_archive_members}")
@@ -330,18 +401,18 @@ def import_rows_from_apkg_file(
 
 
 def _import_referenced_media(
-    rows: list[dict[str, Any]], zf: zipfile.ZipFile, media: dict[str, zipfile.ZipInfo],
-    asset_importer: Callable[[bytes, str, str], str], max_file_bytes: int | None,
+    rows: list[dict[str, Any]],
+    zf: zipfile.ZipFile,
+    media: dict[str, zipfile.ZipInfo],
+    asset_importer: Callable[[bytes, str, str], str | None],
+    max_file_bytes: int | None,
 ) -> None:
     """Inflate a referenced image once and register one asset per accepting card."""
-    fields = ("front", "back", "extra", "notes")
     referenced_by: dict[str, list[int]] = {}
     for index, row in enumerate(rows):
         # Preserve reference order and collapse duplicates within the same note.
         names = dict.fromkeys(
-            match.group("src").strip()
-            for field in fields
-            for match in _IMG_TAG_RE.finditer(row[field] or "")
+            match.group("src").strip() for field in _MEDIA_FIELDS for match in _IMG_TAG_RE.finditer(row[field] or "")
         )
         for name in names:
             if name in media:
@@ -359,11 +430,14 @@ def _import_referenced_media(
             content = member.read(info.file_size)
         mime_type = _guess_media_mime(name, content)
         for index in indices:
-            asset_ids_by_note.setdefault(index, {})[name] = str(asset_importer(content, mime_type, name))
+            asset_id = asset_importer(content, mime_type, name)
+            # A staging callback defers HTML rewriting until the card is stored.
+            if asset_id is not None:
+                asset_ids_by_note.setdefault(index, {})[name] = str(asset_id)
         del content
 
     for index, asset_ids in asset_ids_by_note.items():
-        for field in fields:
+        for field in _MEDIA_FIELDS:
             rows[index][field] = _rewrite_media_html_to_markdown(rows[index][field], asset_ids.get)
 
 
