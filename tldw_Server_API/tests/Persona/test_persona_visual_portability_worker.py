@@ -495,18 +495,20 @@ async def test_persona_visual_import_preview_worker_persists_target_conflicts(
     target_persona_id = db_instance.create_persona_profile(
         {"user_id": "user-1", "name": "Import Target"}
     )
+    # Ties on last_modified sort by ascending ID, so the matching draft sorts last.
     target_draft = db_instance.create_persona_visual_pack(
         persona_id=target_persona_id,
         user_id="user-1",
+        pack_id="ffffffff-ffff-4fff-8fff-ffffffffffff",
         title="Worker Visuals",
         status="draft",
         manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
     )
-    # Leave the matching draft just beyond the first public inventory page.
     for index in range(100):
         db_instance.create_persona_visual_pack(
             persona_id=target_persona_id,
             user_id="user-1",
+            pack_id=f"00000000-0000-4000-8000-{index:012d}",
             title=f"Other {index}",
             manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
         )
