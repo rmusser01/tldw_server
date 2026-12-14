@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
 import pytest
 
 from tldw_Server_API.app.core.Chat.run_first_presentation import present_chat_tools
 from tldw_Server_API.tests.run_first_constants import PHASE2C_RUN_FIRST_COHORT
-
 
 RUN_TOOL = {
     "type": "function",
@@ -229,3 +230,43 @@ def test_present_chat_tools_does_not_force_tool_choice_to_run() -> None:
     )
 
     assert presented.tool_choice in (None, "auto")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("rollout", "allow", "expected"),
+    [
+        ("gated", ["notes.*", "run"], [["run", "notes.read"], ["notes.search"]]),
+        ("off", ["notes.*", "run"], [["notes.search"], ["notes.read", "run"]]),
+        ("gated", ["notes.*"], [["notes.search"], ["notes.read"]]),
+    ],
+)
+def test_native_groups_keep_first_visible_declaration(
+    rollout: str, allow: list[str], expected: list[list[str]]
+) -> None:
+    tools = [
+        {"function_declarations": [{"name": "notes.search"}, {"name": "hidden"}]},
+        {
+            "function_declarations": [
+                {"name": "notes.read", "parameters": {"type": "object"}},
+                {"name": "run"},
+                {"name": "notes.read"},
+                {"name": "notes.search"},
+                {"name": "run"},
+            ]
+        },
+        {"function_declarations": [{"name": "notes.search"}]},
+    ]
+    original = deepcopy(tools)
+    result = present_chat_tools(
+        tools=tools,
+        allow_catalog=allow,
+        rollout_mode=rollout,
+        provider_key="google:gemini",
+        provider_allowlist=["google:gemini"],
+    )
+    groups = [tool["function_declarations"] for tool in result.llm_tools]
+    assert [[decl["name"] for decl in group] for group in groups] == expected
+    assert result.effective_tool_names == [name for group in expected for name in group]
+    assert next(d for g in groups for d in g if d["name"] == "notes.read")["parameters"] == {"type": "object"}
+    assert tools == original
