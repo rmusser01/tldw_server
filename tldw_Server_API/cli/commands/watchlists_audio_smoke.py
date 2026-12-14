@@ -259,8 +259,8 @@ def main(argv: list[str]) -> int:
             return 1
 
         output_id = data.get("id")
-        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
-        audio_task_id = metadata.get("audio_briefing_task_id")
+        metadata = data.get("metadata")
+        audio_task_id = metadata.get("audio_briefing_task_id") if isinstance(metadata, dict) else None
         if not audio_task_id:
             print(f"[FAIL] output created but no audio_briefing_task_id in metadata: output_id={output_id}")
             return 1
@@ -274,8 +274,8 @@ def main(argv: list[str]) -> int:
             timeout=args.timeout,
         )
         if status == 200 and isinstance(run_data, dict):
-            run_stats = run_data.get("stats") if isinstance(run_data.get("stats"), dict) else {}
-            stats_task_id = run_stats.get("audio_briefing_task_id")
+            run_stats = run_data.get("stats")
+            stats_task_id = run_stats.get("audio_briefing_task_id") if isinstance(run_stats, dict) else None
             if stats_task_id == audio_task_id:
                 print("[PASS] run stats contain audio_briefing_task_id")
             else:
