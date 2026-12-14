@@ -99,7 +99,7 @@ def test_capped_summary_preserves_overflow_across_turns(
 def test_prompt_preview_recomputes_stale_summary_without_writing(
     test_client, character_db, auth_headers, summary_chat, monkeypatch, chat_calls
 ):
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as sessions
+    from tldw_Server_API.app.core.Character_Chat import world_book_prompt_context
 
     chat_id, contents, ids = summary_chat
     settings = character_db.get_conversation_settings(chat_id)["settings"]
@@ -121,7 +121,9 @@ def test_prompt_preview_recomputes_stale_summary_without_writing(
         # The response contains diagnostics. Observe the assembled messages
         # before lorebook matching discards system turns from its search text.
         with patch.object(
-            sessions, "build_world_book_prompt_context", wraps=sessions.build_world_book_prompt_context
+            world_book_prompt_context,
+            "build_recent_world_book_scan_text",
+            wraps=world_book_prompt_context.build_recent_world_book_scan_text,
         ) as context:
             response = test_client.post(url, headers=auth_headers, json={"include_character_context": False})
         assert response.status_code == 200, response.text
