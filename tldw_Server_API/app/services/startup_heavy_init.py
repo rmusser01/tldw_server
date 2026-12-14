@@ -277,19 +277,24 @@ async def _init_request_queue(*, deferred: bool) -> Any | None:
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
         if chat_queued_execution_enabled(cfg):
+            configured = int(chat_cfg.get("max_concurrent_requests", 10))
+            # Bound task creation at the same ceiling as the chat daemon pools.
+            capacity = max(1, min(configured, 256))
+            if configured != capacity:
+                logger.warning("Adjusted chat queue concurrency from {} to {}", configured, capacity)
             previous = get_request_queue()
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
-                max_concurrent=int(chat_cfg.get("max_concurrent_requests", 10)),
+                max_concurrent=capacity,
                 global_rate_limit=int(chat_cfg.get("rate_limit_per_minute", 60)),
                 per_client_rate_limit=int(chat_cfg.get("rate_limit_per_conversation_per_minute", 20)),
             )
             async with acquiring_startup_resource(release_request_queue, request_queue, previous):
-                await request_queue.start(num_workers=4)
+                await request_queue.start(num_workers=capacity)
             if deferred:
                 logger.info("Deferred startup: Request queue online")
             else:
-                logger.info("App Startup: Request queue initialized with 4 workers")
+                logger.info("App Startup: Request queue initialized with {} workers", capacity)
             return request_queue
         if not deferred:
             logger.info("App Startup: Request queue disabled (QUEUED_EXECUTION is off)")
