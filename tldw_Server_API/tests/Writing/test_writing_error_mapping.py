@@ -165,8 +165,9 @@ def test_writing_wordcloud_job_failure_log_is_sanitized(monkeypatch):
             self.status_calls = []
             self.result_calls = []
 
-        def set_writing_wordcloud_status(self, *args):
+        def set_writing_wordcloud_status(self, *args, **kwargs):
             self.status_calls.append(args)
+            return "running-version"
 
         def set_writing_wordcloud_result(self, *args, **kwargs):
             self.result_calls.append((args, kwargs))
@@ -179,6 +180,7 @@ def test_writing_wordcloud_job_failure_log_is_sanitized(monkeypatch):
         "wordcloud-private-id",
         "alpha beta",
         writing.WritingWordcloudOptions(),
+        "queued-version",
     )
 
     assert db.result_calls == [
@@ -186,6 +188,7 @@ def test_writing_wordcloud_job_failure_log_is_sanitized(monkeypatch):
             ("wordcloud-private-id",),
             {
                 "status": writing.WORDCLOUD_STATUS_FAILED,
+                "expected_modified": "running-version",
                 "error": writing.WORDCLOUD_GENERATION_FAILED_DETAIL,
             },
         )
@@ -201,8 +204,8 @@ def test_writing_wordcloud_failure_persist_log_is_sanitized(monkeypatch):
         raise RuntimeError("wordcloud backend leaked /private/wordcloud.db")
 
     class _DB:
-        def set_writing_wordcloud_status(self, *_args):
-            return None
+        def set_writing_wordcloud_status(self, *_args, **_kwargs):
+            return "running-version"
 
         def set_writing_wordcloud_result(self, *_args, **_kwargs):
             raise RuntimeError("wordcloud backend leaked /private/wordcloud.db")
@@ -214,6 +217,7 @@ def test_writing_wordcloud_failure_persist_log_is_sanitized(monkeypatch):
         "wordcloud-private-id",
         "alpha beta",
         writing.WritingWordcloudOptions(),
+        "queued-version",
     )
 
     assert logger_stub.exception_calls == []
