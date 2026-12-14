@@ -1599,7 +1599,8 @@ async def _navigation_excerpt(
         return ""
     try:
         with pdf_file:
-            return await run_in_threadpool(read_pdf_excerpt, pdf_file, page, stop, MAX_OUTLINE_FILE_SIZE)
+            excerpt: str = await run_in_threadpool(read_pdf_excerpt, pdf_file, page, stop, MAX_OUTLINE_FILE_SIZE)
+            return excerpt
     except (ImportError, OSError, RuntimeError, ValueError, StorageError):
         logger.warning("Navigation PDF page extraction failed")
         return ""
