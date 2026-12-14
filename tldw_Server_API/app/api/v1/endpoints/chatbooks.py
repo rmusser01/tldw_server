@@ -341,7 +341,7 @@ def _resolve_chatbook_temp_file(temp_dir: Path, safe_filename: str, *, prefix: s
 def _upload_size(upload: UploadFile) -> int:
     """Measure the spool and leave it positioned for the copy."""
     upload.file.seek(0, os.SEEK_END)
-    size = upload.file.tell()
+    size: int = upload.file.tell()
     upload.file.seek(0)
     return size
 
