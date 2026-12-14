@@ -11,7 +11,7 @@ from typing import Any
 from loguru import logger
 
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB
-from ...persona_scope import assert_identifier_in_scope
+from ...persona_scope import assert_identifier_in_scope, get_explicit_scope_ids, merge_requested_ids_with_scope
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
 
@@ -77,6 +77,11 @@ class CharactersModule(BaseModule):
                         "query": {"type": "string", "minLength": 1, "maxLength": 1000},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
                         "offset": {"type": "integer", "minimum": 0, "default": 0},
+                        "character_ids_filter": {
+                            "type": ["array", "null"],
+                            "items": {"type": ["integer", "string"]},
+                            "description": "Restrict the search to these character IDs within the current scope.",
+                        },
                         "snippet_length": {"type": "integer", "minimum": 50, "maximum": 2000, "default": 300},
                     },
                     "required": ["query"],
@@ -114,7 +119,8 @@ class CharactersModule(BaseModule):
         chacha_path = context.db_paths.get("chacha")
         if not chacha_path:
             raise ValueError("ChaChaNotes DB path not available in context")
-        return CharactersRAGDB(db_path=chacha_path, client_id=f"mcp_characters_{self.config.name}")
+        owner = getattr(context, "user_id", None) or getattr(context, "client_id", None)
+        return CharactersRAGDB(db_path=chacha_path, client_id=str(owner or f"mcp_characters_{self.config.name}"))
 
     async def _search(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         query: str = args.get("query")
@@ -128,6 +134,7 @@ class CharactersModule(BaseModule):
             limit,
             offset,
             snippet_len,
+            args.get("character_ids_filter"),
         )
 
     async def _get(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
@@ -141,13 +148,31 @@ class CharactersModule(BaseModule):
         limit: int,
         offset: int,
         snippet_len: int,
+        requested_ids: list[str | int] | None = None,
     ) -> dict[str, Any]:
+        ids = merge_requested_ids_with_scope(requested_ids, scoped_ids=get_explicit_scope_ids(context, "character_id"))
+        # Accept only canonical positive IDs, as characters.get does.
+        allowed = (
+            None
+            if ids is None
+            else {
+                int(value)
+                for value in ids
+                if value.isascii()
+                and value.isdecimal()
+                and not value.startswith("0")
+                and len(value) <= 19
+                and int(value) <= 2**63 - 1
+            }
+        )
         db = self._open_db(context)
         try:
-            rows = db.search_character_cards(query, limit=limit + offset)
-            rows = rows[offset: offset + limit]
+            rows = db.character_store.search_character_cards(
+                query, limit=limit + 1, offset=offset, character_ids=allowed, summary_only=True
+            )
+            has_more = len(rows) > limit
             out = []
-            for r in rows:
+            for r in rows[:limit]:
                 desc = r.get("description") or r.get("system_prompt") or ""
                 out.append({
                     "id": r.get("id"),
@@ -163,7 +188,12 @@ class CharactersModule(BaseModule):
                     "tags": None,
                     "loc": None,
                 })
-            return {"results": out, "has_more": False, "next_offset": None, "total_estimated": len(out) + offset}
+            return {
+                "results": out,
+                "has_more": has_more,
+                "next_offset": offset + limit if has_more else None,
+                "total_estimated": offset + len(rows) if rows else 0,
+            }
         finally:
             try:
                 db.close_all_connections()
