@@ -308,13 +308,19 @@ async def test_download_header_uses_chatbook_basename(tmp_path, monkeypatch, nam
     from uuid import uuid4
 
     from tldw_Server_API.app.api.v1.endpoints import chatbooks
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setenv("CHATBOOKS_SIGNED_URLS", "false")
     path = tmp_path / name
     path.write_bytes(b"archive")
     job = SimpleNamespace(output_path=path, user_id="1", status=chatbooks.ExportStatus.COMPLETED)
-    service = SimpleNamespace(export_dir=tmp_path, get_export_job=lambda _: job)
-    response = await chatbooks.download_chatbook(str(uuid4()), None, service, SimpleNamespace(id=1), AsyncMock())
+    db = CharactersRAGDB(tmp_path / "chatbook.db", client_id="1", owner_user_id="1")
+    try:
+        service = SimpleNamespace(export_dir=tmp_path, get_export_job=lambda _: job, db=db)
+        response = await chatbooks.download_chatbook(str(uuid4()), None, service, SimpleNamespace(id=1), AsyncMock())
+    finally:
+        db.close_all_connections()
     assert response.headers["content-disposition"] == (
         f"""attachment; filename="{fallback}"; filename*=UTF-8''{quote(name, safe="")}"""
     )
