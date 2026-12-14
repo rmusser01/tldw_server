@@ -219,6 +219,8 @@ class StorageQuotaService:
             MediaFilesRepository,
         )
 
+        if self.db_pool is None:
+            raise StorageError("Original accounting requires an initialized database pool")
         repo = await self.get_generated_files_repo()
         await repo.lock_quota_scopes(user_id=user_id, org_id=None, team_id=None)
         recorded = await original_usage(self.db_pool, user_id)
