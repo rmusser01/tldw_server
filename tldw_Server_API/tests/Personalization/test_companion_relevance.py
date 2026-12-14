@@ -110,3 +110,30 @@ def test_load_companion_context_falls_back_when_scores_are_weak(
     assert payload["mode"] == "recent_fallback"
     assert payload["card_count"] == 1
     assert payload["activity_count"] == 1
+
+
+@pytest.mark.parametrize(
+    "query, expected, mode",
+    [
+        ("Weekly  PLANNING", ["second", "first"], "ranked"),
+        ("planning weekly", ["first", "second"], "ranked"),
+        ("weekly", ["first", "second"], "ranked"),
+        ("unrelated", ["first", "second"], "recent_fallback"),
+    ],
+)
+def test_ranked_phrase_uses_query_order_and_keeps_stable_ties(query: str, expected: list[str], mode: str) -> None:
+    results = rank_companion_candidates(
+        query=query,
+        cards=[{"id": "first", "title": "planning weekly"}, {"id": "second", "title": "weekly planning"}],
+        goals=[],
+        activity_rows=[],
+    )
+    assert results["mode"] == mode  # nosec B101
+    assert results["card_ids"] == expected  # nosec B101
+
+
+def test_phrase_match_cannot_bypass_candidate_bound() -> None:
+    cards = [{"id": str(i), "title": "planning weekly"} for i in range(12)]
+    cards.append({"id": "old", "title": "weekly planning"})
+    results = rank_companion_candidates(query="weekly planning", cards=cards, goals=[], activity_rows=[], max_cards=1)
+    assert results["card_ids"] == ["0"]  # nosec B101

@@ -94,7 +94,7 @@ class CompanionCheckInCreate(BaseModel):
         if value is None:
             return []
         if not isinstance(value, list):
-            raise TypeError("tags must be a list")
+            raise ValueError("tags must be a list")
         return [str(item).strip() for item in value if str(item).strip()]
 
     @model_validator(mode="after")
