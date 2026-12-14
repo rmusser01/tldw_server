@@ -90,6 +90,14 @@ def legacy_claim(database, action, *, device="device-1", notes=None):
     )
 
 
+def test_batch_preparation_rejects_an_envelopeless_skip_before_reservation(database):
+    """A skip can be finalized, but has no journal entry for the reservation step."""
+    srv, _, args = legacy_claim(database, "skip")
+    with pytest.raises(cases.SyncStoreError, match="reservation requires a resolution envelope"):
+        srv.resolve_conflict(**args, _prepare_only=True)
+    assert srv.resolve_conflict(**args).status == "dismissed"
+
+
 @pytest.mark.parametrize("phase", ["claim", "append", "projection"])
 @pytest.mark.parametrize("action", ["overwrite", "duplicate_rename"])
 def test_retry_recovers_exact_legacy_decision_once(database, action, phase):

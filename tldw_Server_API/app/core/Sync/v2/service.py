@@ -7534,6 +7534,8 @@ class SyncV2Service:
                     raise
                 raise _UnprojectedResolution(attempt, str(exc)) from exc
             if bind_only:
+                if resolution_envelope is None:
+                    raise SyncStoreError("Sync reservation requires a resolution envelope")
                 guarded_store.reserve_conflict_resolution_envelope(current, resolution_envelope, inserted)
                 return claimed_conflict
             if inserted is not None:
@@ -7629,6 +7631,8 @@ class SyncV2Service:
             if inserted is not None:
                 if (
                     inserted.client_envelope_id != resolution_envelope.client_envelope_id
+                    or inserted.server_cursor is None
+                    or source.server_cursor is None
                     or inserted.server_cursor <= source.server_cursor
                 ):
                     raise SyncStoreError("Sync conflict resolution envelope identity does not match")
