@@ -297,7 +297,7 @@ async def list_tasks(
         scope = resolve_task_compatibility_scope(
             db, authenticated_owner_user_id=str(current_user.id)
         )
-        tasks = db.task_store.list_tasks(
+        tasks = db.list_tasks(
             include_details=True,
             owner_user_id=scope.owner_user_id,
             dataset_id=scope.dataset_id,
@@ -675,7 +675,7 @@ def _list_note_tasks_response(
     note = db.note_store.get_note_by_id(note_id, summary_only=True)
     if note is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
-    tasks = db.task_store.list_tasks(
+    tasks = db.list_tasks(
         include_details=True,
         owner_user_id=scope.owner_user_id,
         dataset_id=scope.dataset_id,

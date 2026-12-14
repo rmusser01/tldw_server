@@ -14,8 +14,6 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
@@ -43,6 +41,8 @@ def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, Charac
 
 
 def _task_client(db: CharactersRAGDB) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+
     async def override_user() -> User:
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
 
@@ -74,6 +74,8 @@ def task_page_client(request: pytest.FixtureRequest) -> Generator[tuple[TestClie
     if request.param == "sqlite":
         yield request.getfixturevalue("notes_tasks_api_client")
         return
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
     backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
     try:
         yield from _task_client(CharactersRAGDB(":memory:", client_id="1", backend=backend))
