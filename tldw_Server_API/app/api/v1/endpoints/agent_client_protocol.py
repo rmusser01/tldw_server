@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict, deque
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -1548,6 +1549,88 @@ async def acp_session_stream(
         _acp_ws_release_quota(ws_quota_token)
 
 
+async def _proxy_ssh_terminal(
+    websocket: WebSocket, process: Any, *, resize: Callable[[int, int], None] | None = None
+) -> bool:
+    """Join the three binary pumps on exit and return whether the remote terminal ended first."""
+
+    async def read_output(reader: Any) -> None:
+        while data := await reader.read(4096):
+            await websocket.send_bytes(data)
+
+    async def write_input() -> None:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+            data = message.get("bytes")
+            if text := message.get("text"):
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    payload = None
+                if isinstance(payload, dict) and payload.get("type") == "resize":
+                    # The ssh subprocess cannot resize a remote PTY.
+                    if resize is not None:
+                        cols, rows = int(payload.get("cols") or 0), int(payload.get("rows") or 0)
+                        if cols > 0 and rows > 0:
+                            resize(cols, rows)
+                    continue
+                data = text.encode()
+            if data:
+                process.stdin.write(data)
+                await process.stdin.drain()
+
+    writer = asyncio.create_task(write_input())
+    pumps = {writer, asyncio.create_task(read_output(process.stdout)), asyncio.create_task(read_output(process.stderr))}
+    try:
+        done, pending = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+        if writer in done:
+            return False
+        # stdout and stderr EOF can arrive separately. Let the last frame through
+        # without waiting indefinitely on an idle pipe or slow WebSocket.
+        if len(pending) > 1:
+            finished, _ = await asyncio.wait(pending, timeout=0.1, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                task.result()
+        return not writer.done()
+    finally:
+        for task in pumps:
+            task.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+
+
+async def _reap_ssh_child(process: asyncio.subprocess.Process) -> None:
+    """Bound both graceful shutdown and the wait after forced termination."""
+
+    async def drain(reader: asyncio.StreamReader) -> None:
+        while await reader.read(65536):
+            pass
+
+    # A full pipe pauses the transport and can prevent Process.wait() from
+    # completing. Drain in chunks without accumulating more terminal output.
+    drains = [asyncio.create_task(drain(pipe)) for pipe in (process.stdout, process.stderr) if pipe is not None]
+    try:
+        if process.stdin is not None:
+            process.stdin.close()
+        for stop in (process.terminate, process.kill):
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    stop()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=1)
+                return
+            except TimeoutError:
+                continue
+        logger.warning("Timed out waiting for the ACP SSH subprocess to exit")
+    finally:
+        for task in drains:
+            task.cancel()
+        await asyncio.gather(*drains, return_exceptions=True)
+
+
 @router.websocket("/sessions/{session_id}/ssh")
 async def acp_session_ssh(
     websocket: WebSocket,
@@ -1591,10 +1674,10 @@ async def acp_session_ssh(
             await websocket.close(code=4429)
         return
 
-    await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
-    ssh_proc: asyncio.subprocess.Process | None = None
     temp_key_path: str | None = None
+    close_code = None
     try:
+        await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
         try:
             import asyncssh  # type: ignore
         except ImportError:
@@ -1602,58 +1685,33 @@ async def acp_session_ssh(
 
         if asyncssh is not None:
             key = asyncssh.import_private_key(ssh_key)
-            async with asyncssh.connect(
+            conn = await asyncssh.connect(
                 ssh_host,
                 port=int(ssh_port),
                 username=ssh_user,
                 client_keys=[key],
                 known_hosts=None,
-            ) as conn:
-                process = await conn.create_process(term_type="xterm", term_size=(80, 24))
-
-                async def _read_output(reader: Any) -> None:
-                    while True:
-                        data = await reader.read(4096)
-                        if not data:
-                            return
-                        await websocket.send_bytes(data.encode() if isinstance(data, str) else data)
-
-                async def _write_input() -> None:
-                    while True:
-                        try:
-                            msg = await websocket.receive()
-                        except WebSocketDisconnect:
-                            return
-                        if msg.get("type") == "websocket.disconnect":
-                            return
-                        if msg.get("text"):
-                            text = msg["text"]
-                            try:
-                                payload = json.loads(text)
-                            except json.JSONDecodeError:
-                                payload = None
-                            if isinstance(payload, dict) and payload.get("type") == "resize":
-                                cols = int(payload.get("cols") or 0)
-                                rows = int(payload.get("rows") or 0)
-                                if cols > 0 and rows > 0:
-                                    with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                                        process.set_term_size(cols, rows)
-                                continue
-                            process.stdin.write(text)
-                            await process.stdin.drain()
-                        elif msg.get("bytes"):
-                            process.stdin.write(msg["bytes"])
-                            await process.stdin.drain()
-
-                await asyncio.gather(
-                    _read_output(process.stdout),
-                    _read_output(process.stderr),
-                    _write_input(),
-                )
+            )
+            try:
+                process = await conn.create_process(term_type="xterm", term_size=(80, 24), encoding=None)
+                try:
+                    remote_eof = await _proxy_ssh_terminal(websocket, process, resize=process.change_terminal_size)
+                finally:
+                    process.close()
+            finally:
+                conn.close()
+                try:
+                    await asyncio.wait_for(conn.wait_closed(), timeout=2)
+                except TimeoutError:
+                    logger.warning("Timed out closing the ACP SSH connection")
+                    conn.abort()
+                except asyncio.CancelledError:
+                    conn.abort()
+                    raise
         else:
             with tempfile.NamedTemporaryFile("w", delete=False, prefix="acp_ssh_", suffix="_key") as tmp_key:
-                tmp_key.write(ssh_key)
                 temp_key_path = tmp_key.name
+                tmp_key.write(ssh_key)
             os.chmod(temp_key_path, 0o600)
 
             ssh_proc = await asyncio.create_subprocess_exec(
@@ -1675,66 +1733,31 @@ async def acp_session_ssh(
                 stderr=asyncio.subprocess.PIPE,
             )
 
-            async def _read_output(reader: asyncio.StreamReader | None) -> None:
-                if reader is None:
-                    return
-                while True:
-                    data = await reader.read(4096)
-                    if not data:
-                        return
-                    await websocket.send_bytes(data)
-
-            async def _write_input() -> None:
-                if ssh_proc is None or ssh_proc.stdin is None:
-                    return
-                while True:
-                    try:
-                        msg = await websocket.receive()
-                    except WebSocketDisconnect:
-                        return
-                    if msg.get("type") == "websocket.disconnect":
-                        return
-                    if msg.get("text"):
-                        text = msg["text"]
-                        # The ssh fallback cannot resize PTY directly; ignore resize control messages.
-                        try:
-                            payload = json.loads(text)
-                        except json.JSONDecodeError:
-                            payload = None
-                        if isinstance(payload, dict) and payload.get("type") == "resize":
-                            continue
-                        ssh_proc.stdin.write(text.encode("utf-8"))
-                        await ssh_proc.stdin.drain()
-                    elif msg.get("bytes"):
-                        ssh_proc.stdin.write(msg["bytes"])
-                        await ssh_proc.stdin.drain()
-
-            tasks = {
-                asyncio.create_task(_read_output(ssh_proc.stdout)),
-                asyncio.create_task(_read_output(ssh_proc.stderr)),
-                asyncio.create_task(_write_input()),
-            }
-            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            for task in pending:
-                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    await task
-            for task in done:
-                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                    _ = task.result()
+            try:
+                remote_eof = await _proxy_ssh_terminal(websocket, ssh_proc)
+            finally:
+                # A request cancellation during termination must not orphan the child.
+                cleanup = asyncio.create_task(_reap_ssh_child(ssh_proc))
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    await cleanup
+                    raise
+        if remote_eof:
+            close_code = 1000
+    except WebSocketDisconnect:
+        return
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-            await websocket.close(code=1011)
+        close_code = 1011
     finally:
-        if ssh_proc is not None and ssh_proc.returncode is None:
-            ssh_proc.terminate()
-            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await asyncio.wait_for(ssh_proc.wait(), timeout=2)
         if temp_key_path:
             with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
                 os.unlink(temp_key_path)
         _acp_ws_release_quota(ws_quota_token)
+    if close_code is not None:
+        with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS, WebSocketDisconnect):
+            await asyncio.wait_for(websocket.close(code=close_code), timeout=1)
+
 
 async def _handle_client_message(
     client: Any,
