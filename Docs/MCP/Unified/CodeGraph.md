@@ -136,7 +136,7 @@ curl -H "Authorization: Bearer <token>" \
   http://127.0.0.1:8000/api/v1/mcp/tools/execute
 ```
 
-Foreground runs are bounded by file count, total bytes, per-file size, and wall-clock time. If the workspace is too large for foreground execution, the result status is `index_too_large_for_foreground`. If the run exceeds the wall-clock cap after starting file work, the result status is `index_timed_out_for_foreground`.
+Foreground runs are bounded by file count, total bytes, per-file size, and wall-clock time. If the workspace is too large for foreground execution, the result status is `index_too_large_for_foreground`. Discovery, extraction, and cross-file resolution share one `max_index_seconds` deadline. Checks between directory entries, files, and resolution steps allow an active parser or database operation to finish. On timeout, the result status is `index_timed_out_for_foreground`. A subsequent sync can reuse committed files and retry incomplete resolution. Timeouts during discovery or file processing defer pruning.
 
 A `partial` run retains the last recorded graph for paths it could not inspect and for languages with missing parsers. The counters report skipped work, and the error summary lists filesystem failures. An incomplete directory scan defers deletion until a successful scan. A binary or oversized source appears in `codegraph.files` with status `binary` or `too_large` and zero symbols. A later sync indexes it again when it becomes eligible.
 
