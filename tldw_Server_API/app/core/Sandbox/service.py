@@ -587,6 +587,8 @@ class SandboxService:
 
     def _artifact_maintenance_loop(self) -> None:
         while not self._maintenance_stop.is_set():
+            with contextlib.suppress(*_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
+                self._orch.prune_queue_ttl()
             with contextlib.suppress(_SANDBOX_SERVICE_NONCRITICAL_EXCEPTIONS):
                 self.run_artifact_maintenance_once(trigger="background")
             interval = self._effective_artifact_janitor_interval_sec()
@@ -2515,7 +2517,12 @@ class SandboxService:
         return status
 
     def get_run(self, run_id: str) -> RunStatus | None:
-        return self._orch.get_run(run_id)
+        status = self._orch.get_run(run_id)
+        if status is not None and status.phase == RunPhase.queued:
+            # Polling still drives expiry when background maintenance is disabled.
+            self._orch.prune_queue_ttl()
+            return self._orch.get_run(run_id)
+        return status
 
     def get_session_workspace_path(self, session_id: str) -> str | None:
         return self._orch.get_session_workspace_path(session_id)
