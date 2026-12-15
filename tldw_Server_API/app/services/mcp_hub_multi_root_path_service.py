@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from collections.abc import Mapping
 from pathlib import Path
-import re
 from typing import Any
 
 from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
@@ -10,10 +11,6 @@ from tldw_Server_API.app.services.mcp_hub_workspace_root_resolver import (
 )
 
 _WINDOWS_ABSOLUTE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
-
-
-def _normalize_workspace_root(path_value: str) -> str:
-    return str(Path(path_value).expanduser().resolve(strict=False))
 
 
 def _normalize_candidate_path(raw_path: str, *, base_path: Path) -> Path:
@@ -75,20 +72,20 @@ class McpHubMultiRootPathService:
                 "path_workspace_map": {},
             }
 
-        resolved_roots_by_id: dict[str, str] = {}
+        roots_by_id: dict[str, str] = {}
         for workspace_id, root_value in dict(workspace_roots_by_id or {}).items():
             workspace_key = str(workspace_id or "").strip()
             root_text = str(root_value or "").strip()
             if not workspace_key or not root_text:
                 continue
-            resolved_roots_by_id[workspace_key] = _normalize_workspace_root(root_text)
+            roots_by_id[workspace_key] = root_text
 
         active_workspace_key = str(active_workspace_id or "").strip() or None
         if active_workspace_key and str(active_workspace_root or "").strip():
-            resolved_roots_by_id[active_workspace_key] = _normalize_workspace_root(str(active_workspace_root or ""))
+            roots_by_id[active_workspace_key] = str(active_workspace_root or "")
 
         for workspace_id in normalized_allowed_ids:
-            if workspace_id in resolved_roots_by_id:
+            if workspace_id in roots_by_id:
                 continue
             if self._workspace_root_resolver is None:
                 return {
@@ -109,7 +106,7 @@ class McpHubMultiRootPathService:
             )
             workspace_root = str(resolution.get("workspace_root") or "").strip()
             if workspace_root:
-                resolved_roots_by_id[workspace_id] = _normalize_workspace_root(workspace_root)
+                roots_by_id[workspace_id] = workspace_root
 
         base_text = str(active_base_path or active_workspace_root or "").strip()
         if not base_text:
@@ -121,13 +118,37 @@ class McpHubMultiRootPathService:
                 "workspace_bundle_roots": [],
                 "path_workspace_map": {},
             }
-        base_path = Path(base_text).expanduser().resolve(strict=False)
+        return await asyncio.to_thread(
+            self._match_bundle,
+            roots_by_id=roots_by_id,
+            base_text=base_text,
+            raw_paths=_unique(list(raw_paths or [])),
+            active_workspace_key=active_workspace_key,
+            normalized_allowed_ids=normalized_allowed_ids,
+        )
 
+    @staticmethod
+    def _match_bundle(
+        *,
+        roots_by_id: dict[str, str],
+        base_text: str,
+        raw_paths: list[str],
+        active_workspace_key: str | None,
+        normalized_allowed_ids: list[str],
+    ) -> dict[str, Any]:
+        """Resolve each root once in this worker, preserving distinct workspace identities."""
+        paths = {
+            text: Path(text).expanduser().resolve(strict=False)
+            for text in dict.fromkeys([*roots_by_id.values(), base_text])
+        }
+        base_path = paths[base_text]
+        roots = {key: paths[value] for key, value in roots_by_id.items()}
+        resolved_roots_by_id = {key: str(root) for key, root in roots.items()}
         normalized_paths: list[str] = []
         path_workspace_map: dict[str, str] = {}
         matched_workspace_ids: list[str] = []
 
-        for raw_path in _unique(list(raw_paths or [])):
+        for raw_path in raw_paths:
             normalized = _normalize_candidate_path(raw_path, base_path=base_path)
             normalized_text = str(normalized)
             normalized_paths.append(normalized_text)
@@ -137,11 +158,7 @@ class McpHubMultiRootPathService:
                 candidate_matches = [
                     workspace_id
                     for workspace_id in normalized_allowed_ids
-                    if workspace_id in resolved_roots_by_id
-                    and _is_within(
-                        Path(resolved_roots_by_id[workspace_id]).expanduser().resolve(strict=False),
-                        normalized,
-                    )
+                    if workspace_id in roots and _is_within(roots[workspace_id], normalized)
                 ]
             else:
                 if active_workspace_key and active_workspace_key in resolved_roots_by_id:
