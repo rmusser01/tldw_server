@@ -5,13 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
-
 from mcp_unified.gateway.external_registry import (
     GatewayExternalRegistryManagementError,
     GatewayExternalRegistryManager,
     GatewayStoreMetadata,
 )
-from mcp_unified.interfaces.storage import ExternalServerAlreadyExistsError
+from mcp_unified.interfaces.storage import ExternalServerAlreadyExistsError, GatewayPatchConflictError
 from mcp_unified.storage.models import (
     AuditEvent,
     CredentialGrant,
@@ -70,9 +69,13 @@ class InMemoryExternalRegistryStore:
     async def update_server(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
         if server.id not in self.servers:
             return None
+        if expected is not None and self.servers[server.id] != expected:
+            raise GatewayPatchConflictError(server.id)
         self.servers[server.id] = server.model_copy(deep=True)
         return self.servers[server.id].model_copy(deep=True)
 
@@ -94,8 +97,10 @@ class StaleUpdateExternalRegistryStore(InMemoryExternalRegistryStore):
     async def update_server(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
-        del server
+        del server, expected
         return None
 
 

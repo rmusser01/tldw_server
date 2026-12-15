@@ -15,6 +15,7 @@ from mcp_unified.interfaces.storage import (
     CredentialGrantAlreadyExistsError,
     CredentialGrantStore,
     ExternalRegistryStore,
+    GatewayPatchConflictError,
     ProfileStore,
 )
 from mcp_unified.storage.models import AuditEvent, CredentialGrant
@@ -202,7 +203,19 @@ class GatewayCredentialGrantManager:
         updated, changed_fields = self._apply_patch(current, patch)
         await self._validate_references(updated)
         try:
-            stored = await self.credential_grant_store.upsert_grant(updated)
+            stored = await self.credential_grant_store.upsert_grant(updated, expected=current)
+        except GatewayPatchConflictError as exc:
+            await self._append_audit_event(
+                "credential_grant.patch_failed",
+                target_id=normalized_grant_id,
+                profile_id=current.profile_id,
+                payload={"reason_code": "credential_grant_patch_conflict"},
+            )
+            raise self._error(
+                "Credential grant changed during patch. Reload and retry.",
+                reason_code="credential_grant_patch_conflict",
+                grant_id=normalized_grant_id,
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             logger.opt(exception=True).warning(
                 "Gateway credential grant patch failed",

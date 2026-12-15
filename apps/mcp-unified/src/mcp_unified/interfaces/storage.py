@@ -15,6 +15,10 @@ if TYPE_CHECKING:
     )
 
 
+class GatewayPatchConflictError(RuntimeError):
+    """The document used for a PATCH was deleted or replaced before the write."""
+
+
 class ExternalRegistryStoreUnavailableError(RuntimeError):
     """Raised when an external registry store cannot serve requests."""
 
@@ -53,8 +57,13 @@ class ProfileStore(Protocol):
     async def upsert_profile(
         self,
         profile: MCPProfile,
+        *,
+        expected: MCPProfile | None = None,
     ) -> MCPProfile:
-        """Create or replace a profile document."""
+        """Upsert, or replace only the exact expected profile for a guarded PATCH.
+
+        Raise GatewayPatchConflictError on a stale expected document.
+        """
         ...
 
     async def create_profile(
@@ -160,8 +169,16 @@ class CredentialGrantStore(Protocol):
         """Return credential grants matching optional filters."""
         ...
 
-    async def upsert_grant(self, grant: CredentialGrant) -> CredentialGrant:
-        """Create or replace credential grant metadata."""
+    async def upsert_grant(
+        self,
+        grant: CredentialGrant,
+        *,
+        expected: CredentialGrant | None = None,
+    ) -> CredentialGrant:
+        """Upsert, or replace only the exact expected grant for a guarded PATCH.
+
+        Raise GatewayPatchConflictError on a stale expected document.
+        """
         ...
 
     async def create_grant(self, grant: CredentialGrant) -> CredentialGrant:
@@ -219,8 +236,13 @@ class ExternalRegistryStore(Protocol):
     async def update_server(
         self,
         server: ExternalServerDefinition,
+        *,
+        expected: ExternalServerDefinition | None = None,
     ) -> ExternalServerDefinition | None:
-        """Update an existing external server definition, or return None."""
+        """Update an existing server, checking the expected base when supplied.
+
+        Raise GatewayPatchConflictError on a stale expected document.
+        """
         ...
 
     async def delete_server(self, server_id: str) -> bool:
