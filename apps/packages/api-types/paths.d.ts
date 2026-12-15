@@ -2374,6 +2374,7 @@ export type ApiPath =
   | "/api/v1/writing/manuscripts/trash/{entity_type}/{entity_id}/restore"
   | "/api/v1/writing/manuscripts/world-info/{item_id}"
   | "/api/v1/writing/manuscripts/{entity_type}/{entity_id}/versions"
+  | "/api/v1/writing/manuscripts/{entity_type}/{entity_id}/versions/metadata"
   | "/api/v1/writing/manuscripts/{entity_type}/{entity_id}/versions/{version_number}"
   | "/api/v1/writing/manuscripts/{entity_type}/{entity_id}/versions/{version_number}/restore"
   | "/api/v1/writing/sessions"

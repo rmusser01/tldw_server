@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import HTTPException, status
 
+from tldw_Server_API.app.api.v1.API_Deps import writing_deps
 from tldw_Server_API.app.api.v1.endpoints import writing, writing_manuscripts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -136,7 +138,7 @@ def test_writing_handle_db_errors_sanitizes_unexpected_error_log(monkeypatch, mo
 @pytest.mark.parametrize("module", [writing, writing_manuscripts])
 async def test_writing_enforce_rate_limit_sanitizes_backend_failure_log(monkeypatch, module):
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(module, "logger", logger_stub)
+    monkeypatch.setattr(writing_deps, "logger", logger_stub)
 
     class _FailingRateLimiter:
         async def check_user_rate_limit(self, user_id: int, scope: str):
@@ -254,3 +256,33 @@ def test_writing_handle_db_errors_preserves_version_conflict(module, entity_labe
 
     assert exc_info.value.status_code == status.HTTP_409_CONFLICT
     assert exc_info.value.detail == "version conflict"
+
+
+def test_writing_routers_share_one_user_limiter():
+    """Keep the domain-specific database handlers separate from rate translation."""
+    assert writing._enforce_rate_limit is writing_manuscripts._enforce_rate_limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module", [writing, writing_manuscripts])
+@pytest.mark.parametrize("meta,expected", [({"retry_after": 17}, "17"), ({}, "60")])
+async def test_writing_user_limiter_denial_preserves_retry_delay(module, meta, expected):
+    """Both callers preserve the supplied scope and the limiter's retry metadata."""
+    limiter = AsyncMock()
+    limiter.check_user_rate_limit.return_value = False, meta
+    with pytest.raises(HTTPException) as caught:
+        await module._enforce_rate_limit(limiter, 123, "writing.version")
+    limiter.check_user_rate_limit.assert_awaited_once_with(123, "writing.version")
+    assert caught.value.status_code == 429
+    assert caught.value.detail == "Rate limit exceeded for writing.version"
+    assert caught.value.headers == {"Retry-After": expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("module", [writing, writing_manuscripts])
+async def test_writing_user_limiter_allows_success(module):
+    """Successful calls return control to the route."""
+    limiter = AsyncMock()
+    limiter.check_user_rate_limit.return_value = True, {}
+    await module._enforce_rate_limit(limiter, 123, "writing.manuscripts.analyze")
+    limiter.check_user_rate_limit.assert_awaited_once_with(123, "writing.manuscripts.analyze")
