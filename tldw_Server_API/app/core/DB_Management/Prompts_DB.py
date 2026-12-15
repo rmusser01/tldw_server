@@ -2006,12 +2006,10 @@ class PromptsDatabase:
                                """, (prompt_id,))
                 keywords_to_unlink = cursor.fetchall()
 
+                # Soft deletion does not cascade. Remove stale links too, but only
+                # emit unlink events for memberships that were still active.
+                cursor.execute("DELETE FROM PromptKeywordLinks WHERE prompt_id = ?", (prompt_id,))
                 if keywords_to_unlink:
-                    # The FK ON DELETE CASCADE on PromptKeywordLinks will remove rows.
-                    # However, we want to log these 'unlink' events.
-                    # So, we fetch them first, then rely on cascade or delete them explicitly.
-                    # For clarity and explicit logging, let's delete them explicitly.
-                    cursor.execute("DELETE FROM PromptKeywordLinks WHERE prompt_id = ?", (prompt_id,))
                     link_sync_version = 1
                     for kw_to_unlink in keywords_to_unlink:
                         keyword_uuid_val = kw_to_unlink['keyword_uuid']
