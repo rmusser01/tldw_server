@@ -313,6 +313,9 @@ async def test_postgres_catalog_writes_pass_the_managed_query_guard(
 
     async def fetchrow(query: str, *args: Any) -> dict[str, Any] | None:
         _guard_sql(query, backend="postgres", connection_identity=identity, operation="fetchrow")
+        if query.startswith("INSERT INTO tool_catalogs "):
+            assert "ON CONFLICT" in query and "RETURNING id" in query
+            writes.append(args)
         return None if query.startswith("SELECT 1 ") else expected_row
 
     db = SimpleNamespace(_is_sqlite=False, execute=execute, fetchrow=fetchrow)

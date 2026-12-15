@@ -10,6 +10,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
+import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
+import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
+import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
+import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
 )
@@ -25,7 +30,6 @@ from tldw_Server_API.app.api.v1.API_Deps.org_deps import (
     require_org_membership,
     require_org_owner,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     OrgBudgetItem,
     OrgBudgetSelfUpdateRequest,
@@ -54,6 +58,7 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
     TeamResponse,
     TeamUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -77,15 +82,11 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     MembershipTargetNotFound,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.exceptions import ToolCatalogScopeInUse
 from tldw_Server_API.app.services.admin_budgets_service import (
     list_org_budgets as svc_list_org_budgets,
 )
 from tldw_Server_API.app.services.registration_service import RegistrationService
-import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
-import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
-import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
-import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
-import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 
 router = APIRouter(
     prefix="/orgs",
@@ -349,6 +350,11 @@ async def delete_org(
             org_id=ctx.org_id,
             context=_membership_context(principal, ctx),
         )
+    except ToolCatalogScopeInUse as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Remove the scope's MCP tool catalogs, including those of any child teams, before deletion.",
+        ) from exc
     except _MEMBERSHIP_CONTROL_ERRORS as exc:
         raise _membership_control_http_exception(exc) from exc
 
@@ -734,6 +740,11 @@ async def delete_team(
             team_id=team_id,
             context=_membership_context(principal, ctx),
         )
+    except ToolCatalogScopeInUse as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Remove the scope's MCP tool catalogs, including those of any child teams, before deletion.",
+        ) from exc
     except _MEMBERSHIP_CONTROL_ERRORS as exc:
         raise _membership_control_http_exception(exc) from exc
 
