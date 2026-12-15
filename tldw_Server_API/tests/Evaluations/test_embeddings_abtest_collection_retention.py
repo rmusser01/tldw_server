@@ -109,7 +109,7 @@ def ready(db, vectors, name, *, shared=False, owner="17", seed_result=True, cfg=
     return test_id, arm_id
 
 
-async def score_fixture_arms(db, config, test_id, user_id, arms, *, execution_id, media_db=None):
+async def score_fixture_arms(db, config, test_id, user_id, arms, *, execution_id, media_db=None, deadline=None):
     """Publish one deterministic result per built arm using the admitted execution."""
     prefix = service.abtest_result_prefix(execution_id)
     (query,) = db.get_abtest_queries(test_id)
