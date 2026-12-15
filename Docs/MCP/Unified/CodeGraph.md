@@ -181,6 +181,15 @@ Relevant worker environment variables:
 | `CODEGRAPH_JOBS_LEASE_SECONDS` | `JOBS_LEASE_SECONDS` or `60` | Jobs lease length. |
 | `CODEGRAPH_JOBS_RENEW_JITTER_SECONDS` | `JOBS_LEASE_RENEW_JITTER_SECONDS` or `5` | Lease renewal jitter. |
 | `CODEGRAPH_JOBS_RENEW_THRESHOLD_SECONDS` | `JOBS_LEASE_RENEW_THRESHOLD_SECONDS` or `10` | Renewal threshold. |
+| `CODEGRAPH_JOBS_MAX_FILES` | `10000` | Maximum eligible files. An explicit `max_files` can lower this limit. |
+| `CODEGRAPH_JOBS_MAX_BYTES` | `1000000000` | Maximum total eligible bytes. |
+| `CODEGRAPH_JOBS_MAX_SECONDS` | `300` | Cooperative time limit across discovery, extraction and resolution per attempt. |
+
+The worker checks the full inventory against its local limits before writing files. The per-file size and language filters still apply. A rejected workspace fails with `index_too_large_for_background`. Narrow the request or adjust the worker limits before submitting it again.
+
+Extraction checks progress after each group of up to 128 files. Jobs reports the processed count in `progress_message`. Extraction accounts for the first 90 percent and cross-file resolution for the remainder. Resolution starts after the full inventory pass, so calls can resolve to files from later groups. A partial inventory or truncated resolution fails the job.
+
+New jobs allow two retries for timeouts. Each attempt rediscovers the workspace and rechecks committed file receipts. A forced rebuild can reuse matching receipts for the finished prefix only when the ordered inventory matches its checkpoint. A changed inventory restarts the forced rebuild. A parser call already running may finish before a timeout or cancellation takes effect.
 
 Monitor queued work with the Jobs admin endpoints:
 
