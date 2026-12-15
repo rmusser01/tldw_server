@@ -2,12 +2,14 @@
 
 Checks workspace health: path existence, git status, disk space.
 """
+
 from __future__ import annotations
 
 import asyncio
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 from tldw_Server_API.app.services.workspace_discovery_service import (
+    _GIT_CHILD_LIMIT,
     _extract_git_metadata,
 )
 
@@ -31,6 +34,7 @@ _LOW_DISK_THRESHOLD_MB = 100
 @dataclass
 class WorkspaceHealthResult:
     """Result of a single workspace health check."""
+
     workspace_id: int
     health_status: str  # healthy | degraded | missing
     path_exists: bool
@@ -104,6 +108,8 @@ class WorkspaceHealthService:
         if git_dir.exists():
             try:
                 git_meta = await _extract_git_metadata(workspace.root_path)
+                if git_meta.get("git_is_dirty") is None:
+                    issues.append("Git status unavailable")
             except Exception as exc:
                 issues.append(f"Git metadata extraction failed: {exc}")
 
@@ -139,10 +145,9 @@ class WorkspaceHealthService:
         if not workspaces:
             return []
 
-        # Run all health checks concurrently
-        check_results = await asyncio.gather(
-            *(self.check_health(ws) for ws in workspaces)
-        )
+        check_results: list[WorkspaceHealthResult] = []
+        for batch in batched(workspaces, _GIT_CHILD_LIMIT):
+            check_results.extend(await asyncio.gather(*(self.check_health(ws) for ws in batch)))
 
         # Persist sequentially (SQLite single-writer)
         for result in check_results:
@@ -159,4 +164,4 @@ class WorkspaceHealthService:
             except Exception as exc:
                 logger.warning("Failed to persist health for workspace {}: {}", result.workspace_id, exc)
 
-        return list(check_results)
+        return check_results

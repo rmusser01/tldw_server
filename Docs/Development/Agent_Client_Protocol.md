@@ -158,6 +158,15 @@ source that supports the matrix.
 |`/api/v1/acp/triggers/{trigger_id}`|GET/PUT/DELETE|Read, update, or delete an ACP trigger|
 |`/api/v1/acp/triggers/webhook/{trigger_id}`|POST|Inbound webhook trigger receiver|
 
+### Workspace Git health
+
+Discovery and health checks share up to eight Git child processes per worker event loop.
+Each command has ten seconds to finish once started. A successful status check sets
+`git_is_dirty` to `true` for pending changes or `false` for a clean tree. A failed
+status check on a workspace with a `.git` marker leaves `git_is_dirty` as `null`
+and reports degraded health. A missing remote alone does not degrade health.
+Workspaces without Git metadata also return `null` and skip the status check.
+
 ### Orchestration Run History Drill-Through
 
 `GET /api/v1/agent-orchestration/tasks/{task_id}` returns task detail with

@@ -80,6 +80,8 @@ InventoryEntryKind = Literal["file", "directory", "symlink"]
 
 @dataclass(frozen=True)
 class InventoryScanBounds:
+    """Files and symlinks share max_files. Directories have a separate limit."""
+
     max_files: int = DEFAULT_MAX_FILES
     max_directories: int = DEFAULT_MAX_DIRECTORIES
     max_depth: int = DEFAULT_MAX_DEPTH
@@ -108,7 +110,7 @@ def scan_workspace_file_inventory(
     normalized_bounds = _normalize_bounds(bounds)
     items: list[dict[str, Any]] = []
     diagnostics: list[WorkspaceFileInventoryDiagnostic] = []
-    files_recorded = 0
+    non_directories_recorded = 0
     directories_recorded = 0
     ignored_count = 0
     coverage_complete = True
@@ -212,14 +214,17 @@ def scan_workspace_file_inventory(
                         )
                         continue
 
-                    if metadata["entry_kind"] == "file" and files_recorded >= normalized_bounds.max_files:
+                    if (
+                        metadata["entry_kind"] != "directory"
+                        and non_directories_recorded >= normalized_bounds.max_files
+                    ):
                         coverage_complete = False
                         _add_diagnostic(
                             diagnostics,
                             normalized_bounds,
                             code="scan_limit_reached",
                             path_hint=relative_path,
-                            message="Workspace file inventory file limit was reached.",
+                            message="Workspace file inventory file and symlink limit was reached.",
                         )
                         stop_scan = True
                         break
@@ -242,8 +247,8 @@ def scan_workspace_file_inventory(
                     if metadata["entry_kind"] == "directory":
                         directories_recorded += 1
                         stack.append((Path(entry.path), relative_path, entry_depth))
-                    elif metadata["entry_kind"] == "file":
-                        files_recorded += 1
+                    else:
+                        non_directories_recorded += 1
         except PermissionError:
             coverage_complete = False
             _add_diagnostic(
