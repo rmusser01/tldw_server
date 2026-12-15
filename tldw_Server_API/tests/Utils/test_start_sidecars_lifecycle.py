@@ -155,11 +155,14 @@ def test_stubborn_worker_cannot_block_shutdown(tmp_path: Path) -> None:
         assert "audio-worker" in (tmp_path / "output").read_text()
 
 
-def test_terminal_interrupt_during_startup_stops_retry_and_server(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_terminal_interrupt_during_startup_stops_retry_and_server(
+    tmp_path: Path, stop: signal.Signals
+) -> None:
     with stack(tmp_path, CURL_STATUS="1", TLDW_SERVER_HEALTH_INTERVAL="15") as process:
         wait_for(tmp_path / "uvicorn")
         wait_for(tmp_path / "probes")
-        os.killpg(process.pid, signal.SIGINT)
+        os.killpg(process.pid, stop)
         assert process.wait(timeout=4) == 0
         assert not (tmp_path / "logs/audio-worker.log").exists()
 

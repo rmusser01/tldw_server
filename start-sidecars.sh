@@ -114,6 +114,9 @@ check_children() {
     if ! kill -0 "${pid}" 2>/dev/null; then
       wait "${pid}" || status=$?
       unset 'PIDS[i]'
+      if [[ "${stop_requested}" == true ]]; then
+        exit 0
+      fi
       printf '%s exited unexpectedly (status=%s, log=%s/%s.log)\n' \
         "${NAMES[$i]}" "${status}" "${LOG_DIR}" "${NAMES[$i]}" >&2
       exit 1
@@ -173,7 +176,8 @@ wait_for_server_health() {
         check_children
         sleep 0.1
       done
-      wait "${retry_pid}" || return 1
+      check_children
+      wait "${retry_pid}" || { retry_pid=""; check_children; return 1; }
       retry_pid=""
     fi
     attempt=$((attempt + 1))
@@ -213,6 +217,7 @@ trap stop_all EXIT
 start_proc "server" "${server_cmd[@]}"
 
 if ! wait_for_server_health; then
+  check_children
   printf 'Server failed health check at %s (set TLDW_SERVER_HEALTH_URL to override)\n' "${SERVER_HEALTH_URL}" >&2
   exit 1
 fi
