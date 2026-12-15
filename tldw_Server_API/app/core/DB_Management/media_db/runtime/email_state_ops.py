@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     DatabaseError,
     InputError,
@@ -390,18 +391,19 @@ def _fetch_email_backfill_state_row(
     *,
     tenant_id: str,
     backfill_key: str,
+    for_update: bool = False,
 ) -> dict[str, Any] | None:
-    row = self._fetchone_with_connection(
-        conn,
-        (
-            "SELECT id, last_media_id, processed_count, success_count, skipped_count, "
-            "failed_count, status, last_error, started_at, completed_at, updated_at "
-            "FROM email_backfill_state "
-            "WHERE tenant_id = ? AND backfill_key = ? "
-            "LIMIT 1"
-        ),
-        (tenant_id, backfill_key),
+    query = (
+        "SELECT id, last_media_id, processed_count, success_count, skipped_count, "
+        "failed_count, status, last_error, started_at, completed_at, updated_at "
+        "FROM email_backfill_state "
+        "WHERE tenant_id = ? AND backfill_key = ? "
+        "LIMIT 1"
     )
+    # SQLite's immediate transaction already owns the writer slot.
+    if for_update and self.backend_type == BackendType.POSTGRESQL:
+        query += " FOR UPDATE"
+    row = self._fetchone_with_connection(conn, query, (tenant_id, backfill_key))
     if not row:
         return None
     return {
@@ -469,16 +471,15 @@ def _update_email_backfill_progress(
     delta_failed: int,
     status: str,
     last_error: str | None = None,
-) -> None:
+) -> bool:
+    """Advance once per media ID, joining the graph transaction when one is open."""
     error_text = str(last_error or "").strip()
     normalized_error = error_text[:1024] if error_text else None
+    standalone = self._get_txn_conn() is None
     with self.transaction() as conn:
-        self._ensure_email_backfill_state_row(
-            conn,
-            tenant_id=tenant_id,
-            backfill_key=backfill_key,
-        )
-        self._execute_with_connection(
+        if standalone:
+            self._ensure_email_backfill_state_row(conn, tenant_id=tenant_id, backfill_key=backfill_key)
+        cursor = self._execute_with_connection(
             conn,
             (
                 "UPDATE email_backfill_state SET "
@@ -488,9 +489,11 @@ def _update_email_backfill_progress(
                 "skipped_count = skipped_count + ?, "
                 "failed_count = failed_count + ?, "
                 "status = ?, "
+                "started_at = COALESCE(started_at, ?), "
+                "completed_at = NULL, "
                 "last_error = CASE WHEN ? = 1 THEN ? ELSE last_error END, "
                 "updated_at = CURRENT_TIMESTAMP "
-                "WHERE tenant_id = ? AND backfill_key = ?"
+                "WHERE tenant_id = ? AND backfill_key = ? AND last_media_id < ?"
             ),
             (
                 int(last_media_id),
@@ -499,12 +502,15 @@ def _update_email_backfill_progress(
                 int(delta_skipped),
                 int(delta_failed),
                 str(status or "running"),
+                datetime.now(timezone.utc).isoformat(),
                 1 if normalized_error else 0,
                 normalized_error,
                 tenant_id,
                 backfill_key,
+                int(last_media_id),
             ),
         )
+        return int(cursor.rowcount) == 1
 
 
 __all__ = [
