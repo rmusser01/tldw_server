@@ -225,4 +225,31 @@ describe("useChatToolState", () => {
     expect(model().systemPrompt).toBe("Keep these instructions")
     read.mockRestore()
   })
+
+  it("opens a chat whose record is malformed and saves later changes", async () => {
+    await db().chatToolStates.put({ history_id: "bad", webSearch: true, updatedAt: 1 } as never)
+    renderHook(() => useChatToolState())
+    await open("bad")
+    await waitFor(() => expect(option().webSearch).toBe(true))
+    await typeDraft({ toolChoice: "auto" })
+    await waitFor(async () => expect((await getChatToolState("bad"))?.toolChoice).toBe("auto"))
+    expect((await getChatToolState("bad"))?.instructions).toEqual({ systemPrompt: "", templateId: null, selectedSystemPrompt: null })
+  })
+
+  it("retries a failed record read and keeps saving", async () => {
+    await saveChatToolState({
+      history_id: "c1", webSearch: false, toolChoice: "none",
+      instructions: { systemPrompt: "Keep", templateId: null, selectedSystemPrompt: null }, style: {}, updatedAt: 1
+    })
+    const read = vi.spyOn(db().chatToolStates, "get").mockRejectedValueOnce(new Error("temporary"))
+    try {
+      renderHook(() => useChatToolState())
+      await open("c1")
+      await waitFor(() => expect(model().systemPrompt).toBe("Keep"))
+      await typeDraft({ systemPrompt: "Revised" })
+      await waitFor(async () => expect((await getChatToolState("c1"))?.instructions.systemPrompt).toBe("Revised"))
+    } finally {
+      read.mockRestore()
+    }
+  })
 })

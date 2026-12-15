@@ -7,6 +7,7 @@ import {
   applyChatToolValues,
   captureChatToolValues,
   CHAT_TOOL_MODEL_KEYS,
+  chatToolValuesFrom,
   legacyChatToolValues,
   newChatArrival
 } from "@/utils/chat-tool-state"
@@ -30,6 +31,21 @@ const readLegacyValues = async (historyId: string) => {
   return legacyChatToolValues(lastUsed, libraryContent)
 }
 
+const READ_ATTEMPTS = 3
+
+/** Retries a failed read (100 ms, then 200 ms) while the chat is still open; `onFailure` runs before each wait. */
+const readWithRetry = async <T>(read: () => Promise<T>, stillHere: () => boolean, onFailure: () => void): Promise<T> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt === READ_ATTEMPTS || !stillHere()) throw error
+      onFailure()
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt))
+    }
+  }
+}
+
 /**
  * The one owner of each chat's web search, model tools, instructions and style in /chat.
  * Mount once (Playground). It loads a chat's record when the chat opens and saves every change.
@@ -46,17 +62,21 @@ export function useChatToolState(): void {
     const arrival = newChatArrival(useStoreMessageOption.getState(), historyId)
     let cancelled = false
     const stillHere = () => !cancelled && useStoreMessageOption.getState().historyId === historyId
+    // Do not persist a fabricated migration or show another chat's instructions.
+    const showNothingYet = () => {
+      if (stillHere() && arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+    }
     void (async () => {
       try {
-        const saved = await getChatToolState(historyId)
+        const saved = await readWithRetry(() => getChatToolState(historyId), stillHere, showNothingYet)
         if (!stillHere()) return
         if (saved) {
-          applyChatToolValues(saved)
+          applyChatToolValues(chatToolValuesFrom(saved))
         } else if (arrival === "created") {
           // A chat just made from the draft keeps the draft's values.
           await saveLiveValues(historyId).catch(reportSaveFailure)
         } else {
-          const legacy = await readLegacyValues(historyId)
+          const legacy = await readWithRetry(() => readLegacyValues(historyId), stillHere, showNothingYet)
           if (!stillHere()) return
           applyChatToolValues(legacy)
           // A failed cache write must not discard the values we just read.
@@ -65,8 +85,8 @@ export function useChatToolState(): void {
         }
         if (stillHere()) loadedRef.current = historyId
       } catch (error) {
-        // Do not persist a fabricated migration or show another chat's instructions.
-        if (stillHere() && arrival === "opened") applyChatToolValues(legacyChatToolValues(null))
+        // Saves stay off: writing what is shown now could overwrite the chat's real values.
+        showNothingYet()
         console.warn("Chat tool state could not be loaded", error)
       }
     })()
