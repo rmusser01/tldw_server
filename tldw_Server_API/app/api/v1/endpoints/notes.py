@@ -2811,15 +2811,7 @@ async def create_note(
         _: None = Depends(rbac_rate_limit("notes.create")),
 ):
     try:
-        # Centralized rate limit for notes.create
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.create")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.create",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.create")
 
         # The user context (user_id) is implicitly handled by `get_chacha_db_for_user`
         # The `db` instance is already specific to the authenticated user.
@@ -3131,15 +3123,7 @@ async def list_notes(
 ):
     """Always returns a consistent object with a `notes` array and pagination fields."""
     try:
-        # Rate limit: notes.list
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.list",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.list")
         logger.debug(
             f"User (DB client_id: {db.client_id}) listing notes: limit={limit}, offset={offset}, "
             f"sort_by={sort_by}, sort_order={sort_order}, pinned_first={pinned_first}")
@@ -3206,14 +3190,7 @@ async def list_deleted_notes(
     (case-insensitive; ``%`` and ``_`` match literally) are listed and counted.
     """
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.list",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.list")
 
         text_query = (query or "").strip() or None
         logger.debug(
@@ -3387,10 +3364,10 @@ async def _check_note_rate_limit(
         return await rate_limiter.check_user_rate_limit(int(current_user.id), action)
     except _NOTES_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(
-            "Rate limiter check failed for notes action '{}' and user '{}': {}",
-            action,
-            current_user.id,
-            exc,
+            "Rate limiter check failed for notes action '{action}' and user '{user_id}': {error_type}",
+            action=action,
+            user_id=current_user.id,
+            error_type=type(exc).__name__,
         )
         return True, {}
 
@@ -3701,14 +3678,7 @@ async def search_notes_endpoint(  # Renamed to avoid conflict with imported sear
     match, as runs of plain text with ``match`` marking the matched terms.
     """
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.search")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.search",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.search")
         token_list = _normalize_keyword_tokens(tokens)
         required_list = _normalize_keyword_tokens(required_tokens, "required_tokens")
         query_term = query.strip() if query else ""
@@ -3802,14 +3772,7 @@ async def resolve_note_wikilinks(
     ``note_id``; the WebUI offers to create the note.
     """
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.search")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.search",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.search")
         store = db.note_graph_projection_store
         title_matches = store.resolve_wikilink_titles(
             payload.titles,
@@ -4154,14 +4117,7 @@ async def export_notes(
 ):
     """Simple JSON export for notes. If `q` is provided, uses FTS search; otherwise lists notes."""
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.export")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.export",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.export")
         if str(format).lower() != "json":
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="CSV export is available at /api/v1/notes/export.csv")
@@ -4231,14 +4187,7 @@ async def export_notes_csv(
 ):
     """CSV export for notes. If `q` is provided, uses FTS search; otherwise lists notes."""
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.export")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.export",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.export")
         if q:
             notes_data = db.search_notes(search_term=q, limit=limit, offset=offset)
         else:
@@ -4270,14 +4219,7 @@ async def export_notes_post(
 ):
     """Export notes by explicit IDs (parity with E2E scaffold)."""
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.export")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.export",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.export")
         note_ids = payload.note_ids
         include_keywords = bool(payload.include_keywords)
         fmt = str(payload.format).lower()
@@ -4340,14 +4282,7 @@ async def export_notes_post_csv(
 ):
     """CSV export for notes by explicit IDs."""
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.export")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.export",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.export")
         note_ids = payload.note_ids
         include_keywords = bool(payload.include_keywords)
 
@@ -4428,10 +4363,7 @@ async def import_notes(
         _: None = Depends(rbac_rate_limit("notes.bulk_create")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.bulk_create")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.bulk_create")
         if not allowed:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -4869,16 +4801,7 @@ async def list_keyword_collections_endpoint(
         _: None = Depends(rbac_rate_limit("notes.list")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.list")
 
         collections_data = db.list_keyword_collections(limit=limit, offset=offset)
         total = None
@@ -4936,16 +4859,7 @@ async def create_keyword_collection_endpoint(
         _: None = Depends(rbac_rate_limit("notes.create")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.create")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.create",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.create")
 
         collection_name = str(collection_in.name or "").strip()
         if not collection_name:
@@ -5019,16 +4933,7 @@ async def list_collection_keyword_links_endpoint(
         _: None = Depends(rbac_rate_limit("notes.list")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.list")
 
         rows = db.list_collection_keyword_links(limit, offset)
         links = [
@@ -5085,16 +4990,7 @@ async def update_keyword_collection_endpoint(
         _: None = Depends(rbac_rate_limit("notes.update")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.update")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
 
         update_data: dict[str, Any] = {}
         if _field_supplied(collection_in, "name"):
@@ -5237,16 +5133,7 @@ async def delete_keyword_collection_endpoint(
         _: None = Depends(rbac_rate_limit("notes.delete")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.delete")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.delete",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.delete")
 
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
@@ -5322,16 +5209,7 @@ async def link_collection_to_keyword_endpoint(
         _: None = Depends(rbac_rate_limit("notes.link_keyword")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.link_keyword")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.link_keyword",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.link_keyword")
 
         collection = db.get_keyword_collection_by_id(collection_id=collection_id)
         if not collection:
@@ -5388,16 +5266,7 @@ async def unlink_collection_from_keyword_endpoint(
         _: None = Depends(rbac_rate_limit("notes.unlink_keyword")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.unlink_keyword")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.unlink_keyword",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.unlink_keyword")
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
             collection = db.get_keyword_collection_by_id(collection_id=collection_id)
@@ -5457,16 +5326,7 @@ async def list_keywords_for_collection_endpoint(
         _: None = Depends(rbac_rate_limit("notes.keywords.list")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.keywords.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.keywords.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.keywords.list")
         collection = db.get_keyword_collection_by_id(collection_id=collection_id)
         if not collection:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
@@ -5499,16 +5359,7 @@ async def list_conversation_keyword_links_endpoint(
         # (direct/test calls receive the Query instances as defaults).
         limit = int(getattr(limit, "default", limit))
         offset = int(getattr(offset, "default", offset))
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.list")
 
         conversation_ids = []
         if ids:
@@ -5577,16 +5428,7 @@ async def link_conversation_to_keyword_endpoint(
         _: None = Depends(rbac_rate_limit("notes.link_keyword")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.link_keyword")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.link_keyword",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.link_keyword")
 
         conv = db.get_conversation_by_id(conversation_id)
         if not conv:
@@ -5644,16 +5486,7 @@ async def unlink_conversation_from_keyword_endpoint(
         _: None = Depends(rbac_rate_limit("notes.unlink_keyword")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.unlink_keyword")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.unlink_keyword",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.unlink_keyword")
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
             conv = db.get_conversation_by_id(conversation_id)
@@ -5714,16 +5547,7 @@ async def list_keywords_for_conversation_endpoint(
         _: None = Depends(rbac_rate_limit("notes.keywords.list")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.keywords.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.keywords.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.keywords.list")
 
         conv = db.get_conversation_by_id(conversation_id=conversation_id)
         if not conv:
@@ -5756,16 +5580,7 @@ async def create_moodboard(
     _: None = Depends(rbac_rate_limit("moodboards.create")),
 ) -> MoodboardResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.create")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.create",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.create")
         moodboard_id = await _run_db_call(
             db.add_moodboard,
             name=moodboard_in.name,
@@ -5812,16 +5627,7 @@ async def list_moodboards_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.list")),
 ) -> MoodboardListResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.list")
         rows = await _run_db_call(db.list_moodboards, limit=limit, offset=offset, include_deleted=include_deleted)
         total = None
         try:
@@ -5862,16 +5668,7 @@ async def get_moodboard_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.get")),
 ) -> MoodboardResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.get")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.get",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.get")
         row = await _run_db_call(db.get_moodboard_by_id, moodboard_id=moodboard_id)
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Moodboard not found")
@@ -5903,16 +5700,7 @@ async def update_moodboard_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.update")),
 ) -> MoodboardResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.update")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.update")
         update_data = _build_moodboard_update_data(moodboard_in)
         if not update_data:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No data provided for update.")
@@ -5954,16 +5742,7 @@ async def delete_moodboard_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.delete")),
 ) -> Response:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.delete")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.delete",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.delete")
         deleted = await _run_db_call(
             db.delete_moodboard,
             moodboard_id=moodboard_id,
@@ -5993,16 +5772,7 @@ async def pin_note_to_moodboard_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.pin")),
 ) -> MoodboardPinResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.pin")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.pin",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.pin")
         success = await _run_db_call(db.link_note_to_moodboard, moodboard_id=moodboard_id, note_id=note_id)
         return MoodboardPinResponse(success=success, moodboard_id=moodboard_id, note_id=note_id)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -6024,16 +5794,7 @@ async def unpin_note_from_moodboard_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.unpin")),
 ) -> MoodboardPinResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.unpin")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.unpin",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.unpin")
         success = await _run_db_call(db.unlink_note_from_moodboard, moodboard_id=moodboard_id, note_id=note_id)
         return MoodboardPinResponse(success=success, moodboard_id=moodboard_id, note_id=note_id)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -6064,16 +5825,7 @@ async def list_moodboard_notes_endpoint(
     _: None = Depends(rbac_rate_limit("moodboards.notes.list")),
 ) -> MoodboardNotesListResponse:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "moodboards.notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for moodboards.notes.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "moodboards.notes.list")
         board = await _run_db_call(db.get_moodboard_by_id, moodboard_id=moodboard_id)
         if not board:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Moodboard not found")
@@ -6116,16 +5868,7 @@ async def get_note_studio_state_endpoint(
         _: None = Depends(rbac_rate_limit("notes.get")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.get")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.get",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.get")
 
         studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).get_note_studio_state(note_id=note_id)
         studio_state["note"] = _attach_keywords_inline(db, studio_state["note"])
@@ -6150,16 +5893,7 @@ async def derive_note_studio_endpoint(
         _: None = Depends(rbac_rate_limit("notes.create")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.create")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.create",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.create")
 
         studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).derive_from_excerpt(
             source_note_id=studio_in.source_note_id,
@@ -6195,16 +5929,7 @@ async def regenerate_note_studio_endpoint(
         _: None = Depends(rbac_rate_limit("notes.update")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.update")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
 
         studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).regenerate_note_markdown(
             note_id=note_id,
@@ -6243,16 +5968,7 @@ async def update_note_studio_diagram_endpoint(
         _: None = Depends(rbac_rate_limit("notes.update")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.update")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
 
         studio_state = await _studio_service.NotesStudioService(db=db, user_id=current_user.id).update_diagram_manifest(
             note_id=note_id,
@@ -6285,14 +6001,7 @@ async def get_note(
 ):
     logger.debug("notes_read_requested")
     try:  # Added try block here to catch DB errors during fetch
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.get")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.get",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.get")
         note_data = db.get_note_by_id(note_id=note_id, include_studio_summary=True)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:  # Catch DB errors from get_note_by_id
         handle_db_errors(e, "note")  # This will reraise appropriately
@@ -6327,16 +6036,7 @@ async def upload_note_attachment(
         _: None = Depends(rbac_rate_limit("notes.attachments.upload")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.attachments.upload")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.attachments.upload",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.attachments.upload")
         _ensure_note_exists_or_404(db, note_id)
         file_name = file.filename
         if not file_name:
@@ -6567,16 +6267,7 @@ async def list_note_attachments(
         _: None = Depends(rbac_rate_limit("notes.attachments.list")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.attachments.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.attachments.list",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.attachments.list")
         _ensure_note_exists_or_404(db, note_id)
         coordinator = _active_notes_attachment_coordinator(db, current_user)
         if coordinator is not None:
@@ -7315,16 +7006,7 @@ async def download_note_attachment(
         _: None = Depends(rbac_rate_limit("notes.attachments.get")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.attachments.get")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.attachments.get",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.attachments.get")
         _ensure_note_exists_or_404(db, note_id)
         safe_name = _sanitize_attachment_file_name(file_name)
         if safe_name != file_name:
@@ -7395,16 +7077,7 @@ async def delete_note_attachment(
         _: None = Depends(rbac_rate_limit("notes.attachments.delete")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.attachments.delete")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.attachments.delete",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.attachments.delete")
         _ensure_note_exists_or_404(db, note_id)
         safe_name = _sanitize_attachment_file_name(file_name)
         if safe_name != file_name:
@@ -7498,14 +7171,7 @@ async def _list_keywords_impl(
         current_user: User,
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.list",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.list")
         logger.debug(f"User (DB client_id: {db.client_id}) listing keywords: limit={limit}, offset={offset}")
         keywords_data = db.list_keywords(limit=limit, offset=offset)
         if include_note_counts and keywords_data:
@@ -7542,14 +7208,7 @@ async def _search_keywords_impl(
         current_user: User,
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.search")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.search",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.search")
         logger.debug(f"User (DB client_id: {db.client_id}) searching keywords: query='{query}', limit={limit}")
         return db.search_keywords(search_term=query, limit=limit)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -7619,15 +7278,7 @@ async def update_note(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
             return current_note
 
-        # Rate limit: notes.update
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.update")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.update",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
         sync_service = _active_notes_sync_service(current_user)
         coordinator = (
             NotesOrganizationCoordinator(
@@ -7927,18 +7578,7 @@ async def patch_note(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
             return current_note
 
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(
-                int(current_user.id), "notes.update"
-            )
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for notes.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))},
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.update")
 
         sync_service = _active_notes_sync_service(current_user)
         coordinator = (
@@ -8181,15 +7821,7 @@ async def delete_note(
             if was_active and existing_note
             else None
         )
-        # Rate limit: notes.delete
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.delete")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.delete",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.delete")
         logger.info("notes_trash_requested")
         sync_service = _active_notes_sync_service(current_user)
         if sync_service is not None:
@@ -8422,15 +8054,7 @@ async def restore_note(
             include_deleted=True,
         )
         was_deleted = bool(existing_note and existing_note.get("deleted"))
-        # Rate limit: notes.restore
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.restore")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.restore",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.restore")
 
         logger.info("notes_restore_requested")
 
@@ -8626,14 +8250,7 @@ async def suggest_note_title(
         _: None = Depends(rbac_rate_limit("notes.title.suggest")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.title.suggest")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.title.suggest",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.title.suggest")
 
         opts = _build_title_opts(payload)
         service_prompt = await _resolve_note_title_service_prompt(
@@ -8673,15 +8290,7 @@ async def bulk_create_notes(
     created = 0
     failed = 0
     title_service_prompt: ResolvedServicePrompt | None = None
-    # Enforce centralized per-request rate limit (notes.bulk_create)
-    try:
-        allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.bulk_create")
-    except _NOTES_NONCRITICAL_EXCEPTIONS:
-        allowed, meta = True, {}
-    if not allowed:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                            detail="Rate limit exceeded for notes.bulk_create",
-                            headers={"Retry-After": str(meta.get("retry_after", 60))})
+    await _require_note_rate_limit(rate_limiter, current_user, "notes.bulk_create")
 
     sync_service = _active_notes_sync_service(current_user)
     idempotency_key = http_request.headers.get("Idempotency-Key", "").strip()
@@ -8898,14 +8507,7 @@ async def create_keyword(
         _: None = Depends(rbac_rate_limit("keywords.create")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.create")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.create",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.create")
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
             request_key = _organization_request_key(idempotency_key)
@@ -8976,14 +8578,7 @@ async def get_keyword(
 ):
     logger.debug(f"User (DB client_id: {db.client_id}) fetching keyword by ID: {keyword_id}")
     try: # Added try block
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.get")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.get",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.get")
         keyword_data = db.get_keyword_by_id(keyword_id=keyword_id)
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "keyword")
@@ -9011,14 +8606,7 @@ async def get_keyword_by_text(
 ):
     try:
         logger.debug(f"User (DB client_id: {db.client_id}) fetching keyword by text: '{keyword_text}'")
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.get")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.get",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.get")
         keyword_data = db.get_keyword_by_text(keyword_text=keyword_text)
         if not keyword_data:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Keyword not found")
@@ -9077,16 +8665,7 @@ async def rename_keyword(
         _: None = Depends(rbac_rate_limit("keywords.update")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.update")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for keywords.update",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.update")
         logger.info(
             "User (DB client_id: {}) renaming keyword {} to '{}'",
             db.client_id,
@@ -9159,16 +8738,7 @@ async def merge_keyword(
         _: None = Depends(rbac_rate_limit("keywords.merge")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.merge")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded for keywords.merge",
-                headers={"Retry-After": str(meta.get("retry_after", 60))}
-            )
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.merge")
         logger.info(
             "User (DB client_id: {}) merging keyword {} into {}",
             db.client_id,
@@ -9249,14 +8819,7 @@ async def delete_keyword(
         _: None = Depends(rbac_rate_limit("keywords.delete")),
 ) -> Response:
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.delete")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.delete",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.delete")
         logger.info(
             f"User (DB client_id: {db.client_id}) soft-deleting keyword: ID='{keyword_id}', Version={expected_version}")
         coordinator = _active_notes_organization_coordinator(db, current_user)
@@ -9350,14 +8913,7 @@ async def link_note_to_keyword_endpoint(
         _: None = Depends(rbac_rate_limit("notes.link_keyword")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.link_keyword")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.link_keyword",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.link_keyword")
         logger.info(f"User (DB client_id: {db.client_id}) linking note '{note_id}' to keyword '{keyword_id}'")
         # Check if note and keyword exist in the user's DB
         note_data = db.get_note_by_id(note_id)
@@ -9418,14 +8974,7 @@ async def unlink_note_from_keyword_endpoint(
         _: None = Depends(rbac_rate_limit("notes.unlink_keyword")),
 ):
     try:
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.unlink_keyword")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.unlink_keyword",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.unlink_keyword")
         logger.info(f"User (DB client_id: {db.client_id}) unlinking note '{note_id}' from keyword '{keyword_id}'")
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
@@ -9482,14 +9031,7 @@ async def get_keywords_for_note_endpoint(
 ):
     try:
         logger.debug(f"User (DB client_id: {db.client_id}) fetching keywords for note '{note_id}'")
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.keywords.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for notes.keywords.list",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "notes.keywords.list")
         note_check = db.get_note_by_id(note_id=note_id)
         if not note_check:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Note with ID '{note_id}' not found.")
@@ -9523,14 +9065,7 @@ async def get_notes_for_keyword_endpoint(
 ):
     try:
         logger.debug(f"User (DB client_id: {db.client_id}) fetching notes for keyword '{keyword_id}'")
-        try:
-            allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "keywords.notes.list")
-        except _NOTES_NONCRITICAL_EXCEPTIONS:
-            allowed, meta = True, {}
-        if not allowed:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                                detail="Rate limit exceeded for keywords.notes.list",
-                                headers={"Retry-After": str(meta.get("retry_after", 60))})
+        await _require_note_rate_limit(rate_limiter, current_user, "keywords.notes.list")
         keyword_check = db.get_keyword_by_id(keyword_id=keyword_id)
         if not keyword_check:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
