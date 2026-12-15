@@ -230,3 +230,30 @@ async def test_corrupt_checkpoint_rejects_ordinary_bootstrap(isolated_db, monkey
     with pytest.raises(ValueError, match="checkpoint"):
         await process(db, payload, oid, manage_failure_status=False)
     assert not calls
+
+
+@pytest.mark.asyncio
+async def test_missing_checkpoint_at_publication(isolated_db, monkeypatch):
+    """The checkpoint may disappear between the last grade and publication."""
+    db = isolated_db
+    payload, oid, _, _ = await experiment(db, monkeypatch)
+
+    async def lose_checkpoint(result):
+        monkeypatch.setattr(db, "get_bootstrap_state", lambda _: None)
+
+    with pytest.raises(ValueError, match="checkpoint"):
+        await process(db, payload, oid, before_completion=lose_checkpoint, manage_failure_status=False)
+    assert db.get_optimization(oid)["status"] != "completed"
+
+
+@pytest.mark.asyncio
+async def test_missing_checkpoint_on_detail(isolated_db, monkeypatch):
+    """Do not serve a historical recommendation without its evidence."""
+    db = isolated_db
+    payload, oid, _, _ = await experiment(db, monkeypatch)
+    await process(db, payload, oid)
+    monkeypatch.setattr(db, "get_bootstrap_state", lambda _: None)
+    with pytest.raises(api.HTTPException) as error:
+        await api.get_optimization(optimization_id=oid, db=db, user_context=ACTOR)
+    assert error.value.status_code == 409
+    assert error.value.detail == "Experiment evidence is unavailable"

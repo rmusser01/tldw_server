@@ -114,7 +114,8 @@ def _observed_usage(provider: str, response: Any, latency_ms: float) -> dict:
         cost = normalize_llm_usage(provider=provider, usage=usage).reported_cost_usd
         currency = "USD"
     if (
-        type(cost) in (float, int)
+        cost is not None
+        and type(cost) in (float, int)
         and 0 <= cost <= 1e100
         and isinstance(currency, str)
         and len(currency) == 3
@@ -778,7 +779,7 @@ class TestRunner:
             return result
         _log.info(
             "PS single_test.done aggregate_score={} success={} duration_ms={} test_run_id={}",
-            round(float(score), 3),
+            round(float(score), 3) if score is not None else None,
             bool(run_success),
             int((time.perf_counter() - t0) * 1000),
             stored_run.get("id"),

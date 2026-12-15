@@ -1621,6 +1621,7 @@ async def _handle_job(
                         saved = processor.db.get_bootstrap_state(entity_id)
                         if (
                             not measured
+                            or saved is None
                             or current.get("optimized_prompt_id") != report.get("recommended_prompt_id")
                             or not matches_checkpointed_report(saved, report, db=processor.db)
                         ):

@@ -60,7 +60,7 @@ def _sources(original: dict, rewrite: dict, signatures: dict[int, dict]) -> tupl
     sources = {}
     frozen = {}
     contracts = []
-    inherited = []
+    inherited: list[dict] = []
     for role, prompt in zip(_ROLES, (original, rewrite), strict=True):
         if (
             prompt.get("deleted")
@@ -126,7 +126,7 @@ def _components(pairs: dict[int, tuple[str, str]]) -> list[list[int]]:
             i = parent[i]
         return i
 
-    first = {}
+    first: dict[str, int] = {}
     for i, pair in pairs.items():
         for digest in pair:
             parent[root(i)] = root(first.setdefault(digest, i))
@@ -300,7 +300,7 @@ def freeze_ablation(
         raise ValueError("Choose an example limit from 1 to 20")
     model = effective_model_config(config.get("model_config"))
     sources, frozen, inherited = _sources(original, rewrite, signatures)
-    snapshot = {
+    snapshot: dict = {
         "protocol": PROTOCOL,
         "renderer_version": RENDERER_VERSION,
         "actor": actor,
@@ -312,7 +312,7 @@ def freeze_ablation(
         "request_digests": {},
         "demonstrations": [],
     }
-    exclusions = []
+    exclusions: list[dict] = []
     problems = _prepare(snapshot, cases, program_enabled, exclusions, inherited)
     ranked, aliases = _partition(snapshot, problems, exclusions)
     size = max(2, (len(ranked) + 4) // 5) if len(ranked) >= 3 else 0

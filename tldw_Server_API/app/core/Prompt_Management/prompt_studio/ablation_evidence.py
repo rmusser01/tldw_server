@@ -66,7 +66,7 @@ def verified_report(db: Any, state: dict, *, terminal: bool, reason: str | None 
     report = ablation_report(snapshot, sides, state["variant_ids"], reason=reason)
     ids = {cell["run_id"] for row in sides.values() for cell in row.values() if cell.get("run_id") is not None}
     records = db.bootstrap.run_evidence(state["project_id"], ids, lock=lock)
-    seen = set()
+    seen: set[int] = set()
     for key, row in sides.items():
         for role, cell in row.items():
             if not terminal and cell["outcome"] == "not_run":

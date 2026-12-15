@@ -1372,6 +1372,8 @@ async def get_optimization(
             from tldw_Server_API.app.core.Prompt_Management.prompt_studio.ablation_worker import detail
 
             state = db.get_bootstrap_state(optimization_id)
+            if state is None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Experiment evidence is unavailable")
             optimization = {**optimization, "final_metrics": {**metrics, "held_out": detail(db, state, report)}}
         if optimization.get("optimizer_type") == "bootstrap" and not (optimization.get("final_metrics") or {}).get("held_out"):
             optimization = {**optimization, "final_metrics": {**(optimization.get("final_metrics") or {}),

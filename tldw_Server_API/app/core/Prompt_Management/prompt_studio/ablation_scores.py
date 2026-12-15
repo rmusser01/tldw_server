@@ -1,7 +1,7 @@
 """Compare saved Studio versions using only the same fully graded held-out rows."""
 
 from math import fsum, isfinite
-from typing import Any
+from typing import Any, TypeGuard
 
 from tldw_Server_API.app.core.LLM_Calls.provider_results import PROVIDER_STREAM_ERROR_MESSAGES
 
@@ -28,7 +28,7 @@ _REASONS = frozenset(PROVIDER_STREAM_ERROR_MESSAGES) | {
 _INVALID = "Invalid four-way evaluation evidence"
 
 
-def _number(value: Any) -> bool:
+def _number(value: Any) -> TypeGuard[int | float]:
     """Keep booleans and non-finite values out of arithmetic."""
     return type(value) in (int, float) and 0 <= value <= 1e100 and isfinite(value)
 
@@ -54,7 +54,10 @@ def _usage(cells: list[dict]) -> dict:
     for field in ("input_tokens", "latency_ms", "cost"):
         samples = [item for item in usage if _number(item.get(field))]
         count = len(samples)
-        entry = {"observed": count, "mean": fsum(item[field] for item in samples) / count if count else None}
+        entry: dict[str, int | float | str | None] = {
+            "observed": count,
+            "mean": fsum(item[field] for item in samples) / count if count else None,
+        }
         if field == "cost":
             currencies = {
                 code

@@ -175,7 +175,7 @@ def freeze_bootstrap(
     def select(record: dict, fields: tuple[str, ...]) -> dict:
         return _normalized({field: record[field] for field in fields if field in record})
 
-    snapshot = {
+    snapshot: dict = {
         "renderer_version": RENDERER_VERSION,
         "protocol": PROTOCOL,
         "actor": actor,

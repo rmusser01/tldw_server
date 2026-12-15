@@ -5,7 +5,7 @@ import math
 from ..optimization_model_config import normalize_optimization_model_config
 
 
-def effective_model_config(value: dict) -> dict:
+def effective_model_config(value: object) -> dict:
     """Validate the narrow v1 wire contract before normalizing the provider identity."""
     if not isinstance(value, dict) or value.keys() - {"provider", "model", "parameters"}:
         raise ValueError("Unsupported ablation model setting")

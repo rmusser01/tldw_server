@@ -123,6 +123,7 @@ async def _prepare_execution(
             if ProgramEvaluator().execution_settings() != snapshot.get("program_settings"):
                 raise ValueError("Program evaluation settings changed after admission")
         try:
+            options: dict[str, Any] = {"ablation_binding": binding} if binding else {}
             result = await runner.run_single_test(
                 prompt_id=version,
                 test_case_id=case_id,
@@ -130,7 +131,7 @@ async def _prepare_execution(
                 provider_credentials=provider_credentials,
                 on_provider_success=after_provider,
                 strict_provider_errors=True,
-                **({"ablation_binding": binding} if binding else {}),
+                **options,
             )
         except SanitizedProviderStreamError as error:
             await check_authority()

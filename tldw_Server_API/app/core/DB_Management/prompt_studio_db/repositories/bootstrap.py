@@ -102,7 +102,7 @@ def compact_json(value: object) -> str:
 
 def restore_snapshot(raw: str) -> dict:
     """Rebuild the reviewed preview without storing two copies of the examples."""
-    snapshot = json.loads(raw)
+    snapshot: dict = json.loads(raw)
     if snapshot.get("protocol") == "studio_ablation_v1":
         snapshot["preview"]["examples"] = snapshot["demonstrations"]
     return snapshot
@@ -218,7 +218,7 @@ class BootstrapRepository:
     def owns_cases(self, project_id: int, ids: list[int]) -> bool:
         """Reauthorize receipt replay without reading private case text."""
         placeholders = ", ".join("?" for _ in ids)
-        count = self.db._execute(
+        count: int = self.db._execute(
             "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = FALSE "
             f"AND id IN ({placeholders})",  # nosec B608 - bound IDs only
             (project_id, *ids),
@@ -441,7 +441,7 @@ class BootstrapRepository:
             state = self._owned(optimization_id, attempt, lease, validate_lease)
             if not state or state.get("version") != 1:
                 raise ConflictError("Ablation lease lost")
-            ids = state["variant_ids"]
+            ids: dict = state["variant_ids"]
             if ids["original_examples"] is None and ids["rewrite_examples"] is None:
                 for role in ("original_examples", "rewrite_examples"):
                     ids[role] = create(role)["id"]

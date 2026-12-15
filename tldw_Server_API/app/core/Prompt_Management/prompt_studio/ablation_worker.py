@@ -27,14 +27,15 @@ def _examples(state: dict, role: str) -> list[dict]:
 
 def _prompt(state: dict, role: str) -> dict:
     """Use the frozen controls and signatures even if a live source was later edited."""
-    source = state["snapshot"]["sources"][role.removesuffix("_examples")]
+    source: dict = state["snapshot"]["sources"][role.removesuffix("_examples")]
     if role in ("original", "rewrite"):
         return source
     return {**source, "id": state["variant_ids"][role], "few_shot_examples": _examples(state, role)}
 
 
 def _signature(snapshot: dict, prompt: dict) -> dict | None:
-    return snapshot["signatures"].get(str(prompt.get("signature_id")))
+    signatures: dict[str, dict] = snapshot["signatures"]
+    return signatures.get(str(prompt.get("signature_id")))
 
 
 def availability(db: Any, state: dict, role: str) -> str | None:
@@ -146,7 +147,7 @@ async def run_ablation(db: Any, optimization_id: int, **options: Any) -> dict:
     def create(role: str) -> dict:
         validate()
         source = snapshot["sources"][role.removesuffix("_examples")]
-        return db.create_prompt_version(
+        child: dict = db.create_prompt_version(
             source["id"],
             name=f"Experiment {state['optimization_uuid']} {role}",
             change_description="Experimental version with approved examples",
@@ -160,6 +161,7 @@ async def run_ablation(db: Any, optimization_id: int, **options: Any) -> dict:
             modules_config=source.get("modules_config"),
             few_shot_examples=_examples(state, role),
         )
+        return child
 
     await check_authority()
     require_live(db, state)
