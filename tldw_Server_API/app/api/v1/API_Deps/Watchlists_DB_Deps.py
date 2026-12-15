@@ -20,7 +20,8 @@ async def get_watchlists_db_for_user(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="User identification failed")
     try:
         # Resolution and cold schema upgrades both perform blocking I/O.
-        return await run_in_threadpool(WatchlistsDatabase.for_user, user_id=current_user.id)
+        db: WatchlistsDatabase = await run_in_threadpool(WatchlistsDatabase.for_user, user_id=current_user.id)
+        return db
     except DatabaseError as e:
         logger.error(
             "Failed to init Watchlists DB for user {}: error_type={}",
