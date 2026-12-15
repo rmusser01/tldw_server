@@ -302,3 +302,122 @@ async def test_provider_download_error_does_not_publish_empty_media(provider_wor
         assert await sources.get_external_item_binding(
             db, source_id=source, provider="notion", external_id="first",
         ) is None
+
+
+async def test_heartbeat_renews_during_listing_and_download(provider_worker, monkeypatch):
+    """Both waits must see the same live attempt renew before the next item."""
+    case = provider_worker
+    _, source = await case.add_source("notion", "first")
+    job_id = case.queue(source)
+    loop = asyncio.get_running_loop()
+    renewed = asyncio.Event()
+    renew = case.manager.renew_live_lease
+    waits = []
+
+    def observe(jid, lease, *, seconds):
+        result = renew(jid, lease, seconds=seconds)
+        if result and jid == job_id:
+            loop.call_soon_threadsafe(renewed.set)
+        return result
+
+    async def paused(req):
+        renewed.clear()
+        await asyncio.wait_for(renewed.wait(), timeout=1.5)
+        waits.append(req.url.path)
+        return httpx.Response(200, json={"results": [{"id": "doc"}] if req.method == "POST" else []})
+
+    monkeypatch.setattr(worker, "_LEASE_RENEW_INTERVAL", 0.02, raising=False)
+    monkeypatch.setattr(case.manager, "renew_live_lease", observe)
+    async with provider_transport(monkeypatch, notion, paused):
+        await case.run()
+    assert waits == ["/v1/databases/first/query", "/v1/blocks/doc/children"]
+    assert case.manager.get_job(job_id)["status"] == "completed"
+    assert not any(t.get_name() == f"connector-lease-{job_id}" for t in asyncio.all_tasks())
+
+
+@pytest.mark.parametrize("source_type", ["database", "page"])
+async def test_stale_success_cannot_publish_for_same_job_successor(
+    provider_worker, monkeypatch, source_type,
+):
+    case = provider_worker
+    _, source = await case.add_source("notion", "first", source_type=source_type)
+    job_id = case.queue(source)
+    stop = asyncio.Event()
+    media = []
+    ingest = worker._ingest_connector_media
+
+    def observe(**kwargs):
+        media.append(kwargs["url"])
+        return ingest(**kwargs)
+
+    monkeypatch.setattr(worker, "_ingest_connector_media", observe)
+
+    async def replace(_req):
+        first = case.manager.get_job(job_id)
+        assert case.manager.release_job(
+            job_id, worker_id=first["worker_id"], lease_id=first["lease_id"], enforce=True,
+        )
+        successor = case.manager.acquire_next_job(
+            domain="connectors", queue="default", worker_id=first["worker_id"], lease_seconds=120,
+        )
+        assert successor["id"] == job_id and successor["lease_id"] != first["lease_id"]
+        async with case.transaction() as db:
+            await sources.start_source_sync_job(db, source_id=source, job_id=str(job_id))
+            await sources.upsert_source_sync_state(db, source_id=source, cursor="successor")
+        stop.set()
+        return httpx.Response(200, json={"results": []})
+
+    async with provider_transport(monkeypatch, notion, replace):
+        await asyncio.wait_for(worker.run_connectors_worker(stop), timeout=5)
+    assert media == []
+    state = await case.state(source)
+    assert state["active_job_id"] == str(job_id)
+    assert state["cursor"] == "successor"
+    assert state["last_sync_succeeded_at"] is None and state["last_sync_failed_at"] is None
+    assert case.manager.get_job(job_id)["status"] == "processing"
+    async with case.transaction() as db:
+        assert await sources.get_external_item_binding(
+            db, source_id=source, provider="notion", external_id="first",
+        ) is None
+
+
+@pytest.mark.parametrize("provider", ["notion", "zotero"])
+async def test_revoked_heartbeat_interrupts_provider_and_discards_late_response(
+    provider_worker, monkeypatch, provider,
+):
+    """Even an adapter that returns after cancellation must not publish."""
+    case = provider_worker
+    reference = provider == "zotero"
+    _, source = await case.add_source(
+        provider, "first", source_type="collection" if reference else "page",
+        tokens={"access_token": token_urlsafe(18), "provider_user_id": "314"},
+    )
+    job_id = case.queue(source)
+    blocked = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    def renew(jid, lease, *, seconds):
+        return not blocked.is_set()
+
+    async def upstream(_req):
+        blocked.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            interrupted.set()
+            if reference:
+                return httpx.Response(200, headers={"Last-Modified-Version": "99"}, json=[])
+            return httpx.Response(200, json={"results": []})
+        raise AssertionError("Revoked delivery was left running")
+
+    monkeypatch.setattr(worker, "_LEASE_RENEW_INTERVAL", 0.02)
+    monkeypatch.setattr(case.manager, "renew_live_lease", renew)
+    async with provider_transport(monkeypatch, zotero if reference else notion, upstream):
+        await case.run()
+
+    assert interrupted.is_set()
+    state = await case.state(source)
+    assert state["active_job_id"] == str(job_id)
+    assert not state["cursor"] and not state["last_sync_succeeded_at"] and not state["last_sync_failed_at"]
+    assert case.manager.get_job(job_id)["status"] == "processing"
+    assert not any(t.get_name() == f"connector-lease-{job_id}" for t in asyncio.all_tasks())

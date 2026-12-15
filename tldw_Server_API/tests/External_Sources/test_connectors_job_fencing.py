@@ -164,7 +164,16 @@ async def test_worker_requeues_job_when_source_fence_is_owned_by_other_job(
             stop_event.set()
             return None
 
-        def fail_job(self, job_id, *, error, retryable, worker_id, lease_id, completion_token=None, backoff_seconds=None):
+        def lock_live_lease(self, job_id, lease_id):
+            from contextlib import nullcontext
+
+            return nullcontext(job_id == 42 and lease_id == "lease-1")
+
+        def fail_job(
+            self, job_id, *, error, retryable, worker_id, lease_id, completion_token=None,
+            backoff_seconds=None, enforce=False,
+        ):
+            assert enforce
             self.failures.append(
                 {
                     "job_id": job_id,

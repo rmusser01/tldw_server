@@ -828,12 +828,26 @@ async def test_cancelled_attempts_item_error_is_not_a_failed_gmail_operation(gma
     monkeypatch.setattr(worker, "_email_sync_metrics_increment", lambda name, *, labels: metrics.append((name, labels)))
     record = sources.record_ingested_item
 
-    async def cancel_after_item(db, **kwargs):
-        await record(db, **kwargs)
-        state = await sources.get_source_sync_state(db, source_id=g.source)
-        assert g.manager.cancel_job(int(state["active_job_id"]))
+    publication = worker.publication
+    marker_written = False
 
-    monkeypatch.setattr(sources, "record_ingested_item", cancel_after_item)
+    async def track_item(db, **kwargs):
+        nonlocal marker_written
+        await record(db, **kwargs)
+        marker_written = True
+
+    @asynccontextmanager
+    async def cancel_after_item():
+        async with publication():
+            yield
+        # Jobs serializes cancellation after the marker commit. A synchronous
+        # cancel from inside the writer lock would wait on this same task.
+        if marker_written:
+            state = await sources.get_source_sync_state(g.db, source_id=g.source)
+            assert g.manager.cancel_job(int(state["active_job_id"]))
+
+    monkeypatch.setattr(sources, "record_ingested_item", track_item)
+    monkeypatch.setattr(worker, "publication", cancel_after_item)
     job = await g.run()
     assert job["status"] == "cancelled"
     assert not any(name == "email_sync_failures_total" or labels.get("status") == "failed" for name, labels in metrics)
