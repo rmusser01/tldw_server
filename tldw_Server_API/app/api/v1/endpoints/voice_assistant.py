@@ -1017,6 +1017,8 @@ class _VoiceSocket:
                 command.result()
             if self.subscription and self.subscription.done():
                 subscription, self.subscription = self.subscription, None
+                self.run_id = None
+                self.completed_run = None
                 subscription.result()
             if self.command is None and self.pending_config is not None:
                 config, self.pending_config = self.pending_config, None
@@ -1317,7 +1319,10 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                             if websocket.run_id == workflow_run_id:
                                 await websocket.stop(websocket.subscription)
                                 websocket.subscription = None
-                                if websocket.completed_run == workflow_run_id:
+                                already_completed = websocket.completed_run == workflow_run_id
+                                websocket.run_id = None
+                                websocket.completed_run = None
+                                if already_completed:
                                     continue
                             await websocket.send_json(
                                 WSWorkflowCompleteMessage(
