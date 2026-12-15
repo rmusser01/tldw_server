@@ -457,125 +457,66 @@ def test_get_db_version_wraps_other_sqlite_errors() -> None:
 
 
 @pytest.mark.unit
-def test_runtime_chunk_fts_ops_ensure_chunk_fts_creates_virtual_table_and_rebuilds_only_when_new() -> None:
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
-        chunk_fts_ops as chunk_fts_ops_module,
-    )
-
-    class FakeCursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    calls: list[tuple[str, bool]] = []
-
-    def execute_query(sql: str, commit: bool = False):
-        calls.append((sql, commit))
-        if "sqlite_master" in sql:
-            return FakeCursor(None)
-        return FakeCursor(None)
-
-    db = SimpleNamespace(
-        backend_type=BackendType.SQLITE,
-        execute_query=execute_query,
-    )
-
-    chunk_fts_ops_module.ensure_chunk_fts(db)
-
-    assert calls == [
-        (
-            "SELECT 1 AS exists_flag FROM sqlite_master "
-            "WHERE type = 'table' AND name = 'unvectorized_chunks_fts'",
-            False,
-        ),
-        (
-            "CREATE VIRTUAL TABLE IF NOT EXISTS unvectorized_chunks_fts "
-            "USING fts5(\n"
-            "  chunk_text,\n"
-            "  content='UnvectorizedMediaChunks',\n"
-            "  content_rowid='id'\n"
-            ")",
-            True,
-        ),
-        (
-            "INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')",
-            True,
-        ),
-    ]
+@pytest.mark.parametrize("method", ["ensure_chunk_fts", "maybe_rebuild_chunk_fts_if_empty"])
+def test_runtime_chunk_fts_ops_restore_missing_index_within_caller_transaction(method: str) -> None:
+    """An explicit repair installs and primes the index without committing caller writes."""
+    db = MediaDatabase(":memory:", client_id="test")
+    try:
+        db.add_media_with_keywords(
+            title="Example",
+            media_type="web_document",
+            content="Gamma",
+            chunks=[{"text": "Gamma", "start_char": 0, "end_char": 5, "chunk_type": "text"}],
+        )
+        conn = db.get_connection()
+        conn.execute("DROP TABLE IF EXISTS unvectorized_chunks_fts")
+        conn.execute("BEGIN")
+        getattr(db, method)()
+        assert conn.execute(
+            "SELECT rowid FROM unvectorized_chunks_fts WHERE unvectorized_chunks_fts MATCH 'Gamma'"
+        ).fetchone()
+        assert conn.in_transaction
+        conn.rollback()
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='unvectorized_chunks_fts'").fetchone() is None
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.unit
-def test_runtime_chunk_fts_ops_maybe_rebuild_chunk_fts_if_empty_creates_missing_table_then_rebuilds() -> None:
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
-        chunk_fts_ops as chunk_fts_ops_module,
-    )
-
-    class FakeCursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    calls: list[tuple[str, bool]] = []
-    missing_once = {"value": True}
-    ensure_calls: list[object] = []
-
-    def execute_query(sql: str, commit: bool = False):
-        calls.append((sql, commit))
-        if "SELECT count(*) AS c FROM unvectorized_chunks_fts" in sql and missing_once["value"]:
-            missing_once["value"] = False
-            raise sqlite3.OperationalError("missing table")
-        if "SELECT count(*) AS c FROM unvectorized_chunks_fts" in sql:
-            return FakeCursor((0,))
-        return FakeCursor(None)
+def test_runtime_chunk_fts_ops_skip_postgres() -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import chunk_fts_ops
 
     db = SimpleNamespace(
-        backend_type=BackendType.SQLITE,
-        execute_query=execute_query,
-        ensure_chunk_fts=lambda: ensure_calls.append("ensure"),
+        backend_type=BackendType.POSTGRESQL,
+        get_connection=lambda: pytest.fail("SQLite repair must not open a PostgreSQL connection"),
     )
-
-    chunk_fts_ops_module.maybe_rebuild_chunk_fts_if_empty(db)
-
-    assert ensure_calls == ["ensure"]
-    assert calls == [
-        ("SELECT count(*) AS c FROM unvectorized_chunks_fts", False),
-        ("SELECT count(*) AS c FROM unvectorized_chunks_fts", False),
-        ("INSERT INTO unvectorized_chunks_fts(unvectorized_chunks_fts) VALUES('rebuild')", True),
-    ]
+    chunk_fts_ops.ensure_chunk_fts(db)
+    chunk_fts_ops.maybe_rebuild_chunk_fts_if_empty(db)
 
 
 @pytest.mark.unit
-def test_runtime_chunk_fts_ops_maybe_rebuild_chunk_fts_if_empty_skips_rebuild_when_not_empty() -> None:
-    from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
-        chunk_fts_ops as chunk_fts_ops_module,
-    )
-
-    class FakeCursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    calls: list[tuple[str, bool]] = []
-
-    def execute_query(sql: str, commit: bool = False):
-        calls.append((sql, commit))
-        return FakeCursor((3,))
-
-    db = SimpleNamespace(
-        backend_type=BackendType.SQLITE,
-        execute_query=execute_query,
-        ensure_chunk_fts=lambda: pytest.fail("ensure_chunk_fts should not run when table exists"),
-    )
-
-    chunk_fts_ops_module.maybe_rebuild_chunk_fts_if_empty(db)
-
-    assert calls == [("SELECT count(*) AS c FROM unvectorized_chunks_fts", False)]
+def test_runtime_chunk_fts_ops_skip_primed_index() -> None:
+    db = MediaDatabase(":memory:", client_id="test")
+    try:
+        db.add_media_with_keywords(
+            title="Example",
+            media_type="web_document",
+            content="Gamma",
+            chunks=[{"text": "Gamma", "start_char": 0, "end_char": 5, "chunk_type": "text"}],
+        )
+        db.ensure_chunk_fts()
+        statements: list[str] = []
+        conn = db.get_connection()
+        conn.set_trace_callback(statements.append)
+        try:
+            db.maybe_rebuild_chunk_fts_if_empty()
+        finally:
+            conn.set_trace_callback(None)
+        assert statements
+        assert not any("count(" in sql.lower() or "'rebuild'" in sql.lower() for sql in statements)
+        assert not any(sql.lower().strip().startswith(("create", "begin", "commit")) for sql in statements)
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.unit
@@ -1520,7 +1461,7 @@ def test_schema_features_ensure_sqlite_fts_structures_routes_through_package_hel
 
     db = SimpleNamespace(backend_type=BackendType.SQLITE)
     conn = object()
-    calls: list[tuple[object, object]] = []
+    calls: list[tuple[object, ...]] = []
 
     monkeypatch.setattr(
         fts_feature_module,
@@ -1528,9 +1469,14 @@ def test_schema_features_ensure_sqlite_fts_structures_routes_through_package_hel
         lambda value, connection: calls.append((value, connection)),
     )
 
+    monkeypatch.setattr(
+        fts_feature_module,
+        "ensure_sqlite_chunk_fts",
+        lambda value, connection: calls.append(("chunks", value, connection)),
+    )
     fts_feature_module.ensure_sqlite_fts_structures(db, conn)
 
-    assert calls == [(db, conn)]
+    assert calls == [(db, conn), ("chunks", db, conn)]
 
 
 @pytest.mark.unit
