@@ -1,14 +1,6 @@
 import type { WorkspaceSlice } from "./types"
 import type { WorkspaceState } from "../workspace"
 import {
-  applyWorkspaceSnapshot,
-  buildWorkspaceSnapshot,
-  createEmptyWorkspaceSnapshot,
-  createSavedWorkspaceEntry,
-  getSavedWorkspaceCollectionId,
-  upsertSavedWorkspace
-} from "../workspace"
-import {
   createOwnedWorkspaceDraftStore,
   ownedWorkspaceDraftKey,
   ownedWorkspaceRenameDraftSchema,
@@ -41,7 +33,18 @@ import {
   type WorkspaceNoteApiResponse
 } from "@/services/tldw/domains/workspace-api"
 
-type Snapshot = ReturnType<typeof buildWorkspaceSnapshot>
+// The store supplies its helpers when it creates the slice to avoid a runtime cycle.
+type WorkspaceHelpers = Pick<
+  typeof import("../workspace"),
+  | "applyWorkspaceSnapshot"
+  | "buildWorkspaceSnapshot"
+  | "createEmptyWorkspaceSnapshot"
+  | "createSavedWorkspaceEntry"
+  | "getSavedWorkspaceCollectionId"
+  | "upsertSavedWorkspace"
+>
+type SnapshotBuilder = WorkspaceHelpers["buildWorkspaceSnapshot"]
+type Snapshot = ReturnType<SnapshotBuilder>
 type DraftStore = ReturnType<typeof createOwnedWorkspaceDraftStore>
 type RenameReceiptResult = "stale" | "saved" | "newer-draft" | "editor-changed"
 type RenameReceiptInput = {
@@ -194,7 +197,10 @@ const clearedTransientState = {
   chatFocusTarget: null,
   noteFocusTarget: null
 }
-function clearedOwnedView() {
+function clearedOwnedView({
+  applyWorkspaceSnapshot,
+  createEmptyWorkspaceSnapshot
+}: WorkspaceHelpers) {
   return {
     ...applyWorkspaceSnapshot(
       createEmptyWorkspaceSnapshot({
@@ -248,8 +254,9 @@ function metadataProjection(metadata: WorkspaceApiResponse) {
   } satisfies Partial<Snapshot>
 }
 
-export function captureOwnedWorkspaceDraft(
-  state: WorkspaceState
+function captureOwnedWorkspaceDraft(
+  state: WorkspaceState,
+  buildWorkspaceSnapshot: SnapshotBuilder
 ): OwnedWorkspaceDraft | null {
   if (state.activeWorkspaceOrigin.kind !== "server-owned") return null
   const noteId = state.currentNote.id
@@ -313,11 +320,12 @@ export function captureOwnedWorkspaceDraft(
 export function preserveOwnedWorkspaceDrafts(
   before: WorkspaceState,
   after: WorkspaceState,
-  drafts: DraftStore
+  drafts: DraftStore,
+  buildWorkspaceSnapshot: SnapshotBuilder
 ): WorkspaceState {
   let status = after.ownedWorkspaceDraftStatus
-  const outgoing = captureOwnedWorkspaceDraft(before)
-  const incoming = captureOwnedWorkspaceDraft(after)
+  const outgoing = captureOwnedWorkspaceDraft(before, buildWorkspaceSnapshot)
+  const incoming = captureOwnedWorkspaceDraft(after, buildWorkspaceSnapshot)
   if (
     outgoing &&
     drafts.hasPendingWrite(outgoing.scope, outgoing.workspaceId) &&
@@ -357,8 +365,17 @@ export function assertLegacyWorkspace(state: WorkspaceState): void {
 export function createOwnedWorkspaceSlice(
   set: Parameters<WorkspaceSlice<OwnedWorkspaceActions>>[0],
   get: () => WorkspaceState,
-  drafts: DraftStore
+  drafts: DraftStore,
+  helpers: WorkspaceHelpers
 ): OwnedWorkspaceActions {
+  const {
+    applyWorkspaceSnapshot,
+    buildWorkspaceSnapshot,
+    createEmptyWorkspaceSnapshot,
+    createSavedWorkspaceEntry,
+    getSavedWorkspaceCollectionId,
+    upsertSavedWorkspace
+  } = helpers
   let generation = 0
   const isCurrent = (
     state: WorkspaceState,
@@ -599,7 +616,9 @@ export function createOwnedWorkspaceSlice(
         return { currentNote: marked }
       })
       const marker =
-        marked && input.value ? captureOwnedWorkspaceDraft(get()) : null
+        marked && input.value
+          ? captureOwnedWorkspaceDraft(get(), buildWorkspaceSnapshot)
+          : null
       // Other targets can retain failed writes; only this marker gates creation.
       if (
         marked &&
@@ -715,7 +734,7 @@ export function createOwnedWorkspaceSlice(
         ...(state.activeWorkspaceOrigin.kind === "server-owned" &&
         ownedWorkspaceDraftKey(state.activeWorkspaceOrigin.scope, id) !==
           ownedWorkspaceDraftKey(scope, id)
-          ? clearedOwnedView()
+          ? clearedOwnedView(helpers)
           : {}),
         ownedWorkspaceAttempt: attempt,
         ownedWorkspaceConflict: null
@@ -735,7 +754,7 @@ export function createOwnedWorkspaceSlice(
         )
           return state
         let recovered = drafts.load(attempt.scope, attempt.workspaceId)
-        const current = captureOwnedWorkspaceDraft(state)
+        const current = captureOwnedWorkspaceDraft(state, buildWorkspaceSnapshot)
         if (
           recovered.status === "missing" &&
           !recovered.deleted &&
@@ -857,7 +876,7 @@ export function createOwnedWorkspaceSlice(
     prepareOwnedWorkspaceArchive(input) {
       const state = get()
       if (!isCurrent(state, input)) return false
-      const draft = captureOwnedWorkspaceDraft(state)
+      const draft = captureOwnedWorkspaceDraft(state, buildWorkspaceSnapshot)
       if (!draft) return false
       // Archive admission requires a fresh durable write, even without new typing.
       const saved = drafts.save(draft, true)
@@ -876,7 +895,7 @@ export function createOwnedWorkspaceSlice(
         return false
       if (!get().prepareOwnedWorkspaceArchive(input)) return false
       // The wrapped setter saves the outgoing draft before clearing the active view.
-      set(clearedOwnedView())
+      set(clearedOwnedView(helpers))
       return true
     },
     invalidateOwnedWorkspace() {
@@ -889,7 +908,7 @@ export function createOwnedWorkspaceSlice(
         return
       set((state) =>
         state.activeWorkspaceOrigin.kind === "server-owned"
-          ? clearedOwnedView()
+          ? clearedOwnedView(helpers)
           : { ownedWorkspaceAttempt: null, ownedWorkspaceConflict: null }
       )
     },

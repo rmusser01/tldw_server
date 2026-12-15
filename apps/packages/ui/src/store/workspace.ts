@@ -4802,7 +4802,8 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
           return preserveOwnedWorkspaceDrafts(
             before,
             { ...before, ...patch },
-            drafts
+            drafts,
+            buildWorkspaceSnapshot
           )
         })
       }
@@ -4812,7 +4813,14 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
         ...createStudioSlice(setWorkspace, get),
         ...createUISlice(setWorkspace, get),
         ...createWorkspaceListSlice(setWorkspace, get),
-        ...createOwnedWorkspaceSlice(setWorkspace, get, drafts),
+        ...createOwnedWorkspaceSlice(setWorkspace, get, drafts, {
+          applyWorkspaceSnapshot,
+          buildWorkspaceSnapshot,
+          createEmptyWorkspaceSnapshot,
+          createSavedWorkspaceEntry,
+          getSavedWorkspaceCollectionId,
+          upsertSavedWorkspace
+        }),
       }
     },
     {
