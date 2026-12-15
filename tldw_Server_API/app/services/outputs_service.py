@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import heapq
-import sqlite3
 import json
 import os
 import re
+import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from functools import partial
+from heapq import merge
 from pathlib import Path as PathlibPath
 from typing import Any
 
@@ -540,7 +540,7 @@ def iter_outputs_to_purge(
     deleted = scan("deleted", soft_deleted_grace_days)
     if not include_retention:
         return deleted
-    return heapq.merge(scan("retention", None), deleted, key=lambda pair: pair[0])
+    return merge(scan("retention", None), deleted, key=lambda pair: pair[0])
 
 
 def find_outputs_to_purge(
