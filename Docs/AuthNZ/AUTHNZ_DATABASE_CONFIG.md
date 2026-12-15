@@ -391,6 +391,12 @@ SELECT pg_database_size('tldw_users');
 SELECT query, state FROM pg_stat_activity WHERE state != 'idle';
 ```
 
+## Connector account retention
+
+`DELETE /api/v1/connectors/accounts/{account_id}` removes the caller's linked account, its sources, file and reference bindings, item events, sync state and page checkpoints in one transaction. Previously ingested content remains in the user's Media DB. Webhook receipts keep their deduplication keys until normal expiry and lose their link to the disconnected source. Repeating the request returns the same success response.
+
+PostgreSQL uses foreign keys for this cleanup. SQLite also supports older tables without those keys. The first connector schema initialization after upgrade removes rows whose account, source or item no longer exists and clears stale receipt links. SQLite records this repair in `external_connector_disconnect_repair_v1` in the same transaction, so a failed repair can be retried. Later disconnects limit cleanup to the selected account.
+
 ## Backup and Recovery
 
 ### SQLite Backup

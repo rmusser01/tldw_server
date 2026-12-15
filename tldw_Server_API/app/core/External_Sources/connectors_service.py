@@ -10,16 +10,19 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+    disconnect_account,
+    ensure_connectors_tables,
+    fetch_owner_source_health,
+)
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
 from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -127,7 +130,7 @@ def _row_to_dict(row: Any) -> dict[str, Any]:
         return dict(row)
     keys = getattr(row, "keys", None)
     if callable(keys):
-        return {key: row[key] for key in row.keys()}
+        return {key: row[key] for key in keys()}
     return dict(row)
 
 
@@ -2197,13 +2200,8 @@ async def list_accounts(db, user_id: int) -> list[dict[str, Any]]:
 
 
 async def delete_account(db, user_id: int, account_id: int) -> bool:
-    await _ensure_tables(db)
-    is_pg = _is_postgres_connection(db)
-    if is_pg:
-        await db.execute("DELETE FROM external_accounts WHERE id = $1 AND user_id = $2", account_id, user_id)
-        return True
-    await db.execute("DELETE FROM external_accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
-    await getattr(db, "commit", lambda: None)()
+    """Disconnect an owned account idempotently while keeping ingested media."""
+    await disconnect_account(db, user_id, account_id, is_postgres=_is_postgres_connection(db))
     return True
 
 
