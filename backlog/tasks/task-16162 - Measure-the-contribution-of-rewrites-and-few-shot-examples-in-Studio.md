@@ -1,7 +1,7 @@
 ---
 id: TASK-16162
 title: Measure the contribution of rewrites and few-shot examples in Studio
-status: In Progress
+status: Done
 labels:
 - prompt-studio
 - evaluation
@@ -47,19 +47,21 @@ Stage 4 complete locally. Chatbook c2aef32579, 1fd2eafa5b and 7e23421d65 on code
 Stage 5 started in both existing worktrees. Verify the authenticated API and client, limits, concurrency, generated schema and release guides. ADR-332 remains proposed. New submissions stay disabled.
 ADR required. Updated proposed Docs/ADR/332-prompt-studio-four-variant-scoring.md under ADR-055 after a SQLite checkpoint rewrote 8,187,904 bytes of WAL pages. Separate private SQLite snapshots reduced this to 163,840 bytes. PostgreSQL keeps existing RLS. Both 1,000-case benchmarks passed with 800 graded cells, concurrent edit and paired cancellation, bounded checkpoint and report, and 413 before oversize dispatch. Measured 20 paired checkpoints per backend for comparison. Full numbers, scope and limitations are in the plan. No flag was enabled outside tests.
 AC 1 verified by the dual-backend HTTP replay and provider spy. Six eligible groups gave two held-out cases and eight calls at the same model settings. Removing each identical demonstration block restored its own control. AC 2 verified with disjoint training evidence, alias and exclusion tests, reopening, gains, regressions, failures and eight bound outputs. AC 3 verified with winner and tie matrices, incomplete and cancelled publication, two-account denial, and explicit choice of version 3 despite a recommendation of version 4. A lost receipt replayed the original key. SQLite fixture parity and the separate JWT adapter journey both passed. New admissions remain disabled pending coordinated operator rollout. No external deployment, PR or real provider use.
+Server implementation 250f6ccda4e33080eaa24df9ba8067406081ddea including SQLite storage 60a8fe8e9cd. Chatbook b8fb00a424de0e143f4ed687afe49d57c4684002. The focused server regression run passed 208 tests. The overlapping storage, migration and export run passed 52, the authenticated run passed 24, the dual-backend scale run passed two and the final cross-repository fixture check passed four. The final Chatbook selection passed 377 tests. These targeted runs had no skips. They used deterministic provider responses on macOS. Production deployment, real provider costs and Windows behavior were outside this verification. No new Ruff or Bandit findings across both branches, excluding test assertions from Bandit. Existing diagnostics remain documented in the plan. Compared with fresh merge-base export, only two new paths and unchanged paired requirements. Local verification complete. Human-authored change summary and linked reviews remain publication gates.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implemented the saved-version four-way comparison across Studio and Chatbook. Explicit approval binds shared training examples to a recoverable job. Users can inspect verified answers before choosing a version. The original is retained for tied, incomplete or stopped runs. SQLite stores frozen inputs separately to avoid repeated large writes. Verified both database backends, authentication, lost receipts and mounted client recovery. All acceptance criteria passed locally. The feature remains disabled by default.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
