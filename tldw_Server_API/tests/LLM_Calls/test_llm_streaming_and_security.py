@@ -386,7 +386,7 @@ def test_huggingface_headers_are_masked(monkeypatch):
     assert "***" in joined
 
 
-def test_http_400_logging_omits_prompt_and_request_body(monkeypatch):
+def test_http_400_logging_omits_prompt_and_request_body() -> None:
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError
     from tldw_Server_API.app.core.LLM_Calls import error_utils
 
@@ -412,24 +412,17 @@ def test_http_400_logging_omits_prompt_and_request_body(monkeypatch):
     class _Exc(Exception):
         response = _Resp()
 
-    warnings = []
-    errors = []
+    logs: list[str] = []
+    sink_id = logger.add(logs.append, level="WARNING", format="{message}")
+    try:
+        exc = _Exc("upstream 400")
+        error_utils.log_http_400_body("openai", exc)
+        with pytest.raises(ChatBadRequestError):
+            error_utils.raise_chat_error_from_http("openai", exc)
+    finally:
+        logger.remove(sink_id)
 
-    class _Logger:
-        def warning(self, msg):
-            warnings.append(str(msg))
-
-        def error(self, msg):
-            errors.append(str(msg))
-
-    monkeypatch.setattr(error_utils, "logger", _Logger())
-
-    exc = _Exc("upstream 400")
-    error_utils.log_http_400_body("openai", exc)
-    with pytest.raises(ChatBadRequestError):
-        error_utils.raise_chat_error_from_http("openai", exc)
-
-    rendered_logs = "\n".join(warnings + errors)
+    rendered_logs = "\n".join(logs)
     assert secret_prompt not in rendered_logs
     assert secret_key not in rendered_logs
     assert "messages" not in rendered_logs

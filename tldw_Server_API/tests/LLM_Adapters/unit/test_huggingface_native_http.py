@@ -1292,7 +1292,7 @@ def test_huggingface_debug_logs_never_include_header_values(
         "trusted-api-key-sentinel",
         "provider-header-sentinel",
     ):
-        assert header_value not in header_logs
+        assert all(header_value not in record for record in records)
 
 
 @pytest.mark.concurrent
@@ -1394,4 +1394,4 @@ def test_concurrent_huggingface_debug_logs_never_cross_or_expose_header_values(
         "secret-extension-alpha",
         "secret-extension-beta",
     ):
-        assert header_value not in header_logs
+        assert all(header_value not in record for record in records)
