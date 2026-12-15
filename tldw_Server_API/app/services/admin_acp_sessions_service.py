@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import fnmatch
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -19,7 +18,6 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
-
 
 # ---------------------------------------------------------------------------
 # Data structures
@@ -141,51 +139,13 @@ class SessionRecord:
         return d
 
 
-# Re-use the canonical implementation from the DB layer
-_normalize_text_content = ACPSessionsDB._normalize_text_content
-
-
-def _normalize_prompt_messages(prompt: list[dict[str, Any]], timestamp: str) -> tuple[list[dict[str, Any]], bool]:
-    entries: list[dict[str, Any]] = []
-    bootstrap_ready = True
-    for item in prompt:
-        role = "user"
-        if isinstance(item, dict):
-            role = str(item.get("role") or "user")
-            content = _normalize_text_content(item.get("content"))
-            entry: dict[str, Any] = {"role": role, "content": content, "timestamp": timestamp}
-            entry["raw_prompt"] = copy.deepcopy(item)
-        else:
-            content = None
-            entry = {"role": role, "content": None, "timestamp": timestamp, "raw_prompt": copy.deepcopy(item)}
-        if content is None:
-            bootstrap_ready = False
-        entries.append(entry)
-    return entries, bootstrap_ready
-
-
-def _normalize_result_message(
-    result: dict[str, Any], timestamp: str, assistant_text: str | None = None,
-) -> tuple[dict[str, Any], bool]:
-    content = ACPSessionsDB.select_assistant_text(result, assistant_text)
-    entry: dict[str, Any] = {
-        "role": "assistant",
-        "content": content,
-        "timestamp": timestamp,
-        "raw_result": copy.deepcopy(result),
-    }
-    return entry, bool(content.strip())
-
-
 def _messages_bootstrap_ready(messages: list[dict[str, Any]]) -> bool:
-    for message in messages:
-        if not isinstance(message, dict):
-            return False
-        role = str(message.get("role") or "").strip()
-        content = message.get("content")
-        if not role or not isinstance(content, str) or not content.strip():
-            return False
-    return True
+    """Validate reloaded history with the same rule used at write time."""
+    return all(
+        isinstance(message, dict)
+        and ACPSessionsDB.message_bootstrap_ready(message.get("role"), message.get("content"))
+        for message in messages
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -576,18 +536,9 @@ class ACPSessionStore:
     ) -> SessionTokenUsage | None:
         """Record a prompt+response exchange and accumulate token usage."""
         async with self._lock:
-            # 1. Persist to DB
             usage_dict = self._db.record_prompt(session_id, prompt, result, assistant_text=assistant_text)
             if usage_dict is None:
                 return None
-
-            # 2. Handle bootstrap_ready tracking (DB doesn't track this)
-            now = datetime.now(timezone.utc).isoformat()
-            _, prompt_bootstrap_ready = _normalize_prompt_messages(prompt, now)
-            _, result_bootstrap_ready = _normalize_result_message(result, now, assistant_text)
-
-            if not (prompt_bootstrap_ready and result_bootstrap_ready):
-                self._db.set_bootstrap_ready(session_id, False)
 
             return SessionTokenUsage(
                 prompt_tokens=usage_dict["prompt_tokens"],
