@@ -130,10 +130,13 @@ class MockVoiceCommandRouter:
         session_id: str,
         db: Any = None,
         persona_id: Optional[str] = None,
+        *,
+        on_intent: Any,
     ) -> tuple[Any, str]:
-        from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType
+        from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, ActionType, ParsedIntent, VoiceIntent
 
         self.processed_commands.append(text)
+        await on_intent(ParsedIntent(intent=VoiceIntent(action_type=ActionType.LLM_CHAT, raw_text=text)))
 
         if session_id is None:
             session_id = f"session-{uuid.uuid4()}"

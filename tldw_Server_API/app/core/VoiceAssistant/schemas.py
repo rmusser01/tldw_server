@@ -91,6 +91,7 @@ class ParsedIntent(BaseModel):
     Result of intent parsing including match method and alternatives.
     """
     intent: VoiceIntent = Field(..., description="Primary matched intent")
+    command_name: Optional[str] = Field(default=None, description="Name of the matched registered command")
     matched_phrase: Optional[str] = Field(
         default=None,
         description="Best matching phrase template when a command match occurred"
