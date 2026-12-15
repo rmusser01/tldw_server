@@ -648,8 +648,10 @@ class SyncV2Store:
         self,
         dataset_id: str,
         device_id: str,
+        *,
+        now: str | None = None,
     ) -> SyncBackgroundLease | None:
-        return self.db.get_background_lease(dataset_id, device_id)
+        return self.db.get_background_lease(dataset_id, device_id, now=now)
 
     def acquire_background_lease(
         self,
