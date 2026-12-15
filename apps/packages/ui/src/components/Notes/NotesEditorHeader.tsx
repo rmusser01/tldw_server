@@ -732,7 +732,8 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         <MenuButton
           menu={{
             items: overflowMenuItems,
-            onClick: handleOverflowMenuClick
+            onClick: handleOverflowMenuClick,
+            triggerSubMenuAction: 'click'
           }}
         >
           {(triggerProps) => (

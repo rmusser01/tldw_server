@@ -29,8 +29,15 @@ describe("usePromptPersistence", () => {
     expect(storedPromptArrivesLate("chat-own")).not.toHaveBeenCalled()
   })
 
-  it("still restores the stored prompt into a new draft", () => {
+  // The spec: a new chat starts from the default for new chats, not the last prompt used.
+  it("neither restores nor stores the prompt of a new /chat draft", () => {
     useStoreMessageOption.getState().setHistoryId(null as never)
+    expect(storedPromptArrivesLate("draft-pick")).not.toHaveBeenCalled()
+    expect(storage.set).not.toHaveBeenCalled()
+  })
+
+  it("still restores the stored prompt outside /chat", () => {
+    useStoreChatModelSettings.getState().setChatLevelKeys([])
     expect(storedPromptArrivesLate(null)).toHaveBeenCalledWith("global-last")
   })
 })
