@@ -82,6 +82,7 @@ class SupervisedCheckResult:
     context_snippet: str | None = None
     redacted_text: str | None = None
     rule_name_visible: str | None = None  # set when governance policy is transparent
+    guardian_user_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +295,7 @@ class SupervisedPolicyEngine:
             severity=pol.severity,
             message_to_dependent=msg_to_dependent,
             notify_guardian=pol.notify_guardian,
+            guardian_user_id=pol.guardian_user_id,
             notify_context=pol.notify_context,
             context_snippet=snippet,
             rule_name_visible=rule_name_visible,
@@ -389,7 +391,7 @@ def dispatch_guardian_notification(
 ) -> str:
     """Send a guardian notification when a supervised policy triggers.
 
-    Returns "sent", "skipped", or "failed".
+    Returns "logged", "batched", "skipped", or "failed".
     """
     if not result.notify_guardian or result.action == "pass":
         return "skipped"
@@ -406,13 +408,19 @@ def dispatch_guardian_notification(
             "pattern": result.matched_pattern,
             "dependent_user_id": dependent_user_id,
         }
-        if guardian_user_id:
+        if guardian_user_id is not None:
             payload["guardian_user_id"] = guardian_user_id
         if result.context_snippet:
             payload["context_snippet"] = result.context_snippet
         if result.rule_name_visible:
             payload["rule_name"] = result.rule_name_visible
         svc = get_notification_service()
+        if (
+            guardian_user_id is None
+            and result.guardian_user_id is not None
+            and svc.digest_mode in ("hourly", "daily")
+        ):
+            payload["guardian_user_id"] = result.guardian_user_id
         return svc.notify_or_batch(payload)
     except _SUPERVISED_NONCRITICAL_EXCEPTIONS:
         logger.debug("Guardian notification dispatch failed")

@@ -38,7 +38,8 @@
   - `notify_or_batch()` buffers generic/guardian payloads by recipient in `hourly`/`daily` digest modes.
   - `flush_digest()` emits one compiled `monitoring_digest` payload per recipient through the generic notification path.
   - `flush_digest()` returns the number of buffered items successfully processed. Failed digest deliveries are requeued for a later flush instead of being dropped.
-  - Digest timing is caller-driven: `hourly` and `daily` describe the intended batching cadence, but no internal timer flushes the buffer automatically.
+  - The API lifecycle worker checks for overdue items at startup and every UTC minute. Hourly digests become due on the next UTC hour and daily digests at midnight UTC. A manual flush includes the current interval.
+  - The monitoring database (`MONITORING_ALERTS_DB`) stores sanitized items across restarts. Workers claim one recipient at a time. Claims expire after five minutes, so interruption after a sink write but before acknowledgement can cause a duplicate. Failed deliveries retry on the next tick, subject to the per-recipient cap.
 
 - Configuration (env or config file `monitoring.*`)
   - Topic monitor:
@@ -52,6 +53,7 @@
     - `MONITORING_NOTIFY_MIN_SEVERITY`: `info|warning|critical` (default `critical`).
     - `MONITORING_NOTIFY_FILE`: JSONL sink path (default `Databases/monitoring_notifications.log`).
     - `MONITORING_NOTIFY_WEBHOOK_URL`: optional webhook URL.
+    - `MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT` keeps the newest waiting items per recipient (default 1000).
     - `MONITORING_NOTIFY_DIGEST_MODE`: `immediate|hourly|daily` (default `immediate`).
     - Optional email (Phase 1 best‑effort): `MONITORING_NOTIFY_SMTP_HOST`, `MONITORING_NOTIFY_SMTP_PORT`, `MONITORING_NOTIFY_SMTP_STARTTLS`, `MONITORING_NOTIFY_SMTP_USER`, `MONITORING_NOTIFY_SMTP_PASSWORD`, `MONITORING_NOTIFY_EMAIL_TO`, `MONITORING_NOTIFY_EMAIL_FROM`.
 
