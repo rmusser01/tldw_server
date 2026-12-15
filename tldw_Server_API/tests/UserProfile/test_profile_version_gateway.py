@@ -369,7 +369,7 @@ async def test_transaction_read_uses_only_supplied_connection() -> None:
     ("backend", "placeholder", "lock_clause"),
     [
         ("sqlite", "?", ""),
-        ("postgres", "%s", "FOR UPDATE"),
+        ("postgres", "%s", "FOR NO KEY UPDATE"),
     ],
 )
 def test_sync_transaction_read_uses_supplied_executor_and_backend_sql(
@@ -865,8 +865,8 @@ async def test_postgres_lock_query_locks_user_cte_before_candidate_union() -> No
     await gateway.read_in_transaction(conn, 8, lock_user=False)
     unlocked_sql = conn.fetch_calls[-1][0]
 
-    assert locked_sql.index("FOR UPDATE") < locked_sql.index("UNION ALL")
-    assert "FOR UPDATE" not in unlocked_sql
+    assert locked_sql.index("FOR NO KEY UPDATE") < locked_sql.index("UNION ALL")
+    assert "FOR NO KEY UPDATE" not in unlocked_sql
 
 
 @pytest.mark.asyncio

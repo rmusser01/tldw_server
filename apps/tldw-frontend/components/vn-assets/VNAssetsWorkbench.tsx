@@ -23,6 +23,7 @@ import ReviewBoard from '@web/components/vn-assets/ReviewBoard';
 import {
   applyVNAssetMatrix,
   bulkReviewVNAssetItems,
+  uploadVNDerivedAsset,
   cancelVNAssetGeneration,
   createVNAssetPack,
   getStarterMatrices,
@@ -699,6 +700,15 @@ export default function VNAssetsWorkbench() {
     return blob;
   }, [captureReviewPack, matchesReviewView, verifyReviewOwner]);
 
+  const deriveDraft = (item: VNAssetItem, depth?: { slotId: number; file: File }) =>
+    saveReview(async (packId, config) => {
+      if (item.pack_id !== packId) throw new Error('Select the original pack and try again.');
+      const image = depth?.file ?? await handleLoadPreview(item.id, new AbortController().signal);
+      const key = depth ? createVNAssetIdempotencyKey('vn-depth') : `vn-cutout-v1-${item.id}-${item.generated_file_id}`;
+      const draft = await uploadVNDerivedAsset(packId, item, image, key, config, depth?.slotId);
+      return (current) => [draft, ...current.filter((entry) => entry.id !== draft.id)];
+    }, true);
+
   const handleOpenImportedPack = async (packId: number, config: ApiRequestConfig) => {
     const capture = recovery.captureCurrent();
     if (!capture) return;
@@ -859,6 +869,10 @@ export default function VNAssetsWorkbench() {
               key={`${accountRevision}:${selectedPack?.id ?? 'no-pack'}`}
               items={reviewAvailable && reviewSnapshot ? reviewSnapshot.items : []}
               reviewBusy={reviewBusy}
+              spriteSlotIds={slots.filter((slot) => slot.asset_type === 'sprite').map((slot) => slot.id)}
+              depthSlots={slots.filter((slot) => slot.asset_type === 'depth_companion')}
+              onCutout={reviewAvailable && recovery.ready ? deriveDraft : undefined}
+              onDepth={reviewAvailable && recovery.ready ? deriveDraft : undefined}
               suspended={reviewAvailable && !recovery.ready}
               onBulkReview={reviewAvailable ? handleBulkReview : undefined}
               onSetPreferred={reviewAvailable ? handleSetPreferred : undefined}

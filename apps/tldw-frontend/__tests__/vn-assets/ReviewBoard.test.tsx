@@ -184,3 +184,14 @@ describe('ReadinessPanel', () => {
     expect(screen.queryByText('Blocked')).not.toBeInTheDocument();
   });
 });
+
+it('offers cutouts only for sprite slots and keeps the result in draft review', async () => {
+  const user = userEvent.setup();
+  const cutout = vi.fn().mockResolvedValue(true);
+  render(<ReviewBoard items={[items[0], { ...items[1], slot_id: 5 }]}
+    spriteSlotIds={[4]} onCutout={cutout} />);
+  const button = screen.getByRole('button', { name: /create cutout/i });
+  await user.click(button);
+  expect(cutout).toHaveBeenCalledWith(items[0]);
+  expect(await screen.findByText(/cutout saved as a draft/i)).toBeInTheDocument();
+});

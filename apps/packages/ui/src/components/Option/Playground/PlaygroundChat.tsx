@@ -111,6 +111,7 @@ type PlaygroundChatProps = {
   messageView?: ChatMessageView
   scrollParentRef?: React.RefObject<HTMLDivElement>
   navigationRef?: React.MutableRefObject<ChatTimelineNavigation | null>
+  onNavigateTranscript?: () => void
   showStarterDeck?: boolean
   searchQuery?: string
   matchedMessageIndices?: Set<number>
@@ -123,6 +124,8 @@ type PlaygroundChatProps = {
   compactionBoundary?: ChatCompactionBoundary | null
   onClearCompactionBoundary?: () => void
 }
+
+const isTranscriptTurn = (block: TimelineBlock) => block.kind !== "compaction-boundary"
 
 const buildBlocks = (
   messages: TimelineMessageShape[],
@@ -164,6 +167,7 @@ export const PlaygroundChat = ({
   messageView,
   scrollParentRef,
   navigationRef,
+  onNavigateTranscript,
   showStarterDeck = true,
   searchQuery,
   matchedMessageIndices,
@@ -233,7 +237,9 @@ export const PlaygroundChat = ({
     setCompareSplitChat,
     compareMaxModels,
     selectedAssistant: resolvedAssistantSelection,
-    effectiveAssistantState
+    effectiveAssistantState,
+    webSearch,
+    chatMode
   } = useMessageOption({
     visualIdentityManualExpressionOverride: visualManualExpressionKey,
     setVisualIdentityManualExpressionOverride: setVisualManualExpressionKey
@@ -242,6 +248,10 @@ export const PlaygroundChat = ({
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
   ) ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  // Regenerate reuses the original request, which can't search the web (call 14): say so while web search is on.
+  const webSearchRegenerateBlocked = webSearch
+    ? t("playground:answerNotes.regenerateBlocked", "Turn web search off to regenerate. Regenerating can't search the web.")
+    : null
   // CM-01: a saved reply the server cannot regenerate or continue says so up front.
   const savedReplyActions = savedReplyActionAvailability({ historySelection, messages, temporaryChat })
   const savedStatusActions = savedReplyStatusOffersActions(historySelection, messages)
@@ -1350,7 +1360,8 @@ export const PlaygroundChat = ({
     runContinue,
     runSteeredContinue,
     regenerateImage: handleRegenerateGeneratedImage,
-    dynamicUIAction: resolvedDynamicUIAction
+    dynamicUIAction: resolvedDynamicUIAction,
+    submit: onSubmit
   }
   const latestRowActions = React.useRef(rowActions)
   // Updated when a render commits, before any event can run, so a click never
@@ -1580,7 +1591,16 @@ export const PlaygroundChat = ({
             onFollowUp={onPrepareResearchFollowUp}
           />
         </React.Suspense>
-        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{ label: t("playground:aria.chatTranscript", "Chat messages"), busy: streaming || requestPending }} renderBlock={(block, blockIndex) => {
+        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{
+          label: t("playground:aria.chatTranscript", "Chat messages"),
+          busy: streaming || requestPending,
+          formatTurnLabel: (position, total) => t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+            current: position,
+            total
+          }),
+          isTurn: isTranscriptTurn,
+          onNavigate: onNavigateTranscript
+        }} renderBlock={(block, blockIndex) => {
           if (block.kind === "compaction-boundary") {
             return (
               <CompactionBoundaryRule
@@ -1618,7 +1638,7 @@ export const PlaygroundChat = ({
                 currentMessageIndex={block.index}
                 totalMessages={messages.length}
                 onRegenerate={rowCallbacks.regenerate}
-                regenerateDisabledReason={regenerateDisabledReason ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
+                regenerateDisabledReason={regenerateDisabledReason ?? webSearchRegenerateBlocked ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
                 continueDisabledReason={regenerateDisabledReason}
                 savedStatusActions={savedStatusActions}
                 onRegenerateImage={rowCallbacks.regenerateImage}
@@ -1630,6 +1650,28 @@ export const PlaygroundChat = ({
                 isProcessing={isProcessing}
                 isSearchingInternet={isSearchingInternet}
                 sources={message.sources}
+                showAnswerNotes
+                onRetryWithWebSearch={
+                  // Retry with search (call 14): the last answer whose search failed asks its question again,
+                  // image included, as a new message. Answers only from sources can't search, so no retry there.
+                  rowIsBot &&
+                  chatMode !== "rag" &&
+                  block.index === messages.length - 1 &&
+                  message.metadataExtra?.webSearchFailed === true &&
+                  previousUserMessage?.message
+                    ? internRowHandler(
+                        `retry-web:${rowIndex}`,
+                        [previousUserMessage.message, previousUserMessage.images?.[0] ?? ""],
+                        () => () => {
+                          void latestRowActions.current.submit({
+                            message: previousUserMessage.message,
+                            image: previousUserMessage.images?.[0] ?? "",
+                            requestOverrides: { webSearch: true }
+                          })
+                        }
+                      )
+                    : undefined
+                }
                 onEditFormSubmit={internRowHandler(`edit:${rowIndex}`, [rowIsBot], () =>
                   (value: string, isSend: boolean, editIsCurrent?: () => boolean, editOriginIsCurrent?: () => boolean) =>
                     latestRowActions.current.editMessage(

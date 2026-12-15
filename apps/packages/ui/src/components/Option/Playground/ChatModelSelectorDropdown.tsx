@@ -1,6 +1,6 @@
 import { ProviderIcons } from "@/components/Common/ProviderIcon"
 import { Dropdown, Input, Select, Tooltip } from "antd"
-import { ArrowRight, ChevronDown, HelpCircle } from "lucide-react"
+import { ArrowRight, ChevronDown, GitCompare, HelpCircle } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
@@ -71,6 +71,8 @@ type ChatModelSelectorDropdownProps = {
   setModelDropdownOpen: (open: boolean, restoreFocus?: boolean) => void
   setModelSearchQuery: (query: string) => void
   setModelSortMode?: (mode: ModelSortMode) => void
+  /** An action at the foot of the menu, above "Help me choose a model"; it closes the menu. */
+  footerAction?: { label: string; onClick: () => void; disabled?: boolean; reason?: string }
 }
 
 export const ChatModelSelectorDropdown = React.memo(
@@ -95,10 +97,12 @@ export const ChatModelSelectorDropdown = React.memo(
     selectedModel,
     setModelDropdownOpen,
     setModelSearchQuery,
-    setModelSortMode = () => undefined
+    setModelSortMode = () => undefined,
+    footerAction
   }: ChatModelSelectorDropdownProps) {
     const { t } = useTranslation(["playground", "common"])
     const announce = useAnnounce()
+    const footerReasonId = React.useId()
     const selectorRef = React.useRef<HTMLButtonElement>(null)
     const popupRef = React.useRef<HTMLDivElement>(null)
     const returningFocusRef = React.useRef(false)
@@ -298,6 +302,27 @@ export const ChatModelSelectorDropdown = React.memo(
               {menu}
             </div>
             <div className="shrink-0 border-t border-border p-2">
+              {footerAction ? (
+                <div className="mb-1.5">
+                  <button
+                    type="button"
+                    disabled={footerAction.disabled}
+                    aria-describedby={footerAction.reason ? footerReasonId : undefined}
+                    className="flex w-full items-center gap-1.5 rounded px-1 py-1 text-left text-xs text-text hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => {
+                      setModelDropdownOpen(false)
+                      footerAction.onClick()
+                    }}>
+                    <GitCompare className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{footerAction.label}</span>
+                  </button>
+                  {footerAction.reason ? (
+                    <p id={footerReasonId} className="px-1 text-[11px] text-text-muted">
+                      {footerAction.reason}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
               <Link
                 to="/docs/models"
                 className="flex items-center gap-1.5 text-xs !text-text underline underline-offset-2"

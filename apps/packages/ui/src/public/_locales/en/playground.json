@@ -473,6 +473,15 @@
   "aria_chatTranscript": {
     "message": "Chat messages"
   },
+  "aria_chatTurnPosition": {
+    "message": "Chat item {{current}} of {{total}}"
+  },
+  "aria_replyFrom": {
+    "message": "Reply from {{speaker}}"
+  },
+  "aria_turnWithTime": {
+    "message": "{{speaker}}, {{time}}"
+  },
   "more_history": {
     "message": "Chat saving"
   },
@@ -822,7 +831,7 @@
     "message": "Web search failed"
   },
   "composer_webSearchFailedBody": {
-    "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences, then regenerate the answer."
+    "message": "This answer doesn't use web results. Check Manage web search in Settings › Preferences."
   },
   "composer_openuiMode": {
     "message": "Interactive response"
@@ -1007,8 +1016,8 @@
   "composer_rolePlayPreview": {
     "message": "Role-play preview"
   },
-  "composer_rolePlayLayers": {
-    "message": "Role-play layers"
+  "composer_characterSceneSections": {
+    "message": "Character & scene sections"
   },
   "composer_rolePlaySaveError": {
     "message": "Scene settings could not be saved. Your draft is still here; retry Apply."
@@ -1016,8 +1025,8 @@
   "composer_rolePlayApplyError": {
     "message": "Settings could not be applied. Your draft is still here; retry Apply."
   },
-  "composer_rolePlayRestoreError": {
-    "message": "Settings could not be applied, and the previous scene could not be restored. Keep this drawer open and retry Apply."
+  "composer_rolePlayScenePartialSaveError": {
+    "message": "The character was applied, but the scene couldn't be saved. Your changes are still here; retry Apply."
   },
   "composer_behaviorDefault": {
     "message": "Default"
@@ -1030,9 +1039,6 @@
   },
   "composer_clearBehavior": {
     "message": "Clear behavior"
-  },
-  "composer_resetGeneration": {
-    "message": "Reset generation"
   },
   "composer_sceneEnabled": {
     "message": "Scene enabled"
@@ -1054,6 +1060,12 @@
   },
   "composer_resetScene": {
     "message": "Reset scene"
+  },
+  "composer_sceneAlsoClears_one": {
+    "message": "Also clears {{count}} Scene Director detail."
+  },
+  "composer_sceneAlsoClears_other": {
+    "message": "Also clears {{count}} Scene Director details."
   },
   "composer_knowledgeSearch": {
     "message": "Search & Context"
@@ -1896,10 +1908,10 @@
     "message": "Auto"
   },
   "composer_toolChoiceRequired": {
-    "message": "Required"
+    "message": "Always"
   },
   "composer_toolChoiceNone": {
-    "message": "None"
+    "message": "Off"
   },
   "composer_slashVisionDesc": {
     "message": "Attach an image for vision"
@@ -4148,15 +4160,6 @@
   "composer_customizeChat": {
     "message": "Customize chat"
   },
-  "composer_mcpSelectedSummary": {
-    "message": "MCP tools selected: {{choice}}"
-  },
-  "composer_formattingGuideActive": {
-    "message": "Formatting guide on"
-  },
-  "composer_interactiveResponseActive": {
-    "message": "Interactive response on"
-  },
   "composer_customizePreferenceUnavailable": {
     "message": "Display preference unavailable. Customize chat still works for this visit."
   },
@@ -4715,17 +4718,11 @@
   "composer_advancedCustomization": {
     "message": "Advanced customization"
   },
-  "composer_previewChanges": {
-    "message": "Preview changes"
-  },
   "composer_previewCurrent": {
     "message": "Current"
   },
   "composer_previewAfterApplying": {
     "message": "After applying"
-  },
-  "composer_sceneDetails": {
-    "message": "Scene details"
   },
   "cockpit_collapseContextSidechannel": {
     "message": "Hide context"
@@ -4880,6 +4877,9 @@
   "savedReplyActions_regenerateUnavailable": {
     "message": "This saved reply can't be regenerated here. Use New Branch to try again from this point."
   },
+  "replyModelAriaLabel": {
+    "message": "{{message}}, model {{model}}"
+  },
   "composer_scrollToLatestReplyInProgress": {
     "message": "Reply in progress, scroll to latest messages"
   },
@@ -4992,11 +4992,11 @@
   "messageViews_sourcesCount_other": {
     "message": "{{count}} sources"
   },
+  "composer_shortPlaceholder": {
+    "message": "Message"
+  },
   "composer_calmPlaceholder": {
     "message": "Write a message…"
-  },
-  "composer_instructionsAndPeople": {
-    "message": "Prompts & people"
   },
   "composer_responseAndTools": {
     "message": "Response & tools"
@@ -5320,13 +5320,13 @@
     "message": "{{name}}'s own prompt"
   },
   "instructions_characterReplaces": {
-    "message": "In a saved character chat, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
+    "message": "In a character chat like this, these instructions replace {{name}}'s own prompt. Leave the box empty to keep it."
   },
   "instructions_characterAfter": {
     "message": "{{name}}'s prompt is sent after these instructions."
   },
   "instructions_savedPromptAsTyped": {
-    "message": "A saved character chat can't send a saved prompt, so Save keeps its text as typed instructions."
+    "message": "A character chat like this can't send a saved prompt, so Save keeps its text as typed instructions."
   },
   "instructions_sourceTyped": {
     "message": "Typed"
@@ -5356,7 +5356,10 @@
     "message": "Also sent first: your default instructions"
   },
   "instructions_alsoSentFormatting": {
-    "message": "Also sent: Markdown formatting guide · set in Tools"
+    "message": "Also sent: Markdown formatting guide"
+  },
+  "instructions_changeInSettings": {
+    "message": "change in Settings"
   },
   "instructions_search": {
     "message": "Search instructions"
@@ -5403,8 +5406,173 @@
   "actions_insertSavedPrompt": {
     "message": "Insert saved prompt…"
   },
+  "actions_buildFromRecipe": {
+    "message": "Build from recipe…"
+  },
   "actions_insertSavedPromptHint": {
     "message": "/prompt"
+  },
+  "composer_tools_styleValues": {
+    "message": "Temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_style": {
+    "message": "Style"
+  },
+  "composer_tools_styleModelDefault": {
+    "message": "Model default · temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleCustom": {
+    "message": "Custom: temperature {{temperature}} · top-p {{topP}}"
+  },
+  "composer_tools_styleCharacterDefault": {
+    "message": "Character default"
+  },
+  "compare_withAnotherModel": {
+    "message": "Compare with another model…"
+  },
+  "compare_modelCount": {
+    "message": "{{count}} models"
+  },
+  "composer_tools_savedRoleplayBlocked": {
+    "message": "A saved role-play chat can't send this. Start a new chat to use it."
+  },
+  "cost_costLabel": {
+    "message": "Cost"
+  },
+  "composer_tools_advancedSettings": {
+    "message": "Advanced model settings"
+  },
+  "composer_tools_modelTools": {
+    "message": "Model tools"
+  },
+  "composer_tools_modelToolsCount": {
+    "message": "{{count}} tools available"
+  },
+  "composer_tools_modelToolsUnchecked": {
+    "message": "Open the menu to check for tools"
+  },
+  "composer_tools_modelToolsCharacter": {
+    "message": "Character chats can't use model tools"
+  },
+  "composer_tools_configureTools": {
+    "message": "Configure tools"
+  },
+  "composer_tools_thisChat": {
+    "message": "This chat"
+  },
+  "composer_tools_thisChatHint": {
+    "message": "Saved with this conversation"
+  },
+  "composer_tools_thisChatTemporaryHint": {
+    "message": "Kept while this temporary chat is open"
+  },
+  "composer_tools_nextMessage": {
+    "message": "Next message only"
+  },
+  "composer_tools_nextMessageHint": {
+    "message": "Turns off after you send"
+  },
+  "composer_tools_sources": {
+    "message": "Sources"
+  },
+  "composer_tools_sourcesPinned": {
+    "message": "{{count}} pinned"
+  },
+  "composer_tools_sourcesNone": {
+    "message": "Nothing pinned"
+  },
+  "composer_tools_sourcesOnly": {
+    "message": "answers only from sources"
+  },
+  "composer_tools_webSearchOn": {
+    "message": "Searches the web before each answer"
+  },
+  "composer_tools_off": {
+    "message": "Off"
+  },
+  "composer_tools_webSearchSourcesOnly": {
+    "message": "Can't search the web while answers come only from your sources"
+  },
+  "composer_tools_character": {
+    "message": "Character"
+  },
+  "composer_tools_characterNone": {
+    "message": "None"
+  },
+  "composer_tools_characterSceneOn": {
+    "message": "{{name}} · scene on"
+  },
+  "composer_tools_interactive": {
+    "message": "Interactive response"
+  },
+  "composer_tools_interactiveHint": {
+    "message": "Answer with an interactive view"
+  },
+  "composer_tools_newChatDefaults": {
+    "message": "Defaults for new chats"
+  },
+  "composer_tools_newChatDefaultsHint": {
+    "message": "Markdown formatting, default instructions and more · Settings"
+  },
+  "composer_tools_advancedSettingsHint": {
+    "message": "Context window, sampling, request overrides"
+  },
+  "composer_context_webSearch": {
+    "message": "Web search"
+  },
+  "composer_context_sources": {
+    "message": "Sources"
+  },
+  "composer_context_instructions": {
+    "message": "Instructions"
+  },
+  "composer_context_style": {
+    "message": "Style"
+  },
+  "composer_context_styleReset": {
+    "message": "Use the model default"
+  },
+  "composer_context_modelTools": {
+    "message": "Model tools"
+  },
+  "composer_context_modelToolsOff": {
+    "message": "Turn model tools off"
+  },
+  "composer_context_interactive": {
+    "message": "Interactive"
+  },
+  "composer_context_interactiveOff": {
+    "message": "Turn interactive response off"
+  },
+  "composer_context_nextMessage": {
+    "message": "Next message"
+  },
+  "composer_context_compareOff": {
+    "message": "Turn compare off"
+  },
+  "answerNotes_searched_one": {
+    "message": "Searched the web · {{count}} result"
+  },
+  "answerNotes_searched_other": {
+    "message": "Searched the web · {{count}} results"
+  },
+  "answerNotes_searchedNone": {
+    "message": "Searched the web · no results"
+  },
+  "answerNotes_showSources": {
+    "message": "Show sources"
+  },
+  "answerNotes_searchFailed": {
+    "message": "Web search failed, answered without it"
+  },
+  "answerNotes_retry": {
+    "message": "Retry with search"
+  },
+  "answerNotes_interactiveFallback": {
+    "message": "Asked for an interactive view; this answer is plain text."
+  },
+  "answerNotes_regenerateBlocked": {
+    "message": "Turn web search off to regenerate. Regenerating can't search the web."
   },
   "tts_mixer_previewText": {
     "message": "Hello, this is a preview of my custom voice mix."

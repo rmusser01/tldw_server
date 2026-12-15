@@ -160,23 +160,26 @@ vi.mock("../SchedulePicker", () => ({
 }))
 
 vi.mock("../FilterBuilder", () => ({
-  FilterBuilder: ({ onChange }: { onChange: (value: unknown) => void }) => (
-    <button
-      type="button"
-      data-testid="filters-setter"
-      onClick={() =>
-        onChange([
-          {
-            type: "keyword",
-            action: "include",
-            value: { keywords: ["ai"], match: "any" },
-            is_active: true
-          }
-        ])
-      }
-    >
-      Set filters
-    </button>
+  FilterBuilder: ({ onChange, requireInclude, onRequireIncludeChange }: React.ComponentProps<typeof import("../FilterBuilder").FilterBuilder>) => (
+    <>
+      <button type="button" aria-pressed={requireInclude === true} onClick={() => onRequireIncludeChange?.(true)}>Require include match</button>
+      <button
+        type="button"
+        data-testid="filters-setter"
+        onClick={() =>
+          onChange([
+            {
+              type: "keyword",
+              action: "include",
+              value: { keywords: ["ai"], match: "any" },
+              is_active: true
+            }
+          ])
+        }
+      >
+        Set filters
+      </button>
+    </>
   )
 }))
 
@@ -978,6 +981,31 @@ describe("JobFormModal live summary", () => {
       expect(servicesMock.deleteWatchlistOutputPreset).toHaveBeenCalledWith(34)
     })
   }, 15_000)
+
+  it("reviews template lookup and changes the saved include policy without dropping rules", async () => {
+    const filters = [{ type: "keyword" as const, action: "include" as const, value: { keywords: ["ai"] } }]
+    render(<JobFormModal open onClose={vi.fn()} onSuccess={vi.fn()} initialValues={{
+      id: 78,
+      name: "Policy test",
+      scope: { sources: [1] },
+      schedule_expr: "0 9 * * *",
+      timezone: "UTC",
+      active: true,
+      job_filters: { filters, require_include: false },
+      created_at: "2026-01-15T00:00:00Z"
+    }} />)
+    fireEvent.click(screen.getByTestId("job-form-mode-advanced"))
+    fireEvent.click(screen.getByRole("button", { name: /Filters/ }))
+    const policy = screen.getByRole("button", { name: "Require include match" })
+    expect(policy).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(policy)
+    fireEvent.click(screen.getByText("Output & Delivery"))
+    expect(screen.getByText(/Scheduled reports load the template by name/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(servicesMock.updateWatchlistJob).toHaveBeenCalledWith(
+      78, expect.objectContaining({ job_filters: { filters, require_include: true } })
+    ))
+  })
 
   it("normalizes legacy scheduled reports to required canonical text", async () => {
     servicesMock.updateWatchlistJob.mockResolvedValueOnce({ id: 78 })

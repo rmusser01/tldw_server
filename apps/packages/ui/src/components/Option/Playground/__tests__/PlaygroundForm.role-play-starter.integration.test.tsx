@@ -27,6 +27,7 @@ import {
 } from "../startup-template-bundles"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { useBuddyManagementStore } from "@/store/buddy-management"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useActorStore } from "@/store/actor"
 import { buildQueuedRequest } from "@/utils/chat-request-queue"
 import { createDefaultActorSettings, type ActorSettings } from "@/types/actor"
@@ -1008,12 +1009,14 @@ vi.mock("@/hooks/useMcpTools", () => ({
     moduleOptions: [],
     moduleOptionsLoading: false,
     toolCatalogStrict: false,
-    setToolCatalog: vi.fn(),
-    setToolCatalogId: vi.fn(),
-    setToolModules: vi.fn(),
-    setToolCatalogStrict: vi.fn(),
-    setToolEnabled: vi.fn(),
-    resetToolFilter: vi.fn()
+    // Vitest retains each spy until the suite ends. Use plain callbacks for
+    // per-render stubs whose calls these tests never inspect.
+    setToolCatalog: () => undefined,
+    setToolCatalogId: () => undefined,
+    setToolModules: () => undefined,
+    setToolCatalogStrict: () => undefined,
+    setToolEnabled: () => undefined,
+    resetToolFilter: () => undefined
   })
 }))
 
@@ -1051,14 +1054,14 @@ vi.mock("~/hooks/useTabMentions", () => ({
     filteredTabs: [],
     availableTabs: [],
     selectedDocuments: [],
-    handleTextChange: vi.fn(),
-    insertMention: vi.fn(),
-    closeMentions: vi.fn(),
-    addDocument: vi.fn(),
-    removeDocument: vi.fn(),
-    clearSelectedDocuments: vi.fn(),
-    reloadTabs: vi.fn(),
-    handleMentionsOpen: vi.fn()
+    handleTextChange: () => undefined,
+    insertMention: () => undefined,
+    closeMentions: () => undefined,
+    addDocument: () => undefined,
+    removeDocument: () => undefined,
+    clearSelectedDocuments: () => undefined,
+    reloadTabs: () => undefined,
+    handleMentionsOpen: () => undefined
   })
 }))
 
@@ -1192,19 +1195,19 @@ vi.mock("@/hooks/useSelectedAssistant", () => ({
 vi.mock("@/hooks/useVoiceChatSettings", () => ({
   useVoiceChatSettings: () => ({
     voiceChatEnabled: false,
-    setVoiceChatEnabled: vi.fn(),
+    setVoiceChatEnabled: () => undefined,
     voiceChatModel: "chat",
-    setVoiceChatModel: vi.fn(),
+    setVoiceChatModel: () => undefined,
     voiceChatPauseMs: 800,
-    setVoiceChatPauseMs: vi.fn(),
+    setVoiceChatPauseMs: () => undefined,
     voiceChatTriggerPhrases: [],
-    setVoiceChatTriggerPhrases: vi.fn(),
+    setVoiceChatTriggerPhrases: () => undefined,
     voiceChatAutoResume: false,
-    setVoiceChatAutoResume: vi.fn(),
+    setVoiceChatAutoResume: () => undefined,
     voiceChatBargeIn: false,
-    setVoiceChatBargeIn: vi.fn(),
+    setVoiceChatBargeIn: () => undefined,
     voiceChatTtsMode: "stream",
-    setVoiceChatTtsMode: vi.fn()
+    setVoiceChatTtsMode: () => undefined
   })
 }))
 
@@ -1251,29 +1254,23 @@ vi.mock("../ComposerToolbar", async importOriginal => {
     researchLaunchButton,
     toolsButton,
     sendControl,
-    rolePlayActions,
     contextItems,
-    onOpenModelSettings,
-    onOpenInstructions
+    toolsPanel
   }: {
-    onOpenModelSettings?: () => void
-    onOpenInstructions?: () => void
+    toolsPanel?: React.ReactNode
     modelSelectButton?: React.ReactNode
     researchLaunchButton?: React.ReactNode
     toolsButton?: React.ReactNode
     sendControl?: React.ReactNode
     contextItems?: { label?: React.ReactNode; value?: React.ReactNode }[]
-    rolePlayActions?: { onOpenRolePlaySetup?: () => void }
   }) => (
     <div data-testid="composer-toolbar">
       <span data-testid="composer-context-items">{JSON.stringify(contextItems?.map(item => ({label: item.label, value: item.value})))}</span>
-      <button type="button" onClick={onOpenModelSettings}>Open default model settings</button>
-      <button type="button" onClick={onOpenInstructions}>Open instructions</button>
+      {toolsPanel}
       {modelSelectButton}
       {researchLaunchButton}
       {toolsButton}
       <div data-testid="composer-inline-send-control">{sendControl}</div>
-      <button type="button" onClick={rolePlayActions?.onOpenRolePlaySetup}>Open role-play setup</button>
     </div>
   )
 
@@ -1585,6 +1582,9 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
       { id: "default-assistant", name: "Helpful AI Assistant" }
     ]),
     listPersonaProfiles: vi.fn(async () => []),
+    getPersonaProfile: vi.fn(async () => ({
+      id: "persona-guide", name: "Guide", system_prompt: "Explain each clue."
+    })),
     updateChat: vi.fn(async () => ({}))
   }
 }))
@@ -1793,42 +1793,42 @@ vi.mock("@/hooks/playground", () => ({
   }),
   useMessageCollapse: () => ({
     isMessageCollapsed: false,
-    setIsMessageCollapsed: vi.fn(),
+    setIsMessageCollapsed: () => undefined,
     collapsedRange: null,
-    setCollapsedRange: vi.fn(),
+    setCollapsedRange: () => undefined,
     hasExpandedLargeText: false,
-    setHasExpandedLargeText: vi.fn(),
+    setHasExpandedLargeText: () => undefined,
     pendingCaretRef: { current: null },
     lastDisplaySelectionRef: { current: null },
     pendingCollapsedStateRef: { current: null },
     pointerDownRef: { current: false },
     selectionFromPointerRef: { current: null },
-    normalizeCollapsedRange: vi.fn(() => null),
-    parseCollapsedRange: vi.fn(() => null),
-    buildCollapsedMessageLabel: vi.fn(() => ""),
-    getCollapsedDisplayMeta: vi.fn((message: string) => ({ display: message })),
-    getDisplayCaretFromMessage: vi.fn((value: number) => value),
-    getMessageCaretFromDisplay: vi.fn((value: number) => value),
-    collapseLargeMessage: vi.fn(),
-    expandLargeMessage: vi.fn(),
-    restoreMessageValue: vi.fn()
+    normalizeCollapsedRange: () => null,
+    parseCollapsedRange: () => null,
+    buildCollapsedMessageLabel: () => "",
+    getCollapsedDisplayMeta: (message: string) => ({ display: message }),
+    getDisplayCaretFromMessage: (value: number) => value,
+    getMessageCaretFromDisplay: (value: number) => value,
+    collapseLargeMessage: () => undefined,
+    expandLargeMessage: () => undefined,
+    restoreMessageValue: () => undefined
   }),
   useDeferredComposerInput: (value: string) => ({ deferredInput: value }),
   useMcpToolsControl: () => ({
     mcpSettingsOpen: false,
-    setMcpSettingsOpen: vi.fn(),
+    setMcpSettingsOpen: () => undefined,
     mcpPopoverOpen: false,
-    setMcpPopoverOpen: vi.fn(),
+    setMcpPopoverOpen: () => undefined,
     mcpSummaryLabel: "MCP none",
     mcpAriaLabel: "MCP",
     mcpChoiceLabel: "None",
     mcpDisabledReason: "",
     mcpStatusLabel: "Ready",
-    handleCatalogSelect: vi.fn(),
+    handleCatalogSelect: () => undefined,
     catalogGroups: { team: [], org: [], global: [] },
     catalogDraft: "",
-    setCatalogDraft: vi.fn(),
-    commitCatalog: vi.fn()
+    setCatalogDraft: () => undefined,
+    commitCatalog: () => undefined
   })
 }))
 
@@ -2173,7 +2173,7 @@ const ownedStartupBundle = (
 const openOwnedStartupPreview = async () => {
   const user = userEvent.setup()
   const view = render(<PlaygroundForm droppedFiles={[]} />)
-  await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+  await user.click(screen.getByTestId("composer-role-play-setup"))
   await user.click(
     await screen.findByRole("button", { name: "Preview saved setup" })
   )
@@ -2240,7 +2240,7 @@ const openActualSceneDrawer = async (
   sceneBucket.records.set(key, original)
   const user = userEvent.setup()
   const view = render(<PlaygroundForm droppedFiles={[]} />)
-  await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+  await user.click(screen.getByTestId("composer-role-play-setup"))
   const notes = await screen.findByRole("textbox", { name: "Scene notes" })
   await waitFor(() => expect(notes).toHaveValue(original.value.notes))
   await waitFor(() =>
@@ -2381,7 +2381,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Exact replacement source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2417,7 +2417,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.type(screen.getByTestId("composer-textarea"), "half a thought")
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
       )
@@ -2462,7 +2462,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Keep retained source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2510,7 +2510,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2558,7 +2558,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Keep refused source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2603,7 +2603,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", {
@@ -2663,7 +2663,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Held original source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2781,7 +2781,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Keep source after publication  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -2824,7 +2824,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       await waitFor(() => expect(sceneBucket.get).toHaveBeenCalledOnce())
       const mirror = await import("@/db/dexie/server-chat-mirror")
       const alias = await mirror.linkServerChatMirror({ chatId: f.source.serverChatId!, title: "Held Scene mirror", ownerKey: mirror.serverChatMirrorOwnerKey({ requestScope: f.requestScope }), scope: { type: "global" } })
@@ -3222,7 +3222,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -3517,7 +3517,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", {
@@ -3581,7 +3581,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Persona overlay setup" })
@@ -3598,6 +3598,11 @@ describe("PlaygroundForm role-play starter", () => {
       expect(f.source.setSelectedSystemPrompt).not.toHaveBeenCalled()
       expect(f.source.setSelectedQuickPrompt).not.toHaveBeenCalled()
       expect(f.source.chatDraftAddress).toBe(f.address)
+      expect(selectedAssistantMock.setSelectedAssistant.mock.calls[0]?.[0]).toMatchObject({
+        kind: "persona",
+        system_prompt: "Explain each clue.",
+        metadata: { selectionMode: "overlay" }
+      })
       expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledOnce()
       expect(saveActorSettingsMock).not.toHaveBeenCalled()
       expect(onSubmitMock).not.toHaveBeenCalled()
@@ -3986,7 +3991,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Exact publication source  "
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Character setup" })
@@ -4113,7 +4118,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Apply Persona overlay setup" })
@@ -4996,7 +5001,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       if (scope) act(() => window.dispatchEvent(new CustomEvent("tldw:open-model-settings", { detail: { settingsScope: scope } })))
-      else await user.click(screen.getByRole("button", { name: "Open default model settings" }))
+      else await user.click(screen.getByRole("button", { name: "Advanced model settings" }))
       await screen.findByTestId("held-model-editor")
       await user.click(screen.getByRole("button", { name: "Edit in Instructions" }))
       expect(await screen.findByRole("dialog", { name: "Instructions" })).toBeInTheDocument()
@@ -5016,7 +5021,7 @@ describe("PlaygroundForm role-play starter", () => {
       await user.click(screen.getByRole("button", { name: "Close held model editor" }))
       const completion = modelSettingsBoundary.afterClose
       if (!completion) throw new Error("expected held native close completion")
-      await user.click(screen.getByRole("button", { name: "Open default model settings" }))
+      await user.click(screen.getByRole("button", { name: "Advanced model settings" }))
       const editor = screen.getByTestId("held-model-editor")
       expect(editor).toHaveAttribute("data-open", "true")
       expect(editor).toHaveAttribute("data-scope", "")
@@ -5164,7 +5169,7 @@ describe("PlaygroundForm role-play starter", () => {
     expect(customization).toBeVisible()
     // Avatar lives in Character & scene now, not in Tools.
     expect(within(customization).queryByRole("button", { name: "Avatar", hidden: true })).toBeNull()
-    expect(within(screen.getByRole("region", { name: "Prompts & people" })).getByRole("button", { name: "Character & scene" })).toBeVisible()
+    expect(within(screen.getByRole("group", { name: "This chat" })).getByRole("button", { name: "Character & scene" })).toBeVisible()
   })
 
   it("allows Customize Escape while the real embedded Search & Context section remains open", async () => {
@@ -5184,26 +5189,25 @@ describe("PlaygroundForm role-play starter", () => {
     expect(screen.getByTestId("knowledge-ask")).toBeVisible()
   })
 
-  it("keeps the actual character starter event and popup keyboard layers when Customize begins closed", async () => {
+  // The Tools picker is gone: the starter event opens Character & scene with its picker (Stage 4, Task 18).
+  it("opens Character & scene with its picker for the character starter event", async () => {
     viewportState.mode = "casual"
     viewportState.realToolbar = true
+    nativeSetupFixture.realDrawer = true
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
     const trigger = screen.getByTestId("composer-options-toggle")
     await waitFor(() => expect(trigger).toBeEnabled())
-    expect(trigger).toHaveAttribute("aria-expanded", "false")
     act(() => window.dispatchEvent(new CustomEvent("tldw:open-assistant-select", { detail: { tab: "character" } })))
+    const sheet = await screen.findByTestId("role-play-setup-drawer")
     const tab = await screen.findByRole("tab", { name: "Characters" })
-    expect(trigger).toHaveAttribute("aria-expanded", "true")
     expect(tab).toHaveAttribute("aria-selected", "true")
     tab.focus()
     await user.keyboard("{Escape}")
-    expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument()
-    expect(trigger).toHaveAttribute("aria-expanded", "true")
-    await waitFor(() => expect(screen.getByTestId("character-select")).toHaveFocus())
-    await user.keyboard("{Escape}")
+    // The picker takes Escape first; the sheet stays, and Tools never opened.
+    await waitFor(() => expect(screen.queryByTestId("assistant-select-panel")).not.toBeInTheDocument())
+    expect(sheet).toBeInTheDocument()
     expect(trigger).toHaveAttribute("aria-expanded", "false")
-    expect(trigger).toHaveFocus()
     expect(selectedAssistantMock.setSelectedAssistant).not.toHaveBeenCalled()
     expect(playgroundFormMessageOptionState.value.setMessages).not.toHaveBeenCalled()
   })
@@ -5239,7 +5243,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Source draft for scene"
       )
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5312,7 +5316,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5378,7 +5382,7 @@ describe("PlaygroundForm role-play starter", () => {
     saveActorSettingsMock.mockResolvedValueOnce(false)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Preview saved setup" })
     )
@@ -5427,7 +5431,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Preview saved setup" })
     )
@@ -5476,7 +5480,7 @@ describe("PlaygroundForm role-play starter", () => {
     saveActorSettingsMock.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Preview saved setup" })
     )
@@ -5544,7 +5548,7 @@ describe("PlaygroundForm role-play starter", () => {
           "Source to retain"
         )
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5620,7 +5624,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5676,7 +5680,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5742,7 +5746,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5797,7 +5801,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5854,7 +5858,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5898,7 +5902,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Preview saved setup" })
@@ -5940,7 +5944,7 @@ describe("PlaygroundForm role-play starter", () => {
       const user = userEvent.setup()
       render(<PlaygroundForm droppedFiles={[]} />)
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
@@ -5975,7 +5979,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       await user.click(await screen.findByRole("button", { name: "Apply Character setup" }))
       await screen.findByText("Applied")
       expect(events).toEqual([{ detail: expect.objectContaining({ href: window.location.href,
@@ -6384,7 +6388,8 @@ describe("PlaygroundForm role-play starter", () => {
     "preflights a fresh character before leaving a local source (%s)",
     async (blocker) => {
       const { reset, source, owner } = prepareNativeSource()
-      const blocked = blocker !== "accepted"
+      // Character chats never send the Markdown formatting guide, so it no longer blocks them.
+      const blocked = blocker === "topK"
       if (blocker === "topK") nativeSetupFixture.settings!.topK = 20
       nativeSetupFixture.formattingGuide = blocker === "formatting guide"
       const user = userEvent.setup()
@@ -6394,7 +6399,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Source unsent draft"
       )
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
@@ -6418,6 +6423,40 @@ describe("PlaygroundForm role-play starter", () => {
       }
     }
   )
+
+  // Final review, Important 3: a Style preset sets top-k and repeat penalty, which a character chat
+  // can't send; applying a character drops them instead of refusing. A top-k set outside Style still
+  // refuses (the "topK" case above).
+  it("drops a Style's top-k and repeat penalty when a character is applied", async () => {
+    const { reset } = prepareNativeSource()
+    nativeSetupFixture.realSettings = true
+    const modelStore = nativeSetupFixture.actualSettingsStore!
+    // /chat keeps Style chat-level (Playground sets these keys on mount).
+    modelStore.getState().setChatLevelKeys(["temperature", "topP", "topK", "frequencyPenalty", "presencePenalty", "repeatPenalty", "systemPrompt", "systemPromptTemplateId"])
+    modelStore.getState().updateSettings({
+      apiProvider: "openai",
+      temperature: 1.2,
+      topP: 0.95,
+      topK: 100,
+      frequencyPenalty: 0.3,
+      presencePenalty: 0.3,
+      repeatPenalty: 1.05
+    })
+    try {
+      const user = userEvent.setup()
+      render(<PlaygroundForm droppedFiles={[]} />)
+      await user.click(screen.getByTestId("composer-role-play-setup"))
+      await user.click(await screen.findByRole("button", { name: "Apply Character setup" }))
+      await screen.findByText("Applied")
+      expect(reset).toHaveBeenCalledOnce()
+      expect(modelStore.getState().topK).toBeUndefined()
+      expect(modelStore.getState().repeatPenalty).toBeUndefined()
+      expect(modelStore.getState().temperature).toBe(1.2)
+    } finally {
+      modelStore.getState().setChatLevelKeys([])
+      modelStore.getState().reset()
+    }
+  })
 
   it.each([
     "option during preparation",
@@ -6450,7 +6489,7 @@ describe("PlaygroundForm role-play starter", () => {
     } else selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(
       await screen.findByRole("button", { name: "Apply Character setup" })
     )
@@ -6501,7 +6540,7 @@ describe("PlaygroundForm role-play starter", () => {
         "Keep source draft"
       )
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       await user.click(
         await screen.findByRole("button", { name: "Apply Character setup" })
@@ -6555,7 +6594,7 @@ describe("PlaygroundForm role-play starter", () => {
     savedSetupFixture.raw = JSON.stringify([createStartupTemplateBundle({ name: "Target model", selectedModel: targetScope, systemPrompt: "Target instructions", presetKey: "custom", character: { id: "new", name: "New" } as Character })])
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Preview saved setup" }))
     await user.click(await screen.findByRole("button", { name: "Apply saved template" }))
     if (blocked) await waitFor(() => expect(nativeSetupFixture.error).toHaveBeenCalledOnce())
@@ -6619,7 +6658,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         await user.click(
           await screen.findByRole("button", { name: "Preview saved setup" })
@@ -6689,7 +6728,7 @@ describe("PlaygroundForm role-play starter", () => {
       const view = render(<PlaygroundForm droppedFiles={[]} />)
       try {
         await user.click(
-          screen.getByRole("button", { name: "Open role-play setup" })
+          screen.getByTestId("composer-role-play-setup")
         )
         expect(store.getState().activeSettingsScope).toBe("openai:deepseek-chat")
         expect(source.selectedModel).toBe("openai:deepseek-chat")
@@ -6760,7 +6799,7 @@ describe("PlaygroundForm role-play starter", () => {
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
       await user.click(
-        screen.getByRole("button", { name: "Open role-play setup" })
+        screen.getByTestId("composer-role-play-setup")
       )
       expect(store.getState().activeSettingsScope).toBe("openai:deepseek-chat")
       expect(source.selectedModelRevision).toBe(0)
@@ -6823,7 +6862,7 @@ describe("PlaygroundForm role-play starter", () => {
   it("restores the opening control after the conditionally mounted setup drawer closes", async () => {
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    const trigger = screen.getByRole("button", { name: "Open role-play setup" })
+    const trigger = screen.getByTestId("composer-role-play-setup")
     await user.click(trigger)
     await user.click(await screen.findByRole("button", { name: "Cancel setup" }))
     expect(trigger).toHaveFocus()
@@ -6835,7 +6874,7 @@ describe("PlaygroundForm role-play starter", () => {
     let finishCommit: () => void = () => undefined
     selectedAssistantMock.setSelectedAssistant.mockImplementationOnce(() => new Promise<void>((resolve) => { finishCommit = resolve }))
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply Persona setup" }))
     expect(selectedAssistantMock.setSelectedAssistant).toHaveBeenCalledWith(expect.objectContaining({ kind: "persona", id: "persona-guide" }))
     expect(playgroundFormMessageOptionState.value.setHistoryId).toHaveBeenCalledWith(null, { preserveServerChatId: false })
@@ -6855,7 +6894,7 @@ describe("PlaygroundForm role-play starter", () => {
     playgroundFormMessageOptionState.value.serverChatId = "chat-original"
     selectedAssistantMock.setSelectedAssistant.mockRejectedValueOnce(new Error("storage unavailable"))
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply Persona setup" }))
     await screen.findByText("Apply failed")
     expect(playgroundFormMessageOptionState.value.setServerChatId).toHaveBeenCalledWith(null)
@@ -6868,7 +6907,7 @@ describe("PlaygroundForm role-play starter", () => {
     playgroundFormMessageOptionState.value.serverChatAssistantId = "persona-guide"
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply Persona setup" }))
     await screen.findByText("Applied")
     expect(playgroundFormMessageOptionState.value.setServerChatId).not.toHaveBeenCalled()
@@ -6989,7 +7028,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     if (origin === "template") {
       await user.click(await screen.findByRole("button", { name: "Preview saved setup" }))
       await user.click(await screen.findByRole("button", { name: "Apply saved template" }))
@@ -7012,7 +7051,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     if (origin === "template") {
       await user.click(await screen.findByRole("button", { name: "Preview saved setup" }))
       await user.click(await screen.findByRole("button", { name: "Apply saved template" }))
@@ -7029,7 +7068,7 @@ describe("PlaygroundForm role-play starter", () => {
     Object.assign(playgroundFormMessageOptionState.value, { serverChatId: "neutral", serverChatMetaLoaded: ready, serverChatAssistantKind: canonical.assistantKind, serverChatAssistantId: canonical.assistantId, serverChatCharacterId: canonical.characterId })
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(await screen.findByRole("button", { name: "Apply clear identity" }))
     await screen.findByText("Applied")
     expect(playgroundFormMessageOptionState.value.setServerChatId).toHaveBeenCalledTimes(ready ? 0 : 1)
@@ -7125,7 +7164,7 @@ describe("PlaygroundForm role-play starter", () => {
     selectedAssistantMock.setSelectedAssistant.mockReturnValueOnce(pending)
     const user = userEvent.setup()
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     await user.click(screen.getByRole("button", { name: "Apply Persona setup" }))
     const isCurrent = ownerGuardFixture.capture!()
     expect(isCurrent()).toBe(true)
@@ -7148,7 +7187,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     const view = render(<PlaygroundForm droppedFiles={[]} />)
     try {
-      await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+      await user.click(screen.getByTestId("composer-role-play-setup"))
       const drawer = await screen.findByRole("dialog", { name: "Character & scene" })
       await waitFor(() => expect(within(drawer).getByRole("textbox", { name: "Scene notes" })).toHaveValue("Prior account scene"))
       await user.clear(within(drawer).getByRole("textbox", { name: "Scene notes" }))
@@ -7180,7 +7219,7 @@ describe("PlaygroundForm role-play starter", () => {
     const user = userEvent.setup()
     selectedAssistantMock.initialSelection = { kind: "character", id: "ada", name: "Ada Lovelace" }
     render(<PlaygroundForm droppedFiles={[]} />)
-    await user.click(screen.getByRole("button", { name: "Open role-play setup" }))
+    await user.click(screen.getByTestId("composer-role-play-setup"))
     expect(screen.getByTestId("setup-character")).toHaveTextContent("ada")
     await user.click(await screen.findByRole("button", { name: "Apply clear identity" }))
     await screen.findByText("Applied")
@@ -7198,14 +7237,14 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = "Conversation override"
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     let sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
     await user.click(within(sheet).getByRole("button", { name: "Save" }))
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Instructions" })).toBeNull())
     expect(chatModelSettingsState.updateSetting).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await user.click(within(sheet).getByRole("tab", { name: /Templates/ }))
     const template = PROMPT_TEMPLATES[0]
@@ -7231,10 +7270,10 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     expect(
-      within(sheet).getByText("In a saved character chat, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
+      within(sheet).getByText("In a character chat like this, these instructions replace Ada's own prompt. Leave the box empty to keep it.")
     ).toBeInTheDocument()
   })
 
@@ -7244,7 +7283,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = "Typed instructions"
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByRole("button", { name: "Save" })).toBeEnabled())
     await user.click(within(sheet).getByRole("button", { name: "Save" }))
@@ -7259,7 +7298,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     const template = PROMPT_TEMPLATES[0]
     await user.click(within(within(sheet).getByText(template.title).closest("li")!).getByRole("button", { name: "Use" }))
@@ -7278,7 +7317,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("Library · Brief"))
     expect(within(sheet).getByRole("textbox", { name: "Instructions text" })).toHaveValue("Be brief.")
@@ -7295,7 +7334,7 @@ describe("PlaygroundForm role-play starter", () => {
     playgroundFormMessageOptionState.value = { ...createMessageOptionState(), selectedSystemPrompt: "p-lib" }
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     expect(within(sheet).getByRole("button", { name: "Save" })).toBeDisabled()
   })
@@ -7308,7 +7347,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     const box = within(sheet).getByRole("textbox", { name: "Instructions text" })
     await waitFor(() => expect(box).toHaveValue("Be brief."))
@@ -7326,7 +7365,7 @@ describe("PlaygroundForm role-play starter", () => {
     chatModelSettingsState.systemPrompt = ""
     render(<PlaygroundForm droppedFiles={[]} />)
 
-    await user.click(screen.getByRole("button", { name: "Open instructions" }))
+    await user.click(screen.getByRole("button", { name: "Instructions" }))
     const sheet = await screen.findByRole("dialog", { name: "Instructions" })
     await waitFor(() => expect(within(sheet).getByTestId("instructions-source")).toHaveTextContent("None"))
   })
@@ -7722,4 +7761,113 @@ it("keeps offline connection guidance with a selected model", () => {
   render(<PlaygroundForm droppedFiles={[]} />)
 
   expect(screen.getByTestId("model-selector")).toHaveTextContent("Offline")
+})
+
+// Finding 9: Character & scene driven through the real form, not the sheet alone (Stage 4, Task 22).
+describe("Character & scene through the real form", () => {
+  it("replaces the chat when a pick labelled Starts a new chat is applied", async () => {
+    // A saved character chat with its scene stored, so the sheet loads on its own.
+    const f = prepareQualifiedSceneSource("native")
+    const savedChatId = f.source.serverChatId
+    sceneBucket.records.set(`actorSettings:owned:${f.target.key}`, { value: createDefaultActorSettings(), updatedAt: 1730000000000 })
+    nativeSetupFixture.realDrawer = true
+    selectedAssistantMock.initialSelection = { kind: "character", id: "char-new", name: "New" }
+    const list = vi.mocked(tldwClient.listAllCharacters)
+    const listed = list.getMockImplementation()
+    list.mockResolvedValue([{ id: "char-new", name: "New" }, { id: "ada", name: "Ada" }] as never)
+    const route = vi.fn()
+    window.addEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      await user.click(screen.getByTestId("composer-role-play-setup"))
+      const sheet = await screen.findByTestId("role-play-setup-drawer")
+      await user.click(await within(sheet).findByTestId("character-select"))
+      const ada = await screen.findByRole("button", { name: "Ada" })
+      expect(ada).toHaveAccessibleDescription("Starts a new chat")
+      await user.click(ada)
+      // Opened from its row, the sheet stages the pick until Apply.
+      expect(route).not.toHaveBeenCalled()
+      // Apply sits in the sheet's footer, outside its content.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled())
+      await user.click(screen.getByRole("button", { name: "Apply" }))
+      await waitFor(() => expect(route).toHaveBeenCalledOnce())
+      expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({
+        serverChatId: savedChatId,
+        characterId: "ada"
+      })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
+    } finally {
+      window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+      list.mockImplementation(listed!)
+      view.unmount()
+    }
+  })
+
+  // The owner's call (2026-12-12): a request to start a character chat applies the pick at once;
+  // opening the sheet from its row still stages picks until Apply (the case above).
+  it("applies a pick at once when the sheet was opened to start a character chat", async () => {
+    // A saved character chat with its scene stored, so the sheet loads on its own.
+    const f = prepareQualifiedSceneSource("native")
+    const savedChatId = f.source.serverChatId
+    sceneBucket.records.set(`actorSettings:owned:${f.target.key}`, { value: createDefaultActorSettings(), updatedAt: 1730000000000 })
+    nativeSetupFixture.realDrawer = true
+    selectedAssistantMock.initialSelection = { kind: "character", id: "char-new", name: "New" }
+    const list = vi.mocked(tldwClient.listAllCharacters)
+    const listed = list.getMockImplementation()
+    list.mockResolvedValue([{ id: "char-new", name: "New" }, { id: "ada", name: "Ada" }] as never)
+    const route = vi.fn()
+    window.addEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} />)
+    try {
+      act(() =>
+        window.dispatchEvent(
+          new CustomEvent("tldw:open-assistant-select", {
+            detail: { tab: "character", applyAs: "tracked", source: "playground-starter" }
+          })
+        )
+      )
+      await screen.findByTestId("role-play-setup-drawer")
+      const ada = await screen.findByRole("button", { name: "Ada" })
+      await user.click(ada)
+      await waitFor(() => expect(route).toHaveBeenCalledOnce())
+      expect((route.mock.calls[0][0] as CustomEvent<ChatRouteReplacementDetail>).detail).toMatchObject({
+        serverChatId: savedChatId,
+        characterId: "ada"
+      })
+      // The whole apply finishes: the sheet closes rather than staying open over the new character.
+      await waitFor(() => expect(screen.queryByTestId("role-play-setup-drawer")).not.toBeInTheDocument())
+    } finally {
+      window.removeEventListener(CHAT_ROUTE_REPLACEMENT_EVENT, route)
+      list.mockImplementation(listed!)
+      view.unmount()
+    }
+  })
+
+  it("reaches Avatar from Tools on a phone", async () => {
+    viewportState.mobile = true
+    viewportState.mode = "casual"
+    viewportState.realToolbar = true
+    nativeSetupFixture.realDrawer = true
+    useBuddyManagementStore.setState({ hostReady: true, currentName: "Duck" })
+    const user = userEvent.setup()
+    const view = render(<PlaygroundForm droppedFiles={[]} mobileCockpitModeActive />)
+    try {
+      const tools = screen.getByTestId("composer-options-toggle")
+      await waitFor(() => expect(tools).toBeEnabled())
+      await user.click(tools)
+      const thisChat = screen.getByRole("group", { name: "This chat" })
+      await user.click(within(thisChat).getByRole("button", { name: "Character & scene" }))
+      const sheet = await screen.findByTestId("role-play-setup-drawer")
+      const avatar = within(sheet).getByRole("region", { name: "Avatar" })
+      expect(avatar).toHaveTextContent("Duck")
+      await user.click(within(avatar).getByRole("button", { name: "Change" }))
+      expect(useBuddyManagementStore.getState().open).toBe(true)
+    } finally {
+      view.unmount()
+      useBuddyManagementStore.setState({ hostReady: false, currentName: null })
+    }
+  })
 })
