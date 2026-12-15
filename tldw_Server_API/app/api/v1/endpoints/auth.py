@@ -155,10 +155,10 @@ from tldw_Server_API.app.core.AuthNZ.lockout_tracker import (
     build_login_client_lockout_key,
     validate_login_client_lockout_key,
 )
+from tldw_Server_API.app.core.AuthNZ.mfa_service import mfa_required_by_admin
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.mfa_service import mfa_required_by_admin
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import MFAAlreadySetError
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import SESSION_CAP_REVOKE_REASON
@@ -393,8 +393,8 @@ async def _ensure_mfa_available():
         )
     try:
         supported = await _is_mfa_backend_supported()
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        logger.debug("MFA backend could not be reached", exc_info=True)
+    except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("MFA backend could not be reached ({})", type(exc).__name__)
         supported = False
     if not supported:
         raise HTTPException(
@@ -3321,11 +3321,11 @@ async def _magic_link_mfa_step(
 ) -> None:
     """The second factor of an emailed link, checked before the link is spent (TASK-15680).
 
-    Returns when the account has MFA off (and no administrator requires it) or the code is right. Every refusal leaves the link unspent. A link that
-    was already spent is answered as a used link before any code is looked at, so it cannot be used to test
-    codes. An account that must enrol is refused (401 ``mfa_enrollment_required``). A status or a secret that cannot be read
-    fails closed (503). A backup code accepted here is spent even
-    when the claim that follows loses to a concurrent redemption.
+    Returns when the account has MFA off (and no administrator requires it) or the code is right. Every refusal
+    leaves the link unspent. A link that was already spent is answered as a used link before any code is looked
+    at, so it cannot be used to test codes. An account that must enrol is refused (401
+    ``mfa_enrollment_required``). A status or a secret that cannot be read fails closed (503). A backup code
+    accepted here is spent even when the claim that follows loses to a concurrent redemption.
     """
     user_id = int(user["id"])
     try:

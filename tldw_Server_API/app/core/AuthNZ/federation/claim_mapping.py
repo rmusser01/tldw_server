@@ -78,7 +78,9 @@ def preview_claim_mapping(
         )
     )
     raw_verified = _claim_value(claim_values, mapping.get("email_verified"), "email_verified")
-    if raw_verified is None:
+    # The default email_verified claim vouches for the "email" claim only.
+    remapped_email = mapping.get("email") not in (None, "", "email")
+    if raw_verified is None or (remapped_email and not mapping.get("email_verified")):
         email_verified: bool | None = None
     elif isinstance(raw_verified, bool):
         email_verified = raw_verified
