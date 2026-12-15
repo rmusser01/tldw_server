@@ -203,6 +203,7 @@ CREATE TABLE IF NOT EXISTS vn_play_scene_state (
     last_event_id INTEGER REFERENCES vn_play_events(id),
     current_background_item_id INTEGER,
     current_depth_item_id INTEGER,
+    current_bgm_json TEXT,
     active_sprite_items_json TEXT NOT NULL DEFAULT '[]',
     location_key TEXT,
     mood TEXT,
@@ -328,6 +329,8 @@ def ensure_vn_play_tables(db: CharactersRAGDB) -> None:
             conn.execute(statement)
         _ensure_vn_play_session_columns(conn)
         _ensure_vn_play_generation_columns(conn)
+        if "current_bgm_json" not in _table_column_names(conn, "vn_play_scene_state"):
+            conn.execute("ALTER TABLE vn_play_scene_state ADD COLUMN current_bgm_json TEXT")
         for statement in VN_PLAY_SCHEMA_STATEMENTS:
             if _is_index_statement(statement):
                 conn.execute(statement)
@@ -1138,6 +1141,7 @@ class VNPlayRepository:
                     last_event_id,
                     current_background_item_id,
                     current_depth_item_id,
+                    current_bgm_json,
                     active_sprite_items_json,
                     location_key,
                     mood,
@@ -1149,12 +1153,13 @@ class VNPlayRepository:
                     scene_version,
                     warnings_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     owner_user_id = excluded.owner_user_id,
                     last_event_id = excluded.last_event_id,
                     current_background_item_id = excluded.current_background_item_id,
                     current_depth_item_id = excluded.current_depth_item_id,
+                    current_bgm_json = excluded.current_bgm_json,
                     active_sprite_items_json = excluded.active_sprite_items_json,
                     location_key = excluded.location_key,
                     mood = excluded.mood,
@@ -1173,6 +1178,7 @@ class VNPlayRepository:
                     event_id,
                     scene_state.get("current_background_item_id"),
                     scene_state.get("current_depth_item_id"),
+                    _json_dump(scene_state.get("current_bgm")),
                     _json_dump(list(scene_state.get("active_sprite_items") or [])),
                     scene_state.get("location_key"),
                     scene_state.get("mood"),
@@ -2636,6 +2642,7 @@ class VNPlayRepository:
         last_event_id: int | None = None,
         current_background_item_id: int | None = None,
         current_depth_item_id: int | None = None,
+        current_bgm: Mapping[str, Any] | None = None,
         active_sprite_items: Sequence[Mapping[str, Any]] | None = None,
         location_key: str | None = None,
         mood: str | None = None,
@@ -2657,6 +2664,7 @@ class VNPlayRepository:
                     last_event_id,
                     current_background_item_id,
                     current_depth_item_id,
+                    current_bgm_json,
                     active_sprite_items_json,
                     location_key,
                     mood,
@@ -2668,12 +2676,13 @@ class VNPlayRepository:
                     scene_version,
                     warnings_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     owner_user_id = excluded.owner_user_id,
                     last_event_id = excluded.last_event_id,
                     current_background_item_id = excluded.current_background_item_id,
                     current_depth_item_id = excluded.current_depth_item_id,
+                    current_bgm_json = excluded.current_bgm_json,
                     active_sprite_items_json = excluded.active_sprite_items_json,
                     location_key = excluded.location_key,
                     mood = excluded.mood,
@@ -2692,6 +2701,7 @@ class VNPlayRepository:
                     last_event_id,
                     current_background_item_id,
                     current_depth_item_id,
+                    _json_dump(current_bgm),
                     _json_dump(list(active_sprite_items or [])),
                     location_key,
                     mood,
@@ -3785,6 +3795,7 @@ def _decode_generation_revision(row: Any) -> dict[str, Any]:
 
 def _decode_scene_state(row: Any) -> dict[str, Any]:
     data = dict(row)
+    data["current_bgm"] = _json_loads(data.pop("current_bgm_json"), None)
     data["active_sprite_items"] = _json_loads(data.pop("active_sprite_items_json"), [])
     data["visible_choices"] = _json_loads(data.pop("visible_choices_json"), [])
     data["warnings"] = _json_loads(data.pop("warnings_json"), [])

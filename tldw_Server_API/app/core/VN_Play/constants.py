@@ -74,6 +74,10 @@ VN_PLAY_SESSION_ACTION_STATUSES = (
     SESSION_ACTION_STATUS_ABANDONED,
 )
 
+VISUAL_ASSETS = {"set_background": "background", "show_sprite": "sprite", "show_cg": "cg"}
+AUDIO_ASSETS = {"play_bgm", "play_sfx", "voice_cue"}
+SCRIPT_CUE_OPS = {*VISUAL_ASSETS, *AUDIO_ASSETS, "clear_visuals", "hide_sprite", "stop_bgm"}
+
 EVENT_SESSION_STARTED = "session_started"
 EVENT_TURN_STARTED = "turn_started"
 EVENT_TURN_COMPLETED = "turn_completed"
@@ -83,6 +87,8 @@ EVENT_MODEL_TURN = "model_turn"
 EVENT_CHOICE_PRESENTED = "choice_presented"
 EVENT_CHOICE_SELECTED = "choice_selected"
 EVENT_SCENE_STATE_CHANGED = "scene_state_changed"
+EVENT_AUDIO_DIRECTIVE_APPLIED = "audio_directive_applied"
+EVENT_AUDIO_DIRECTIVE_REJECTED = "audio_directive_rejected"
 EVENT_VISUAL_DIRECTIVE_REQUESTED = "visual_directive_requested"
 EVENT_VISUAL_DIRECTIVE_APPLIED = "visual_directive_applied"
 EVENT_VISUAL_DIRECTIVE_REJECTED = "visual_directive_rejected"
@@ -104,6 +110,8 @@ VN_PLAY_EVENT_TYPES = (
     EVENT_CHOICE_PRESENTED,
     EVENT_CHOICE_SELECTED,
     EVENT_SCENE_STATE_CHANGED,
+    EVENT_AUDIO_DIRECTIVE_APPLIED,
+    EVENT_AUDIO_DIRECTIVE_REJECTED,
     EVENT_VISUAL_DIRECTIVE_REQUESTED,
     EVENT_VISUAL_DIRECTIVE_APPLIED,
     EVENT_VISUAL_DIRECTIVE_REJECTED,

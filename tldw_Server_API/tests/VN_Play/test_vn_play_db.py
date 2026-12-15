@@ -2032,3 +2032,24 @@ def test_ensure_vn_play_tables_preserves_outer_transaction_rollback(
         (title,),
     )
     assert cursor.fetchone() is None
+
+
+def test_existing_scene_upgrades_with_silent_background_music(chacha_db: CharactersRAGDB) -> None:
+    repo = VNPlayRepository.initialized(chacha_db)
+    session = repo.create_session(
+        owner_user_id=42,
+        mode="freeform",
+        title="Existing scene",
+        primary_character_id=1,
+        vn_asset_pack_id=10,
+        content_rating="general",
+    )
+    repo.set_scene_state(session_id=session["id"], owner_user_id=42, current_background_item_id=51)
+    with chacha_db.transaction() as conn:
+        conn.execute("ALTER TABLE vn_play_scene_state DROP COLUMN current_bgm_json")
+
+    upgraded = VNPlayRepository.initialized(chacha_db)
+    scene = upgraded.get_scene_state(session["id"], owner_user_id=42)
+    assert scene is not None
+    assert scene["current_background_item_id"] == 51
+    assert scene["current_bgm"] is None
