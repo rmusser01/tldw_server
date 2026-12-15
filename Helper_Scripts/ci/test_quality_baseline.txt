@@ -795,7 +795,6 @@ tldw_Server_API/tests/Services/test_shutdown_executor_resources.py::tautology_su
 tldw_Server_API/tests/Services/test_shutdown_post_runtime_cleanup.py::tautology_suspect=1
 tldw_Server_API/tests/Services/test_shutdown_pre_worker_cleanup.py::tautology_suspect=1
 tldw_Server_API/tests/Services/test_shutdown_resource_cleanup.py::tautology_suspect=4
-tldw_Server_API/tests/Services/test_shutdown_runtime_monitors.py::tautology_suspect=1
 tldw_Server_API/tests/Services/test_shutdown_transport_registry.py::tautology_suspect=1
 tldw_Server_API/tests/Services/test_startup_auxiliary_services.py::tautology_suspect=2
 tldw_Server_API/tests/Services/test_startup_cleanup_workers.py::tautology_suspect=2
