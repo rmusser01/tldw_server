@@ -1,21 +1,25 @@
-"""SandboxBridge for provisioning and managing sandboxed agent environments.
+"""Async adapter for the synchronous SandboxService session and run lifecycle."""
 
-Delegates to an injected sandbox_service for actual container/VM lifecycle.
-The bridge translates between ACP session concepts and the Sandbox module's
-``SandboxService`` / ``SandboxOrchestrator`` API (``create_session``,
-``start_run_scaffold``, ``destroy_session``).
-"""
 from __future__ import annotations
 
+import asyncio
+import threading
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+
+from tldw_Server_API.app.core.Agent_Client_Protocol.config import load_acp_sandbox_config
+from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunSpec, RuntimeType, SessionSpec, TrustLevel
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Sandbox.service import SandboxService
 
 
 @dataclass
 class SandboxProvisionRequest:
     """Request to provision a sandbox for an agent."""
+
     user_id: int
     agent_command: list[str]
     agent_env: dict[str, str] = field(default_factory=dict)
@@ -28,7 +32,8 @@ class SandboxProvisionRequest:
 
 @dataclass
 class SandboxHandle:
-    """Handle to a running sandbox session."""
+    """Sandbox IDs and optional transport details, when available."""
+
     sandbox_session_id: str
     run_id: str
     process_stdin: Any | None = None
@@ -38,73 +43,94 @@ class SandboxHandle:
 
 
 class SandboxBridge:
-    """Bridge between ACP agent harness and sandbox service.
+    """Adapt SandboxService without blocking the ACP event loop."""
 
-    The injected *sandbox_service* is expected to expose the same contract as
-    ``tldw_Server_API.app.core.Sandbox.service.SandboxService``:
-
-    - ``create_session(user_id, spec, spec_version, idem_key, raw_body) -> Session``
-    - ``start_run_scaffold(run_id, spec, ...) -> RunStatus``
-    - ``destroy_session(session_id) -> bool``
-
-    Where ``Session.id`` and ``RunStatus.run_id`` are the identifiers.
-    """
-
-    def __init__(self, sandbox_service: Any) -> None:
+    def __init__(self, sandbox_service: SandboxService) -> None:
         self._service = sandbox_service
 
     async def provision(self, request: SandboxProvisionRequest) -> SandboxHandle:
-        """Provision a sandbox session and start a run inside it."""
-        # 1. Create the sandbox session (environment only, no process yet)
-        session = await self._service.create_session(
+        """Transfer the session to the caller only after the run has been admitted."""
+        cancelled = threading.Event()
+        operation = asyncio.create_task(asyncio.to_thread(self._provision, request, cancelled))
+        cancellation = None
+        # Cancellation cannot stop a service thread. Drain it before giving up
+        # ownership, including when another cancellation arrives during cleanup.
+        while not operation.done():
+            try:
+                await asyncio.wait({operation})
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+                cancelled.set()
+        if cancellation is not None:
+            if not operation.cancelled() and operation.exception() is None:
+                await asyncio.to_thread(self._discard, operation.result().sandbox_session_id)
+            raise cancellation
+        return operation.result()
+
+    def _provision(self, request: SandboxProvisionRequest, cancelled: threading.Event) -> SandboxHandle:
+        """Create a fresh session and let the service resolve its effective run policy."""
+        config = load_acp_sandbox_config()
+        session_spec = SessionSpec(
+            runtime=RuntimeType(request.runtime or config.runtime),
+            base_image=config.base_image,
+            timeout_sec=request.ttl_sec,
+            trust_level=TrustLevel(request.trust_level),
+            network_policy=request.network_policy,
+        )
+        session = self._service.create_session(
             user_id=request.user_id,
-            spec={
-                "runtime": request.runtime,
-                "timeout_sec": request.ttl_sec,
-            },
-            spec_version="1",
+            spec=session_spec,
+            spec_version="1.0",
             idem_key=None,
-            raw_body={
-                "trust_level": request.trust_level,
-                "network_policy": request.network_policy,
-            },
+            raw_body={},
         )
-        session_id = getattr(session, "id", None) or session.get("id", "")
-
-        # 2. Start the agent process inside the session
-        run = await self._service.start_run_scaffold(
-            run_id=None,
-            spec={
-                "session_id": session_id,
-                "command": request.agent_command,
-                "env": request.agent_env,
-            },
-        )
-        run_id = getattr(run, "run_id", None) or getattr(run, "id", None) or run.get("run_id", "")
-
-        return SandboxHandle(
-            sandbox_session_id=session_id,
-            run_id=run_id,
-            process_stdin=getattr(run, "stdin", None),
-            process_stdout=getattr(run, "stdout", None),
-            endpoint=getattr(session, "endpoint", None),
-            ssh_endpoint=getattr(session, "ssh_endpoint", None),
-        )
-
-    async def teardown(self, handle: SandboxHandle) -> None:
-        """Tear down a sandbox: destroy the session (which cleans up runs)."""
         try:
-            await self._service.destroy_session(handle.sandbox_session_id)
-        except Exception:
-            logger.warning(
-                "SandboxBridge: destroy_session failed for {}",
-                handle.sandbox_session_id,
+            if cancelled.is_set():
+                raise asyncio.CancelledError
+            run_spec = RunSpec(
+                session_id=session.id,
+                runtime=None,
+                base_image=None,
+                command=list(request.agent_command),
+                env=dict(request.agent_env),
             )
+            run = self._service.start_run_scaffold(
+                user_id=request.user_id,
+                spec=run_spec,
+                spec_version="1.0",
+                idem_key=None,
+                raw_body={},
+                explicit_fields={"session_id", "command", "env"},
+            )
+            if run.phase in {RunPhase.failed, RunPhase.killed, RunPhase.timed_out}:
+                raise RuntimeError(f"Sandbox run {run.id} ended during provisioning ({run.phase.value})")
+            return SandboxHandle(
+                sandbox_session_id=session.id,
+                run_id=run.id,
+                process_stdin=getattr(run, "stdin", None),
+                process_stdout=getattr(run, "stdout", None),
+                endpoint=getattr(session, "endpoint", None),
+                ssh_endpoint=getattr(session, "ssh_endpoint", None),
+            )
+        except (Exception, asyncio.CancelledError):
+            self._discard(session.id)
+            raise
 
-    async def snapshot(self, handle: SandboxHandle) -> str:
-        """Create a snapshot of the sandbox state. Returns snapshot ID."""
-        return await self._service.snapshot(handle.sandbox_session_id)
+    def _discard(self, session_id: str) -> None:
+        """Preserve the original failure if cleanup itself fails."""
+        try:
+            self._service.destroy_session(session_id)
+        except Exception as exc:
+            logger.warning("Sandbox cleanup failed for {} ({})", session_id, type(exc).__name__)
 
-    async def restore(self, handle: SandboxHandle, snapshot_id: str) -> None:
-        """Restore a sandbox from a snapshot."""
-        await self._service.restore(handle.sandbox_session_id, snapshot_id)
+    async def teardown(self, handle: SandboxHandle) -> bool:
+        """Return the service's deletion result, propagating errors to the caller."""
+        return await asyncio.to_thread(self._service.destroy_session, handle.sandbox_session_id)
+
+    async def snapshot(self, handle: SandboxHandle) -> dict[str, Any]:
+        """Return the service's snapshot metadata, including snapshot_id."""
+        return await asyncio.to_thread(self._service.create_snapshot, handle.sandbox_session_id)
+
+    async def restore(self, handle: SandboxHandle, snapshot_id: str) -> bool:
+        """Restore the workspace using the service's normal active-run guard."""
+        return await asyncio.to_thread(self._service.restore_snapshot, handle.sandbox_session_id, snapshot_id)
