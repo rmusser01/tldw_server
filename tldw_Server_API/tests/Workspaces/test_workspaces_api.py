@@ -27,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.Sandbox.models import WorkspaceVolumeState
 from tldw_Server_API.app.core.Sandbox.store import IdempotencyConflict, InMemoryStore
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
 from tldw_Server_API.app.core.Workspaces import root_binding_service
@@ -1565,10 +1566,12 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
+            _ = (workspace_id, name, description, archived, study_materials_policy, workspace_profile)
             raise InputError("invalid workspace create")
 
     async def _allow_rate_limit() -> None:
@@ -1601,10 +1604,12 @@ def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastap
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
+            _ = (workspace_id, name, description, archived, study_materials_policy, workspace_profile)
             raise CharactersRAGDBError("sqlite backend unavailable")
 
     async def _allow_rate_limit() -> None:
@@ -3066,3 +3071,97 @@ def test_delete_workspace_validates_sharing_owner_before_mutation(workspace_fast
         assert response.status_code == 204, response.text
         assert cleanup_calls == [(workspace_id, 1)]
         assert db.workspace_store.get_workspace(workspace_id) is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "database_fixture",
+    ["db", pytest.param("postgres_db", marks=pytest.mark.postgres)],
+)
+@pytest.mark.parametrize("state,expected", [("ready", "succeeded"), ("failed", "failed")])
+def test_poll_reconciles_sandbox_operation_and_keeps_terminal_result(
+    workspace_fastapi_app, request, database_fixture, monkeypatch, state, expected,
+):
+    db = request.getfixturevalue(database_fixture)
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    service = SandboxWorkspaceVolumeService(store=InMemoryStore())
+    first = _post_workspace_sandbox_root_response(workspace_fastapi_app, db, {}, sandbox_service=service)
+    assert first.status_code == 202, first.text
+    operation_id = first.json()["operation"]["operation_id"]
+    (volume,) = service.store.list_workspace_volumes_for_workspace("ws-root")
+    service.store.update_workspace_volume_state(
+        volume.id, state=WorkspaceVolumeState(state), mount_path="/workspace/project", diagnostics={}
+    )
+    monkeypatch.setitem(
+        workspace_fastapi_app.dependency_overrides,
+        workspaces_endpoint.get_workspace_sandbox_volume_service,
+        lambda: service,
+    )
+    poll = _get_workspace_operation_response(workspace_fastapi_app, db, "ws-root", operation_id)
+    assert poll.status_code == 200, poll.text
+    assert poll.json()["status"] == expected
+    assert poll.json()["retryable"] is False
+    assert db.workspace_store.list_active_workspace_operations("ws-root") == []
+    root = db.workspace_store.get_workspace_primary_root("ws-root")
+    assert root["sandbox_mount_state"] == state
+
+    service.store.update_workspace_volume_state(volume.id, state=WorkspaceVolumeState.provisioning)
+    replay = _post_workspace_sandbox_root_response(workspace_fastapi_app, db, {}, sandbox_service=service)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["operation"] == poll.json()
+    assert replay.json()["primary_root"]["version"] == root["version"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("replacement_id", ["primary", "replacement"])
+def test_poll_and_replay_never_associate_replacement_root(
+    workspace_fastapi_app, db, monkeypatch, replacement_id,
+):
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    service = SandboxWorkspaceVolumeService(store=InMemoryStore())
+    body = {"root_id": "primary"}
+    first = _post_workspace_sandbox_root_response(workspace_fastapi_app, db, body, sandbox_service=service)
+    assert first.status_code == 202, first.text
+    operation_id = first.json()["operation"]["operation_id"]
+    (volume,) = service.store.list_workspace_volumes_for_workspace("ws-root")
+    replacement = _post_workspace_sandbox_root_response(
+        workspace_fastapi_app,
+        db,
+        {"root_id": replacement_id, "replace_existing": True},
+        idempotency_key="replacement-key",
+        sandbox_service=service,
+    )
+    assert replacement.status_code == 202, replacement.text
+    current = db.workspace_store.get_workspace_primary_root("ws-root")
+    assert current["sandbox_volume_id"] != volume.id
+    service.store.update_workspace_volume_state(volume.id, state=WorkspaceVolumeState.ready)
+    monkeypatch.setitem(
+        workspace_fastapi_app.dependency_overrides,
+        workspaces_endpoint.get_workspace_sandbox_volume_service,
+        lambda: service,
+    )
+    poll = _get_workspace_operation_response(workspace_fastapi_app, db, "ws-root", operation_id)
+    assert poll.status_code == 200, poll.text
+    assert poll.json()["status"] == "conflicted"
+    replay = _post_workspace_sandbox_root_response(workspace_fastapi_app, db, body, sandbox_service=service)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["operation"] == poll.json()
+    assert replay.json()["primary_root"] is None
+    assert db.workspace_store.get_workspace_primary_root("ws-root") == current
+
+
+@pytest.mark.integration
+def test_poll_cannot_reconcile_another_users_sandbox_operation(workspace_fastapi_app, db):
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    operation = db.workspace_store.create_workspace_operation(
+        workspace_id="ws-root",
+        user_id="other",
+        command="provision_sandbox_root",
+        idempotency_key="root-key",
+        request_fingerprint="fingerprint",
+        status="running",
+        result_ref={"root_id": "primary", "sandbox_volume_id": "other-volume"},
+    )
+    poll = _get_workspace_operation_response(workspace_fastapi_app, db, "ws-root", operation["id"])
+    assert poll.status_code == 404
+    assert db.workspace_store.get_workspace_operation("ws-root", operation["id"]) == operation
