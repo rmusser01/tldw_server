@@ -427,6 +427,28 @@ def test_message_store_rag_context_helpers_latest_and_since(db):
     assert store.count_messages_since(conversation_id, first_message_id) == 2
 
 
+@pytest.mark.postgres
+def test_postgres_recent_turns_use_conversation_owner(pg_database_config) -> None:
+    """Keep preview pages and sender rotation in the same owner scope as recent text."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    owner = CharactersRAGDB(":memory:", client_id="101", backend=backend)
+    other = CharactersRAGDB(":memory:", client_id="102", backend=backend)
+    try:
+        character = owner.add_character_card({"name": "Guide"})
+        chat_id = owner.add_conversation({"character_id": character, "title": "Recent turns"})
+        owner.add_message({"conversation_id": chat_id, "sender": "Guide", "content": "Hello"})
+        assert list(owner.message_store.iter_latest_senders(chat_id)) == ["Guide"]
+        assert owner.message_store.get_prompt_preview_messages(chat_id, 1)[0]["content"] == "Hello"
+        assert other.message_store.get_prompt_preview_messages(chat_id, 1) == []
+        assert other.message_store.get_prompt_preview_messages(chat_id, 1, offset=0) == []
+        assert list(other.message_store.iter_latest_senders(chat_id)) == []
+    finally:
+        other.close_all_connections()
+        owner.close_all_connections()
+
+
 def test_latest_senders_page_distinct_live_names(db: dict) -> None:
     """Sender history retains older participants beyond one page of names."""
     store, chat_id = db["store"], db["conversation_id"]

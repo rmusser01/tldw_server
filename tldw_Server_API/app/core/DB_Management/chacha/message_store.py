@@ -2914,6 +2914,7 @@ class MessageStore:
         Page distinct names so Python can apply the same Unicode and legacy
         sender rules as prompt formatting, even after long runs of user turns.
         """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
         query = """
             WITH ranked AS (
                 SELECT m.sender, m.timestamp, m.last_modified, m.id,
@@ -2923,6 +2924,9 @@ class MessageStore:
                        ) AS position
                 FROM messages m JOIN conversations c ON c.id = m.conversation_id
                 WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+        """
+        query += owner_filter
+        query += """
             )
             SELECT sender FROM ranked WHERE position = 1
             ORDER BY timestamp DESC, last_modified DESC, id DESC LIMIT ? OFFSET ?
@@ -2930,7 +2934,9 @@ class MessageStore:
         page_size = 64
         offset = 0
         while True:
-            rows = self._ctx.execute_query(query, (conversation_id, page_size, offset), read_only=True).fetchall()
+            rows = self._ctx.execute_query(
+                query, (conversation_id, *owner_params, page_size, offset), read_only=True,
+            ).fetchall()
             for row in rows:
                 yield self._row_value(row, "sender")
             if len(rows) < page_size:
@@ -2946,11 +2952,15 @@ class MessageStore:
             FROM messages m JOIN conversations c ON c.id = m.conversation_id
             WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
         """
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query += owner_filter
         if offset is None:
             query += " ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ? OFFSET ?"
         else:
             query += " ORDER BY m.timestamp ASC, m.last_modified ASC, m.id ASC LIMIT ? OFFSET ?"
-        rows = self._ctx.execute_query(query, (conversation_id, limit, offset or 0), read_only=True).fetchall()
+        rows = self._ctx.execute_query(
+            query, (conversation_id, *owner_params, limit, offset or 0), read_only=True,
+        ).fetchall()
         return [dict(row) for row in (reversed(rows) if offset is None else rows)]
 
     def get_messages_for_conversation(self, conversation_id: str, limit: int = 100, offset: int = 0,
