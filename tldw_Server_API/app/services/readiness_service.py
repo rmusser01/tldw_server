@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import sqlite3
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +126,32 @@ async def _resource_governor_policy(app: FastAPI) -> dict[str, Any] | None:
     return None
 
 
+# Hold the slot in the worker until cleanup, even when the HTTP request times out.
+_WORKFLOW_PROBES = threading.BoundedSemaphore(2)
+_WORKFLOW_PROBE_TIMEOUT = 2.0
+
+
+def probe_workflows_database() -> dict[str, Any]:
+    """Inspect the configured database with bounded synchronous resource ownership."""
+    from tldw_Server_API.app.core.DB_Management import DB_Manager
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase, WorkflowsSchemaError
+
+    if not _WORKFLOW_PROBES.acquire(blocking=False):
+        raise WorkflowsSchemaError("Workflow probes are busy")
+    try:
+        backend = DB_Manager.get_content_backend_instance()
+        result = WorkflowsDatabase.probe_schema(db_path=DB_Manager.single_user_workflows_path, backend=backend)
+        if backend and backend.backend_type == BackendType.POSTGRESQL:
+            version, expected = result["schema_version"], result["expected_version"]
+            if type(version) is not int or type(expected) is not int or version != expected:
+                raise WorkflowsSchemaError("Workflows schema requires owner migration")
+        return {"backend": backend.backend_type.name if backend else "sqlite", **result}
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        raise WorkflowsSchemaError("Workflow database health check failed") from exc
+    finally:
+        _WORKFLOW_PROBES.release()
+
+
 async def collect_readiness_snapshot(app: FastAPI) -> ReadinessSnapshot:
     """Collect one sanitized readiness snapshot without exposing exception text."""
 
@@ -140,7 +168,6 @@ async def collect_readiness_snapshot(app: FastAPI) -> ReadinessSnapshot:
             engine_stats = {"queue_depth": None, "active_tenants": None, "active_workflows": None}
 
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-        from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsSchemaError
 
         db_pool = await get_db_pool()
         db_health = _public_database_health(await db_pool.health_check())
@@ -149,29 +176,14 @@ async def collect_readiness_snapshot(app: FastAPI) -> ReadinessSnapshot:
 
             get_metrics_registry().set_gauge("db_connections_active", db_health["active_connections"], {"database": "authnz"})
 
-        workflow_backend_is_pg = False
         try:
-            from tldw_Server_API.app.core.DB_Management.DB_Manager import (
-                create_workflows_database,
-                get_content_backend_instance,
+            workflow_health = await asyncio.wait_for(
+                asyncio.to_thread(probe_workflows_database), timeout=_WORKFLOW_PROBE_TIMEOUT,
             )
-            from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-
-            backend = get_content_backend_instance()
-            workflow_backend_is_pg = getattr(backend, "backend_type", None) == BackendType.POSTGRESQL
-            workflows_db: WorkflowsDatabase = create_workflows_database(backend=backend)
-            workflow_health = workflows_db.health_probe()
             schema_version = workflow_health["schema_version"]
             expected_version = workflow_health["expected_version"]
-            if workflow_backend_is_pg and (type(schema_version) is not int or type(expected_version) is not int):
-                return ReadinessSnapshot(False, "workflows_schema_not_ready", {})
-        except (WorkflowsSchemaError, BackendDatabaseError):
-            return ReadinessSnapshot(False, "workflows_schema_not_ready", {})
         except _READINESS_GUARD_EXCEPTIONS:
-            if workflow_backend_is_pg:
-                return ReadinessSnapshot(False, "workflows_schema_not_ready", {})
-            schema_version = None
-            expected_version = None
+            return ReadinessSnapshot(False, "workflows_schema_not_ready", {})
 
         try:
             from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
