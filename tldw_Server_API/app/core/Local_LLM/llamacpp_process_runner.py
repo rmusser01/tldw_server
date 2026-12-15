@@ -522,10 +522,9 @@ class LlamaCppProcessRunner:
                 raise ServerError(f"Explicit llama.cpp port {port} is not available on {host}.")
             return port
         max_probe = int(getattr(self.config, "port_probe_max", 10) or 0)
-        for offset in range(max_probe + 1):
-            candidate = int(profile.port) + offset
-            if self._is_port_free(host, candidate):
-                return candidate
+        selected = handler_utils.first_free_port(host, int(profile.port), max_probe, self._is_port_free)
+        if selected is not None:
+            return selected
         raise ServerError(f"No available llama.cpp port found for {host} starting at {profile.port}.")
 
     def _build_command(

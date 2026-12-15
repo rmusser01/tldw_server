@@ -14,6 +14,7 @@ import asyncio
 import os
 import socket
 from collections.abc import Callable
+from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +60,16 @@ def strip_host_brackets(host: str) -> str:
     if h.startswith("[") and h.endswith("]"):
         return h[1:-1]
     return h
+
+
+def bind_host_key(host: str | None) -> str | None:
+    """Canonicalize a local reservation, using None for a wildcard bind."""
+    name = strip_host_brackets(host or "127.0.0.1").strip().lower()
+    try:
+        address = ip_address(name)
+    except ValueError:
+        return None if name in {"*", "all"} else name
+    return None if address.is_unspecified else str(address)
 
 
 def resolve_client_host(host: str | None) -> str:
@@ -169,11 +180,24 @@ def is_port_free(host: str, port: int) -> bool:
             return False
 
 
+def first_free_port(
+    host: str, start_port: int, max_probe: int, probe: Callable[[str, int], bool]
+) -> int | None:
+    """Try the start and up to max_probe offsets, within the TCP port range."""
+    stop = min(start_port + max_probe, 65535)
+    for candidate in range(max(1, start_port), stop + 1):
+        if probe(host, candidate):
+            return candidate
+    return None
+
+
 def pick_port(
     host: str,
     start_port: int,
     autoselect: bool = True,
     max_probe: int = 10,
+    *,
+    probe: Callable[[str, int], bool] | None = None,
 ) -> int:
     """Find an available port starting from start_port.
 
@@ -181,18 +205,16 @@ def pick_port(
         host: Host address to check
         start_port: Starting port number
         autoselect: If False, return start_port without checking
-        max_probe: Maximum number of ports to probe
+        max_probe: Maximum number of ports beyond the starting port
+        probe: Optional handler-specific availability check
 
     Returns:
         An available port number, or start_port as fallback
     """
     if not autoselect:
         return start_port
-    for i in range(max_probe + 1):
-        candidate = start_port + i
-        if is_port_free(host, candidate):
-            return candidate
-    return start_port  # Fallback
+    selected = first_free_port(host, start_port, max_probe, is_port_free if probe is None else probe)
+    return start_port if selected is None else selected
 
 
 def is_path_allowed(

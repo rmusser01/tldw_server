@@ -6,7 +6,6 @@ import asyncio
 import os
 import weakref
 from datetime import UTC, datetime
-from ipaddress import ip_address
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from uuid import uuid4
@@ -74,21 +73,6 @@ class LlamaCppProfileUpdateInput(Protocol):
     """Structural input for partially updating a managed llama.cpp profile."""
 
     model_fields_set: set[str]
-
-
-def _normalize_host_for_conflict(host: str | None) -> str:
-    return handler_utils.strip_host_brackets(str(host or "127.0.0.1")).strip().lower()
-
-
-def _is_wildcard_host(host: str) -> bool:
-    try:
-        return ip_address(host).is_unspecified
-    except ValueError:
-        return host in {"*", "all"}
-
-
-def _hosts_conflict(first: str, second: str) -> bool:
-    return first == second or _is_wildcard_host(first) or _is_wildcard_host(second)
 
 
 class LlamaCppSupervisor:
@@ -727,15 +711,15 @@ class LlamaCppSupervisor:
     def _validate_runtime_port_available(self, profile: LlamaCppProfile) -> None:
         if not profile.enabled or profile.port_policy != LlamaCppPortPolicy.EXPLICIT:
             return
-        host = _normalize_host_for_conflict(profile.host)
+        host = handler_utils.bind_host_key(profile.host)
         for other_id, runner in self._runners.items():
             if other_id == profile.profile_id:
                 continue
             runtime = runner.status()
             if runtime.state != LlamaCppRuntimeState.RUNNING or runtime.port != profile.port:
                 continue
-            runtime_host = _normalize_host_for_conflict(runtime.host)
-            if _hosts_conflict(host, runtime_host):
+            runtime_host = handler_utils.bind_host_key(runtime.host)
+            if host is None or runtime_host is None or host == runtime_host:
                 raise LlamaCppProfileConflictError(
                     f"Running llama.cpp profile '{other_id}' already uses {runtime.host}:{runtime.port}."
                 )
