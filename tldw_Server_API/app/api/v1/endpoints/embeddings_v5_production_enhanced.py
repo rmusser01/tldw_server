@@ -1764,7 +1764,7 @@ async def orchestrator_events(_current_user: User = Depends(get_request_user)):
                     async for chunk in events:
                         yield chunk
             finally:
-                with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     orchestrator_sse_connections.dec()
                     orchestrator_sse_disconnects_total.inc()
                 with CancelScope(shield=True):

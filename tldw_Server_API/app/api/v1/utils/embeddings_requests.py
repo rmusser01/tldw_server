@@ -875,7 +875,7 @@ async def _build_orchestrator_snapshot(client: aioredis.Redis, now_ts: float | N
         "storage": {"processed": 0, "failed": 0},
         "content": {"processed": 0, "failed": 0},
     }
-    with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+    with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
         async for data in _worker_metrics(client):
             if not data:
                 continue
