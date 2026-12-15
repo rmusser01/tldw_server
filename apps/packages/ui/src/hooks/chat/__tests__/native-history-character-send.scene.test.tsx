@@ -579,8 +579,8 @@ describe("native admitted reasoning progress", () => {
     }
   )
 
-  it.each(["revoke", "replace"])(
-    "stops native Roleplay dispatch if sharing changes during settings (%s)", async (change) => {
+  it.each(["revoke", "replace", "handoff"])(
+    "stops native Roleplay dispatch if sharing changes before send (%s)", async (change) => {
       const mounted = await mountAdmitted(false, "fresh", visualScope)
       const previous = useStoreMessageOption.getState()
       useStoreMessageOption.setState({
@@ -593,20 +593,29 @@ describe("native admitted reasoning progress", () => {
       let revoke = grant()
       let resume!: () => void
       const held = new Promise<void>((resolve) => { resume = resolve })
-      io.settings.mockImplementationOnce(async () => {
+      let sent = false
+      if (change === "handoff") {
+        io.stream.mockImplementationOnce(async function* (_payload, options) {
+          await held
+          options.onDispatch?.()
+          sent = true
+          yield {}
+        })
+      } else io.settings.mockImplementationOnce(async () => {
         await held
         return { conversation_id: "native-reasoning-chat", settings: {} }
       })
       const pending = sendNativeHistoryCharacter({ ...mounted.params, model: "openai:gpt-4o-mini" })
         .catch(error => error)
       try {
-        await waitFor(() => expect(io.settings).toHaveBeenCalledOnce())
+        await waitFor(() => expect(change === "handoff" ? io.stream : io.settings).toHaveBeenCalledOnce())
         revoke()
         if (change === "replace") revoke = grant()
         mounted.release()
         resume()
         const result = await pending
-        expect(io.stream).not.toHaveBeenCalled()
+        expect(sent).toBe(false)
+        if (change !== "handoff") expect(io.stream).not.toHaveBeenCalled()
         expect(result).toMatchObject({ message: "stale_selection" })
         expect(await mounted.journal()).toHaveLength(0)
         expect(useStoreMessageOption.getState().messages).toEqual(mounted.originalRows)

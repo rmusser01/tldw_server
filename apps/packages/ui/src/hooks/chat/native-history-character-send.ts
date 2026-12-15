@@ -903,7 +903,9 @@ export const sendNativeHistoryCharacter = async (
           signal
         })
       }
-      if (routeIsCurrent && !routeIsCurrent()) throw new Error("stale_selection")
+      const permissionIsCurrent = routeIsCurrent ??
+        (visualTurn?.offer ? captureVisualStreamPermission() : null)
+      if (permissionIsCurrent && !permissionIsCurrent()) throw new Error("stale_selection")
       dispatched = true
       // The transport sets stream=true. Never give it the frozen provenance object.
       const payload = structuredClone(prepared.payload) as ChatCompletionRequest
@@ -923,6 +925,13 @@ export const sendNativeHistoryCharacter = async (
         requestScope: snapshot.requestScope,
         scope: owner.scope,
         ...(visualTurn?.offer ? { visualOffer: visualTurn.offer } : {}),
+        // The transport awaits extension/config lookups before fetch or postMessage.
+        onDispatch: () => {
+          if (permissionIsCurrent && !permissionIsCurrent()) {
+            dispatched = false
+            throw new Error("stale_selection")
+          }
+        },
         streamIdleTimeoutMs: 60_000
       })) {
         streamStarted = true
