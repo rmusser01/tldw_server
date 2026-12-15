@@ -104,6 +104,17 @@ def test_semantic_review_keeps_expected_facts_pending_and_marks_tuned_case(run_d
     assert "semantic" in (run_dir / "report.md").read_text().lower()
 
 
+def test_first_page_misses_include_skips_and_survive_retries(run_dir: Path) -> None:
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    manifest["config"]["retrieval"] = {"modes": ["hybrid", "vector"]}
+    _json(run_dir / "manifest.json", manifest)
+    for attempt, pages in enumerate(([871], [871, 872]), 1):
+        _event(run_dir, event="started", stage="retrieval", attempt=attempt, mode="hybrid")
+        _event(run_dir, stage="retrieval", attempt=attempt, mode="hybrid", outcome="completed",
+               checks={"source_scope_valid": True, "covered_pages": pages, "passed": True})
+    assert _report(run_dir)["first_attempt_page_misses"] == {"hybrid": ["H05"], "vector": ["H05"]}
+
+
 def test_retrieval_uses_frozen_expected_pages_and_keeps_overbroad_ranges(run_dir: Path) -> None:
     _event(run_dir, event="started", stage="retrieval")
     _event(run_dir, stage="retrieval", outcome="success", checks={

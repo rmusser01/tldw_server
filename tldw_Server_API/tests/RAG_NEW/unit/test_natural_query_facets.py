@@ -13,6 +13,8 @@ from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
     MediaDBRetriever,
     RetrievalConfig,
     _derive_bounded_media_term_query,
+    _natural_media_chunk_query,
+    _score_natural_media_chunk,
 )
 
 QUESTION = (
@@ -33,6 +35,67 @@ def test_citation_formatting_does_not_replace_explicit_acronym_facets(punctuatio
 def test_explicit_short_organization_acronyms_are_retained(acronym):
     terms = _derive_bounded_media_term_query(f"What oversight changes does {acronym} propose?", max_terms=8)
     assert acronym.lower() in terms.split(" OR ")
+
+
+def test_fiscal_years_match_source_spacing_without_losing_digits():
+    terms = _derive_bounded_media_term_query("Trace authorizations from FY2007 to FY2014 and FY2022", max_terms=12)
+    assert {"2007", "2014", "2022"} <= set(terms.split(" OR "))
+    assert {"fy2007", "2007"} <= set(_natural_media_chunk_query(terms.split(" OR ")).split(" OR "))
+    assert _score_natural_media_chunk("Fiscal year (FY) 2007 to FY 2014", {}, ["2007", "2014"], .5) > (
+        _score_natural_media_chunk("Fiscal year (FY) 2008 to FY 2015", {}, ["2007", "2014"], .5)
+    )
+
+
+def test_compound_topic_in_plural_outranks_disconnected_singular_mentions():
+    terms = ["regional", "office", "authority", "conservative"]
+    direct = "Restore authority to the regional offices. Some conservatives disagree."
+    noise = "Regional counsel works with the office of conservative legal authority."
+    assert _score_natural_media_chunk(direct, {}, terms, .5) > _score_natural_media_chunk(noise, {}, terms, .5)
+
+
+def test_comparison_prefers_topical_counterpoint_over_incidental_reference():
+    terms = ["agree", "public", "financing", "libraries"]
+    direct = "However, libraries can obtain financing privately."
+    neutral = "Generally, libraries can obtain financing privately."
+    assert _score_natural_media_chunk(direct, {}, terms, .5) > _score_natural_media_chunk(neutral, {}, terms, .5)
+    assert _score_natural_media_chunk(direct, {}, terms[1:], .5) == _score_natural_media_chunk(neutral, {}, terms[1:], .5)
+
+
+@pytest.mark.parametrize("same_source,gap,opening,expected", [
+    (True, 54, "and publishing survey data.", True),
+    (False, 54, "and publishing survey data.", False),
+    (True, 900, "and publishing survey data.", False),
+    (True, 54, "The agency publishes survey data.", False),
+    (True, 2, "Some workers, however, oppose survey data collection.", True),
+])
+def test_fragment_ranking_keeps_real_evidence_ranges(same_source, gap, opening, expected):
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import _rank_media_fragments
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    lead = Document(id="lead", content="The agency should be collecting,", score=.3,
+                    metadata={"media_id": 1}, start_char=0, end_char=32)
+    next_doc = Document(id="next", content=opening, score=.8, metadata={"media_id": 1 if same_source else 2},
+                        start_char=32 + gap, end_char=32 + gap + len(opening))
+    noise = Document(id="other", content="Unrelated topic.", metadata={}, score=.6)
+    ranked = _rank_media_fragments([noise, next_doc, lead], ["alternative", "agency", "survey", "data"])
+    assert (lead in ranked[:2]) is expected
+    assert [(d.id, d.start_char, d.end_char) for d in ranked if d.id == "lead"] == [("lead", 0, 32)]
+
+
+def test_page_header_does_not_hide_the_start_of_a_continued_sentence():
+    from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import _rank_media_fragments
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    def fragment(text, start, page, score):
+        return Document(id=str(start), content=text, score=score, start_char=start, end_char=start + len(text),
+                        metadata={"media_id": 1, "page_number": page})
+
+    lead = fragment("The agency collects,", 0, 12, .25)
+    header = fragment("Department of Transport", 31, 13, .3)
+    tail = fragment("and publishes survey data.", 56, 13, .8)
+    noise = fragment("Publication statistics.", 160, 14, .5)
+    ranking = _rank_media_fragments([header, noise, tail, lead], ["survey", "data"])
+    assert ranking[:2] == [tail, lead]
 
 
 def test_ordinary_short_words_and_standalone_formatting_are_not_promoted():
@@ -146,4 +209,8 @@ async def test_public_pipeline_retains_both_facets_and_exact_scoped_pages(media_
     assert all(any(facet in doc["content"] for doc in docs) for facet in (review, offices))
     assert all(doc["content"] == content[doc["metadata"]["start_char"]:doc["metadata"]["end_char"]] for doc in docs)
     assert all(doc["metadata"]["page_spans"][0]["printed_page_label"] == "21" for doc in docs)
-    assert not response.errors
+    # This fixture deliberately makes vector retrieval unavailable. The caller
+    # must see the degraded-search warning even when both lexical facets match.
+    assert response.errors == [
+        "Vector search unavailable. Use text search while you check the embedding model and rebuild the source index."
+    ]

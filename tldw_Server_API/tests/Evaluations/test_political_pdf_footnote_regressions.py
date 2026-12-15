@@ -464,6 +464,7 @@ def test_summary_compression_controls_bind_both_sides_to_the_same_passages(runne
     ("political_pdf_qualifications.v1.json", 6),
     ("political_pdf_contributor_recovery.v1.json", 8),
     ("political_pdf_conditions_units.v1.json", 20),
+    ("political_pdf_semantic_scope.v1.json", 12),
 ])
 def test_proposition_controls_keep_heading_and_evidence_bound(runner_module, fixture, count):
     """Actor, condition and heading changes must be judged on identical passages."""

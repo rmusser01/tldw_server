@@ -62,6 +62,28 @@ def test_plan_is_offline_and_verifies_source_pages(runner_module, config_file):
     assert plan["paid_operations"]["qa"] == 2
 
 
+@pytest.mark.parametrize("page,errors,mode,expected", [
+    (1, [], "text", 0),
+    (None, [], "text", 1),
+    (1, ["Index unavailable"], "text", 1),
+    (1, [], "hybrid", 1),
+])
+def test_offline_page_gate_requires_complete_first_search(runner_module, config_file, tmp_path, page, errors, mode, expected):
+    """A successful HTTP response alone cannot pass a retrieval regression."""
+    def server(**kwargs):
+        return httpx.Response(200, json={"documents": [
+            {"content": "Regional offices", "metadata": {"media_id": 7, "page_number": page}}
+        ], "errors": errors})
+
+    directory = tmp_path / "run"
+    with runner_module.Runner(runner_module.load_plan(config_file), directory, fetch=server) as run:
+        run.retrieve(run.plan["cases"][0], "text")
+    args = ["report", "--run-dir", str(directory)]
+    assert runner_module.main(args) == 0
+    assert runner_module.main([*args, "--require-pages", mode]) == expected
+    assert runner_module.main([*args, "--require-pages", mode, "--require-pages", "vector"]) == 1
+
+
 @pytest.mark.parametrize("field,value", [("api_key", "secret"), ("headers", {"Authorization": "secret"})])
 def test_config_rejects_embedded_credentials(runner_module, config_file, field, value):
     config = json.loads(config_file.read_text())

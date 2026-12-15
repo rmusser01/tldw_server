@@ -35,8 +35,6 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.knowledge_save import visible_knowledge_text
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
-from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.chacha.chat_history_queries import (
     get_chat_history_metadata,
     search_chat_history,
@@ -53,6 +51,8 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository import (
     append_sqlite_media_visibility,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_from_config,
     _embedding_model_spec_from_config,
@@ -526,6 +526,9 @@ def _derive_bounded_media_term_query(query: Optional[str], *, max_terms: int = 3
     directive = _MEDIA_ANSWER_DIRECTIVE_RE.search(raw_text)
     if directive and directive.start() > 0:
         raw_text = raw_text[:directive.start()]
+    # Keep the literal token for compact spellings while admitting "FY 2014"
+    # and "(FY) 2014" on indexes that do not split FY2014.
+    raw_text = re.sub(r"\bFY(\d{4})\b", r"\g<0> \1", raw_text, flags=re.I)
     candidates = re.findall(r"[A-Za-z0-9']+", raw_text)
     filtered_terms: list[str] = []
     seen: set[str] = set()
@@ -633,7 +636,12 @@ def _score_media_chunk_text(
 def _natural_media_term_root(term: str) -> str:
     """Normalize common English inflections without broad fuzzy substring matches."""
     root = term
-    if len(term) >= 7 and term.endswith("ing"):
+    if re.fullmatch(r"fy\d{4}", term):
+        return term[2:]
+    if len(term) >= 7 and term.endswith(("ces", "ves")):
+        # Match office/offices and conservative/conservatives symmetrically.
+        root = term[:-2]
+    elif len(term) >= 7 and term.endswith("ing"):
         root = term[:-3]
     elif len(term) >= 6 and term.endswith("ed"):
         root = term[:-2]
@@ -649,10 +657,14 @@ def _natural_media_term_root(term: str) -> str:
 def _natural_media_chunk_query(terms: list[str]) -> str:
     """Use bounded trusted prefixes for inflections on the unstemmed chunk index."""
     return " OR ".join(
-        root + "*" if root != term else term
+        root + "*" if root != term and not root.isdigit() else term
         for term in terms
         for root in [_natural_media_term_root(term)]
     )
+
+
+_COMPARISON_TERMS = {"agree", "disagree", "compare", "contrast", "alternative", "opposing", "differ"}
+_COUNTERPOINT = re.compile(r"^(?:[\w,]+\s+){0,4}(?:however|in contrast|on the other hand|by contrast|yet)\b", re.I)
 
 
 def _score_natural_media_chunk(content: str, metadata: dict[str, Any], terms: list[str], bm25_score: float) -> float:
@@ -660,20 +672,62 @@ def _score_natural_media_chunk(content: str, metadata: dict[str, Any], terms: li
     # Repeated terms inside link targets must not outweigh the visible evidence.
     visible_text = re.sub(r"https?://\S+", "", content)
     words = re.findall(r"[A-Za-z0-9']+", visible_text.lower())
-    body_terms = {_natural_media_term_root(word) for word in words}
+    body = [_natural_media_term_root(word) for word in words]
+    body_terms = set(body)
     ancestry = metadata.get("ancestry_titles")
     section = " ".join(item for item in ancestry if isinstance(item, str)) if isinstance(ancestry, list) else ""
     section += " " + str(metadata.get("section_title") or "")
     section_terms = {_natural_media_term_root(word) for word in re.findall(r"[A-Za-z0-9']+", section.lower())}
-    query_terms = {_natural_media_term_root(term) for term in terms}
+    ordered = list(dict.fromkeys(_natural_media_term_root(term) for term in terms))
+    query_terms = set(ordered)
     denominator = max(len(query_terms), 1)
     coverage = len(query_terms & (body_terms | section_terms)) / denominator
     body_coverage = len(query_terms & body_terms) / denominator
     section_coverage = len(query_terms & section_terms) / denominator
-    return (
+    # Reward intact compounds once. Repeating a phrase cannot buy a higher rank.
+    pairs = set(zip(ordered, ordered[1:]))
+    intact = bool(pairs and any(pair in pairs for pair in zip(body, body[1:])))
+    counterpoint = (
+        not _COMPARISON_TERMS.isdisjoint(terms)
+        and len(query_terms & body_terms) >= 2
+        and _COUNTERPOINT.match(visible_text.strip()) is not None
+    )
+    # For comparisons a topical counterargument is as useful as full
+    # body-term coverage. An intact phrase is a smaller tie-breaker.
+    relevance = (
         0.5 * coverage + 0.2 * body_coverage + 0.15 * section_coverage
         + 0.1 * min(len(words) / 60, 1) + 0.05 * bm25_score
     )
+    return min(1.0, relevance + 0.08 * intact + 0.2 * counterpoint)
+
+
+def _rank_media_fragments(docs: list[Document], terms: list[str]) -> list[Document]:
+    """Keep an adjacent premise near a continuation without extending either citation."""
+    compare = not _COMPARISON_TERMS.isdisjoint(terms)
+    by_end = {
+        (d.metadata["media_id"], d.end_char): d for d in docs
+        if d.metadata.get("media_id") is not None and isinstance(d.end_char, int)
+    }
+    for doc in sorted(docs, key=lambda d: d.start_char or 0):
+        if not isinstance(doc.start_char, int):
+            continue
+        opening = doc.content.lstrip()
+        contrast = compare and _COUNTERPOINT.match(opening)
+        continuation = re.match(r"(?:and|or|but|which|that)\b", opening)
+        if not (contrast or continuation):
+            continue
+        # Allow a short printed page header only for a sentence split after
+        # a comma. Contrast across unrelated paragraphs is weaker evidence.
+        for gap in range(97 if continuation else 5):
+            lead = by_end.get((doc.metadata.get("media_id"), doc.start_char - gap))
+            if lead is None:
+                continue
+            if continuation and len(lead.content) <= 64 and re.fullmatch(r"[\w &-]+", lead.content.strip()):
+                continue  # A printed header can be its own candidate.
+            if (gap <= 4 and contrast) or (continuation and lead.content.rstrip().endswith(",")):
+                lead.score = max(lead.score, doc.score - 0.001)
+            break
+    return sorted(docs, key=lambda doc: doc.score, reverse=True)
 
 
 _SQL_INPUT_PREFIX_RE = re.compile(
@@ -2153,8 +2207,7 @@ class MediaDBRetriever(BaseRetriever):
             docs.append(doc)
 
         if fallback_terms:
-            docs.sort(key=lambda doc: doc.score, reverse=True)
-            docs = docs[:self.config.max_results]
+            docs = _rank_media_fragments(docs, fallback_terms)[:self.config.max_results]
         return docs, len(rows)
 
     def _retrieve_via_backend(

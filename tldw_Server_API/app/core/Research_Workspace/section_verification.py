@@ -76,7 +76,7 @@ def evidence_digest(evidence: dict[str, Any]) -> str:
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-_SUPPORT_PROTOCOL = "propositions-v15"
+_SUPPORT_PROTOCOL = "propositions-v16"
 
 
 def _matches_inputs(

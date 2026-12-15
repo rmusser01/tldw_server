@@ -894,8 +894,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--stages", default="source,retrieval", help="Comma-separated stages: " + ",".join(STAGES))
     parser.add_argument("--retry-operation", action="append", default=[])
+    parser.add_argument("--require-pages", action="append", choices=["text", "vector", "hybrid"], default=[],
+                        help="Offline report only. Fail if any first search misses a required page. Repeat for more modes.")
     args = parser.parse_args(argv)
     try:
+        if args.require_pages and args.command != "report":
+            raise ValueError("--require-pages is an offline report option")
         if args.command == "compare-retry":
             from Helper_Scripts.Evals.political_pdf_eval_report import retry_metrics
             if not args.before or not args.after:
@@ -907,8 +911,12 @@ def main(argv: list[str] | None = None) -> int:
             from Helper_Scripts.Evals.political_pdf_eval_report import write_report
             if not args.run_dir:
                 raise ValueError("--run-dir is required")
-            write_report(args.run_dir)
-            return 0
+            report = write_report(args.run_dir)
+            misses = report["first_attempt_page_misses"]
+            failures = {mode: misses.get(mode, "mode absent") for mode in args.require_pages if misses.get(mode) != []}
+            if failures:
+                print("First search missed required pages: " + json.dumps(failures), file=sys.stderr)
+            return int(bool(failures))
         if not args.config:
             raise ValueError("--config is required")
         plan = load_plan(args.config)

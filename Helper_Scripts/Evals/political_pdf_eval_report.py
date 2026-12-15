@@ -839,6 +839,22 @@ def write_report(run_dir: Path) -> dict:
         **{key: manifest.get(key) for key in ("source_sha256", "fixture_sha256", "git_sha")},
         "operations": list(operations.values()), "limitations": _LIMITATIONS}
     report["models"] = _model_comparisons(report["operations"], manifest.get("config", {}))
+    # Count absent operations too. A partial run or a later retry must not
+    # silently turn the first search into a successful regression check.
+    hits = set()
+    for operation in report["operations"]:
+        if operation["stage"] != "retrieval":
+            continue
+        first = operation["attempts"][0]
+        if (first["attempt"] == 1 and first["outcome"] == "completed"
+                and first["checks"].get("passed") is True
+                and first["checks"].get("source_scope_valid") is True
+                and first["metrics"].get("all_expected_pages_covered") is True):
+            hits.add((operation.get("mode"), operation.get("case_id")))
+    report["first_attempt_page_misses"] = {
+        mode: [case_id for case_id in cases if (mode, case_id) not in hits]
+        for mode in manifest["config"].get("retrieval", {}).get("modes", []) if cases
+    }
     _preserve_reviews(root, reviews, manifest)
     outputs = {"report.json": json.dumps(report, indent=2, ensure_ascii=False) + "\n",
         "report.md": _markdown(report),

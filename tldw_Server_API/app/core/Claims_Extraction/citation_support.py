@@ -162,17 +162,23 @@ def _speaker_supported(actor: str, comparisons: list[dict[str, Any]], documents:
     return False
 
 
+def _measure_text(text: str) -> str:
+    """Compare visible words across PDF emphasis and whitespace, retaining punctuation."""
+    visible = re.sub(r"(?<!\w)(\*\*|__|\*|_)(\S(?:[^\n]*?\S)?)\1(?!\w)", r"\2", text)
+    return " ".join(visible.split())
+
+
 def _measure_failures(
     measures: list[str], comparisons: list[dict[str, Any]], documents: list[Document],
 ) -> list[str]:
     """Require independent evidence for list items, allowing shared enumerations."""
-    passages = [" ".join(doc.content.split()) for doc in documents]
+    passages = [_measure_text(doc.content) for doc in documents]
     proofs: dict[str, set[str]] = {measure: set() for measure in measures}
     for item in comparisons:
         measure = item["claim"].strip()
         if measure not in proofs:
             continue
-        quotes = [" ".join(part.split()) for part in item["evidence"].split("||")]
+        quotes = [_measure_text(part) for part in item["evidence"].split("||")]
         if all(q and q.casefold() != "missing" and any(q in p for p in passages) for q in quotes):
             proofs[measure].update(quotes)
 
@@ -240,8 +246,33 @@ def _deadline_failure(deadline: re.Match[str], claim: str, sentences: list[str])
     return failure
 
 
+_PRIORITY = re.compile(r"\bprioriti[sz](?:e|es|ing)\s+([^.;!?\n\[]+)", re.I)
+_PASSIVE_PRIORITY = re.compile(r"\b(?:should|must|will|can)\s+be\s+prioriti[sz]ed\b", re.I)
+
+
+def _priority_shift(claim: str, documents: list[Document]) -> bool:
+    """Catch a quoted alternative promoted in place of the stated priority."""
+    if not (match := _PRIORITY.search(claim)):
+        return False
+    target = _measure_text(match[1]).casefold()
+    if len(target.split()) < 2:
+        return False
+    passages = [_measure_text(d.content).casefold() for d in documents]
+    if not any(target in passage for passage in passages):
+        return False  # Leave paraphrases to the semantic check.
+    priorities = []
+    for passage in passages:
+        for clause in re.split(r"[.;!?]", passage):
+            if passive := _PASSIVE_PRIORITY.search(clause):
+                priorities.append(clause[:passive.start()])
+            priorities.extend(m[1] for m in _PRIORITY.finditer(clause))
+    return bool(priorities) and all(target not in p for p in priorities)
+
+
 def _qualification_failures(claim: str, documents: list[Document]) -> list[str]:
     """Catch narrow event and modality changes even when the judge approves a paraphrase."""
+    if _priority_shift(claim, documents):
+        return ["Keep the stated priority attached to its own object"]
     deadlines = list(_DEADLINE.finditer(claim))
     mandates = list(_MANDATE.finditer(claim))
     directives = list(_DIRECTIVE.finditer(claim)) if not _LEGAL_LIMIT.search(claim) else []

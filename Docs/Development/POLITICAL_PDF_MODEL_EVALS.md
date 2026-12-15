@@ -72,6 +72,17 @@ Use a fixed, preferably clean checkout for comparable runs. `manifest.json` free
 
 The recorded revision describes the runner checkout; it does not attest an already-running API or Jobs worker. Start the application and relevant workers from the intended revision before a live comparison, keep their code fixed through the run, and record a separate deployment/image identity when applicable. Restarting only the CLI does not reload a worker's imported code.
 
+### Fail CI on missed reference pages
+
+After a retrieval run, check the saved first attempts offline. This example requires every frozen question to find all its reference pages in both text and hybrid modes.
+
+```bash
+python -m Helper_Scripts.Evals.run_political_pdf_eval report \
+  --run-dir "$RUN_DIR" --require-pages text --require-pages hybrid
+```
+
+Each requested mode must be present. A skipped search, failed search, source mismatch or missing page returns exit code 1. Retries leave the first result intact. Add `--require-pages vector` to enforce the same requirement for vector search. Without the flags, `report` still writes `first_attempt_page_misses` in `report.json`. An unrun mode in the configured matrix lists every case as missing. Inspect the saved excerpts as well. A result can reach the intended page without containing the passage that answers the question.
+
 ## Strict QA and fixed verifier regressions
 
 With `verification.required: true`, `--stages qa` also submits each saved answer to `/research-workspace/citations/verify`. The server resolves the enrolled source and checks exact quoted passages. The original structured generation response remains unchanged. The runner verifies a separate text rendering: unchanged summary, then each claim with its literal author, interpretation and limitations fields and the actual returned passage IDs. It requests inline summary citations but never inserts missing ones afterward; an uncited summary remains an uncovered finding.
@@ -305,6 +316,10 @@ python -m pytest \
 ```
 
 Use these tests as the default CI check. A live CI run is an explicit separate job with a reachable loopback application, pre-existing owned source/workspace, provider configuration and application authentication supplied through CI secrets. Preserve the run directory as access-controlled evidence: it contains source passages and generated text even though authentication headers and known secrets are excluded or redacted. Keep prior runs and human labels when comparing another model or revision.
+
+### Check priorities, agency powers and concise readings
+
+Use [the semantic scope fixture](../../Helper_Scripts/Evals/configs/political_pdf_semantic_scope.v1.json) in a fresh `source,verification_regressions` run. Its SHA-256 is `1414cb6ef2005be79bc54d08b86d830f04d7c936232cc305f741c39912a18394`. Six pairs hold the excerpts fixed while changing the priority, scope of a successor agency's authority, representational rights, assignment of rounded numbers, attribution to a group or scope of an absence claim. These are agent-reviewed development cases. Keep their scores separate from human calibration and from estimates of real-world error rates.
 
 ### Check actor, condition and scope preservation
 

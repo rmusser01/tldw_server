@@ -338,7 +338,7 @@ PERMISSION_TERM = re.compile(
     r"\b(?:permission|(?<!advice and )consent(?! decrees?\b))\b", re.IGNORECASE,
 )
 _POLICY_LIST = re.compile(
-    r"\b(?:package|proposals?|recommendations?|measures?|reforms?|steps|plan)"
+    r"\b(?:package|proposals?|recommendations?|measures?|reforms?|steps|plan|options?)"
     r"\s+(?:that\s+)?includes?\s+([^.;!?\n\[\]]+)",
     re.IGNORECASE,
 )
@@ -1231,6 +1231,13 @@ class HybridClaimVerifier:
                 "for the stated authority. Never substitute identity for similarity. "
                 "Check the relationship itself, not just its terms. Identify which actor or policy caused "
                 "each outcome. A nearby sentence about another measure cannot supply that link. "
+                "Identify the exact object of a stated priority. Funding, using or discussing a related "
+                "means does not make it the priority. Do not transfer a current actor's capacity, "
+                "criticism or limits to a proposed successor. Require evidence linking the specific "
+                "restriction to that successor. Limited authority alone does not specify its boundary. "
+                "A general proposal to create a mechanism can omit implementation details like board "
+                "size or voting rules unless the claim asserts eligibility or powers. Approximate wording "
+                "for a rounded count is acceptable without implying a different method, date or precision. "
                 "Separate criticism from an explicit proposal, greater precision from a narrower scope, "
                 "and an inferred goal from a listed action. Test every item of a policy package separately. "
                 "Attribute questions to the person asking, not the narrator. Preserve the difference between "
@@ -1271,7 +1278,8 @@ class HybridClaimVerifier:
                 prompt += (
                     "\nFor each listed measure below, return a separate proposition with claim equal to "
                     "the exact list item and evidence copied verbatim from the passage stating that "
-                    "measure. Use short exact excerpts without surrounding quotation marks. When a "
+                    "measure. Copy a short contiguous span exactly as printed, including abbreviations "
+                    "and punctuation. Do not complete cut-off sentences or add quotation marks. When a "
                     "single item groups multiple actions, keep the item intact and separate its "
                     "supporting excerpts with || in evidence. If missing, use evidence 'missing' and "
                     "supported false. Do not count "
@@ -1303,7 +1311,9 @@ class HybridClaimVerifier:
                     "\nCopy each negated clause verbatim into a proposition's claim field, including "
                     "its subject and negation. Preserve the scope of each negative. Distinguish "
                     "'the passage does not say X' from 'X did not happen'. Assess the former "
-                    "against the cited text alone. Silence cannot prove the latter. For claims of absence "
+                    "against the cited text alone. Silence cannot prove the latter. For the supplied passages "
+                    "alone, inspect every excerpt for a counterexample. No explicit disclaimer is needed "
+                    "to report that these excerpts omit a detail. For claims of absence "
                     "across a chapter, book, report or document, require an explicit statement of absence "
                     "covering that scope and copy it verbatim in evidence. Excerpts cannot prove it by omission."
                     "\nFor each string below, include one proposition whose claim field equals that "

@@ -987,6 +987,54 @@ def test_list_evidence_can_span_passages_but_every_quote_must_resolve(second: st
     assert verdict["label"] == ("supported" if second == "Build paths." else "nei")
 
 
+@pytest.mark.parametrize("source,expected", [
+    ("The council uses private partnerships. Building public libraries should be prioritized.", "nei"),
+    ("The council uses private partnerships. Prioritize building public libraries.", "nei"),
+    ("The council uses public libraries. Private partnerships should be prioritized.", "supported"),
+    ("The council should prioritize private partnerships to improve efficiency.", "supported"),
+    ("The council should prioritize building public libraries and private partnerships.", "supported"),
+])
+def test_priority_does_not_transfer_to_an_adjacent_measure(source, expected):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    docs = [Document(id="P1", content=source, metadata={}, score=0.0)]
+    result = _strict_response(response(), "The proposal prioritizes private partnerships.", docs)
+    assert result["label"] == expected
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("Provide tax incentives for U.S. companies", "supported"),
+    ("Provide tax incentives for U.S. companies abroad", "nei"),
+    ("Provide tax incentives for foreign companies", "nei"),
+])
+def test_measure_proof_ignores_markdown_but_preserves_object(quote, expected):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _strict_response
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import Document
+
+    raw = response()
+    message = raw["choices"][0]["message"]
+    data = json.loads(message["content"])
+    data["propositions"] = [
+        {"claim": item, "evidence": proof, "supported": True}
+        for item, proof in [("incentives", quote), ("tariffs", "Raise tariffs"), ("bans", "Adopt bans")]
+    ]
+    message["content"] = json.dumps(data)
+    docs = [Document(id="P1", content="Provide **tax incentives** for U.S. companies. Raise tariffs. Adopt bans.",
+                     metadata={}, score=0.0)]
+    assert _strict_response(raw, "Options include incentives, tariffs, and bans.", docs)["label"] == expected
+
+
+def test_strict_judge_checks_transfer_of_authority_and_excerpt_scope():
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    judge = HybridClaimVerifier(None, strict_citation_support=True)
+    prompt = judge._judge_prompt("The new agency would be limited to advice.", "The old agency lacks capacity.")
+    assert "successor" in prompt and "capacity" in prompt
+    local = judge._judge_prompt("The supplied passages do not mention the bill.", "Only funding is discussed.")
+    assert "explicit disclaimer" in local and "supplied passages" in local
+
+
 def test_causal_relative_clause_requires_the_correct_antecedent() -> None:
     """Do not transfer a nearby finding to a different program."""
     from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
