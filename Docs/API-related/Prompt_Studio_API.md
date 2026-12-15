@@ -170,6 +170,10 @@ Legacy user templates accept `{name}`, `{{name}}`, `$name` and `<name>`. Values 
 
 The existing per-variable limit applies before assembly. Studio rejects requests over 500,000 characters across all message contents before contacting the provider. The total includes actual input substitutions, system instructions, rendered examples, modules and signature instructions. The execute endpoint returns HTTP 400 with `error_code` set to `prompt_length_limit`. Test runs use the same limit. Saving a revision counts inherited examples and modules unless the update explicitly clears them with an empty list.
 
+History follows the prompt ID’s family within the authorized project, including earlier names. It lists live versions newest first. Only a live parent from the same project with verified lineage can be supplied as `parent_version_id`. Older prompts without parent links can share history when same-name roots form a consecutive sequence from version 1 and only the last root has descendants. This compatibility lookup leaves reviewed-case family identities intact.
+
+To edit, use the latest version’s ID. An edit against an older version returns HTTP 409, including after a rename. A revert copies the selected version’s name and content into a new version whose parent is the requested prompt ID. A missing or deleted target returns HTTP 400. When several live relatives have the requested version number, the server returns HTTP 409 to avoid choosing the wrong branch.
+
 ### Test Cases
 - Create: `POST /api/v1/prompt-studio/test-cases/create`
 - Bulk Create: `POST /api/v1/prompt-studio/test-cases/bulk`

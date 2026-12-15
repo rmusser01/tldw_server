@@ -1829,9 +1829,16 @@ class PromptStudioDatabase:
         return PromptsRepository(self._impl).list_family(project_id, family_uuid, page=page, per_page=per_page)
 
     def list_prompt_versions(
-        self, project_id: int, prompt_name: str, *, include_deleted: bool = False
+        self,
+        project_id: int,
+        prompt_name: str | None = None,
+        *,
+        prompt_id: int | None = None,
+        include_deleted: bool = False,
     ) -> list[dict[str, Any]]:
-        return PromptVersionsRepository(self._impl).list(project_id, prompt_name, include_deleted=include_deleted)
+        return PromptVersionsRepository(self._impl).list(
+            project_id, prompt_name, prompt_id=prompt_id, include_deleted=include_deleted
+        )
 
     def get_test_cases_by_ids(
         self, test_case_ids: Iterable[int], *, include_deleted: bool = False
