@@ -2577,3 +2577,61 @@ async def test_cancel_during_handoff_settles_already_reserved_reviewer(mounted_o
     review, producer = db.list_runs(task.id)
     assert review.error == "reviewer_cancelled" and producer.status.value == "completed"
     assert db.submit_review(task.id, True).status == TaskStatus.COMPLETE
+
+
+@pytest.mark.parametrize("outcome", ["approved", "invalid", "error"])
+@pytest.mark.parametrize("close_fails", [False, True])
+async def test_late_reviewer_retires_its_session(mounted_orchestration, monkeypatch, tmp_path, outcome, close_fails):
+    """A late vote releases only the old reviewer quota after the runner confirms closure."""
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as acp_mod
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    db, http = mounted_orchestration
+    task = db.create_task(db.create_project("Project").id, "Dispatch", reviewer_agent_type="reviewer")
+    closed = []
+
+    class LateClient(_ReviewerDecisionClient):
+        async def prompt(self, session_id, *args, **kwargs):
+            if session_id == "session-2":
+                monkeypatch.setattr(Orchestration_DB, "_dispatch_now", lambda: 10**11)
+                _, retry = db.begin_dispatch(task.id)
+                db.update_run_session_id(retry.id, "retry")
+                sessions.register_session("retry", 1)
+                if outcome == "error":
+                    raise RuntimeError("late failure")
+            return await super().prompt(session_id, *args, **kwargs)
+
+        async def close_session(self, session_id):
+            closed.append(session_id)
+            if close_fails:
+                raise RuntimeError("runner still owns this session")
+
+    async def get_client():
+        return LateClient({} if outcome == "invalid" else {"approved": True, "feedback": "late"})
+
+    with closing(ACPSessionsDB(str(tmp_path / "sessions.db"))) as sessions:
+        store = ACPSessionStore(db=sessions)
+
+        async def get_store():
+            return store
+
+        monkeypatch.setattr(acp_mod, "get_acp_session_store", get_store)
+        monkeypatch.setattr("tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store", get_store)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Agent_Client_Protocol.runner_client.get_runner_client", get_client
+        )
+        response = await http.post(f"/agent-orchestration/tasks/{task.id}/run", json={})
+        assert response.status_code == 409
+        assert db.list_reviews(task.id) == []
+        active, expired, producer = db.list_runs(task.id)
+        assert active.session_id == "retry" and active.status.value == "running"
+        assert expired.error == "dispatch_lease_expired" and producer.status.value == "completed"
+        retry = await store.get_session("retry")
+        original = await store.get_session("session-1")
+        reviewer = await store.get_session("session-2")
+        assert retry is not None and retry.status == "active"
+        assert original is not None and original.status == "active"
+        assert reviewer is not None and reviewer.status == ("active" if close_fails else "closed")
+        assert closed == ["session-2"]
+        assert (await store.get_quota_status(1))["concurrent_sessions"]["current"] == 2 + int(close_fails)

@@ -260,6 +260,8 @@ async def _apply_review_attempt(
     feedback: str,
     reviewer: str | None,
     *,
+    client: Any = None,
+    session_id: str | None = None,
     run_id: int | None = None,
     run_error: str | None = None,
     token_usage: dict[str, Any] | None = None,
@@ -279,6 +281,8 @@ async def _apply_review_attempt(
             )
         )
     except OrchestrationConflictError as exc:
+        # A stale reviewer owns only its own runtime. Keep the producer and any retry alive.
+        await _close_acp_session_safely(client, session_id)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
@@ -2178,7 +2182,15 @@ async def dispatch_run(
             review_error = REVIEW_DECISION_INVALID
             logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
             task = await _apply_review_attempt(
-                db, task, False, review_error, reviewer, run_id=review_run.id, run_error=review_error
+                db,
+                task,
+                False,
+                review_error,
+                reviewer,
+                client=client,
+                session_id=review_session_id,
+                run_id=review_run.id,
+                run_error=review_error,
             )
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
@@ -2198,7 +2210,15 @@ async def dispatch_run(
             review_error = REVIEWER_FAILED
             logger.exception("ACP reviewer failed")
             task = await _apply_review_attempt(
-                db, task, False, review_error, reviewer, run_id=review_run.id, run_error=review_error
+                db,
+                task,
+                False,
+                review_error,
+                reviewer,
+                client=client,
+                session_id=review_session_id,
+                run_id=review_run.id,
+                run_error=review_error,
             )
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
@@ -2222,6 +2242,8 @@ async def dispatch_run(
                 review_decision.approved,
                 review_decision.feedback,
                 reviewer,
+                client=client,
+                session_id=review_session_id,
                 run_id=review_run.id,
                 token_usage=review_result.get("usage", {}),
             )
