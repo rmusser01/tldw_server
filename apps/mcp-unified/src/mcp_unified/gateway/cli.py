@@ -893,16 +893,9 @@ def _add_tool_events_filter_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_remote_runtime_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add common remote runtime options without command-line secrets."""
+def _add_remote_admin_options(parser: argparse.ArgumentParser) -> None:
+    """Register header and timeout options shared by runtime and policy commands."""
 
-    parser.add_argument(
-        "--gateway-url",
-        help=(
-            "Mounted gateway base URL, for example http://127.0.0.1:8000/mcp. "
-            "Falls back to MCP_UNIFIED_GATEWAY_URL."
-        ),
-    )
     parser.add_argument(
         "--admin-header-name",
         default="X-MCP-Gateway-Admin-Key",
@@ -914,6 +907,19 @@ def _add_remote_runtime_arguments(parser: argparse.ArgumentParser) -> None:
         default=30.0,
         help="Remote gateway request timeout in seconds.",
     )
+
+
+def _add_remote_runtime_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add common remote runtime options without command-line secrets."""
+
+    parser.add_argument(
+        "--gateway-url",
+        help=(
+            "Mounted gateway base URL, for example http://127.0.0.1:8000/mcp. "
+            "Falls back to MCP_UNIFIED_GATEWAY_URL."
+        ),
+    )
+    _add_remote_admin_options(parser)
 
 
 def _add_policy_explain_common_arguments(parser: argparse.ArgumentParser) -> None:
@@ -946,17 +952,7 @@ def _add_policy_explain_common_arguments(parser: argparse.ArgumentParser) -> Non
             "MCP_UNIFIED_GATEWAY_URL is set."
         ),
     )
-    parser.add_argument(
-        "--admin-header-name",
-        default="X-MCP-Gateway-Admin-Key",
-        help="Admin auth header name used with MCP_UNIFIED_GATEWAY_ADMIN_KEY.",
-    )
-    parser.add_argument(
-        "--timeout-seconds",
-        type=float,
-        default=30.0,
-        help="Remote gateway request timeout in seconds.",
-    )
+    _add_remote_admin_options(parser)
     parser.add_argument(
         "--static-policy-only",
         action="store_true",
@@ -1503,7 +1499,7 @@ def _handle_remote_policy_explain_command(
     """Run one policy explain command against an already-running gateway."""
 
     try:
-        config = _remote_policy_explain_config_from_args(args)
+        config = _remote_admin_config_from_args(args)
         payload = operation(RemoteGatewayAdminClient(config))
     except _CliArgumentError:
         raise
@@ -1606,10 +1602,10 @@ def _policy_explain_remote_requested(args: argparse.Namespace) -> bool:
     return bool(args.remote)
 
 
-def _remote_policy_explain_config_from_args(
+def _remote_admin_config_from_args(
     args: argparse.Namespace,
 ) -> RemoteGatewayAdminConfig:
-    """Build a remote admin config for policy explain commands."""
+    """Build a remote admin config from CLI args and environment."""
 
     gateway_url = _optional_cli_text(args.gateway_url, field="gateway_url")
     if gateway_url is None:
@@ -1877,7 +1873,7 @@ def _handle_remote_runtime_command(
     """Run one remote runtime command against an already-running gateway."""
 
     try:
-        config = _remote_runtime_config_from_args(args)
+        config = _remote_admin_config_from_args(args)
         payload = operation(RemoteGatewayAdminClient(config))
     except _CliArgumentError:
         raise
@@ -1898,37 +1894,6 @@ def _handle_remote_runtime_command(
 
     _emit_json(payload, sys.stdout)
     return 0
-
-
-def _remote_runtime_config_from_args(
-    args: argparse.Namespace,
-) -> RemoteGatewayAdminConfig:
-    """Build a remote admin config from CLI args and environment."""
-
-    gateway_url = _optional_cli_text(args.gateway_url, field="gateway_url")
-    if gateway_url is None:
-        gateway_url = _optional_cli_text(
-            os.environ.get("MCP_UNIFIED_GATEWAY_URL"),
-            field="MCP_UNIFIED_GATEWAY_URL",
-        )
-    if gateway_url is None:
-        raise _CliArgumentError(
-            "--gateway-url is required unless MCP_UNIFIED_GATEWAY_URL is set"
-        )
-
-    admin_key = _optional_cli_text(
-        os.environ.get("MCP_UNIFIED_GATEWAY_ADMIN_KEY"),
-        field="MCP_UNIFIED_GATEWAY_ADMIN_KEY",
-    )
-    try:
-        return RemoteGatewayAdminConfig(
-            gateway_url=gateway_url,
-            admin_header_name=args.admin_header_name,
-            admin_key=admin_key,
-            timeout_seconds=args.timeout_seconds,
-        )
-    except ValueError as exc:
-        raise _CliArgumentError(str(exc)) from exc
 
 
 def _handle_profile_management_command(
