@@ -242,4 +242,12 @@ async def test_message_search_total_is_independent_of_offset(chats):
             assert page["pagination"]["next_offset"] == (offset + 2 if offset < 4 else None)
             assert len(page["messages"]) == (2 if offset < 6 else 0)
             seen.update(item["id"] for item in page["messages"])
+        invalid = await client.get(
+            f"/chats/{chats.conversation}/messages/search",
+            params={"query": "AND", "limit": 2, "offset": 0},
+        )
+        assert invalid.status_code == 200, invalid.text
+        invalid_page = invalid.json()
+        assert invalid_page["messages"] == []
+        assert invalid_page["total"] == invalid_page["pagination"]["total"] == 0
     assert seen == expected
